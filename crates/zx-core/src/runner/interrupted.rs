@@ -4,8 +4,9 @@ use anyhow::{Context, Result};
 
 use super::run_scope::RunScope;
 use super::{PERSIST_FAILED, Runner};
-use crate::ai::{Message, ToolResultMessage, now_ms};
+use crate::ai::{Message, ToolResultMessage};
 use crate::events::{EventKind, Interruption};
+use crate::time::now_ms;
 use crate::tools::{Effects, Toolbox};
 use crate::transcript::{StartRecord, Transcript};
 

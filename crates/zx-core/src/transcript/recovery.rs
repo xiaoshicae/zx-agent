@@ -7,7 +7,8 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{Entry, Transcript};
-use crate::ai::{Message, StopReason, ToolCall, now_ms};
+use crate::ai::{Message, StopReason, ToolCall};
+use crate::time::now_ms;
 
 /// A tool call with side effects that is about to run.
 ///

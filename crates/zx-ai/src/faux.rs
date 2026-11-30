@@ -7,11 +7,10 @@ use std::sync::Mutex;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zx_util::sync::lock;
+use zx_util::time::now_ms;
 
 use crate::provider::{ABORTED_MESSAGE, EventReceiver, EventSender, Provider, event_channel, send_event};
-use crate::{
-    AssistantMessage, ContentBlock, Delta, ProviderError, Request, StopReason, StreamEvent, ToolCall, Usage, now_ms,
-};
+use crate::{AssistantMessage, ContentBlock, Delta, ProviderError, Request, StopReason, StreamEvent, ToolCall, Usage};
 
 /// One scripted response.
 pub enum FauxStep {

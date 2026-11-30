@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::json;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{AssistantMessage, Message, StopReason, ToolResultMessage, Usage, UserMessage, now_ms};
+use zx_agent::ai::{AssistantMessage, Message, StopReason, ToolResultMessage, Usage, UserMessage};
 use zx_agent::events::RunOutcome;
 use zx_agent::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_agent::transcript::{
@@ -15,6 +15,7 @@ use zx_agent::transcript::{
     SummaryRequest,
 };
 use zx_testing::{RunnerSetup, Seed, config, header, summarize};
+use zx_util::time::now_ms;
 
 fn summary(id: &str) -> CompactionSummary {
     CompactionSummary {

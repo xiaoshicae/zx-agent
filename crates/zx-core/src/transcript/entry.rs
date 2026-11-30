@@ -12,7 +12,8 @@ use super::{
     CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, RequestConfigEntry, RequestStartedEntry,
     SESSION_VERSION, SessionInfoEntry, ToolCallStartedEntry,
 };
-use crate::ai::{Message, UserMessage, UserMessageKind, now_ms};
+use crate::ai::{Message, UserMessage, UserMessageKind};
+use crate::time::now_ms;
 
 /// What a session starts with, and never changes: when and where it started, and what its
 /// host says about it. A storage keeps it before the records, as the first line of a session

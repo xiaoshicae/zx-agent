@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
-use zx_agent::builtin::files::create_private_dir;
+use zx_util::fs::create_private_dir;
 
 use super::{SessionKey, Shared};
 use crate::files::{RECORD, blocking, read_record, record_paths, remove_record, segment, write_record};

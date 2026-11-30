@@ -13,9 +13,10 @@ use futures::future::join_all;
 use serde_json::Value;
 
 use super::{Halt, StepLoop};
-use crate::ai::{Message, ToolCall, ToolResultMessage, duration_ms, now_ms};
+use crate::ai::{Message, ToolCall, ToolResultMessage};
 use crate::events::{ApprovalResult, EventKind};
 use crate::policy::{ApprovalDecision, ApprovalMode, NO_HUMAN, PolicyDecision, RequestEnd, request_id};
+use crate::time::{duration_ms, now_ms};
 use crate::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, MAX_QUEUED_PROGRESS, Tool, ToolContext, ToolOutput};
 
 impl StepLoop<'_> {

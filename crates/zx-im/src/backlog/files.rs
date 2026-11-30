@@ -8,9 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use zx_agent::ai::now_ms;
-use zx_agent::builtin::files::create_private_dir;
+use zx_util::fs::create_private_dir;
 use zx_util::sync::lock;
+use zx_util::time::now_ms;
 
 use super::{Backlog, HANDLED_FOR, Kept, MessageKey};
 use crate::files::{

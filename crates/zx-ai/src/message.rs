@@ -1,11 +1,9 @@
-//! The messages of a conversation and their parts, and the clock of their timestamps (pi:
-//! packages/ai/src/types.ts).
-
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+//! The messages of a conversation and their parts (pi: packages/ai/src/types.ts).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zx_util::text::prefix_noted;
+use zx_util::time::now_ms;
 
 use crate::error::ProviderError;
 use crate::system_prompt::SystemMessage;
@@ -14,18 +12,6 @@ use crate::usage::Usage;
 /// The most of an invalid argument text that its error keeps: enough for the model to see
 /// what it sent, bounded so the session and the next request do not grow with it.
 const MAX_RECEIVED_ARGUMENTS: usize = 2048;
-
-/// Milliseconds since the Unix epoch.
-pub fn now_ms() -> u64 {
-    // The only failure is a system clock set before 1970; a zero timestamp is harmless then.
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, duration_ms)
-}
-
-/// Whole milliseconds of `duration`.
-pub fn duration_ms(duration: Duration) -> u64 {
-    // u64 milliseconds cover about 584 million years; anything past them saturates.
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
 
 /// Why a response ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +126,7 @@ pub struct AssistantMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<ProviderError>,
     /// When the request started, in milliseconds since the Unix epoch, as are the timestamps
-    /// of every message ([`now_ms`]).
+    /// of every message.
     pub timestamp: u64,
     /// How long the request took, from its start, the API key included, to the end of the
     /// response.

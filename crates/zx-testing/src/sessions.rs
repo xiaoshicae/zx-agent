@@ -10,12 +10,13 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use zx_agent::SessionOptions;
-use zx_agent::ai::{Message, now_ms};
+use zx_agent::ai::Message;
 use zx_agent::builtin::jsonl::JsonlStorage;
 use zx_agent::transcript::{
     Entry, LoadedSession, LogRecord, MemoryStorage, SessionHeader, SessionList, SessionLog, SessionQuery,
     SessionStorage, ToolCallStartedEntry, Transcript,
 };
+use zx_util::time::now_ms;
 
 /// The header of a new session that works in the current directory.
 pub fn header() -> SessionHeader {

@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use zx_agent::ai::now_ms;
 use zx_agent::events::RunOutcome;
 use zx_util::stdio::print_line;
+use zx_util::time::now_ms;
 
 use crate::{ConversationId, ErrorReport, ImError, RunEnd, RunRecord, ServerEvent, ServerSink, SessionKey};
 

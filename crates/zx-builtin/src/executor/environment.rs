@@ -10,8 +10,8 @@
 
 use std::path::Path;
 
-use crate::ai::now_ms;
 use crate::calendar::civil_from_days;
+use crate::time::now_ms;
 
 /// The label of the line that says what system commands run on.
 pub(super) const OS_LABEL: &str = "OS: ";
