@@ -16,7 +16,7 @@ const MAX_SUMMARY_REASONING_BYTES: usize = 1024 * 1024;
 /// The model's answer as a summary of the records `sources`, or why it is not one.
 pub(super) fn parse_answer(message: &AssistantMessage, sources: &[String]) -> Result<CompactionSummary> {
     let mut summary = match message.stop_reason {
-        StopReason::Stop if message.tool_calls().is_empty() => {
+        StopReason::Stop if message.tool_calls().next().is_none() => {
             serde_json::from_str::<CompactionSummary>(&message.text()).context("invalid summary JSON")?
         }
         StopReason::Stop => bail!("summary contains a tool call; tools are not permitted"),

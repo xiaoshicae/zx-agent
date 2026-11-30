@@ -534,7 +534,7 @@ impl Transcript {
 pub(crate) fn context_edit_refusal(message: &Message, replacement: Option<&str>) -> Option<&'static str> {
     match message {
         Message::System(_) => Some("is a system message; record prompt changes as new system messages"),
-        Message::Assistant(answer) if replacement.is_some() && !answer.tool_calls().is_empty() => {
+        Message::Assistant(answer) if replacement.is_some() && answer.tool_calls().next().is_some() => {
             Some("has tool calls, which a text replacement would erase")
         }
         Message::Assistant(_) | Message::User { .. } | Message::ToolResult(_) => None,

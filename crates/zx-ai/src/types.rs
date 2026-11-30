@@ -195,8 +195,12 @@ pub enum ContentBlock {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCall {
+    /// The call's ID, which its result names.
     pub id: String,
+    /// The tool's name, as the request declared it.
     pub name: String,
+    /// The arguments as the model wrote them, a JSON object for a well-formed call; an empty
+    /// object when `arguments_error` is set.
     pub arguments: Value,
     /// Set when the streamed arguments were not valid JSON (pi: `ToolCall.argumentsError`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,10 +312,15 @@ pub enum ProviderErrorKind {
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessage {
     pub content: Vec<ContentBlock>,
+    /// The provider that answered, by its [`Provider::name`](crate::Provider::name).
     pub provider: String,
+    /// The model the request asked for; the one the server reports is `response_model`.
+    /// Providers send back the reasoning of an answer only to its provider and model.
     pub model: String,
     pub usage: Usage,
     pub stop_reason: StopReason,
+    /// Why the response failed or was cancelled, for people; absent for an answer that
+    /// finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     /// What kind of failure ended the request, as its provider reports it. Absent for a
@@ -319,8 +328,11 @@ pub struct AssistantMessage {
     /// not classify, which the kernel does not try again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<ProviderError>,
-    /// When the request started.
+    /// When the request started, in milliseconds since the Unix epoch, as are the timestamps
+    /// of every message ([`now_ms`]).
     pub timestamp: u64,
+    /// How long the request took, from its start, the API key included, to the end of the
+    /// response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     /// The ID the server gave the response (pi: `responseId`), when it sent one.
@@ -408,14 +420,11 @@ impl AssistantMessage {
     }
 
     /// Tool calls in the order the model issued them.
-    pub fn tool_calls(&self) -> Vec<ToolCall> {
-        self.content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::ToolCall(call) => Some(call.clone()),
-                _ => None,
-            })
-            .collect()
+    pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
+        self.content.iter().filter_map(|block| match block {
+            ContentBlock::ToolCall(call) => Some(call),
+            _ => None,
+        })
     }
 }
 
@@ -460,14 +469,18 @@ pub const MISSING_TOOL_RESULT: &str = "No result provided";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResultMessage {
+    /// The ID of the call this answers.
     pub tool_call_id: String,
     pub tool_name: String,
+    /// The text the model reads.
     pub content: String,
     /// Images the tool returned (pi: the image blocks of a result's `content`), which the
     /// model sees after the text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
+    /// Whether the call failed, so that `content` says why.
     pub is_error: bool,
+    /// When the result was recorded, in milliseconds since the Unix epoch.
     pub timestamp: u64,
     /// How long `execute()` took; absent when the tool did not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -488,8 +501,10 @@ pub struct ToolResultMessage {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UserMessageKind {
+    /// What the person or the host asks.
     #[default]
     Prompt,
+    /// A request to continue the answer that the output limit cut off.
     ContinueAnswer,
     /// Built by the session from a compaction record in place of the summarized messages.
     /// It is not a stored message, so context edits cannot target it; editing one of its
@@ -513,6 +528,7 @@ pub enum Message {
         /// which the model sees before the text.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        /// When the message was recorded, in milliseconds since the Unix epoch.
         timestamp: u64,
         #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
         kind: UserMessageKind,
@@ -608,8 +624,10 @@ pub struct ToolDef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
+    /// The model to ask, by the name its server knows it by.
     pub model: String,
     pub messages: Vec<Message>,
+    /// The tools the model may call.
     pub tools: Vec<ToolDef>,
     /// The most tokens the answer may take. `None` leaves it to the provider: the
     /// OpenAI-compatible one sends no limit, and the Anthropic one, whose API requires a limit,
@@ -694,16 +712,13 @@ impl std::str::FromStr for Reasoning {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Delta {
-    Text {
-        text: String,
-    },
-    Thinking {
-        text: String,
-    },
-    ToolCallStart {
-        id: String,
-        name: String,
-    },
+    /// More text of the answer.
+    Text { text: String },
+    /// More of the reasoning the model shows.
+    Thinking { text: String },
+    /// A tool call begins: its ID and the tool's name.
+    ToolCallStart { id: String, name: String },
+    /// More of a call's arguments, a piece of their JSON text.
     ToolCallArgs {
         /// The `id` of the `ToolCallStart` these arguments belong to.
         id: String,
@@ -711,27 +726,20 @@ pub enum Delta {
     },
 }
 
-/// Event protocol of one streamed response (pi: `AssistantMessageEvent`).
+/// Event protocol of one streamed response (pi: `AssistantMessageEvent`, whose `done` and
+/// `error` are one event here).
 ///
-/// A stream ends with exactly one `Done` or `Error`. `Start` precedes deltas but may be
-/// missing when the request fails before generation begins.
+/// A stream ends with exactly one `End`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
+    /// The server accepted the request. Missing when the request fails before that.
     Start,
+    /// The next piece of the answer.
     Delta(Delta),
-    Done(AssistantMessage),
-    Error(AssistantMessage),
-}
-
-impl StreamEvent {
-    /// The event that ends a stream with `message`: `Error` when it failed or was aborted,
-    /// `Done` otherwise.
-    pub fn ending(message: AssistantMessage) -> Self {
-        match message.stop_reason {
-            StopReason::Error | StopReason::Aborted => Self::Error(message),
-            StopReason::Stop | StopReason::Length | StopReason::ToolUse => Self::Done(message),
-        }
-    }
+    /// The response, whatever ended it: its `stop_reason` says whether the answer finished,
+    /// failed or was cancelled. Boxed, so that each delta, one per piece of output, does not
+    /// take the size of a whole message.
+    End(Box<AssistantMessage>),
 }
 
 #[cfg(test)]

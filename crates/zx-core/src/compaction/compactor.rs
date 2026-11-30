@@ -455,11 +455,11 @@ impl<'a> Compactor<'a> {
                 match event {
                     Some(StreamEvent::Start) => {}
                     Some(StreamEvent::Delta(delta)) => streamed.add(&delta)?,
-                    Some(StreamEvent::Done(mut message) | StreamEvent::Error(mut message)) => {
+                    Some(StreamEvent::End(mut message)) => {
                         // Also bounds a provider that delivers its content without deltas.
                         ResponseBytes::of(&message).validate()?;
                         message.usage.price(self.models, self.model);
-                        return Ok(message);
+                        return Ok(*message);
                     }
                     None => bail!("summary stream ended without a final event"),
                 }

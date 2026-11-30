@@ -285,7 +285,7 @@ impl<'a> StepLoop<'a> {
     /// Returns the response for the decision that follows.
     async fn handle_response(&mut self, step: u32, message: AssistantMessage) -> Result<StepResponse, Halt> {
         let stop = message.stop_reason;
-        let calls = message.tool_calls();
+        let calls: Vec<_> = message.tool_calls().cloned().collect();
         // The event takes a copy of the response; this one stays for the decision or the failure.
         let entry_id = self
             .record_finished_message(Message::Assistant(message.clone()))

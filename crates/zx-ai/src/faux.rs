@@ -136,41 +136,38 @@ impl Provider for FauxProvider {
         // receiver is dropped or when `cancel` fires (the `Provider` contract); a `Hang` step
         // ends only when `cancel` fires.
         tokio::spawn(async move {
-            if let Some(event) = event_for(step, &model, &cancel, &mut tx).await {
+            if let Some(message) = final_message(step, &model, &cancel, &mut tx).await {
                 // A failed terminal send only means its consumer has gone away.
-                send_event(&mut tx, event).await;
+                send_event(&mut tx, StreamEvent::End(Box::new(message))).await;
             }
         });
         rx
     }
 }
 
-/// The final event of `step` for `model`, after its deltas went through `tx`; `None` once
-/// the consumer has gone away.
-async fn event_for(
+/// The message that ends the response of `step` for `model`, after its deltas went through
+/// `tx`; `None` once the consumer has gone away.
+async fn final_message(
     step: Option<FauxStep>,
     model: &str,
     cancel: &CancellationToken,
     tx: &mut EventSender,
-) -> Option<StreamEvent> {
+) -> Option<AssistantMessage> {
     let failure = |stop, error: &str| AssistantMessage::failure("faux", model, stop, error);
     Some(match step {
-        None => StreamEvent::Error(failure(StopReason::Error, "faux provider: no scripted response left")),
+        None => failure(StopReason::Error, "faux provider: no scripted response left"),
         Some(FauxStep::Fail {
             provider_error,
             message,
         }) => {
             let mut failed = failure(StopReason::Error, &message);
             failed.provider_error = Some(provider_error);
-            StreamEvent::Error(failed)
+            failed
         }
-        Some(FauxStep::Compute(_)) => StreamEvent::Error(failure(
-            StopReason::Error,
-            "faux provider: a computed step computed another",
-        )),
+        Some(FauxStep::Compute(_)) => failure(StopReason::Error, "faux provider: a computed step computed another"),
         Some(FauxStep::Hang) => {
             cancel.cancelled().await;
-            StreamEvent::Error(failure(StopReason::Aborted, ABORTED_MESSAGE))
+            failure(StopReason::Aborted, ABORTED_MESSAGE)
         }
         Some(FauxStep::Respond { blocks, stop }) => respond(blocks, stop, model, cancel, tx).await?,
     })
@@ -184,7 +181,7 @@ async fn respond(
     model: &str,
     cancel: &CancellationToken,
     tx: &mut EventSender,
-) -> Option<StreamEvent> {
+) -> Option<AssistantMessage> {
     let timestamp = now_ms();
     if !send_event(tx, StreamEvent::Start).await {
         return None;
@@ -217,7 +214,7 @@ async fn respond(
         response_model: None,
         input_transformations: Vec::new(),
     };
-    Some(StreamEvent::ending(message))
+    Some(message)
 }
 
 fn deltas_for(block: &ContentBlock) -> Vec<Delta> {
@@ -267,7 +264,7 @@ mod tests {
         let events = events(&provider).await;
         assert!(matches!(
             events.as_slice(),
-            [StreamEvent::Start, StreamEvent::Delta(Delta::Text { .. }), StreamEvent::Done(message)]
+            [StreamEvent::Start, StreamEvent::Delta(Delta::Text { .. }), StreamEvent::End(message)]
                 if message.text() == "hi"
         ));
         assert_eq!(provider.requests().len(), 1);
@@ -281,7 +278,7 @@ mod tests {
         let events = events(&provider).await;
         assert!(matches!(
             events.last(),
-            Some(StreamEvent::Done(message)) if message.text() == "answer for m"
+            Some(StreamEvent::End(message)) if message.text() == "answer for m"
         ));
         assert_eq!(provider.requests().len(), 1);
     }
@@ -292,7 +289,7 @@ mod tests {
         let events = events(&provider).await;
         assert!(matches!(
             events.as_slice(),
-            [StreamEvent::Error(message)] if message.stop_reason == StopReason::Error
+            [StreamEvent::End(message)] if message.stop_reason == StopReason::Error
         ));
     }
 
@@ -305,7 +302,7 @@ mod tests {
         let events = events(&provider).await;
         assert!(matches!(
             events.as_slice(),
-            [StreamEvent::Error(message)] if message.stop_reason == StopReason::Error
+            [StreamEvent::End(message)] if message.stop_reason == StopReason::Error
                 && message.error_message.as_deref() == Some("HTTP 429: slow down")
                 && message.provider_error == Some(crate::ProviderErrorKind::RateLimited.into())
         ));
@@ -317,7 +314,7 @@ mod tests {
         let events = events(&provider).await;
         assert!(matches!(
             events.as_slice(),
-            [StreamEvent::Error(message)] if message.stop_reason == StopReason::Error
+            [StreamEvent::End(message)] if message.stop_reason == StopReason::Error
         ));
     }
 
@@ -335,8 +332,10 @@ mod tests {
         while let Some(event) = receiver.next().await {
             match event {
                 StreamEvent::Delta(_) => deltas += 1,
-                StreamEvent::Done(message) => final_text = Some(message.text()),
-                StreamEvent::Error(message) => panic!("unexpected provider error: {message:?}"),
+                StreamEvent::End(message) => {
+                    assert_eq!(message.stop_reason, StopReason::Stop, "{message:?}");
+                    final_text = Some(message.text());
+                }
                 StreamEvent::Start => {}
             }
             tokio::task::yield_now().await;

@@ -109,13 +109,9 @@ impl Provider for RenamingProvider {
         tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 let event = match event {
-                    StreamEvent::Done(mut message) => {
+                    StreamEvent::End(mut message) => {
                         message.model = served.into();
-                        StreamEvent::Done(message)
-                    }
-                    StreamEvent::Error(mut message) => {
-                        message.model = served.into();
-                        StreamEvent::Error(message)
+                        StreamEvent::End(message)
                     }
                     passed @ (StreamEvent::Start | StreamEvent::Delta(_)) => passed,
                 };

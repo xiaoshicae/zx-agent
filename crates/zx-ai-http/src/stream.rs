@@ -122,5 +122,5 @@ pub async fn end(outcome: Result<(), Failure>, answer: &impl Answer, started: In
     };
     message.duration_ms = Some(duration_ms(started.elapsed()));
     // Once the consumer closes, a terminal event has nobody left to report to.
-    send_event(tx, StreamEvent::ending(message)).await;
+    send_event(tx, StreamEvent::End(Box::new(message))).await;
 }

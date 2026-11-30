@@ -20,7 +20,7 @@ fn summarize(messages: &[Message]) -> Vec<String> {
             }
             Message::User { content, .. } => format!("user:{content}"),
             Message::Assistant(answer) => {
-                let calls: Vec<String> = answer.tool_calls().into_iter().map(|call| call.id).collect();
+                let calls: Vec<String> = answer.tool_calls().map(|call| call.id.clone()).collect();
                 if calls.is_empty() {
                     format!("assistant:{}", answer.text())
                 } else {
@@ -575,6 +575,8 @@ async fn the_kept_tail_never_splits_an_assistant_tool_result_exchange() {
         .await
         .unwrap();
     let messages = transcript.messages();
-    assert!(matches!(&messages[1], Message::Assistant(assistant) if assistant.tool_calls()[0].id == "c"));
+    assert!(
+        matches!(&messages[1], Message::Assistant(assistant) if assistant.tool_calls().next().is_some_and(|call| call.id == "c"))
+    );
     assert!(matches!(&messages[2], Message::ToolResult(result) if result.tool_call_id == "c"));
 }

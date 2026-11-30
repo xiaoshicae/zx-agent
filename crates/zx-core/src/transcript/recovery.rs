@@ -114,7 +114,6 @@ impl Transcript {
         }
         answer
             .tool_calls()
-            .into_iter()
             .filter(|call| !results.contains(call.id.as_str()))
             .map(|call| {
                 let start = if never_ran {
@@ -125,8 +124,8 @@ impl Transcript {
                     StartRecord::Absent
                 };
                 InterruptedToolCall {
-                    tool_call_id: call.id,
-                    tool_name: call.name,
+                    tool_call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
                     start,
                 }
             })
@@ -178,11 +177,11 @@ impl Transcript {
 }
 
 /// The call with `id` if `entry` is an assistant message that issued it.
-fn issued_call(entry: &Entry, id: &str) -> Option<ToolCall> {
+fn issued_call<'a>(entry: &'a Entry, id: &str) -> Option<&'a ToolCall> {
     if let Entry::Message(entry) = entry
         && let Message::Assistant(answer) = &entry.message
     {
-        answer.tool_calls().into_iter().find(|call| call.id == id)
+        answer.tool_calls().find(|call| call.id == id)
     } else {
         None
     }

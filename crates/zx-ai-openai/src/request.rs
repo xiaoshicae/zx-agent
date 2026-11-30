@@ -220,7 +220,7 @@ fn convert_messages(request: &Request, options: &BodyOptions, provider: &str) ->
 /// for an empty failed or aborted attempt, which carries nothing for the model.
 fn assistant_entry(assistant: &AssistantMessage, provider: &str, model: &str) -> Option<(Value, Vec<String>)> {
     let text = assistant.text();
-    let calls = assistant.tool_calls();
+    let calls: Vec<_> = assistant.tool_calls().collect();
     if text.is_empty() && calls.is_empty() {
         return None;
     }
@@ -243,7 +243,7 @@ fn assistant_entry(assistant: &AssistantMessage, provider: &str, model: &str) ->
             })
             .collect();
     }
-    Some((entry, calls.into_iter().map(|call| call.id).collect()))
+    Some((entry, calls.into_iter().map(|call| call.id.clone()).collect()))
 }
 
 /// The reasoning to send back with an assistant message: the field it arrived in and its

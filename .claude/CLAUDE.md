@@ -73,7 +73,7 @@
 
 修改相关模块时必须保持；每一条都有测试覆盖，测试失败说明不变量被破坏了。
 
-1. **provider 不报错。** `Provider::stream` 立即返回；所有失败都编码成最终的 `StreamEvent::Error`，其 `stop_reason` 为 `Error` 或 `Aborted`；接收端存续时，每个流恰好以一个 `Done` 或 `Error` 结束（`crates/zx-ai/src/{provider,retry}.rs`）。
+1. **provider 不报错。** `Provider::stream` 立即返回；所有失败都编码进最终的 `StreamEvent::End`，其回答的 `stop_reason` 为 `Error` 或 `Aborted`；接收端存续时，每个流恰好以一个 `End` 结束（`crates/zx-ai/src/{provider,retry}.rs`）。
 2. **由模型决定何时停止。** 工具失败（找不到、参数无效、被策略拒绝、执行报错、panic、同一回答里重复的调用编号）都变成 `is_error` 的工具结果，循环继续（`crates/zx-core/src/runner/step_loop/tools.rs`）。
 3. **并行执行工具分三个阶段：** 逐个检查 → 并发执行 → 按调用顺序写结果。只要有一个工具是 `Sequential`，整批改为串行。
 4. **回复因 `Length` 截断时，不执行其中的工具调用。**
