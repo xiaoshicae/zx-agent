@@ -16,6 +16,23 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 库默认不限模型请求数、时间、token 与花费，没有钩子，不自动续写、摘要或落盘，会话只存在内存里；说明、上限、策略与存储都由宿主给出。安全相关的默认值也一样：没有策略时每个工具调用都放行；`LocalExecutor` 默认不对命令隐藏任何环境变量（`hidden_env` 为空，API key 也不例外）；工具输出只在注册了 `builtin::redact::RedactSecrets` 钩子时脱敏。完整的组装见仓库的 `crates/zx-agent/examples/library.rs`（`cargo build --example library` 编译它），这三样它都做了；上面的流程在 `Agent` 的 rustdoc 中另有 doctest。
 
+## 扩展点
+
+能换的部件都是 `AgentConfig` 的字段，接口在各自的模块里；只属于一个会话的部件由 `SessionSetup` 给出，随会话释放。签名、出错条件与是否响应取消以 rustdoc 为准（`cargo doc --open`）。rustdoc 的示例按 crate 名写：`zx_core::tools::Tool` 在 SDK 中是 `zx_agent::tools::Tool`，`zx_ai` 是 `zx_agent::ai`。
+
+| 部件 | 实现 | 放进 | 参照 |
+|---|---|---|---|
+| 工具 | `tools::Tool` | `AgentConfig::tools`；一个会话的工具放 `SessionParts::tools` | rustdoc 示例；`builtin::tools` |
+| 是否放行工具调用 | `policy::ToolPolicy` | `AgentConfig::policies.push(名字, …)`；所有策略取最严的结论 | rustdoc 示例；`builtin::policy` |
+| 循环各处的观察与改写 | `hooks::Hook` | `AgentConfig::hooks.push(名字, …)`；按会话保存状态的钩子放 `SessionParts::hooks` | rustdoc 示例；`builtin::redact`、`builtin::continuation` |
+| 模型服务 | `ai::Provider` | `AgentConfig::new(provider, model)` | rustdoc 示例；`ai::openai`、`ai::anthropic` |
+| 会话存储 | `transcript::SessionStorage` 与 `SessionLog` | `AgentConfig::storage` | rustdoc 示例；`transcript::MemoryStorage`、`builtin::jsonl::JsonlStorage` |
+| 摘要 | `compaction::Summarizer` | `AgentConfig::summarizer` | `crates/zx-agent/tests/summarizer.rs` |
+| 一个会话的工具、钩子与提示词段落 | `agent::SessionSetup` | `AgentConfig::session_setup` | `crates/zx-app/src/assembly/setup.rs` |
+| 内置工具执行命令、读写文件的地方 | `builtin::executor::Executor` | `builtin::tools::executor_tools` 建出跑在它上面的内置工具 | `builtin::executor` 的 `LocalExecutor`、`ContainerExecutor` |
+
+经 `zx_app::Application` 装配的宿主（见下文“与命令行共用配置”）另有三个接口：由 `config.toml` 按名字选用的 provider 与执行环境实现 `zx_app::ProviderFactory`、`ExecutorFactory`，经 `register_provider`、`register_executor` 登记；按会话的头部给每个会话工具的实现 `SessionTools`，经 `add_session_tools` 加入。IM 的扩展点见下文“IM 平台”。
+
 ## 导览
 
 接口与契约以 rustdoc 为准（`cargo doc --open`）。下表从要做的事指到类型，并列出容易用错的地方。
@@ -64,4 +81,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.49 · 2026年11月
+LIBRARY.md · v0.50 · 2026年11月

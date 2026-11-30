@@ -7,25 +7,31 @@
 //!
 //! - The kernel, `zx-core`, at the root, one module per domain. An [`Agent`] is made from an
 //!   [`AgentConfig`] and creates or opens [`Session`]s; each prompt returns a [`Run`], which
-//!   its caller reads. The interfaces a host may implement are in their modules:
-//!   - [`tools`]: the tool interface
-//!   - [`policy`]: the interface that decides whether a tool call may run, and approval
-//!   - [`hooks`]: the extension points around the loop
-//!   - [`transcript`]: the append-only record tree of a session, its projection and where
-//!     sessions are kept (pi: SessionManager)
-//!   - [`compaction`]: the bounded summary of a conversation, and who makes it
-//!   - [`agent`]: what a host sets up for one session
+//!   its caller reads. The interfaces a host may implement are in their modules, and the
+//!   `AgentConfig` field named in brackets takes an implementation:
+//!   - [`tools`]: the tool interface, [`tools::Tool`] (`tools`)
+//!   - [`policy`]: [`policy::ToolPolicy`], which decides whether a tool call may run
+//!     (`policies`), and approval
+//!   - [`hooks`]: [`hooks::Hook`], the extension points around the loop (`hooks`)
+//!   - [`transcript`]: the append-only record tree of a session and its projection, and where
+//!     sessions are kept, [`transcript::SessionStorage`] with its [`transcript::SessionLog`]
+//!     (`storage`) (pi: SessionManager)
+//!   - [`compaction`]: the bounded summary of a conversation, and
+//!     [`compaction::Summarizer`], which makes it (`summarizer`)
+//!   - [`agent`]: [`agent::SessionSetup`], the tools, hooks and prompt sections of one
+//!     session (`session_setup`)
 //!
 //!   and what a run takes and gives is in [`input`], [`events`] and [`session`], its limits in
 //!   [`agent::RunLimits`].
-//! - [`ai`]: message types, the streaming event protocol and the provider contract of
-//!   `zx-ai` (pi: packages/ai), with the providers of `zx-ai-openai` as `ai::openai` and of
-//!   `zx-ai-anthropic` as `ai::anthropic`
+//! - [`ai`]: message types, the streaming event protocol and the provider contract,
+//!   [`ai::Provider`] (`provider`), of `zx-ai` (pi: packages/ai), with the providers of
+//!   `zx-ai-openai` as `ai::openai` and of `zx-ai-anthropic` as `ai::anthropic`
 //! - [`builtin`]: the implementations of `zx-builtin`: the built-in tools (`builtin::tools`),
-//!   where they run commands (`builtin::executor`), the policies (`builtin::policy`), the
-//!   hooks that continue a cut-off answer, redact known secrets and save long results
-//!   (`builtin::continuation`, `builtin::redact`, `builtin::output_store`), sessions kept as
-//!   JSONL files (`builtin::jsonl`), and the tools of external MCP servers (`builtin::mcp`)
+//!   where they run commands (`builtin::executor`, whose [`builtin::executor::Executor`] a
+//!   host may implement), the policies (`builtin::policy`), the hooks that continue a cut-off
+//!   answer, redact known secrets and save long results (`builtin::continuation`,
+//!   `builtin::redact`, `builtin::output_store`), sessions kept as JSONL files
+//!   (`builtin::jsonl`), and the tools of external MCP servers (`builtin::mcp`)
 //!
 //! What brings an agent to people is built on this library and is not part of it: the
 //! configuration the programs share with other hosts (`zx-app`), the command line (`zx-cli`,

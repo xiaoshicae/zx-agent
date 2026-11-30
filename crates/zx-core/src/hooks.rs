@@ -244,6 +244,44 @@ pub enum HookStage {
 /// A hook must yield while waiting: blocking work prevents cooperative timeouts. Hooks run
 /// in stage order, then registration order. Operational callbacks are bounded by their
 /// configured timeout and cancellation; observer failures are reported as diagnostics.
+///
+/// # Example
+///
+/// A hook that logs every tool call and masks an internal host name in tool output before
+/// the model reads it:
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use async_trait::async_trait;
+/// use zx_ai::ToolCall;
+/// use zx_core::AgentConfig;
+/// use zx_core::events::{Event, EventKind};
+/// use zx_core::hooks::{Hook, HookContext, HookResult};
+/// use zx_core::tools::ToolOutput;
+///
+/// struct Audit;
+///
+/// #[async_trait]
+/// impl Hook for Audit {
+///     async fn on_event(&self, event: &Event, ctx: &HookContext) -> HookResult<()> {
+///         if let EventKind::ToolExecutionStart { tool_name, .. } = &event.event {
+///             eprintln!("session {}: {tool_name}", ctx.session_id);
+///         }
+///         Ok(())
+///     }
+///
+///     async fn after_tool(&self, _call: &ToolCall, output: ToolOutput, _ctx: &HookContext) -> HookResult<ToolOutput> {
+///         let content = output.content.replace("db.internal", "[database host]");
+///         Ok(ToolOutput { content, ..output })
+///     }
+/// }
+///
+/// // Hooks that keep state for one session come from a `SessionSetup` instead.
+/// fn add_to(config: &mut AgentConfig) {
+///     config.hooks.push("audit", Arc::new(Audit));
+/// }
+/// ```
 #[async_trait]
 pub trait Hook: Send + Sync {
     /// Transform prompt text before it enters the model context. Transformations chain in

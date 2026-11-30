@@ -316,6 +316,73 @@ impl ToolOutput {
 /// `name`, `definition`, `execution_mode` and `effects` must not panic: they are tried when
 /// an agent is made and when it makes a session, and a panic refuses the agent or the
 /// session.
+///
+/// # Example
+///
+/// A tool that counts the words of a text, offered in every session of an agent:
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use async_trait::async_trait;
+/// use serde::Deserialize;
+/// use serde_json::{Value, json};
+/// use tokio_util::sync::CancellationToken;
+/// use zx_ai::ToolDef;
+/// use zx_core::AgentConfig;
+/// use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
+///
+/// #[derive(Deserialize)]
+/// #[serde(deny_unknown_fields)]
+/// struct Args {
+///     text: String,
+/// }
+///
+/// struct WordCount;
+///
+/// #[async_trait]
+/// impl Tool for WordCount {
+///     fn name(&self) -> &str {
+///         "word_count"
+///     }
+///
+///     fn definition(&self) -> ToolDef {
+///         ToolDef {
+///             name: self.name().to_string(),
+///             description: "Count the words of a text.".to_string(),
+///             parameters: json!({
+///                 "type": "object",
+///                 "properties": { "text": { "type": "string" } },
+///                 "required": ["text"],
+///                 "additionalProperties": false
+///             }),
+///         }
+///     }
+///
+///     fn effects(&self) -> Effects {
+///         Effects::ReadOnly
+///     }
+///
+///     async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
+///         let args: Args = serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+///         Ok(ToolOutput::ok(args.text.split_whitespace().count().to_string()))
+///     }
+/// }
+///
+/// // Tools of one session only come from a `SessionSetup` instead.
+/// fn add_to(config: &mut AgentConfig) {
+///     config.tools.push(Arc::new(WordCount));
+/// }
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), String> {
+/// // A direct call, as a test of the tool makes it.
+/// let ctx = ToolContext::new(".".into(), CancellationToken::new());
+/// let output = WordCount.execute(json!({ "text": "check the disk" }), &ctx).await?;
+/// assert_eq!(output.content, "3");
+/// # Ok(())
+/// # }
+/// ```
 #[async_trait]
 pub trait Tool: Send + Sync {
     /// Name the model calls the tool by. Must match `definition().name`.

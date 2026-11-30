@@ -54,6 +54,54 @@ pub fn event_channel() -> (EventSender, EventReceiver) {
 ///   ([`name`](Self::name)) and the model of the request; a model the server reports instead
 ///   goes in `response_model`.
 /// - Cancelling `cancel` ends the stream with `Aborted`, keeping content generated so far.
+///
+/// # Example
+///
+/// A provider that answers every request with the same text. One for a model API sends
+/// each piece of the answer as a [`StreamEvent::Delta`] and ends with [`end`](fn@end),
+/// which also turns a failure or a cancellation into the final event.
+///
+/// ```
+/// use tokio_util::sync::CancellationToken;
+/// use zx_ai::provider::{event_channel, send_event};
+/// use zx_ai::{AssistantMessage, ContentBlock, EventReceiver, Provider, Request, StopReason, StreamEvent};
+///
+/// struct Canned(String);
+///
+/// impl Provider for Canned {
+///     fn name(&self) -> &str {
+///         "canned"
+///     }
+///
+///     fn stream(&self, request: Request, _cancel: CancellationToken) -> EventReceiver {
+///         let (mut tx, rx) = event_channel();
+///         let content = vec![ContentBlock::Text { text: self.0.clone() }];
+///         let answer = AssistantMessage::new(self.name(), &request.model, StopReason::Stop, content);
+///         // Return at once; the events are sent from a task of their own.
+///         tokio::spawn(async move {
+///             send_event(&mut tx, StreamEvent::End(Box::new(answer))).await;
+///         });
+///         rx
+///     }
+/// }
+///
+/// // An agent asks it: `AgentConfig::new(Arc::new(Canned("hello".into())), "model-id")`.
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// #     use futures::StreamExt;
+/// #     let request = Request {
+/// #         model: "model-id".into(),
+/// #         messages: vec![zx_ai::Message::user("hi")],
+/// #         tools: Vec::new(),
+/// #         max_tokens: None,
+/// #         reasoning: None,
+/// #         cache_key: None,
+/// #         takes_images: false,
+/// #     };
+/// #     let events: Vec<StreamEvent> = Canned("hello".into()).stream(request, CancellationToken::new()).collect().await;
+/// #     assert!(matches!(events.as_slice(), [StreamEvent::End(answer)] if answer.text() == "hello"));
+/// # }
+/// ```
 pub trait Provider: Send + Sync {
     /// Name recorded on assistant messages and with every request. Not blank: a session
     /// records no request under a blank name, so the kernel refuses a provider without one.
