@@ -33,11 +33,14 @@ pub fn event_channel() -> (EventSender, EventReceiver) {
 /// A model provider.
 ///
 /// Contract (same as pi's `StreamFn`):
-/// - `stream` returns immediately; setup and I/O run in a background task.
-/// - It never panics and never returns an error. Every failure becomes a final
-///   `StreamEvent::Error` whose message has `stop_reason` `Error` or `Aborted`,
-///   so the agent loop needs no error handling around model calls.
-/// - The stream ends with exactly one `Done` or `Error` event.
+/// - `stream` returns immediately; setup and I/O run in a background task, so it is called
+///   within a Tokio runtime.
+/// - It never panics and never returns an error. Every failure ends the stream with a
+///   message whose `stop_reason` is `Error` or `Aborted`, so the agent loop needs no error
+///   handling around model calls.
+/// - The stream ends with exactly one `StreamEvent::End`. Its message names this provider
+///   ([`name`](Self::name)) and the model of the request; a model the server reports instead
+///   goes in `response_model`.
 /// - Cancelling `cancel` ends the stream with `Aborted`, keeping content generated so far.
 pub trait Provider: Send + Sync {
     /// Name recorded on assistant messages and with every request. Not blank: a session
@@ -89,14 +92,15 @@ impl ApiKey {
         if key.is_empty() { Self::None } else { Self::Fixed(key) }
     }
 
-    /// The key for the next request, or `None` to send no credentials. Fails when a dynamic
-    /// source does, with its reason.
+    /// The key for the next request, or `None` to send no credentials, as for an empty key
+    /// however it is given. Fails when a dynamic source does, with its reason.
     pub async fn resolve(&self) -> Result<Option<String>, String> {
-        match self {
-            Self::None => Ok(None),
-            Self::Fixed(key) => Ok(Some(key.clone())),
-            Self::Dynamic(source) => source.api_key().await.map(|key| (!key.is_empty()).then_some(key)),
-        }
+        let key = match self {
+            Self::None => return Ok(None),
+            Self::Fixed(key) => key.clone(),
+            Self::Dynamic(source) => source.api_key().await?,
+        };
+        Ok((!key.is_empty()).then_some(key))
     }
 }
 
@@ -142,5 +146,19 @@ mod tests {
     #[test]
     fn a_key_is_never_shown() {
         assert_eq!(format!("{:?}", ApiKey::fixed("sk-secret")), "[REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn an_empty_key_sends_no_credentials_however_it_is_given() {
+        struct Empty;
+        #[async_trait]
+        impl ApiKeySource for Empty {
+            async fn api_key(&self) -> Result<String, String> {
+                Ok(String::new())
+            }
+        }
+        for key in [ApiKey::Fixed(String::new()), ApiKey::Dynamic(Arc::new(Empty))] {
+            assert_eq!(key.resolve().await, Ok(None), "{key:?}");
+        }
     }
 }

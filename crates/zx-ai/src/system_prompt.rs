@@ -126,6 +126,7 @@ pub struct SectionChange {
 pub struct SystemMessage {
     /// The sections this message sets or removes; the first system message sets them all.
     pub sections: Vec<SectionChange>,
+    /// When the change was recorded, in milliseconds since the Unix epoch.
     pub timestamp: u64,
 }
 

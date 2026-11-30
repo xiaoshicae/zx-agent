@@ -122,7 +122,7 @@ pub fn summarize(messages: &[Message]) -> Vec<String> {
             }
             Message::User { content, .. } => format!("user:{content}"),
             Message::Assistant(assistant) => {
-                let calls: Vec<String> = assistant.tool_calls().into_iter().map(|c| c.id).collect();
+                let calls: Vec<String> = assistant.tool_calls().map(|c| c.id.clone()).collect();
                 if calls.is_empty() {
                     format!("assistant:{}", assistant.text())
                 } else {

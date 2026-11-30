@@ -109,7 +109,7 @@ async fn a_prompt_after_going_back_to_an_answer_tells_the_model_that_its_calls_s
     assert_eq!(echo.calls.load(Ordering::SeqCst), 1);
     let calling = entry_id(
         &session,
-        |message| matches!(message, Message::Assistant(answer) if !answer.tool_calls().is_empty()),
+        |message| matches!(message, Message::Assistant(answer) if answer.tool_calls().next().is_some()),
     );
 
     session.branch(Some(&calling)).unwrap();

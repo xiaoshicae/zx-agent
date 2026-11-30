@@ -84,7 +84,7 @@ impl StepLoop<'_> {
             match event {
                 StreamEvent::Start => {}
                 StreamEvent::Delta(delta) => self.emit(EventKind::MessageUpdate { delta }).await,
-                StreamEvent::Done(message) | StreamEvent::Error(message) => return message,
+                StreamEvent::End(message) => return *message,
             }
         }
         let stop = if self.scope.is_cancelled() {

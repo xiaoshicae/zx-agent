@@ -154,6 +154,7 @@ IM 服务是程序 `zx-im`，命令见 [README](../README.md#im-服务)，`im.to
 | 摘要 | 每次重新读取原始记录，不输入上一份摘要；每条事实引用来源条目。宿主要自己做摘要时实现独立的接口 `Summarizer`，钩子不提供摘要 |
 | 续跑 | 以失败或被取消的回答结尾时，先省略该回答再续跑 |
 | `prepare_request` | 只能替换模型与推理强度，不能改上下文 |
+| 流式事件 | 增量只有文本、思考、工具调用的开始与参数四种，不按内容块分开；流以一个 `End` 结束，成败看回答的 `stop_reason`（pi 分 `done` 与 `error`） |
 | 推理写法 | OpenAI 兼容服务由 `provider.reasoningFormat` 在三种中显式选择；Anthropic 写成自适应思考加 `output_config.effort` |
 | 模型元数据 | 只有 `[[models]]` 给出的上下文窗口、单价与能否看图（`input`），没有内置模型表 |
 | 界面 | 没有 TUI，交互界面交给 ACP 客户端 |
@@ -247,4 +248,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.52 · 2026年11月
+REFERENCE.md · v0.53 · 2026年11月

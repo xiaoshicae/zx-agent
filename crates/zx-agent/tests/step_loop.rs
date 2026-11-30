@@ -584,7 +584,7 @@ async fn a_provider_error_ends_the_loop_after_a_start_end_pair() {
     );
 }
 
-/// Breaks the provider contract: its stream ends without a `Done` or `Error` event.
+/// Breaks the provider contract: its stream ends without an `End` event.
 struct SilentProvider;
 
 impl Provider for SilentProvider {
@@ -763,7 +763,7 @@ async fn policy_and_tool_see_prepared_arguments_while_the_context_keeps_the_orig
     let Message::Assistant(answer) = &context[1] else {
         panic!("expected the assistant message");
     };
-    assert_eq!(answer.tool_calls()[0].arguments, json!({"cmd": "hi"}));
+    assert_eq!(answer.tool_calls().next().unwrap().arguments, json!({"cmd": "hi"}));
 }
 
 #[tokio::test]

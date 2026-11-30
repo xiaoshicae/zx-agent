@@ -399,7 +399,7 @@ fn continuation_kind_round_trips() {
 fn text_and_tool_calls_read_the_blocks_in_order() {
     let message = assistant();
     assert_eq!(message.text(), "Checking.");
-    let ids: Vec<String> = message.tool_calls().into_iter().map(|call| call.id).collect();
+    let ids: Vec<&str> = message.tool_calls().map(|call| call.id.as_str()).collect();
     assert_eq!(ids, ["c1"]);
 }
 

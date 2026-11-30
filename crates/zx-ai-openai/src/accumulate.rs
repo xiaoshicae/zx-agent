@@ -344,7 +344,7 @@ mod tests {
         let message = acc.finish().unwrap();
         assert_eq!(message.stop_reason, StopReason::ToolUse);
         assert_eq!(message.text(), "Checking.");
-        let calls = message.tool_calls();
+        let calls: Vec<_> = message.tool_calls().collect();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].id, "call_a");
         assert_eq!(calls[0].arguments, json!({"command":"ls"}));
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn a_call_whose_arguments_broke_off_carries_an_arguments_error() {
         let failed = cut_off_call().failure(StopReason::Error, "cut off", None);
-        assert!(failed.tool_calls()[0].arguments_error.is_some());
+        assert!(failed.tool_calls().next().unwrap().arguments_error.is_some());
     }
 
     #[test]
@@ -499,7 +499,7 @@ mod tests {
                 json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
             ],
         );
-        assert_eq!(acc.finish().unwrap().tool_calls()[0].id, "call_2");
+        assert_eq!(acc.finish().unwrap().tool_calls().next().unwrap().id, "call_2");
     }
 
     /// The calls of the answer that `chunks` stream, as `(id, name, arguments)`.
@@ -507,11 +507,12 @@ mod tests {
         let mut acc = Accumulator::new("p", "m", 1);
         apply_all(&mut acc, chunks);
         acc.apply(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}));
-        let calls = acc.finish().unwrap().tool_calls();
+        let message = acc.finish().unwrap();
+        let calls: Vec<_> = message.tool_calls().collect();
         assert!(calls.iter().all(|call| call.arguments_error.is_none()), "{calls:?}");
         calls
             .into_iter()
-            .map(|call| (call.id, call.name, call.arguments))
+            .map(|call| (call.id.clone(), call.name.clone(), call.arguments.clone()))
             .collect()
     }
 
