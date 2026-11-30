@@ -1,6 +1,6 @@
 # IM 接入指南
 
-`zx-im` 把 agent 接入 Slack 与 飞书。本文按顺序列出接入一个平台要做的事：在平台上建应用，开权限与事件，把凭据交给 `zx-im`，写 `im.toml`，把群和人加进名单，以及实测中遇到过的问题。每个键的说明见 [CONFIGURATION.md](CONFIGURATION.md#imtoml)，服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)，部署到 Kubernetes 见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
+`zx-im` 把 agent 接入 Slack 与飞书。下面按顺序列出接入一个平台要做的事：建应用、开权限与事件、交出凭据、写 `im.toml`、把群和人加进名单，以及实测中遇到过的问题。键的说明见 [CONFIGURATION.md](CONFIGURATION.md#imtoml)，服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)，部署到 Kubernetes 见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
 
 ⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台；审批人可以放行在 `zx-im` 所在机器上执行的命令] Subject to Legal/Export Compliance approval.
 
@@ -35,6 +35,7 @@
    | `files:read` | 否 | 模型看到消息里的图片 |
    | `files:write` | 否 | 发文件：太长的回答作为文件发出，agent 用工具 `send_file` 发报告或图片；没有时长回答照旧分段发文字，工具报错 |
 
+   Marketplace 之外商业分发的应用读线程与频道历史受 Slack 的限频（每分钟 1 次、每次 15 条），自建的内部应用不受影响。
 5. **事件。** 在 Event Subscriptions 中打开事件，订阅 bot 事件 `app_mention` 与 `message.im`；要线程里不 @ 的回复，再订阅 `message.channels`、`message.groups`（配合上表的 `channels:history`、`groups:history`）。
 6. **私聊。** 在 App Home 的 Show Tabs 中打开 Messages Tab：Slack 文档说明，用户经这个页签与应用对话，它需要 `chat:write`、`im:history` 与事件 `message.im`。
 7. **安装。** 在 Install App 中安装到工作区，复制 Bot User OAuth Token（`xoxb-` 开头），即 `SLACK_BOT_TOKEN`。以后增减权限，要重新安装才生效；实测中重新安装后 bot token 没有变。
@@ -83,15 +84,15 @@ dir = "/data/sessions"
 
 第一次接入还不知道 ID 时，可以先写 `conversations = []` 启动：此时每条要机器人回答的消息都被拒绝，日志里正好留下要填的 ID（见下一节），填好后让它重读名单（见本节末尾）。
 
-凭据只放在环境变量（Kubernetes 中为 Secret）里，不写进 `im.toml`；`zx-im` 执行的命令看不到存放密钥的变量（飞书的 App ID 不是密钥，不隐藏）。启动：
+凭据建议放在环境变量（Kubernetes 中为 Secret）里，`im.toml` 只引用变量；`zx-im` 执行的命令看不到存放密钥的变量（飞书的 App ID 不是密钥，不隐藏）。启动：
 
 ```bash
-export SLACK_APP_TOKEN=xapp-...   # 使用 飞书时改为 FEISHU_APP_ID 与 FEISHU_APP_SECRET
+export SLACK_APP_TOKEN=xapp-...   # 使用飞书时改为 FEISHU_APP_ID 与 FEISHU_APP_SECRET
 export SLACK_BOT_TOKEN=xoxb-...
 zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3600
 ```
 
-改了 `[access]`（`conversations` 与 `approvers`）不必重启：向 `zx-im` 进程发 SIGHUP（如 `kill -HUP "$(pidof zx-im)"`），它重读 `im.toml`，日志记一条 `reloaded`；文件有错时保留原名单，日志记一条 `failed` 写明原因。其他段（含 `[[chats]]`）的改动要重启才生效；新加进名单的聊天在 `[[chats]]` 有自己的设置时，也要重启才服务，重读只记一条 `deferred`（见 [CONFIGURATION.md](CONFIGURATION.md#imtoml)）。Kubernetes 中的做法见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
+改了 `[access]`（`conversations` 与 `approvers`）不必重启：向 `zx-im` 进程发 SIGHUP（如 `kill -HUP "$(pidof zx-im)"`），日志记一条 `reloaded`；文件有错时保留原名单，记一条 `failed`。其他段的改动要重启，规则见 [REFERENCE.md](REFERENCE.md#名单与重读)；Kubernetes 中的做法见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
 
 ## 取得 ID
 
@@ -145,4 +146,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.4 · 2026年11月
+IM_SETUP.md · v0.5 · 2026年11月
