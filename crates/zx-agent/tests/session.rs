@@ -437,7 +437,7 @@ impl Provider for Unnamed {
     }
 
     fn stream(&self, _request: Request, _cancel: CancellationToken) -> EventReceiver {
-        let (_sender, receiver) = zx_agent::ai::event_channel();
+        let (_sender, receiver) = zx_agent::ai::provider::event_channel();
         receiver
     }
 }

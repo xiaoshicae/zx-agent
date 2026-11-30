@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdout, Command};
-use zx_agent::ai::Message;
+use zx_agent::ai::{Message, UserMessage};
 use zx_agent::compaction::DEFAULT_MAX_SUMMARY_TOKENS;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::program::{Home, ended, ended_output, retrying_fake_model_config, write_agent, write_config};
@@ -485,7 +485,7 @@ async fn new_command_creates_a_separate_audit_file_and_preserves_the_old_one() {
         .messages()
         .into_iter()
         .filter_map(|message| match message {
-            Message::User { content, .. } => Some(content),
+            Message::User(UserMessage { content, .. }) => Some(content),
             _ => None,
         })
         .collect();
@@ -506,7 +506,7 @@ async fn new_command_creates_a_separate_audit_file_and_preserves_the_old_one() {
         .messages()
         .into_iter()
         .filter_map(|message| match message {
-            Message::User { content, .. } => Some(content),
+            Message::User(UserMessage { content, .. }) => Some(content),
             _ => None,
         })
         .collect();

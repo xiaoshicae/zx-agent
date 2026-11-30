@@ -3,7 +3,7 @@
 
 use anyhow::{Result, anyhow, ensure};
 
-use crate::ai::{Message, SystemMessage, SystemPrompt, UserMessageKind};
+use crate::ai::{Message, SystemMessage, SystemPrompt, UserMessage, UserMessageKind};
 use crate::transcript::{ProjectedMessage, Transcript, without_details, without_image_data};
 
 /// The two messages of a summary request: `instructions` as the system prompt, `input` as
@@ -19,12 +19,12 @@ pub(crate) fn summary_messages(
             sections: SystemPrompt::default().diff(&SystemPrompt::new(instructions)),
             timestamp: system_timestamp,
         }),
-        Message::User {
+        Message::User(UserMessage {
             content: input,
             images: Vec::new(),
             timestamp: user_timestamp,
             kind: UserMessageKind::Prompt,
-        },
+        }),
     ]
 }
 

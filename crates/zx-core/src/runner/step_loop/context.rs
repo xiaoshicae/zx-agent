@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, anyhow};
 
 use super::{Halt, StepLoop};
-use crate::ai::{Message, Role, UserMessageKind};
+use crate::ai::{Message, Role, UserMessage, UserMessageKind};
 use crate::events::{CustomMessageInfo, EventKind};
 use crate::guard::Stopped;
 use crate::hooks::{ContextEdit, HookFailure, out_of_bounds};
@@ -132,12 +132,12 @@ impl StepLoop<'_> {
         actor: Option<String>,
         queue: Option<Queue>,
     ) -> Result<(), Halt> {
-        let Message::User {
+        let Message::User(UserMessage {
             content,
             images,
             kind: UserMessageKind::Prompt,
             ..
-        } = &message
+        }) = &message
         else {
             return self.append(message).await.map(drop);
         };

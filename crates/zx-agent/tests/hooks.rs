@@ -12,6 +12,7 @@ use zx_agent::agent::RunLimits;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
 use zx_agent::ai::{
     EventReceiver, Message, Provider, ProviderErrorKind, Request, SectionChange, StopReason, SystemMessage, ToolCall,
+    UserMessage,
 };
 use zx_agent::builtin::continuation::ContinueOnLength;
 use zx_agent::builtin::redact::{RedactSecrets, check_secret_files, short_secret_files};
@@ -597,7 +598,9 @@ async fn custom_continuation_wording_still_joins_answer_parts() {
     let (runner, _) = RunnerSetup::new(config).build().await;
     let report = runner.run("go").await;
     assert_eq!(report.final_text, "第一部分，第二部分。");
-    assert!(matches!(&provider.requests()[1].messages[2], Message::User { content, .. } if content == "接着回答"));
+    assert!(
+        matches!(&provider.requests()[1].messages[2], Message::User(UserMessage { content, .. }) if content == "接着回答")
+    );
 }
 
 #[tokio::test]

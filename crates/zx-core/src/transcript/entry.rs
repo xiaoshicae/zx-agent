@@ -12,7 +12,7 @@ use super::{
     CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, RequestConfigEntry, RequestStartedEntry,
     SESSION_VERSION, SessionInfoEntry, ToolCallStartedEntry,
 };
-use crate::ai::{Message, UserMessageKind, now_ms};
+use crate::ai::{Message, UserMessage, UserMessageKind, now_ms};
 
 /// What a session starts with, and never changes: when and where it started, and what its
 /// host says about it. A storage keeps it before the records, as the first line of a session
@@ -168,12 +168,12 @@ pub struct CustomMessageEntry {
 impl CustomMessageEntry {
     /// The message as the model sees it.
     pub(crate) fn projected(&self) -> Message {
-        Message::User {
+        Message::User(UserMessage {
             content: self.message.content.clone(),
             images: Vec::new(),
             timestamp: self.timestamp,
             kind: UserMessageKind::Custom,
-        }
+        })
     }
 }
 

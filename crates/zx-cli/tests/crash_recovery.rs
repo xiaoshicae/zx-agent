@@ -194,7 +194,7 @@ fn results(messages: &[Message]) -> Vec<(String, String, bool)> {
         .iter()
         .filter_map(|message| match message {
             Message::ToolResult(result) => Some((result.tool_call_id.clone(), result.content.clone(), result.is_error)),
-            Message::System(_) | Message::User { .. } | Message::Assistant(_) => None,
+            Message::System(_) | Message::User(_) | Message::Assistant(_) => None,
         })
         .collect()
 }

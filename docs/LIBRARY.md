@@ -23,7 +23,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 要做的事 | 用什么 | 要注意 |
 |---|---|---|
 | 建 agent | `Agent::new(AgentConfig)` | `AgentConfig` 是所有会话共用的角色：模型、工具、策略、钩子、上限、重试、摘要与存储。`Agent::new` 拒绝任何会话都跑不了的角色：空的模型名，名字为空的 provider（`Provider::name`），为零的 `max_tokens`，为零的审批等待（`ApprovalMode::Wait`），负数或不是有限数的花费预算，`models` 里为零的上下文窗口与负数或不是有限数的单价（`ModelCost::is_valid`），不能工作的摘要预算，没有名字的摘要器，重名、声明的名字与工具名不一致或参数 schema 无效的工具。`Session::set_model` 同样拒绝空的模型名与名字为空的 provider（`SessionError::InvalidModel`、`InvalidProvider`） |
-| 接入别的模型服务 | 实现 `ai::Provider`，参照 `ai::openai::OpenAiCompatible` 与 `ai::anthropic::AnthropicMessages`；API key 用 `ai::ApiKey`（固定的，或每次请求前经 `ApiKeySource` 取得）。要让 `config.toml` 按名字选用它，经 `zx_app::Application::register_provider` 注册（见下文）。走 HTTP 的可以用 `zx-ai-http` 的共用件：设置检查、取 key 与发送、按限额读事件流（`stream::Events`）、按请求的结果结束 provider 的流（`stream::end`）、请求失败（`Failure`）与 Retry-After | `stream` 立即返回、从不报错：失败编码进最后的 `StreamEvent::End`（回答的 `stop_reason` 为 `Error` 或 `Aborted`），回答的 `provider_error` 给出失败的种类（`ProviderErrorKind`）。内核只按种类决定重试与上下文溢出恢复，没有种类的失败不重试；服务的状态、错误码与措辞属于哪一种由 provider 判断。测试里用 `FauxStep::fail(种类, 文本)` 脚本化失败 |
+| 接入别的模型服务 | 实现 `ai::Provider`，参照 `ai::openai::OpenAiCompatible` 与 `ai::anthropic::AnthropicMessages`；API key 用 `ai::ApiKey`（固定的，或每次请求前经 `ApiKeySource` 取得）。要让 `config.toml` 按名字选用它，经 `zx_app::Application::register_provider` 注册（见下文）。实现要用的共用件在 `ai::provider`：有界的事件通道（`event_channel`、`send_event`）、按请求的结果发出唯一的结束事件（`end`，配合 `Failure` 与 `Answer`），以及给模型 API 的替代文字（如 `USER_IMAGES_OMITTED`）。两个内置 provider 共用的 HTTP 部分（设置检查、取 key 与发送、按限额读事件流、Retry-After）在 `zx-ai-http`，不属于 API，SDK 不导出 | `stream` 立即返回、从不报错：失败编码进最后的 `StreamEvent::End`（回答的 `stop_reason` 为 `Error` 或 `Aborted`），回答的 `provider_error` 给出失败的种类（`ProviderErrorKind`）。内核只按种类决定重试与上下文溢出恢复，没有种类的失败不重试；服务的状态、错误码与措辞属于哪一种由 provider 判断。测试里用 `FauxStep::fail(种类, 文本)` 脚本化失败 |
 | 开、续、关会话 | `Agent` 的 `create_session`、`open_session`、`session`、`close_session`、`list_sessions` | 会话在创建时给定的目录工作（`SessionOptions::cwd`），再次打开时不变。再打开同一个会话得到同一个 `Session`；`close_session` 取消进行中的运行，之后旧句柄返回 `SessionError::Closed`。记录写不进去的会话（写入失败、超时，或在写入途中丢弃了 `Run`）在那次操作结束时自行关闭，`open_session` 从存储重新打开它 |
 | 运行 | `Session` 的 `send`、`continue_run`、`compact`，各返回一个 `Run` | 读它才推进，事件经有界通道，读得慢运行就等；丢弃即取消并归还会话。取消发生在输入钩子（`Hook::on_input`）运行期间时，这次的输入不写入会话，以免没有钩子的改写就进入模型读的上下文；没有输入钩子时，输入先写入，运行随后停止。`Session` 可以克隆，克隆出来的是同一个会话；同一时间只有一次运行，重叠调用返回 Busy |
 | 给单个会话工具、钩子与提示词段落 | 实现 `agent::SessionSetup` | 创建或打开会话时调用，随会话释放；失败时新会话不会留在存储里。按会话保存状态的钩子在这里给出，会话关闭时一起释放。不需要按会话区分时，工具直接放进 `AgentConfig::tools` |
@@ -64,4 +64,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.48 · 2026年11月
+LIBRARY.md · v0.49 · 2026年11月

@@ -447,7 +447,7 @@ fn replayed_bodies_match_the_live_body_in_both_system_update_modes() {
             system_updates,
             extra_fields: extra_fields.clone(),
         };
-        let replayed = replay_body(&request, "p", &request_options(&options)).unwrap();
+        let replayed = replay_body(&request, "p", &provider_options(&options)).unwrap();
         assert_eq!(replayed, build_body(&request, &options, "p"), "{system_updates:?}");
     }
 }
@@ -475,7 +475,7 @@ fn the_record_names_the_conversion_and_its_options() {
         ..BodyOptions::default()
     };
     assert_eq!(
-        request_options(&options),
+        provider_options(&options),
         json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "inline"})
     );
 }

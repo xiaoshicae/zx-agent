@@ -355,7 +355,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ai::{ContentBlock, SectionChange, StopReason, SystemMessage};
+    use crate::ai::{ContentBlock, SectionChange, StopReason, SystemMessage, UserMessage};
 
     #[test]
     fn context_edits_preserve_system_history_and_tool_calls() {
@@ -401,12 +401,12 @@ mod tests {
 
     #[test]
     fn context_summaries_cannot_be_edited_omitted_or_appended() {
-        let summary = Message::User {
+        let summary = Message::User(UserMessage {
             content: "<context_summary></context_summary>".into(),
             images: Vec::new(),
             timestamp: 0,
             kind: UserMessageKind::Summary,
-        };
+        });
         let mut messages = vec![summary.clone(), Message::user("kept")];
         for edit in [
             ContextEdit::ReplaceText {

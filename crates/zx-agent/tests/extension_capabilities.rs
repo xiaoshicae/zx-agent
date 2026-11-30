@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use zx_agent::AgentConfig;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{Message, ToolCall, UserMessageKind};
+use zx_agent::ai::{Message, ToolCall, UserMessage, UserMessageKind};
 use zx_agent::events::{Event, EventKind, RunOutcome};
 use zx_agent::hooks::{Hook, HookContext, HookResult};
 use zx_agent::input::{Input, QueueMode};
@@ -99,7 +99,7 @@ async fn a_hook_sends_the_model_a_message_and_records_state_during_the_run() {
         events.iter().any(|event| matches!(
             event,
             EventKind::MessageEnd {
-                message: Message::User { kind: UserMessageKind::Custom, content, .. },
+                message: Message::User(UserMessage { kind: UserMessageKind::Custom, content, .. }),
                 custom: Some(info),
                 ..
             } if content == "echo ran" && info.custom_type == "note" && info.display && info.details == Some(json!({"n": 1}))

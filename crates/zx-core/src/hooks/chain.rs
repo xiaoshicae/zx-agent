@@ -298,7 +298,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ai::{AssistantMessage, StopReason};
+    use crate::ai::{AssistantMessage, StopReason, UserMessage};
     use crate::hooks::StepDisposition;
     use crate::test_support::tool_call;
 
@@ -322,7 +322,7 @@ mod tests {
             Ok(output)
         }
         async fn transform_context(&self, messages: &[Message], _ctx: &HookContext) -> HookResult<Vec<ContextEdit>> {
-            let Message::User { content, .. } = &messages[0] else {
+            let Message::User(UserMessage { content, .. }) = &messages[0] else {
                 panic!("user input")
             };
             Ok(vec![ContextEdit::ReplaceText {
@@ -366,8 +366,8 @@ mod tests {
         for edit in edits {
             edit.apply(&mut projected).unwrap();
         }
-        assert!(matches!(&projected[0], Message::User { content, .. } if content == "甲乙"));
-        assert!(matches!(&original[0], Message::User { content, .. } if content.is_empty()));
+        assert!(matches!(&projected[0], Message::User(UserMessage { content, .. }) if content == "甲乙"));
+        assert!(matches!(&original[0], Message::User(UserMessage { content, .. }) if content.is_empty()));
     }
 
     struct Finish(StepDecision);

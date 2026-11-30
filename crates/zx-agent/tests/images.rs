@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_agent::AgentConfig;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{Image, Message, ModelMeta, ToolDef};
+use zx_agent::ai::{Image, Message, ModelMeta, ToolDef, UserMessage};
 use zx_agent::events::RunOutcome;
 use zx_agent::input::Input;
 use zx_agent::tools::{Effects, Tool, ToolContext, ToolOutput};
@@ -80,7 +80,7 @@ async fn a_persons_images_reach_the_model_and_are_recorded_with_the_question() {
     assert_eq!(report.outcome, RunOutcome::Completed);
     let requests = provider.requests();
     assert!(requests[0].takes_images);
-    let Some(Message::User { content, images, .. }) = requests[0].messages.last() else {
+    let Some(Message::User(UserMessage { content, images, .. })) = requests[0].messages.last() else {
         panic!("the question is the last message: {:?}", requests[0].messages);
     };
     assert_eq!((content.as_str(), images.as_slice()), ("what is this?", &[png()][..]));
@@ -88,7 +88,7 @@ async fn a_persons_images_reach_the_model_and_are_recorded_with_the_question() {
     assert!(
         recorded
             .iter()
-            .any(|message| matches!(message, Message::User { images, .. } if *images == [png()])),
+            .any(|message| matches!(message, Message::User(UserMessage { images, .. }) if *images == [png()])),
         "{recorded:?}"
     );
 }
@@ -125,6 +125,6 @@ async fn a_model_that_takes_no_images_is_asked_so_and_the_session_keeps_them() {
     assert!(
         recorded
             .iter()
-            .any(|message| matches!(message, Message::User { images, .. } if *images == [png()]))
+            .any(|message| matches!(message, Message::User(UserMessage { images, .. }) if *images == [png()]))
     );
 }

@@ -23,13 +23,13 @@ use std::time::Instant;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use zx_ai::{EventReceiver, EventSender, Provider, event_channel, send_event};
-use zx_ai::{ProviderErrorKind, Request, StreamEvent, now_ms};
+use zx_ai::provider::{EventSender, Failure, end, event_channel, send_event};
+use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Request, StreamEvent, now_ms};
+use zx_ai_http::CONNECT_TIMEOUT;
 use zx_ai_http::client::with_proxy;
 use zx_ai_http::failure::answers_json;
 use zx_ai_http::request::{api_key, send};
-use zx_ai_http::stream::{Events, end};
-use zx_ai_http::{CONNECT_TIMEOUT, Failure};
+use zx_ai_http::stream::Events;
 
 use self::accumulate::Accumulator;
 pub use self::config::{BodyOptions, MaxTokensField, OpenAiConfig, ReasoningFormat, SystemUpdates};
@@ -64,8 +64,8 @@ impl Provider for OpenAiCompatible {
         &self.config.provider_name
     }
 
-    fn request_options(&self) -> Value {
-        request::request_options(&self.config.body)
+    fn provider_options(&self) -> Value {
+        request::provider_options(&self.config.body)
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {

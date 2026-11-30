@@ -9,8 +9,8 @@ pub(crate) mod kind;
 use std::time::SystemTime;
 
 use serde_json::Value;
+use zx_ai::provider::Failure;
 use zx_ai::{ProviderError, ProviderErrorKind};
-use zx_ai_http::Failure;
 use zx_ai_http::failure::{diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message};
 
 use crate::config::OpenAiConfig;

@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use zx_ai::ApiKey;
-use zx_ai::ProviderErrorKind;
+use zx_ai::provider::Failure;
+use zx_ai::{ApiKey, ProviderErrorKind};
 
-use crate::failure::{Failure, transport_failure};
+use crate::failure::transport_failure;
 
 /// The key `api_key` gives for this request, asked for on every request so that a key that
 /// expired since the last one is replaced; `None` when there is none to send. Fails when its

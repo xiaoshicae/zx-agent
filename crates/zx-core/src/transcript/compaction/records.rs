@@ -135,7 +135,7 @@ impl Transcript {
             let latest = source
                 .iter()
                 .rev()
-                .find(|item| matches!(item.message, Message::User { .. }));
+                .find(|item| matches!(item.message, Message::User(_)));
             ensure!(
                 latest.is_some_and(|item| item.entry_id == *kept),
                 "compaction {}: the input it keeps, {kept}, is not the latest input before its boundary",

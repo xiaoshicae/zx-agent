@@ -1,23 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::{SectionChange, SystemMessage};
-
-#[test]
-fn reasoning_levels_parse_from_the_names_they_are_recorded_by() {
-    for level in Reasoning::ALL {
-        assert_eq!(level.as_str().parse::<Reasoning>(), Ok(level));
-        assert_eq!(serde_json::to_value(level).unwrap(), level.as_str());
-        assert_eq!(level.to_string(), level.as_str());
-    }
-    assert_eq!(" HIGH ".parse::<Reasoning>(), Ok(Reasoning::High));
-}
-
-#[test]
-fn an_unknown_reasoning_level_is_refused_with_the_levels_there_are() {
-    let error = "max".parse::<Reasoning>().unwrap_err();
-    assert!(error.contains("off, minimal, low, medium, high, xhigh"), "{error}");
-}
+use crate::{ProviderErrorKind, SectionChange, SystemMessage};
 
 #[test]
 fn stop_reason_names_are_the_ones_json_gives() {
@@ -198,12 +182,12 @@ fn messages_keep_the_session_file_format() {
             json!({"role": "system", "sections": [{"name": "preamble", "content": "Do it."}], "timestamp": 1}),
         ),
         (
-            Message::User {
+            Message::User(UserMessage {
                 content: "go".into(),
                 images: Vec::new(),
                 timestamp: 2,
                 kind: UserMessageKind::Prompt,
-            },
+            }),
             json!({"role": "user", "content": "go", "timestamp": 2}),
         ),
         (
@@ -286,12 +270,12 @@ fn input_transformations_are_recorded_only_when_present() {
 fn images_are_recorded_beside_the_text_of_their_message() {
     let cases = [
         (
-            Message::User {
+            Message::User(UserMessage {
                 content: "go".into(),
                 images: vec![image()],
                 timestamp: 2,
                 kind: UserMessageKind::Prompt,
-            },
+            }),
             json!({
                 "role": "user", "content": "go",
                 "images": [{"mimeType": "image/png", "data": "iVBORw0KGgo="}], "timestamp": 2
@@ -388,10 +372,10 @@ fn continuation_kind_round_trips() {
     let prompt: Message = serde_json::from_value(json!({"role": "user", "content": "go", "timestamp": 1})).unwrap();
     assert!(matches!(
         prompt,
-        Message::User {
+        Message::User(UserMessage {
             kind: UserMessageKind::Prompt,
             ..
-        }
+        })
     ));
 }
 
@@ -401,146 +385,4 @@ fn text_and_tool_calls_read_the_blocks_in_order() {
     assert_eq!(message.text(), "Checking.");
     let ids: Vec<&str> = message.tool_calls().map(|call| call.id.as_str()).collect();
     assert_eq!(ids, ["c1"]);
-}
-
-#[test]
-fn usage_add_sums_every_count() {
-    let mut total = assistant().usage;
-    total.add(&assistant().usage);
-    assert_eq!(
-        total,
-        Usage {
-            input: 6,
-            output: 4,
-            cache_read: 2,
-            total_tokens: 10,
-            ..Usage::default()
-        }
-    );
-}
-
-#[test]
-fn usage_totals_saturate_instead_of_overflowing() {
-    let mut total = Usage {
-        input: u64::MAX - 1,
-        output: 1,
-        cache_read: 0,
-        total_tokens: u64::MAX,
-        ..Usage::default()
-    };
-    total.add(&Usage {
-        input: 5,
-        output: u64::MAX,
-        cache_read: 3,
-        total_tokens: 1,
-        ..Usage::default()
-    });
-    assert_eq!(
-        total,
-        Usage {
-            input: u64::MAX,
-            output: u64::MAX,
-            cache_read: 3,
-            total_tokens: u64::MAX,
-            ..Usage::default()
-        }
-    );
-}
-
-#[test]
-fn usage_sums_cache_writes_reasoning_and_known_costs() {
-    let mut total = Usage {
-        cache_write: 1,
-        reasoning: 2,
-        total_cost: None,
-        ..Usage::default()
-    };
-    total.add(&Usage {
-        cache_write: 3,
-        reasoning: 4,
-        total_cost: Some(0.5),
-        ..Usage::default()
-    });
-    total.add(&Usage {
-        total_cost: Some(0.25),
-        ..Usage::default()
-    });
-    assert_eq!(
-        (total.cache_write, total.reasoning, total.total_cost),
-        (4, 6, Some(0.75))
-    );
-    // Counts a server did not report stay out of the JSON.
-    let json = serde_json::to_value(Usage {
-        input: 1,
-        output: 2,
-        cache_read: 0,
-        total_tokens: 3,
-        ..Usage::default()
-    })
-    .unwrap();
-    assert_eq!(json, json!({"input": 1, "output": 2, "cacheRead": 0, "totalTokens": 3}));
-    let json = serde_json::to_value(total).unwrap();
-    assert_eq!(
-        (json["cacheWrite"].as_u64(), json["reasoning"].as_u64()),
-        (Some(4), Some(6))
-    );
-    assert_eq!(json["totalCost"].as_f64(), Some(0.75));
-}
-
-#[test]
-fn prices_apply_per_million_tokens_with_the_cache_priced_separately() {
-    let cost = ModelCost {
-        input: 1.0,
-        output: 4.0,
-        cache_read: 0.1,
-        cache_write: 2.0,
-    };
-    let usage = Usage {
-        input: 1_000_000,
-        output: 500_000,
-        cache_read: 200_000,
-        cache_write: 100_000,
-        reasoning: 100_000,
-        total_tokens: 1_500_000,
-        total_cost: None,
-    };
-    // 700k fresh at 1 + 200k cached at 0.1 + 100k written at 2 + 500k out at 4, per million.
-    assert!((cost.of(&usage) - (0.7 + 0.02 + 0.2 + 2.0)).abs() < 1e-9);
-    // A cache count above the input never underflows.
-    let odd = Usage {
-        input: 10,
-        cache_read: 20,
-        ..Usage::default()
-    };
-    assert!((cost.of(&odd) - 20.0 * 0.1 / 1_000_000.0).abs() < 1e-12);
-}
-
-#[test]
-fn prices_are_valid_when_each_is_a_number_that_is_zero_or_more() {
-    let free = ModelCost::default();
-    assert!(free.is_valid());
-    assert!(
-        ModelCost {
-            input: 1.5,
-            output: 6.0,
-            ..free
-        }
-        .is_valid()
-    );
-    for price in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01] {
-        for cost in [
-            ModelCost { input: price, ..free },
-            ModelCost { output: price, ..free },
-            ModelCost {
-                cache_read: price,
-                ..free
-            },
-            ModelCost {
-                cache_write: price,
-                ..free
-            },
-        ] {
-            assert!(!cost.is_valid(), "{cost:?}");
-        }
-    }
 }

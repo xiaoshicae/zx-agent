@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::json;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{AssistantMessage, Message, StopReason, ToolResultMessage, Usage, now_ms};
+use zx_agent::ai::{AssistantMessage, Message, StopReason, ToolResultMessage, Usage, UserMessage, now_ms};
 use zx_agent::events::RunOutcome;
 use zx_agent::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_agent::transcript::{
@@ -131,9 +131,9 @@ async fn a_context_plan_that_ends_a_summary_still_edits_the_messages_it_named() 
     #[async_trait]
     impl Hook for ReviseTheTaskAndTrimC2 {
         async fn transform_context(&self, messages: &[Message], _ctx: &HookContext) -> HookResult<Vec<ContextEdit>> {
-            let task = messages
-                .iter()
-                .position(|message| matches!(message, Message::User { content, .. } if content == "the task"));
+            let task = messages.iter().position(
+                |message| matches!(message, Message::User(UserMessage { content, .. }) if content == "the task"),
+            );
             let c2 = messages
                 .iter()
                 .position(|message| matches!(message, Message::ToolResult(result) if result.content == "value of c2"));

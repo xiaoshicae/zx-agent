@@ -319,7 +319,7 @@ impl<'a> RunScope<'a> {
             .rev()
             .find_map(|item| match &item.message {
                 Message::System(_) => None,
-                Message::User { .. } | Message::ToolResult(_) => Some(LastMessage::Unanswered),
+                Message::User(_) | Message::ToolResult(_) => Some(LastMessage::Unanswered),
                 Message::Assistant(answer) if matches!(answer.stop_reason, StopReason::Error | StopReason::Aborted) => {
                     Some(LastMessage::Failed(item.entry_id.clone()))
                 }

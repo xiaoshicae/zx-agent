@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::types::Message;
+use crate::message::Message;
 
 /// Name of the section rendered first and without a tag (pi: `preamble`).
 pub const PREAMBLE: &str = "preamble";

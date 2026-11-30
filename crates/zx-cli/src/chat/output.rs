@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use zx_agent::ai::{
-    AssistantMessage, ContentBlock, Delta, Message, Role, StopReason, ToolCall, ToolResultMessage, Usage,
+    AssistantMessage, ContentBlock, Delta, Message, Role, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
 };
 use zx_agent::compaction::{self, Outcome};
 use zx_agent::events::{Event, EventKind, RunReport};
@@ -270,7 +270,7 @@ impl Output {
             } => tool_result(&mut state, result),
             // A message an extension sent, shown when it asks for that (pi: `display`).
             EventKind::MessageEnd {
-                message: Message::User { content, .. },
+                message: Message::User(UserMessage { content, .. }),
                 custom: Some(info),
                 ..
             } if info.display => custom_message(&mut state, &info.custom_type, content),

@@ -136,7 +136,7 @@ async fn the_session_records_the_sender_of_each_message_it_answers_as_its_actor(
         .entries()
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Message(entry) if matches!(entry.message, Message::User { .. }) => Some(entry.actor.as_deref()),
+            Entry::Message(entry) if matches!(entry.message, Message::User(_)) => Some(entry.actor.as_deref()),
             _ => None,
         })
         .collect();

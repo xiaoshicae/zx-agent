@@ -5,9 +5,9 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use zx_ai::provider::{EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, with_note};
 use zx_ai::{
-    AssistantMessage, ContentBlock, EMPTY_TOOL_RESULT, Image, MISSING_TOOL_RESULT, Message, Reasoning, Request,
-    SystemPrompt, TOOL_IMAGES_OMITTED, ToolResultMessage, USER_IMAGES_OMITTED, with_note,
+    AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, ToolResultMessage, UserMessage,
 };
 
 use crate::accumulate::REASONING_FIELDS;
@@ -45,7 +45,7 @@ struct Conversion {
 }
 
 /// `options` as recorded with each request.
-pub(crate) fn request_options(options: &BodyOptions) -> Value {
+pub(crate) fn provider_options(options: &BodyOptions) -> Value {
     let record = Record {
         format: FORMAT,
         version: VERSION,
@@ -55,11 +55,11 @@ pub(crate) fn request_options(options: &BodyOptions) -> Value {
 }
 
 /// Rebuild the JSON body of a Chat Completions request from a recorded request and the
-/// options recorded with it, for the request audit. Credentials, URLs and HTTP headers are
-/// not in it. Rejects another conversion, any version but this one and an option it does not
-/// know, rather than apply a different conversion.
-pub fn replay_body(request: &Request, provider: &str, options: &Value) -> anyhow::Result<Value> {
-    let Conversion { format, version } = Conversion::deserialize(options)?;
+/// provider options recorded with it, for the request audit. Credentials, URLs and HTTP
+/// headers are not in it. Rejects another conversion, any version but this one and an option
+/// it does not know, rather than apply a different conversion.
+pub fn replay_body(request: &Request, provider: &str, provider_options: &Value) -> anyhow::Result<Value> {
+    let Conversion { format, version } = Conversion::deserialize(provider_options)?;
     anyhow::ensure!(
         format == FORMAT,
         "request conversion format {format:?} is not supported; only {FORMAT:?} can be replayed"
@@ -68,7 +68,7 @@ pub fn replay_body(request: &Request, provider: &str, options: &Value) -> anyhow
         version == VERSION,
         "request conversion version {version} is not supported; only version {VERSION} can be replayed"
     );
-    let mut options = options.clone();
+    let mut options = provider_options.clone();
     if let Some(recorded) = options.as_object_mut() {
         recorded.remove("format");
         recorded.remove("version");
@@ -195,7 +195,7 @@ fn convert_messages(request: &Request, options: &BodyOptions, provider: &str) ->
                     attached.extend(result.images.iter().map(image_part));
                 }
             }
-            Message::User { content, images, .. } => {
+            Message::User(UserMessage { content, images, .. }) => {
                 close_tool_results(&mut out, &mut pending, &mut attached);
                 let content = user_content(content, images, request.takes_images);
                 out.push(json!({ "role": "user", "content": content }));

@@ -2,7 +2,7 @@
 //! of model context, and `custom_message` entries, which the model sees as user messages.
 
 use serde_json::json;
-use zx_agent::ai::{Message, UserMessageKind};
+use zx_agent::ai::{Message, UserMessage, UserMessageKind};
 use zx_agent::transcript::Transcript;
 use zx_testing::{custom_type, header, note, read_lines, summarize};
 
@@ -21,10 +21,10 @@ async fn custom_messages_join_the_projection_as_user_messages_and_custom_entries
     assert_eq!(projected[1].entry_id, id);
     assert!(matches!(
         &projected[1].message,
-        Message::User {
+        Message::User(UserMessage {
             kind: UserMessageKind::Custom,
             ..
-        }
+        })
     ));
     // A context edit targets the record like any user message.
     transcript.append_context_edit(&id, None).await.unwrap();

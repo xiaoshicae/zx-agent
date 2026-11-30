@@ -1,7 +1,7 @@
 //! Assemble the final answer from recorded continuation fragments, and tell whether it was
 //! cut off.
 
-use crate::ai::{Message, StopReason, UserMessageKind};
+use crate::ai::{Message, StopReason, UserMessage, UserMessageKind};
 
 /// Whether the last answer in `messages` was cut off at the output token limit.
 pub(super) fn cut_off(messages: &[Message]) -> bool {
@@ -10,7 +10,7 @@ pub(super) fn cut_off(messages: &[Message]) -> bool {
         .rev()
         .find_map(|message| match message {
             Message::Assistant(answer) => Some(answer),
-            Message::System(_) | Message::User { .. } | Message::ToolResult(_) => None,
+            Message::System(_) | Message::User(_) | Message::ToolResult(_) => None,
         })
         .is_some_and(|answer| answer.stop_reason == StopReason::Length)
 }
@@ -25,17 +25,17 @@ pub(super) fn final_answer(messages: &[Message]) -> String {
         .filter(|message| !matches!(message, Message::System(_)));
     let mut answer = earlier.find_map(|message| match message {
         Message::Assistant(answer) => Some(answer),
-        Message::System(_) | Message::User { .. } | Message::ToolResult(_) => None,
+        Message::System(_) | Message::User(_) | Message::ToolResult(_) => None,
     });
     let mut parts = Vec::new();
     while let Some(part) = answer {
         parts.push(part.text());
         answer = match (earlier.next(), earlier.next()) {
             (
-                Some(Message::User {
+                Some(Message::User(UserMessage {
                     kind: UserMessageKind::ContinueAnswer,
                     ..
-                }),
+                })),
                 Some(Message::Assistant(previous)),
             ) => Some(previous),
             _ => None,
