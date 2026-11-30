@@ -1,11 +1,12 @@
-//! Why a request did not end with a complete answer, and what a failed response says besides
-//! its status: an excerpt of its body and the wait it asks for, read as milliseconds, seconds
-//! or an HTTP date (pi: provider-retry.ts). What kind of failure a status, an error code or a
-//! wording is, each provider says.
+//! What a failed response says besides its status: an excerpt of its body and the wait it
+//! asks for, read as milliseconds, seconds or an HTTP date (pi: provider-retry.ts); and the
+//! failure of a connection. What kind of failure a status, an error code or a wording is,
+//! each provider says.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use zx_ai::{ProviderError, ProviderErrorKind};
+use zx_ai::ProviderErrorKind;
+use zx_ai::provider::Failure;
 use zx_util::text::clip;
 
 /// Error bodies only add diagnostic detail; keep their memory use independent of the server.
@@ -13,31 +14,6 @@ const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 
 /// The most characters of a server's text that a failure message keeps.
 const MAX_ERROR_EXCERPT_CHARS: usize = 2000;
-
-/// Why a request did not end with a complete answer.
-#[derive(Debug)]
-pub enum Failure {
-    /// The caller cancelled the request.
-    Aborted,
-    /// The consumer of the stream went away, so nothing is left to report to.
-    Closed,
-    /// The request failed, with its classification and the text for the message.
-    Error {
-        provider_error: ProviderError,
-        message: String,
-    },
-}
-
-impl Failure {
-    /// A failed request: `provider_error`, a whole [`ProviderError`] or only its kind, and the
-    /// text for the message.
-    pub fn error(provider_error: impl Into<ProviderError>, message: impl Into<String>) -> Self {
-        Self::Error {
-            provider_error: provider_error.into(),
-            message: message.into(),
-        }
-    }
-}
 
 /// The message of a failure that a response with the error status `status` reports, with
 /// `text` from its body.

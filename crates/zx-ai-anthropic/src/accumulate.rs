@@ -4,12 +4,11 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
+use zx_ai::provider::{Answer, Failure};
 use zx_ai::{
     AssistantMessage, ContentBlock, Delta, InputTransformation, ProviderError, ProviderErrorKind, StopReason, ToolCall,
     Usage,
 };
-use zx_ai_http::Failure;
-use zx_ai_http::stream::Answer;
 
 use crate::failure::provider_failure;
 use crate::request::REDACTED;

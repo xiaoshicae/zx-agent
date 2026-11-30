@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use serde_json::json;
-use zx_agent::ai::Message;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
+use zx_agent::ai::{Message, UserMessage};
 use zx_agent::events::RunOutcome;
 use zx_agent::session::SessionError;
 use zx_agent::tools::Tool;
@@ -69,7 +69,7 @@ async fn branching_to_an_earlier_answer_continues_there_and_keeps_the_branch_lef
     // The new input hangs off the answer it was branched to.
     let third = entry_id(
         &session,
-        |message| matches!(message, Message::User { content, .. } if content == "third"),
+        |message| matches!(message, Message::User(UserMessage { content, .. }) if content == "third"),
     );
     let parent = session
         .with_transcript(|transcript| {
@@ -89,7 +89,7 @@ async fn branching_to_an_earlier_answer_continues_there_and_keeps_the_branch_lef
     let users = reopened
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Message(entry) if matches!(entry.message, Message::User { .. })))
+        .filter(|entry| matches!(entry, Entry::Message(entry) if matches!(entry.message, Message::User(_))))
         .count();
     assert_eq!(users, 3, "the branch left behind stays in the file");
 }

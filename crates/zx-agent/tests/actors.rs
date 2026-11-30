@@ -91,7 +91,7 @@ fn recorded_actors(transcript: &Transcript) -> Vec<Option<String>> {
         .entries()
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Message(entry) if matches!(entry.message, Message::User { .. }) => Some(entry.actor.clone()),
+            Entry::Message(entry) if matches!(entry.message, Message::User(_)) => Some(entry.actor.clone()),
             _ => None,
         })
         .collect()

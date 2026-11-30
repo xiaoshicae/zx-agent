@@ -133,7 +133,7 @@ impl fmt::Debug for AnthropicConfig {
 }
 
 /// How the body of a request is written: every setting that changes it, and nothing secret.
-/// What [`Provider::request_options`](zx_ai::Provider::request_options) gives the session to
+/// What [`Provider::provider_options`](zx_ai::Provider::provider_options) gives the session to
 /// record with each request.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

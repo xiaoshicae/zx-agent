@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::sync::Notify;
 use zx_agent::agent::RunLimits;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{Message, Usage};
+use zx_agent::ai::{Message, Usage, UserMessage};
 use zx_agent::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, Outcome, Summarized, Summarizer, SummarySource};
 use zx_agent::events::RunOutcome;
 use zx_agent::transcript::{CompactionSummary, Entry, SummarizedBy, SummaryFact, Transcript};
@@ -166,15 +166,12 @@ async fn a_summarizer_makes_the_summary_and_the_model_is_not_asked() {
     let report = session.prompt("continue now").await.unwrap();
     assert_eq!(report.final_text, "finished");
     let seen = &provider.requests()[0].messages;
-    assert!(
-        seen.iter()
-            .any(|message| matches!(message, Message::User { content, .. } if content.contains("<context_summary>")))
-    );
-    assert!(
-        !seen
-            .iter()
-            .any(|message| matches!(message, Message::User { content, .. } if content.contains("observed observed")))
-    );
+    assert!(seen.iter().any(
+        |message| matches!(message, Message::User(UserMessage { content, .. }) if content.contains("<context_summary>"))
+    ));
+    assert!(!seen.iter().any(
+        |message| matches!(message, Message::User(UserMessage { content, .. }) if content.contains("observed observed"))
+    ));
 }
 
 #[tokio::test]

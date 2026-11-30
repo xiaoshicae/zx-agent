@@ -18,7 +18,7 @@ use agent_client_protocol::v1::schema::{
 use serde_json::Value;
 use zx_agent::ai::{
     AssistantMessage, ContentBlock as MessageBlock, Delta, Image, Message, Role, ToolCall as MessageCall,
-    ToolResultMessage, UserMessageKind,
+    ToolResultMessage, UserMessage, UserMessageKind,
 };
 use zx_agent::builtin::tools::{EDIT_FILE, READ_FILE, WRITE_FILE};
 use zx_agent::events::{ApprovalResult, Event, EventKind};
@@ -112,12 +112,12 @@ impl Updates {
         let projection = transcript.raw_projection();
         for (index, item) in projection.iter().enumerate() {
             match &item.message {
-                Message::User {
+                Message::User(UserMessage {
                     content,
                     images,
                     kind: UserMessageKind::Prompt,
                     ..
-                } => {
+                }) => {
                     if !content.is_empty() {
                         self.send(SessionUpdate::UserMessageChunk(Self::text_chunk(content)));
                     }
@@ -127,21 +127,21 @@ impl Updates {
                         ))));
                     }
                 }
-                Message::User {
+                Message::User(UserMessage {
                     content,
                     kind: UserMessageKind::Custom,
                     ..
-                } => {
+                }) => {
                     if let Some(Entry::CustomMessage(entry)) = transcript.get(&item.entry_id)
                         && entry.message.display
                     {
                         self.send(SessionUpdate::UserMessageChunk(Self::text_chunk(content)));
                     }
                 }
-                Message::User {
+                Message::User(UserMessage {
                     kind: UserMessageKind::ContinueAnswer | UserMessageKind::Summary,
                     ..
-                }
+                })
                 | Message::ToolResult(_)
                 | Message::System(_) => {}
                 Message::Assistant(message) => {

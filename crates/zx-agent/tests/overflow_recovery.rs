@@ -8,7 +8,7 @@ use serde_json::json;
 use zx_agent::agent::RunLimits;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
 use zx_agent::ai::retry::RetryPolicy;
-use zx_agent::ai::{Message, ProviderErrorKind, StopReason};
+use zx_agent::ai::{Message, ProviderErrorKind, StopReason, UserMessage};
 use zx_agent::compaction::Config;
 use zx_agent::events::{EventKind, RunOutcome};
 use zx_agent::tools::Tool;
@@ -98,7 +98,7 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
     let prompts = requests[2]
         .messages
         .iter()
-        .filter(|message| matches!(message, Message::User { content, .. } if content == "continue"))
+        .filter(|message| matches!(message, Message::User(UserMessage { content, .. }) if content == "continue"))
         .count();
     assert_eq!(prompts, 1);
     assert!(!format!("{:?}", requests[2].messages).contains("observed observed"));

@@ -48,7 +48,7 @@ impl StepLoop<'_> {
             .record_request(
                 &request,
                 provider.name(),
-                provider.request_options(),
+                provider.provider_options(),
                 RequestSource::Task,
             )
             .await

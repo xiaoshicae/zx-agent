@@ -8,12 +8,13 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+use zx_agent::ai::EventReceiver;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
+use zx_agent::ai::provider::{event_channel, send_event};
 use zx_agent::ai::{
     AssistantMessage, Message, ModelCost, ModelMeta, Provider, ProviderErrorKind, Request, StopReason, StreamEvent,
-    Usage,
+    Usage, UserMessage,
 };
-use zx_agent::ai::{EventReceiver, event_channel, send_event};
 use zx_agent::compaction::{self, Config, TokenTrigger};
 use zx_agent::events::RunOutcome;
 use zx_agent::hooks::{ContextEdit, Hook, HookContext, HookResult};
@@ -316,7 +317,7 @@ impl Hook for TrimLongInput {
     async fn transform_context(&self, messages: &[Message], _ctx: &HookContext) -> HookResult<Vec<ContextEdit>> {
         let long = messages
             .iter()
-            .position(|message| matches!(message, Message::User { content, .. } if content.len() > 100));
+            .position(|message| matches!(message, Message::User(UserMessage { content, .. }) if content.len() > 100));
         Ok(long
             .map(|index| ContextEdit::ReplaceText {
                 index,

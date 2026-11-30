@@ -237,10 +237,7 @@ impl<'a> Compactor<'a> {
     fn candidate(&self) -> Result<Option<Candidate<'a>>> {
         let transcript = &*self.transcript;
         let raw = transcript.raw_projection();
-        let Some(last_user) = raw
-            .iter()
-            .rposition(|item| matches!(item.message, Message::User { .. }))
-        else {
+        let Some(last_user) = raw.iter().rposition(|item| matches!(item.message, Message::User(_))) else {
             return Ok(None);
         };
         // There is an input, so the tail keeps at least one message and `raw[cut]` exists.
@@ -428,7 +425,7 @@ impl<'a> Compactor<'a> {
             system_timestamp,
             user_timestamp,
         };
-        let options = self.provider.request_options();
+        let options = self.provider.provider_options();
         let entry = self
             .transcript
             .record_request(&request, self.provider.name(), options, source)

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zx_agent::agent::RunLimits;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{ContentBlock, Message, ProviderErrorKind, Request, StopReason, ToolResultMessage};
+use zx_agent::ai::{ContentBlock, Message, ProviderErrorKind, Request, StopReason, ToolResultMessage, UserMessage};
 use zx_agent::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, Outcome, Report};
 use zx_agent::events::{Budget, Event, EventKind, RunOutcome};
 use zx_agent::hooks::{ContextEdit, Hook, HookContext};
@@ -55,24 +55,18 @@ async fn manual_compaction_is_a_bounded_tool_free_request_and_survives_reuse() {
     let requests = provider.requests();
     assert_eq!(requests[0].max_tokens, Some(DEFAULT_MAX_SUMMARY_TOKENS));
     assert!(requests[0].tools.is_empty());
-    let Message::User { content, .. } = requests[0].messages.last().unwrap() else {
+    let Message::User(UserMessage { content, .. }) = requests[0].messages.last().unwrap() else {
         panic!("source");
     };
     let source: Vec<Value> = serde_json::from_str(content).unwrap();
     assert_eq!(source[0]["entryId"], old);
     assert!(source[0]["message"]["content"].as_str().unwrap().contains("observed"));
-    assert!(
-        requests[1]
-            .messages
-            .iter()
-            .any(|message| matches!(message, Message::User{content,..} if content.contains("<context_summary>")))
-    );
-    assert!(
-        !requests[1]
-            .messages
-            .iter()
-            .any(|message| matches!(message, Message::User{content,..} if content.contains("observed observed")))
-    );
+    assert!(requests[1].messages.iter().any(
+        |message| matches!(message, Message::User(UserMessage { content, .. }) if content.contains("<context_summary>"))
+    ));
+    assert!(!requests[1].messages.iter().any(
+        |message| matches!(message, Message::User(UserMessage { content, .. }) if content.contains("observed observed"))
+    ));
 }
 
 #[tokio::test]
@@ -154,7 +148,7 @@ async fn steering_received_during_a_summary_is_persisted_before_the_next_task_re
     let report = runner.run("continue").await;
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert!(
-        matches!(provider.requests()[1].messages.last(), Some(Message::User { content, .. }) if content == "new correction")
+        matches!(provider.requests()[1].messages.last(), Some(Message::User(UserMessage { content, .. })) if content == "new correction")
     );
     assert_eq!(report.model_requests, 2);
 }
@@ -633,7 +627,9 @@ async fn an_input_over_the_trigger_with_nothing_to_summarize_goes_to_the_model_w
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "answered");
     assert_eq!(report.model_requests, 1);
-    assert!(matches!(&runner.transcript().messages()[0], Message::User{content,..} if content == &input));
+    assert!(
+        matches!(&runner.transcript().messages()[0], Message::User(UserMessage { content, .. }) if content == &input)
+    );
 }
 
 #[tokio::test]
@@ -648,7 +644,8 @@ async fn context_hooks_are_persisted_before_a_summary_sees_the_source() {
             _ctx: &HookContext,
         ) -> Result<Vec<ContextEdit>, String> {
             Ok(
-                if matches!(&messages[0], Message::User{content,..} if content.starts_with("observed")) {
+                if matches!(&messages[0], Message::User(UserMessage { content, .. }) if content.starts_with("observed"))
+                {
                     vec![ContextEdit::ReplaceText {
                         index: 0,
                         text: "corrected ".repeat(600),
@@ -698,10 +695,10 @@ async fn a_context_plan_that_edits_a_summary_is_rejected_before_any_edit_is_writ
         ) -> Result<Vec<ContextEdit>, String> {
             let input = messages
                 .iter()
-                .position(|m| matches!(m, Message::User{content,..} if content == "go"));
-            let summary = messages
-                .iter()
-                .position(|m| matches!(m, Message::User{content,..} if content.contains("<context_summary>")));
+                .position(|m| matches!(m, Message::User(UserMessage { content, .. }) if content == "go"));
+            let summary = messages.iter().position(
+                |m| matches!(m, Message::User(UserMessage { content, .. }) if content.contains("<context_summary>")),
+            );
             Ok(match (input, summary) {
                 (Some(input), Some(summary)) => vec![
                     ContextEdit::ReplaceText {
@@ -1097,7 +1094,7 @@ fn each_planted_fact_of_the_scripted_session_first_appears_in_its_round() {
 /// A summarizer that knows the planted facts. It states each one that a record it reads
 /// states, citing that record, unless the input also states its replacement.
 fn oracle(request: &Request) -> FauxStep {
-    let Message::User { content, .. } = &request.messages[1] else {
+    let Message::User(UserMessage { content, .. }) = &request.messages[1] else {
         panic!("a summary request ends with its input");
     };
     let records: Vec<Value> = serde_json::from_str(content).unwrap();

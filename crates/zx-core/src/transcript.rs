@@ -537,6 +537,6 @@ pub(crate) fn context_edit_refusal(message: &Message, replacement: Option<&str>)
         Message::Assistant(answer) if replacement.is_some() && answer.tool_calls().next().is_some() => {
             Some("has tool calls, which a text replacement would erase")
         }
-        Message::Assistant(_) | Message::User { .. } | Message::ToolResult(_) => None,
+        Message::Assistant(_) | Message::User(_) | Message::ToolResult(_) => None,
     }
 }

@@ -1,7 +1,7 @@
 //! The images of messages: fetched and fitted for the messages the bot answers, named in the
 //! text when they cannot be used, and named only for the messages it does not answer.
 
-use zx_agent::ai::Image;
+use zx_agent::ai::{Image, UserMessage};
 
 use super::*;
 
@@ -34,7 +34,7 @@ fn with_images(mut message: Inbound, attached: Vec<ImageRef>) -> Inbound {
 fn asked(h: &Harness, index: usize) -> (String, Vec<Image>) {
     let requests = h.sessions.provider.requests();
     let last = requests[index].messages.iter().rev().find_map(|message| match message {
-        Message::User { content, images, .. } => Some((content.clone(), images.clone())),
+        Message::User(UserMessage { content, images, .. }) => Some((content.clone(), images.clone())),
         _ => None,
     });
     last.expect("the request asks something")
@@ -177,7 +177,7 @@ async fn the_images_of_a_message_the_bot_does_not_answer_are_only_named() {
         .messages
         .iter()
         .map(|message| match message {
-            Message::User { images, .. } => images.len(),
+            Message::User(UserMessage { images, .. }) => images.len(),
             _ => 0,
         })
         .sum();

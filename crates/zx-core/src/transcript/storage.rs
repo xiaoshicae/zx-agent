@@ -8,7 +8,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 use super::{Entry, LoadedSession, SessionHeader, SessionLog, SessionName, Transcript};
-use crate::ai::{Message, UserMessageKind};
+use crate::ai::{Message, UserMessage, UserMessageKind};
 
 /// Where sessions are kept: memory ([`MemoryStorage`](super::MemoryStorage)), session files
 /// (`JsonlStorage` of the zx-builtin crate), or a backend of the host's, such as a database.
@@ -182,12 +182,12 @@ impl SessionInfo {
         let first_prompt = transcript.entries().iter().find_map(|entry| {
             let message = entry.projected()?;
             match &*message {
-                Message::User {
+                Message::User(UserMessage {
                     content,
                     kind: UserMessageKind::Prompt,
                     ..
-                } => Some(content.clone()),
-                Message::User { .. } | Message::System(_) | Message::Assistant(_) | Message::ToolResult(_) => None,
+                }) => Some(content.clone()),
+                Message::User(_) | Message::System(_) | Message::Assistant(_) | Message::ToolResult(_) => None,
             }
         });
         Self {
@@ -198,7 +198,7 @@ impl SessionInfo {
             messages: transcript
                 .messages()
                 .iter()
-                .filter(|message| matches!(message, Message::User { .. } | Message::Assistant(_)))
+                .filter(|message| matches!(message, Message::User(_) | Message::Assistant(_)))
                 .count(),
             first_prompt,
             name: transcript.session_name().cloned(),

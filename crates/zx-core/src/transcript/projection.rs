@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use super::{CompactionEntry, CompactionStartedEntry, Entry, Transcript};
-use crate::ai::{ContentBlock, Image, Message, Usage};
+use crate::ai::{ContentBlock, Image, Message, Usage, UserMessage};
 
 /// A model-visible message and the entry it came from.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -71,7 +71,7 @@ pub(crate) fn without_details<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]
 /// The images of `message`: those of a user message or a tool result.
 fn images_of(message: &Message) -> &[Image] {
     match message {
-        Message::User { images, .. } => images,
+        Message::User(UserMessage { images, .. }) => images,
         Message::ToolResult(result) => &result.images,
         Message::System(_) | Message::Assistant(_) => &[],
     }
@@ -92,7 +92,7 @@ pub(crate) fn without_image_data<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, 
     let mut copy = items.to_vec();
     for item in &mut copy {
         let images = match item.message_mut() {
-            Message::User { images, .. } => images,
+            Message::User(UserMessage { images, .. }) => images,
             Message::ToolResult(result) => &mut result.images,
             Message::System(_) | Message::Assistant(_) => continue,
         };
@@ -109,7 +109,7 @@ pub(crate) fn without_image_data<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, 
 pub(crate) fn replace_text(message: &mut Message, text: &str) {
     match message {
         Message::System(_) => {}
-        Message::User { content, .. } => *content = text.to_string(),
+        Message::User(UserMessage { content, .. }) => *content = text.to_string(),
         Message::Assistant(answer) => answer.content = vec![ContentBlock::Text { text: text.to_string() }],
         Message::ToolResult(result) => result.content = text.to_string(),
     }
@@ -349,7 +349,7 @@ mod tests {
         replace_text(&mut message, "接着说");
         assert!(matches!(
             message,
-            Message::User { kind: UserMessageKind::ContinueAnswer, content, .. } if content == "接着说"
+            Message::User(UserMessage { kind: UserMessageKind::ContinueAnswer, content, .. }) if content == "接着说"
         ));
     }
 

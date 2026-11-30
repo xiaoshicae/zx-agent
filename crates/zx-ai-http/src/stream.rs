@@ -1,16 +1,13 @@
 //! The stream of one request: the data of each Server-Sent Event of the response, read within
-//! the provider's limits, and the end of the provider's own stream with the message made of
-//! the answer, whatever happened.
+//! the provider's limits. A provider ends its own stream with `zx_ai::provider::end`.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use zx_ai::{
-    ABORTED_MESSAGE, AssistantMessage, EventSender, ProviderError, ProviderErrorKind, StopReason, StreamEvent,
-    duration_ms, send_event,
-};
+use zx_ai::ProviderErrorKind;
+use zx_ai::provider::Failure;
 
-use crate::failure::{Failure, transport_failure};
+use crate::failure::transport_failure;
 use crate::sse::SseParser;
 
 /// The data of each event of a streaming response, in order, read as the caller asks for it.
@@ -86,41 +83,4 @@ impl Events {
             self.ready.extend(events);
         }
     }
-}
-
-/// What a provider makes of the answer streamed so far.
-pub trait Answer {
-    /// The complete message. Fails on a stream that ended without saying how the answer
-    /// ended, which [`end`] reports as broken off.
-    fn finish(&self) -> Result<AssistantMessage, String>;
-
-    /// The message so far, ended by `stop_reason` with `error` and its `provider_error`.
-    fn failure(
-        &self,
-        stop_reason: StopReason,
-        error: impl Into<String>,
-        provider_error: Option<ProviderError>,
-    ) -> AssistantMessage;
-}
-
-/// End the provider's stream with the message that `outcome` makes of `answer`, timed from
-/// `started`: the complete message, or the answer so far with what ended it, which keeps the
-/// content streamed before the failure. Nothing is sent to a consumer that went away.
-pub async fn end(outcome: Result<(), Failure>, answer: &impl Answer, started: Instant, tx: &mut EventSender) {
-    let mut message = match outcome {
-        // A stream that ends before saying how the answer ended broke off, as when a gateway
-        // or proxy cuts it: asking again may get the whole answer (pi: `connection.?closed`).
-        Ok(()) => answer.finish().unwrap_or_else(|error| {
-            answer.failure(StopReason::Error, error, Some(ProviderErrorKind::Transport.into()))
-        }),
-        Err(Failure::Aborted) => answer.failure(StopReason::Aborted, ABORTED_MESSAGE, None),
-        Err(Failure::Closed) => return,
-        Err(Failure::Error {
-            provider_error,
-            message,
-        }) => answer.failure(StopReason::Error, message, Some(provider_error)),
-    };
-    message.duration_ms = Some(duration_ms(started.elapsed()));
-    // Once the consumer closes, a terminal event has nobody left to report to.
-    send_event(tx, StreamEvent::End(Box::new(message))).await;
 }

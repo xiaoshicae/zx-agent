@@ -13,7 +13,7 @@ use super::{
     CompactionPlan, CompactionSummary, LoadedSession, LogRecord, SessionHeader, SessionLog, SummarizedBy, SummaryFact,
     SummaryRequest, Transcript,
 };
-use crate::ai::{AssistantMessage, ContentBlock, Message, StopReason};
+use crate::ai::{AssistantMessage, ContentBlock, Message, StopReason, UserMessage};
 
 /// A log that writes each record and its newline to a writer, on a blocking thread as a file
 /// would be written: a writer that fails or blocks makes the append fail or time out. An
@@ -148,7 +148,7 @@ pub(super) fn texts(transcript: &Transcript) -> Vec<String> {
         .iter()
         .map(|message| match message {
             Message::System(system) => format!("system:{}", system.sections.len()),
-            Message::User { content, .. } => content.clone(),
+            Message::User(UserMessage { content, .. }) => content.clone(),
             Message::Assistant(answer) => answer.text(),
             Message::ToolResult(result) => result.content.clone(),
         })

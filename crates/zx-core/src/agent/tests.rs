@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::ai::faux::{FauxProvider, FauxStep};
-use crate::ai::{EventReceiver, Message, ModelCost, Request, ToolDef, event_channel};
+use crate::ai::provider::event_channel;
+use crate::ai::{EventReceiver, Message, ModelCost, Request, ToolDef};
 use crate::events::RunOutcome;
 use crate::hooks::{Hook, HookContext, HookResult};
 use crate::session::SessionError;

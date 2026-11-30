@@ -18,7 +18,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::source::{summary_input, summary_messages};
-use crate::ai::{AssistantMessage, Message, Usage, UserMessageKind};
+use crate::ai::{AssistantMessage, Message, Usage, UserMessage, UserMessageKind};
 
 /// The largest summary, serialized as JSON, in bytes.
 pub const MAX_SUMMARY_BYTES: usize = 64 * 1024;
@@ -120,12 +120,12 @@ impl CompactionSummary {
             text.push_str(&format!("- {plan}\n"));
         }
         text.push_str("</context_summary>");
-        Message::User {
+        Message::User(UserMessage {
             content: text,
             images: Vec::new(),
             timestamp,
             kind: UserMessageKind::Summary,
-        }
+        })
     }
 }
 

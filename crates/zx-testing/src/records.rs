@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use zx_agent::ai::{AssistantMessage, ContentBlock, Message, Request, StopReason, ToolCall, Usage};
+use zx_agent::ai::{AssistantMessage, ContentBlock, Message, Request, StopReason, ToolCall, Usage, UserMessage};
 use zx_agent::transcript::{CustomMessage, CustomType, Entry, Transcript};
 
 /// The call `id` of `tool` with `arguments`, as an answer holds it.
@@ -84,7 +84,7 @@ pub fn summary_json(id: &str) -> String {
 /// A summary of what the summary request `request` read, citing the first record it read, as
 /// [`summary_json`].
 pub fn summary_of_the_source(request: &Request) -> String {
-    let Some(Message::User { content, .. }) = request.messages.last() else {
+    let Some(Message::User(UserMessage { content, .. })) = request.messages.last() else {
         panic!("a summary request ends with its input");
     };
     let records: Vec<Value> = serde_json::from_str(content).unwrap();
@@ -120,7 +120,7 @@ pub fn summarize(messages: &[Message]) -> Vec<String> {
                 let names: Vec<&str> = system.sections.iter().map(|change| change.name.as_str()).collect();
                 format!("system:{}", names.join(","))
             }
-            Message::User { content, .. } => format!("user:{content}"),
+            Message::User(UserMessage { content, .. }) => format!("user:{content}"),
             Message::Assistant(assistant) => {
                 let calls: Vec<String> = assistant.tool_calls().map(|c| c.id.clone()).collect();
                 if calls.is_empty() {

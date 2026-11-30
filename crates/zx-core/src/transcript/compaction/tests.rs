@@ -3,7 +3,7 @@ use serde_json::json;
 use super::{CompactionPlan, CompactionSummary, SummarizedBy, summary_input, summary_messages};
 use crate::ai::{
     AssistantMessage, ContentBlock, Message, Request, StopReason, SystemMessage, SystemPrompt, ToolCall,
-    ToolResultMessage, Usage, now_ms,
+    ToolResultMessage, Usage, UserMessage, now_ms,
 };
 use crate::transcript::test_support::{header, loaded, plan, records_of, seeded, summary};
 use crate::transcript::{Entry, RequestSource, Transcript};
@@ -18,7 +18,7 @@ fn summarize(messages: &[Message]) -> Vec<String> {
                 let names: Vec<&str> = system.sections.iter().map(|change| change.name.as_str()).collect();
                 format!("system:{}", names.join(","))
             }
-            Message::User { content, .. } => format!("user:{content}"),
+            Message::User(UserMessage { content, .. }) => format!("user:{content}"),
             Message::Assistant(answer) => {
                 let calls: Vec<String> = answer.tool_calls().map(|call| call.id.clone()).collect();
                 if calls.is_empty() {
@@ -75,7 +75,7 @@ async fn a_compaction_replaces_only_the_old_prefix_and_preserves_all_system_upda
     );
     assert_eq!(projection[2].entry_id, done);
     assert!(
-        matches!(&projection[2].message, Message::User { content, .. } if content.contains(&old) && content.contains("Inferences (not independently verified)"))
+        matches!(&projection[2].message, Message::User(UserMessage { content, .. }) if content.contains(&old) && content.contains("Inferences (not independently verified)"))
     );
     assert_eq!(projection[3].entry_id, kept);
     assert_eq!(transcript.raw_projection(), raw);

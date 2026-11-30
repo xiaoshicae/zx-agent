@@ -37,7 +37,8 @@ use tokio::sync::mpsc;
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 
 use self::http::http_client;
-use crate::ai::{Proxy, ToolDef, api_identifier};
+use crate::ai::provider::api_identifier;
+use crate::ai::{Proxy, ToolDef};
 use crate::images;
 use crate::sync::lock;
 use crate::text::prefix_noted;

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use zx_util::random::random_fraction;
 
-use super::types::{AssistantMessage, ProviderErrorKind, StopReason};
+use crate::{AssistantMessage, ProviderErrorKind, StopReason};
 
 /// How often and how patiently to retry failed responses.
 #[derive(Clone, Debug)]

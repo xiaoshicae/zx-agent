@@ -10,7 +10,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_agent::agent::RunLimits;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{Message, ModelCost, ModelMeta, PREAMBLE, ProviderErrorKind, SystemPrompt, ToolCall, Usage};
+use zx_agent::ai::{
+    Message, ModelCost, ModelMeta, PREAMBLE, ProviderErrorKind, SystemPrompt, ToolCall, Usage, UserMessage,
+};
 use zx_agent::builtin::continuation::ContinueOnLength;
 use zx_agent::events::{Budget, EVENT_SCHEMA_VERSION, EventKind, RequestKind, RunOutcome};
 use zx_agent::hooks::{Hook, HookContext, HookResult};
@@ -742,7 +744,7 @@ impl Hook for HoldMessageEnd {
 
     async fn on_event(&self, event: &zx_agent::events::Event, _ctx: &HookContext) -> HookResult<()> {
         if let EventKind::MessageEnd {
-            message: Message::User { content, .. },
+            message: Message::User(UserMessage { content, .. }),
             ..
         } = &event.event
             && content == self.text

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::ai::faux::{FauxProvider, FauxStep};
-use crate::ai::{Message, ProviderErrorKind};
+use crate::ai::{Message, ProviderErrorKind, UserMessage};
 use crate::hooks::{Hook, HookContext, HookResult};
 use crate::tools::{Tool, Toolbox};
 use crate::transcript::{CustomType, FailingWriter, SessionHeader};
@@ -301,7 +301,9 @@ async fn a_context_edit_write_failure_prevents_the_request() {
     assert!(report.error.unwrap().contains("disk full on edit"));
     assert!(provider.requests().is_empty());
     assert_eq!(runner.transcript().messages().len(), 1);
-    assert!(matches!(&runner.transcript().messages()[0], Message::User { content, .. } if content == "original"));
+    assert!(
+        matches!(&runner.transcript().messages()[0], Message::User(UserMessage { content, .. }) if content == "original")
+    );
 }
 
 /// Queues extension state as an attempt ends, after its last step recorded what was queued.

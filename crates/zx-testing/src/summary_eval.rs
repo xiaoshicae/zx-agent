@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use serde_json::json;
 use zx_agent::ai::{
-    AssistantMessage, ContentBlock, Message, Provider, StopReason, ToolCall, ToolResultMessage, Usage, now_ms,
+    AssistantMessage, ContentBlock, Message, Provider, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
+    now_ms,
 };
 use zx_agent::compaction::{Config, Outcome};
 use zx_agent::transcript::{Entry, RequestSource, Transcript};
@@ -486,7 +487,7 @@ pub fn text_of(message: &Message) -> String {
     match message {
         // The scripted session has no system messages.
         Message::System(_) => String::new(),
-        Message::User { content, .. } => content.clone(),
+        Message::User(UserMessage { content, .. }) => content.clone(),
         Message::Assistant(assistant) => assistant
             .content
             .iter()
@@ -918,7 +919,7 @@ fn summary_requests(transcript: &Transcript) -> Vec<&str> {
 fn input_bytes(transcript: &Transcript, request_id: &str) -> usize {
     let (_, request) = transcript.replay_request(request_id).unwrap();
     match &request.messages[..] {
-        [Message::System(_), Message::User { content, .. }] => content.len(),
+        [Message::System(_), Message::User(UserMessage { content, .. })] => content.len(),
         other => panic!("a summary request holds its instructions and its input, not {other:?}"),
     }
 }

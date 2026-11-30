@@ -107,7 +107,7 @@ impl fmt::Debug for OpenAiConfig {
 
 /// How the body of a request is written: every setting that changes it, and nothing secret.
 ///
-/// This one value is what [`Provider::request_options`](zx_ai::Provider::request_options)
+/// This one value is what [`Provider::provider_options`](zx_ai::Provider::provider_options)
 /// gives the session to record with each request and what [`replay_body`](crate::replay_body)
 /// rebuilds a body from, so a setting added here is recorded and replayed with the others.
 /// The record leaves out a setting at its default, except `system_updates`.

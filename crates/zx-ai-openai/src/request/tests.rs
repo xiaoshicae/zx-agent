@@ -366,7 +366,7 @@ fn replayed_bodies_match_the_live_body_in_both_system_update_modes() {
     for system_updates in [SystemUpdates::Collapse, SystemUpdates::Inline] {
         let live = options(system_updates);
         let provider = provider(live.clone());
-        let replayed = replay_body(&request, provider.name(), &provider.request_options()).unwrap();
+        let replayed = replay_body(&request, provider.name(), &provider.provider_options()).unwrap();
         assert_eq!(replayed, body_of(&request, &live), "{system_updates:?}");
     }
 }
@@ -374,14 +374,14 @@ fn replayed_bodies_match_the_live_body_in_both_system_update_modes() {
 #[test]
 fn request_options_hold_only_the_conversion_policy() {
     assert_eq!(
-        provider(options(SystemUpdates::Inline)).request_options(),
+        provider(options(SystemUpdates::Inline)).provider_options(),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "inline"})
     );
     let filling = BodyOptions {
         fill_missing_reasoning: true,
         ..BodyOptions::default()
     };
-    let recorded = provider(filling.clone()).request_options();
+    let recorded = provider(filling.clone()).provider_options();
     assert_eq!(recorded["fillMissingReasoning"], json!(true));
     let request = partly_reasoned();
     assert_eq!(
@@ -400,7 +400,7 @@ fn every_option_is_recorded_under_its_name_and_replays() {
         prompt_cache_key: true,
         max_tokens_field: MaxTokensField::MaxCompletionTokens,
     };
-    let recorded = provider(all.clone()).request_options();
+    let recorded = provider(all.clone()).provider_options();
     assert_eq!(
         recorded,
         json!({
@@ -460,7 +460,7 @@ fn extra_fields_go_into_the_body_and_the_recorded_options() {
     let body = body_of(&request, &with_fields);
     assert_eq!(body["thinking"], json!({"type": "disabled"}));
     assert_eq!(body["reasoning_effort"], json!("low"));
-    let recorded = provider(with_fields).request_options();
+    let recorded = provider(with_fields).provider_options();
     assert_eq!(
         recorded["extraFields"],
         json!({"thinking": {"type": "disabled"}, "reasoning_effort": "low"})
@@ -635,7 +635,7 @@ fn a_reasoning_level_leaves_the_extra_fields_its_format_does_not_write() {
 #[test]
 fn the_reasoning_format_is_recorded_unless_it_is_the_default_and_replays() {
     let default = provider(BodyOptions::default());
-    assert!(default.request_options().get("reasoningFormat").is_none());
+    assert!(default.provider_options().get("reasoningFormat").is_none());
     let thinking = BodyOptions {
         reasoning_format: ReasoningFormat::Thinking,
         ..BodyOptions::default()
@@ -645,7 +645,7 @@ fn the_reasoning_format_is_recorded_unless_it_is_the_default_and_replays() {
         ..replayable_request()
     };
     let body = body_of(&request, &thinking);
-    let recorded = provider(thinking).request_options();
+    let recorded = provider(thinking).provider_options();
     assert_eq!(recorded["reasoningFormat"], "thinking");
     assert_eq!(replay_body(&request, "p", &recorded).unwrap(), body);
     let mut unknown = recorded.clone();
@@ -668,9 +668,9 @@ fn the_cache_key_is_sent_only_when_enabled_and_replays() {
     let on = body_of(&request, &keyed);
     assert_eq!(on["prompt_cache_key"], "session-1");
     let provider = provider(keyed.clone());
-    assert_eq!(provider.request_options()["promptCacheKey"], true);
+    assert_eq!(provider.provider_options()["promptCacheKey"], true);
     assert_eq!(
-        replay_body(&request, provider.name(), &provider.request_options()).unwrap(),
+        replay_body(&request, provider.name(), &provider.provider_options()).unwrap(),
         on
     );
     // Without a key there is nothing to send, whatever the setting.
@@ -686,7 +686,7 @@ fn the_output_limit_is_written_in_the_chosen_field_and_replays() {
     assert!(default.get("max_completion_tokens").is_none(), "{default}");
     assert!(
         provider(BodyOptions::default())
-            .request_options()
+            .provider_options()
             .get("maxTokensField")
             .is_none()
     );
@@ -698,7 +698,7 @@ fn the_output_limit_is_written_in_the_chosen_field_and_replays() {
     let body = body_of(&request, &newer);
     assert_eq!(body["max_completion_tokens"], 64);
     assert!(body.get("max_tokens").is_none(), "{body}");
-    let recorded = provider(newer.clone()).request_options();
+    let recorded = provider(newer.clone()).provider_options();
     assert_eq!(recorded["maxTokensField"], "max_completion_tokens");
     assert_eq!(replay_body(&request, "p", &recorded).unwrap(), body);
 

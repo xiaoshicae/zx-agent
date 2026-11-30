@@ -13,10 +13,10 @@
 | crate | 负责 |
 |---|---|
 | `zx-util` | 各 crate 共用的小工具：加锁、文本截短与小额数字的显示、随机数、判断默认值、按名字登记、不会 panic 的输出行；不属于 API。只收没有业务含义、至少两个 crate 要用、只依赖标准库与 tokio 的函数，其余留在用它的 crate |
-| `zx-ai` | 消息类型、流式事件、`Provider` 契约，连接经过的代理（`Proxy`） |
+| `zx-ai` | 消息类型、流式事件、`Provider` 契约与实现它要用的共用件（`provider` 模块：事件通道、结束流的 `end`、给模型 API 的替代文字），连接经过的代理（`Proxy`） |
 | `zx-ai-openai` | OpenAI 兼容的 provider；模型层里依赖 reqwest 的只有两个 provider 与它们共用的 `zx-ai-http`，都不依赖内核 |
 | `zx-ai-anthropic` | Anthropic Messages API 的 provider；与 `zx-ai-openai` 互不引用 |
-| `zx-ai-http` | 两个 provider 共用的 HTTP 部分：设置检查、取 key 与发请求、按限额读事件流、请求失败（`Failure`、Retry-After）；程序的其他 HTTP 客户端（MCP、IM 平台、追踪导出）也用它的 `client` 经代理发送；不属于 API。协议的写法与失败的归类留在各 provider |
+| `zx-ai-http` | 两个 provider 共用的 HTTP 部分：设置检查、取 key 与发请求、按限额读事件流、失败回应的摘录与 Retry-After；程序的其他 HTTP 客户端（MCP、IM 平台、追踪导出）也用它的 `client` 经代理发送；不属于 API。协议的写法与失败的归类留在各 provider |
 | `zx-core` | 内核：入口 `Agent`、`Session`、`Run`，循环，会话记录与存储接口，摘要，工具、策略、钩子的接口 |
 | `zx-builtin` | 随 SDK 附带的实现（库中名为 `zx_agent::builtin`）：内置工具、执行环境（本机与容器）、命令与规则策略、续写、脱敏、落盘、会话文件存储（JSONL）、MCP、图片进入会话前的适配 |
 | `zx-agent` | SDK：把 `zx-core`、`zx-ai`、`zx-ai-openai`、`zx-ai-anthropic`、`zx-builtin` 再导出成一个库，没有自己的代码 |
@@ -90,7 +90,7 @@
 
 | 新能力 | 做法 | 参照 |
 |---|---|---|
-| provider | 实现 `ai::Provider`，遵守不变量 1；每个失败归入 `ProviderErrorKind`，服务的状态、错误码与措辞属于哪一种只写在 provider 的 crate 里；解析与归类写单元测试；走 HTTP 的用 `zx-ai-http` 的共用件。由 `config.toml` 的 `provider.api` 按名字选用的，再实现 `zx_app::ProviderFactory`，经 `Application::register_provider` 注册 | `crates/zx-agent/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
+| provider | 实现 `ai::Provider`，遵守不变量 1；每个失败归入 `ProviderErrorKind`，服务的状态、错误码与措辞属于哪一种只写在 provider 的 crate 里；解析与归类写单元测试；用 `ai::provider` 的事件通道与 `end` 结束流，走 HTTP 的另用 `zx-ai-http` 的共用件。由 `config.toml` 的 `provider.api` 按名字选用的，再实现 `zx_app::ProviderFactory`，经 `Application::register_provider` 注册 | `crates/zx-agent/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
 | 工具 | 实现 `tools::Tool`，遵守不变量 8：参数是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly`。共用的进 `AgentConfig::tools`，绑定会话目录或执行环境的由 `SessionSetup` 给出 | `crates/zx-builtin/src/tools/` |
 | 策略 | 实现 `policy::ToolPolicy`，经 `PolicyChain::push` 进 `AgentConfig::policies`；无法判断时返回 `Deny`，所有策略取最严的结论。钩子不做放行判断 | `crates/zx-builtin/src/policy/` |
 | 钩子 | 实现 `hooks::Hook`：回调必须异步让出执行权，`transform_context` 不能追加 system 消息。运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools`。经 `HookChain::push(名字, Arc)` 注册；共用的进 `AgentConfig::hooks`，单个会话的（含按会话保存状态的）进 `SessionParts::hooks` | `crates/zx-agent/tests/hook_contract.rs` |

@@ -511,7 +511,7 @@ async fn a_call_queued_behind_a_running_command_is_recorded_as_not_executed_when
         .into_iter()
         .filter_map(|message| match message {
             Message::ToolResult(result) => Some((result.tool_call_id, result.content)),
-            Message::System(_) | Message::User { .. } | Message::Assistant(_) => None,
+            Message::System(_) | Message::User(_) | Message::Assistant(_) => None,
         })
         .collect();
     assert_eq!(results.len(), 2, "{results:?}");

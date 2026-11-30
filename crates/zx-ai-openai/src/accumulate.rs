@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
+use zx_ai::provider::Answer;
 use zx_ai::{AssistantMessage, ContentBlock, Delta, ProviderError, StopReason, ToolCall, Usage};
-use zx_ai_http::stream::Answer;
 
 use crate::failure::kind;
 

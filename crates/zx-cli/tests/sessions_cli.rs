@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use zx_agent::ai::Message;
+use zx_agent::ai::{Message, UserMessage};
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{Home, ended_output, fake_model_config, seed_session, session_files, write_config};
 use zx_testing::{stderr, stdout};
@@ -83,7 +83,7 @@ fn prompts(path: &Path) -> Vec<String> {
         .messages()
         .into_iter()
         .filter_map(|message| match message {
-            Message::User { content, .. } => Some(content),
+            Message::User(UserMessage { content, .. }) => Some(content),
             _ => None,
         })
         .collect()

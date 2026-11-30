@@ -8,10 +8,10 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zx_util::sync::lock;
 
-use super::types::{
+use crate::provider::{ABORTED_MESSAGE, EventReceiver, EventSender, Provider, event_channel, send_event};
+use crate::{
     AssistantMessage, ContentBlock, Delta, ProviderError, Request, StopReason, StreamEvent, ToolCall, Usage, now_ms,
 };
-use super::{ABORTED_MESSAGE, EventReceiver, EventSender, Provider, event_channel, send_event};
 
 /// One scripted response.
 pub enum FauxStep {
