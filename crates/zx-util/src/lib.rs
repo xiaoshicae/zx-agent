@@ -13,10 +13,15 @@
 //!   out of serialized records
 //! - [`registry`]: implementations registered under names, for a configuration to choose one
 //! - [`stdio`]: lines on stdout and stderr that do not panic when the stream is closed
+//! - [`time`]: the clock that records are stamped with, and durations as they are recorded,
+//!   in milliseconds
+//! - [`fs`]: directories that only this user may read
 
 pub mod default;
+pub mod fs;
 pub mod random;
 pub mod registry;
 pub mod stdio;
 pub mod sync;
 pub mod text;
+pub mod time;

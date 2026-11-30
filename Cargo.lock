@@ -3811,6 +3811,7 @@ dependencies = [
  "zx-builtin",
  "zx-core",
  "zx-testing",
+ "zx-util",
 ]
 
 [[package]]
@@ -3838,6 +3839,7 @@ dependencies = [
  "tokio-util",
  "zx-ai",
  "zx-ai-http",
+ "zx-util",
 ]
 
 [[package]]
@@ -4001,6 +4003,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "zx-agent",
+ "zx-util",
 ]
 
 [[package]]

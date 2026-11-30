@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 
 use async_trait::async_trait;
-use zx_agent::ai::{Usage, now_ms};
+use zx_agent::ai::Usage;
+use zx_util::time::now_ms;
 
 use crate::ConversationId;
 

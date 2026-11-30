@@ -62,7 +62,8 @@ pub use self::request::{RequestConfig, RequestConfigEntry, RequestSource, Reques
 pub use self::storage::{SessionInfo, SessionList, SessionQuery, SessionStorage, Unreadable};
 #[cfg(test)]
 pub(crate) use self::test_support::{FailingWriter, WriterLog};
-use crate::ai::{Message, UserMessageKind, now_ms};
+use crate::ai::{Message, UserMessageKind};
+use crate::time::now_ms;
 
 /// The session format: written to every new header, and for now the only version a session
 /// may have to be created, loaded or read; sessions of any other version are refused

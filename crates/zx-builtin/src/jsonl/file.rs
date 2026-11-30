@@ -202,7 +202,7 @@ impl JsonlFile {
     /// leaves a record.
     pub(super) fn create(path: &Path, header: &SessionHeader) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            crate::files::create_private_dir(parent)
+            crate::fs::create_private_dir(parent)
                 .with_context(|| format!("cannot create the session directory {}", parent.display()))?;
         }
         let mut options = OpenOptions::new();

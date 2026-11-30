@@ -30,6 +30,8 @@ zx-core.workspace = true
 zx-ai = { workspace = true, features = ["testing"] }
 # The helpers the integration tests of the workspace share.
 zx-testing.workspace = true
+# Records the tests write themselves are stamped with the clock of the others.
+zx-util.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true

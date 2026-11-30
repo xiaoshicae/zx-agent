@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use tokio_util::sync::CancellationToken;
-use zx_agent::builtin::files::create_private_dir;
 use zx_app::SessionPlace;
+use zx_util::fs::create_private_dir;
 #[cfg(feature = "postgres")]
 use zx_util::stdio::eprint_line;
 

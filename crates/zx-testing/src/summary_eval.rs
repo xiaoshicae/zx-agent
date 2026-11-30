@@ -14,10 +14,10 @@ use std::sync::Arc;
 use serde_json::json;
 use zx_agent::ai::{
     AssistantMessage, ContentBlock, Message, Provider, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
-    now_ms,
 };
 use zx_agent::compaction::{Config, Outcome};
 use zx_agent::transcript::{Entry, RequestSource, Transcript};
+use zx_util::time::now_ms;
 
 use crate::{RunnerSetup, config, header};
 

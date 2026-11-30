@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 zx-ai.workspace = true
 zx-ai-http.workspace = true
+zx-util.workspace = true
 
 anyhow.workspace = true
 reqwest.workspace = true

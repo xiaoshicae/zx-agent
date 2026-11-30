@@ -12,9 +12,10 @@ use super::{
     Compacted, Config, End, Initiative, MAX_SOURCE_BYTES, Summarized, Summarizer, SummaryReply, SummarySource,
     context_bytes, estimated_tokens, message_bytes,
 };
-use crate::ai::{AssistantMessage, Message, ModelMeta, Provider, Request, StopReason, StreamEvent, Usage, now_ms};
+use crate::ai::{AssistantMessage, Message, ModelMeta, Provider, Request, StopReason, StreamEvent, Usage};
 use crate::events::{Emit, EventKind, RequestKind};
 use crate::guard::{CancelSignal, Priority, Stopped, bounded};
+use crate::time::now_ms;
 use crate::transcript::{
     CompactionPlan, CompactionSummary, ProjectedMessage, RequestSource, SummarizedBy, SummaryRequest, Transcript,
     summary_input, summary_messages, without_details,

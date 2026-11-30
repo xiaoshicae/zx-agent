@@ -39,7 +39,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Config, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
-use zx_agent::ai::now_ms;
+use zx_util::time::now_ms;
 
 pub(crate) use self::backlog::PostgresBacklog;
 pub(crate) use self::leader::{Pace, lead};

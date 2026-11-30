@@ -7,8 +7,7 @@
 //! such as `zx-ai-openai`, so that a host does not compile an HTTP client it does not use.
 //!
 //! The types are at the crate root, from these modules:
-//! - `message`: the messages of a conversation and their parts, and the clock of their
-//!   timestamps
+//! - `message`: the messages of a conversation and their parts
 //! - `usage`: token counts of responses, and their cost
 //! - `model`: what the host knows about a model: how much its context holds, its prices
 //!   and whether it takes images
@@ -44,7 +43,7 @@ mod usage;
 pub use self::error::{ProviderError, ProviderErrorKind};
 pub use self::message::{
     AssistantMessage, ContentBlock, Image, InputTransformation, Message, Role, StopReason, ToolCall, ToolResultMessage,
-    UserMessage, UserMessageKind, duration_ms, now_ms,
+    UserMessage, UserMessageKind,
 };
 pub use self::model::{ModelCost, ModelMeta};
 pub use self::provider::{ApiKey, ApiKeySource, EventReceiver, Provider};

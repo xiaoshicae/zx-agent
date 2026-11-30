@@ -16,6 +16,7 @@ workspace = true
 # release build too, so each package's tests turn it on themselves.
 [dependencies]
 zx-agent.workspace = true
+zx-util.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true

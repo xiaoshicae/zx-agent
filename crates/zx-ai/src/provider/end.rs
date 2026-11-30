@@ -4,9 +4,11 @@
 
 use std::time::Instant;
 
+use zx_util::time::duration_ms;
+
 use super::{ABORTED_MESSAGE, EventSender, send_event};
 use crate::error::{ProviderError, ProviderErrorKind};
-use crate::message::{AssistantMessage, StopReason, duration_ms};
+use crate::message::{AssistantMessage, StopReason};
 use crate::stream::StreamEvent;
 
 /// Why a request did not end with a complete answer.

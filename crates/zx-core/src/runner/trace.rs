@@ -8,12 +8,12 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::ai::now_ms;
 use crate::events::{EVENT_SCHEMA_VERSION, Emit, Event, EventKind};
 use crate::guard::CancelSignal;
 use crate::hooks::{HookChain, HookContext, HookError};
 use crate::policy::PolicyContext;
 use crate::sync::lock;
+use crate::time::now_ms;
 
 /// One run's context: what its hooks and policies are told and what stamps its events, with
 /// the next sequence number.

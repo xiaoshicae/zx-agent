@@ -3,8 +3,9 @@ use serde_json::json;
 use super::{CompactionPlan, CompactionSummary, SummarizedBy, summary_input, summary_messages};
 use crate::ai::{
     AssistantMessage, ContentBlock, Message, Request, StopReason, SystemMessage, SystemPrompt, ToolCall,
-    ToolResultMessage, Usage, UserMessage, now_ms,
+    ToolResultMessage, Usage, UserMessage,
 };
+use crate::time::now_ms;
 use crate::transcript::test_support::{header, loaded, plan, records_of, seeded, summary};
 use crate::transcript::{Entry, RequestSource, Transcript};
 

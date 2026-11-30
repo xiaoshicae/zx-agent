@@ -7,7 +7,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use super::{
     CompactionEntry, CompactionFailedEntry, CompactionPlan, CompactionStartedEntry, CompactionSummary, SummarizedBy,
 };
-use crate::ai::{AssistantMessage, Message, Usage, now_ms};
+use crate::ai::{AssistantMessage, Message, Usage};
+use crate::time::now_ms;
 use crate::transcript::{Entry, Transcript};
 
 impl Transcript {

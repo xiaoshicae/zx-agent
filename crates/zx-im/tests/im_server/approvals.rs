@@ -1,7 +1,7 @@
 //! Approvals: the card, a click by an approver or by someone else, an approval nobody
 //! answers, the answer that follows a card, and the record of each approval.
 
-use zx_agent::ai::now_ms;
+use zx_util::time::now_ms;
 
 use super::*;
 

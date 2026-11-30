@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{CompactionStartedEntry, Entry, SummarizedBy, Transcript, summary_input, summary_messages};
-use crate::ai::{Message, Reasoning, Request, ToolDef, now_ms};
+use crate::ai::{Message, Reasoning, Request, ToolDef};
+use crate::time::now_ms;
 
 /// Non-secret request fields. Authentication and transport credentials are not recorded.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

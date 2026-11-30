@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::{Entry, Transcript};
-use crate::ai::now_ms;
+use crate::time::now_ms;
 
 /// What a session is called: one line, without surrounding whitespace, never empty.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

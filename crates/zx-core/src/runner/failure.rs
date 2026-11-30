@@ -4,10 +4,11 @@
 
 use super::run_scope::{RunScope, RunStop};
 use super::{Ending, RunAccounting, Running};
+use crate::ai::AssistantMessage;
 use crate::ai::retry::{RetryPolicy, is_context_overflow, is_retryable};
-use crate::ai::{AssistantMessage, duration_ms};
 use crate::compaction::End;
 use crate::events::EventKind;
+use crate::time::duration_ms;
 
 impl Running<'_> {
     /// Recover from a context overflow by compacting once, or schedule a retry; an error
