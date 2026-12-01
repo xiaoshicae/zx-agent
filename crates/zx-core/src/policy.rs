@@ -36,6 +36,37 @@ use crate::guard::CancelSignal;
 /// runs; the call cannot be changed here. Return [`PolicyDecision::Deny`] when unsure. A
 /// check that panics, outlasts its timeout or is cut short by cancellation denies the call,
 /// with a reason that names the policy.
+///
+/// # Example
+///
+/// A policy that asks before every call of `deploy` and has no objection to other calls,
+/// which the other policies of the chain still check:
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use async_trait::async_trait;
+/// use zx_ai::ToolCall;
+/// use zx_core::AgentConfig;
+/// use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+///
+/// struct AskBeforeDeploy;
+///
+/// #[async_trait]
+/// impl ToolPolicy for AskBeforeDeploy {
+///     async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+///         if call.name == "deploy" {
+///             PolicyDecision::Ask("deploys change production".to_string())
+///         } else {
+///             PolicyDecision::Allow
+///         }
+///     }
+/// }
+///
+/// fn add_to(config: &mut AgentConfig) {
+///     config.policies.push("ask_before_deploy", Arc::new(AskBeforeDeploy));
+/// }
+/// ```
 #[async_trait]
 pub trait ToolPolicy: Send + Sync {
     async fn check(&self, call: &ToolCall, ctx: &PolicyContext) -> PolicyDecision;
