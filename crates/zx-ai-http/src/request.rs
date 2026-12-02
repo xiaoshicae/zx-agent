@@ -13,22 +13,27 @@ use crate::failure::transport_failure;
 /// source does not answer within `idle_timeout` or cannot give one, and when the key cannot be
 /// a header value, as with a line break in it: the request is not sent, and asking again does
 /// not help.
-pub async fn api_key(api_key: &ApiKey, idle_timeout: Duration) -> Result<Option<String>, Failure> {
+pub async fn resolve_api_key(api_key: &ApiKey, idle_timeout: Duration) -> Result<Option<String>, Failure> {
     let key = tokio::time::timeout(idle_timeout, api_key.resolve())
         .await
         .map_err(|_| {
             Failure::error(
-                ProviderErrorKind::ApiKey,
+                ProviderErrorKind::ApiKeyUnusable,
                 format!("the API key source did not answer within {idle_timeout:?}"),
             )
         })?
-        .map_err(|error| Failure::error(ProviderErrorKind::ApiKey, format!("cannot get an API key: {error}")))?;
+        .map_err(|error| {
+            Failure::error(
+                ProviderErrorKind::ApiKeyUnusable,
+                format!("cannot get an API key: {error}"),
+            )
+        })?;
     if let Some(key) = &key
         && reqwest::header::HeaderValue::from_str(key).is_err()
     {
         // The error does not quote the key.
         return Err(Failure::error(
-            ProviderErrorKind::ApiKey,
+            ProviderErrorKind::ApiKeyUnusable,
             "the API key holds a character a request header cannot carry, such as a line break",
         ));
     }
@@ -56,12 +61,12 @@ mod tests {
     async fn a_key_a_header_cannot_carry_fails_before_anything_is_sent() {
         let Err(Failure::Error {
             provider_error,
-            message,
-        }) = api_key(&ApiKey::fixed("sk-line\nbreak"), Duration::from_secs(1)).await
+            error_message,
+        }) = resolve_api_key(&ApiKey::fixed("sk-line\nbreak"), Duration::from_secs(1)).await
         else {
             panic!("the key was accepted");
         };
-        assert_eq!(provider_error.kind, ProviderErrorKind::ApiKey);
-        assert!(!message.contains("sk-line"), "{message}");
+        assert_eq!(provider_error.kind, ProviderErrorKind::ApiKeyUnusable);
+        assert!(!error_message.contains("sk-line"), "{error_message}");
     }
 }

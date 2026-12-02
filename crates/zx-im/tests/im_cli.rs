@@ -112,7 +112,7 @@ const VALID: &str = r#"
 [slack]
 
 [access]
-conversations = ["slack:C1"]
+chats = ["slack:C1"]
 approvers = ["slack:U2"]
 
 [sessions]
@@ -146,19 +146,19 @@ async fn configuration_errors_are_reported_before_serving() {
             "[slack]: appToken: names ${SLACK_APP_TOKEN}, which is not set",
         ),
         (
-            "[feishu]\n[access]\nconversations = []\n[sessions]\ndir = \"s\"\n",
+            "[feishu]\n[access]\nchats = []\n[sessions]\ndir = \"s\"\n",
             &[],
             Some("FEISHU_APP_SECRET"),
             FEISHU_SECRET_UNSET,
         ),
         (
-            "[access]\nconversations = []\n[sessions]\ndir = \"s\"\n",
+            "[access]\nchats = []\n[sessions]\ndir = \"s\"\n",
             &[],
             None,
             "no IM platform is configured",
         ),
         (
-            "[slack]\n[access]\nconversations = [\"teams:C1\"]\n[sessions]\ndir = \"s\"\n",
+            "[slack]\n[access]\nchats = [\"teams:C1\"]\n[sessions]\ndir = \"s\"\n",
             &[],
             None,
             "which is not configured",
@@ -170,13 +170,13 @@ async fn configuration_errors_are_reported_before_serving() {
             "unexpected argument '--session'",
         ),
         (
-            "[slack]\ntoken = \"x\"\n[access]\nconversations = []\n[sessions]\ndir = \"s\"\n",
+            "[slack]\ntoken = \"x\"\n[access]\nchats = []\n[sessions]\ndir = \"s\"\n",
             &[],
             None,
             "unknown field `token`",
         ),
         (
-            "[slack]\n[access]\nconversations = []\n[sessions]\ndir = \"s\"\n[replies]\ngreeting = \"hi\"\n",
+            "[slack]\n[access]\nchats = []\n[sessions]\ndir = \"s\"\n[replies]\ngreeting = \"hi\"\n",
             &[],
             None,
             "unknown field `greeting`",
@@ -216,7 +216,7 @@ async fn a_platform_address_that_is_not_a_url_is_reported_by_its_key_before_serv
         .iter()
         .map(|(setting, expected)| ("feishu", *setting, *expected));
     for (platform, setting, expected) in slack.into_iter().chain(feishu) {
-        let config = format!("[{platform}]\n{setting}\n[access]\nconversations = []\n[sessions]\ndir = \"s\"\n");
+        let config = format!("[{platform}]\n{setting}\n[access]\nchats = []\n[sessions]\ndir = \"s\"\n");
         let dir = tempfile::tempdir().unwrap();
         let path = write_im_config(dir.path(), &config);
         let mut command = im(dir.path(), &path, "http://127.0.0.1:9/v1");
@@ -304,7 +304,7 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
     let header: Value = serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
     assert_eq!(
         header["labels"],
-        json!({"im.conversation": "C1", "im.platform": "slack", "im.thread": "1700000001.000100"})
+        json!({"im.chat": "C1", "im.platform": "slack", "im.thread": "1700000001.000100"})
     );
     assert!(recorded.contains("run it"));
     assert!(!recorded.contains(BOT_TOKEN));
@@ -368,7 +368,7 @@ async fn a_mention_in_a_channel_not_on_the_list_is_refused_and_logged_with_its_s
     let log: Vec<Value> = json_lines(&stdout(&output));
     let line = logged(&log, "unauthorized");
     assert_eq!(
-        (&line["platform"], &line["conversation"], &line["thread"], &line["user"]),
+        (&line["platform"], &line["chat"], &line["thread"], &line["user"]),
         (&json!("slack"), &json!("C9"), &json!("1700000001.000100"), &json!("U1"))
     );
     assert!(model.requests().is_empty());
@@ -531,10 +531,7 @@ async fn a_sighup_reads_the_lists_again_and_a_broken_file_keeps_them() {
     .unwrap();
     zx_testing::signal(&child, "-HUP").await;
     let reloaded = next_log_line(&mut log, "reloaded").await;
-    assert_eq!(
-        (&reloaded["conversations"], &reloaded["approvers"]),
-        (&json!(2), &json!(1))
-    );
+    assert_eq!((&reloaded["chats"], &reloaded["approvers"]), (&json!(2), &json!(1)));
     socket.send(in_c2("e2", "1700000002.000100")).await;
     model.wait_for_requests(1).await;
     child.kill().await.unwrap();
@@ -556,10 +553,10 @@ async fn a_sighup_leaves_a_new_chat_with_an_agent_of_its_own_for_a_restart() {
     std::fs::write(&config, with_prod_chat(&slack.api_base)).unwrap();
     zx_testing::signal(&child, "-HUP").await;
     let reloaded = next_log_line(&mut log, "reloaded").await;
-    assert_eq!(reloaded["conversations"], json!(1), "{reloaded}");
+    assert_eq!(reloaded["chats"], json!(1), "{reloaded}");
     let deferred = next_log_line(&mut log, "deferred").await;
     assert_eq!(
-        (&deferred["platform"], &deferred["conversation"]),
+        (&deferred["platform"], &deferred["chat"]),
         (&json!("slack"), &json!("C2"))
     );
     assert!(
@@ -806,7 +803,7 @@ async fn im_connects_the_mcp_servers_before_it_serves() {
     // Nothing listens on port 9, so the Slack connection keeps failing; this test stops first.
     let config = write_im_config(
         dir.path(),
-        "[slack]\napiBase = \"http://127.0.0.1:9/api\"\n[access]\nconversations = [\"slack:C1\"]\n\
+        "[slack]\napiBase = \"http://127.0.0.1:9/api\"\n[access]\nchats = [\"slack:C1\"]\n\
          approvers = [\"slack:U2\"]\n[sessions]\ndir = \"sessions\"\n",
     );
     let mut child = zx_im_in(dir.path(), Home::Agent(&mcp_home(dir.path(), &fake.url)))

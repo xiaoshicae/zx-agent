@@ -180,7 +180,7 @@ struct Waiting {
     asked: Vec<Asked>,
     open: Option<Opened>,
     /// The message that asked, which a first session reads the thread up to.
-    trigger: Option<MessageRef>,
+    mention: Option<MessageRef>,
 }
 
 /// A prompt, or `/compact`, runs in its own task and holds a run slot.
@@ -342,17 +342,17 @@ impl Worker {
 
     /// Run what was `asked`, or only record what was heard when nothing was asked, once a run
     /// slot is free: opening a session sets up what it runs with, which only a slot allows.
-    /// `trigger` is the message that asked, which a first session reads the thread up to.
-    async fn begin(&mut self, open: Option<Opened>, asked: Vec<Asked>, trigger: Option<MessageRef>) {
-        match Arc::clone(&self.out.shared.permits).try_acquire_owned() {
-            Ok(slot) => self.open_and_start(open, asked, slot, trigger.as_ref()).await,
+    /// `mention` is the message that asked, which a first session reads the thread up to.
+    async fn begin(&mut self, open: Option<Opened>, asked: Vec<Asked>, mention: Option<MessageRef>) {
+        match Arc::clone(&self.out.shared.run_slots).try_acquire_owned() {
+            Ok(slot) => self.open_and_start(open, asked, slot, mention.as_ref()).await,
             Err(TryAcquireError::NoPermits) => {
                 let answers_wait = !asked.is_empty();
                 self.phase = Phase::Waiting(Waiting {
-                    slot: Box::pin(Arc::clone(&self.out.shared.permits).acquire_owned()),
+                    slot: Box::pin(Arc::clone(&self.out.shared.run_slots).acquire_owned()),
                     asked,
                     open,
-                    trigger,
+                    mention,
                 });
                 if answers_wait {
                     self.out.post(self.out.replies().queued.clone()).await;
@@ -370,7 +370,7 @@ impl Worker {
         open: Option<Opened>,
         asked: Vec<Asked>,
         slot: OwnedSemaphorePermit,
-        trigger: Option<&MessageRef>,
+        mention: Option<&MessageRef>,
     ) {
         // Once the day's usage is used up, what was asked goes, as after `/cancel`; what was
         // heard is still written.
@@ -383,7 +383,7 @@ impl Worker {
         } else {
             asked
         };
-        let open = match self.opened(open, trigger).await {
+        let open = match self.opened(open, mention).await {
             Ok(open) => open,
             Err(OpenFailure::Stopped) => return,
             // Nobody asked, so only the operator hears of it.
@@ -409,12 +409,12 @@ impl Worker {
     /// The conversation's session with what was heard written into it, opened unless `open`
     /// still holds it. Opening waits as long as what it waits for: the platform's calls, each
     /// bounded, and the session's setup.
-    async fn opened(&mut self, open: Option<Opened>, trigger: Option<&MessageRef>) -> Result<Opened, OpenFailure> {
+    async fn opened(&mut self, open: Option<Opened>, mention: Option<&MessageRef>) -> Result<Opened, OpenFailure> {
         let open = match open.filter(Opened::still_open) {
             Some(open) => open,
             None => tokio::select! {
                 () = self.stop.cancelled() => return Err(OpenFailure::Stopped),
-                opened = self.out.open(trigger) => opened.map_err(OpenFailure::Failed)?,
+                opened = self.out.open(mention) => opened.map_err(OpenFailure::Failed)?,
             },
         };
         self.record_in(&open.session).await;
@@ -464,10 +464,10 @@ impl Worker {
     /// what was heard.
     async fn slot(&mut self, slot: Result<OwnedSemaphorePermit, AcquireError>, waiting: Waiting) {
         let Waiting {
-            asked, open, trigger, ..
+            asked, open, mention, ..
         } = waiting;
         match slot {
-            Ok(slot) => self.open_and_start(open, asked, slot, trigger.as_ref()).await,
+            Ok(slot) => self.open_and_start(open, asked, slot, mention.as_ref()).await,
             Err(_) => self.slots_closed(open),
         }
     }

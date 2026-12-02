@@ -39,7 +39,6 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Config, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
-use zx_util::time::now_ms;
 
 pub(crate) use self::backlog::PostgresBacklog;
 pub(crate) use self::leader::{Pace, lead};
@@ -206,9 +205,9 @@ async fn timed<T>(statement: impl Future<Output = Result<T, Failure>>) -> Result
 }
 
 /// Now, in milliseconds since the Unix epoch, as the tables keep it.
-fn now() -> i64 {
+fn now_ms() -> i64 {
     // Beyond i64 milliseconds, in some 290 million years, it stays at the most.
-    i64::try_from(now_ms()).unwrap_or(i64::MAX)
+    i64::try_from(zx_util::time::now_ms()).unwrap_or(i64::MAX)
 }
 
 /// `value` as a column of `BIGINT`, which stores no more than `i64`.

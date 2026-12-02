@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use zx_app::config::{Credentials, Holds, expand_table, read_text};
 
-use crate::{CardLabels, ConversationId, DailyLimit, InvalidDailyLimit, Replies, ServerConfig, Trigger, UserId};
+use crate::{CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Replies, ServerConfig, Trigger, UserId};
 
 /// The sections of im.toml that are the server's; each of the others configures the platform
 /// registered under its name.
@@ -27,7 +27,7 @@ const SERVER_SECTIONS: [&str; 7] = [
 /// more often than once a minute is noise and cost rather than watch.
 const MIN_SCHEDULE_SECS: u64 = 60;
 
-type Conversations = Vec<(String, ConversationId)>;
+type ServedChats = Vec<(String, ChatId)>;
 type Approvers = Vec<(String, UserId)>;
 
 /// The IM service configuration file: the server's sections, and a section for each platform.
@@ -61,7 +61,7 @@ pub(super) struct ConfigFile {
 
 /// The server's sections of a file, checked against the configured platforms.
 pub(super) struct ServerSections {
-    pub(super) conversations: Conversations,
+    pub(super) served_chats: ServedChats,
     pub(super) approvers: Approvers,
     pub(super) chats: Vec<OwnChat>,
     pub(super) daily: DailyLimit,
@@ -73,12 +73,12 @@ impl ConfigFile {
     /// Its server's sections, checked as a start checks them, with `platforms` the configured
     /// ones: a reload checks a file as the start would, so that a restart does not fail.
     pub(super) fn server_sections(&self, platforms: &HashSet<&str>) -> Result<ServerSections> {
-        let (conversations, approvers) = access(&self.access, platforms)?;
-        let chats = chats(&self.chats, &conversations, platforms)?;
+        let (served_chats, approvers) = access(&self.access, platforms)?;
+        let chats = chats(&self.chats, &served_chats, platforms)?;
         let daily = self.limits.daily()?;
-        let schedules = schedules(&self.schedules, &conversations, platforms)?;
+        let schedules = schedules(&self.schedules, &served_chats, platforms)?;
         Ok(ServerSections {
-            conversations,
+            served_chats,
             approvers,
             chats,
             daily,
@@ -123,7 +123,7 @@ fn holds(keys: &[&str]) -> Holds {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct AccessSection {
     /// Chats the bot answers in, as `platform:id`.
-    conversations: Vec<String>,
+    chats: Vec<String>,
     /// Users who may approve, as `platform:id`.
     #[serde(default)]
     approvers: Vec<String>,
@@ -223,7 +223,7 @@ pub(super) struct ChatSection {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct OwnChat {
     pub(super) platform: String,
-    pub(super) chat: ConversationId,
+    pub(super) chat: ChatId,
     pub(super) agent: Option<String>,
     pub(super) approvers: Option<Vec<UserId>>,
     pub(super) daily: DailyLimit,
@@ -232,11 +232,11 @@ pub(super) struct OwnChat {
 /// The chats of the file with settings of their own, checked: each names a chat among
 /// `conversations`, on one of `platforms`, once, and gives an agent, approvers, those on the
 /// chat's platform, or a daily limit. Whether the agent exists is known once it is built.
-fn chats(sections: &[ChatSection], conversations: &Conversations, platforms: &HashSet<&str>) -> Result<Vec<OwnChat>> {
+fn chats(sections: &[ChatSection], served_chats: &ServedChats, platforms: &HashSet<&str>) -> Result<Vec<OwnChat>> {
     let mut given = HashSet::new();
     let mut chats = Vec::with_capacity(sections.len());
     for section in sections {
-        let (platform, chat) = served_chat(&section.chat, conversations, platforms, "chats")?;
+        let (platform, chat) = served_chat(&section.chat, served_chats, platforms, "chats")?;
         let field = format!("chats {:?}", section.chat);
         ensure!(
             given.insert((platform.clone(), chat.clone())),
@@ -293,7 +293,7 @@ fn approvers_on(listed: &[String], platform: &str, platforms: &HashSet<&str>, fi
 /// prompt and an interval of at least a minute.
 fn schedules(
     sections: &[ScheduleSection],
-    conversations: &Conversations,
+    served_chats: &ServedChats,
     platforms: &HashSet<&str>,
 ) -> Result<Vec<(Duration, Trigger)>> {
     let mut names = HashSet::new();
@@ -306,7 +306,7 @@ fn schedules(
             "schedules: more than one schedule is named {name:?}"
         );
         let field = format!("schedules {name:?}");
-        let (platform, chat) = served_chat(&section.chat, conversations, platforms, &format!("{field}.chat"))?;
+        let (platform, chat) = served_chat(&section.chat, served_chats, platforms, &format!("{field}.chat"))?;
         ensure!(
             section.every_secs >= MIN_SCHEDULE_SECS,
             "{field}.everySecs: at least {MIN_SCHEDULE_SECS}"
@@ -332,16 +332,16 @@ pub(super) fn read_file(path: &Path) -> Result<ConfigFile> {
 }
 
 /// The chats the bot answers in and the users who may approve, each on a configured platform.
-fn access(section: &AccessSection, platforms: &HashSet<&str>) -> Result<(Conversations, Approvers)> {
-    let conversations = entries(&section.conversations, platforms, "access.conversations")?
+fn access(section: &AccessSection, platforms: &HashSet<&str>) -> Result<(ServedChats, Approvers)> {
+    let served_chats = entries(&section.chats, platforms, "access.chats")?
         .into_iter()
-        .map(|(platform, id)| (platform, ConversationId(id)))
+        .map(|(platform, id)| (platform, ChatId(id)))
         .collect();
     let approvers = entries(&section.approvers, platforms, "access.approvers")?
         .into_iter()
         .map(|(platform, id)| (platform, UserId(id)))
         .collect();
-    Ok((conversations, approvers))
+    Ok((served_chats, approvers))
 }
 
 /// The server's settings that the file gives: its limits over the defaults, its texts, and
@@ -349,11 +349,11 @@ fn access(section: &AccessSection, platforms: &HashSet<&str>) -> Result<(Convers
 pub(super) fn server_config(
     limits: &LimitsSection,
     replies: Replies,
-    conversations: Conversations,
+    served_chats: ServedChats,
     approvers: Approvers,
 ) -> ServerConfig {
     let mut config = ServerConfig {
-        conversations,
+        served_chats,
         approvers,
         replies,
         ..ServerConfig::default()
@@ -383,16 +383,16 @@ pub(super) fn server_config(
 /// one of `platforms`.
 fn served_chat(
     chat: &str,
-    conversations: &Conversations,
+    served_chats: &ServedChats,
     platforms: &HashSet<&str>,
     field: &str,
-) -> Result<(String, ConversationId)> {
+) -> Result<(String, ChatId)> {
     let mut split = entries(&[chat.to_string()], platforms, field)?;
     let (platform, id) = split.pop().expect("entries gives one pair for each entry");
-    let served = (platform, ConversationId(id));
+    let served = (platform, ChatId(id));
     ensure!(
-        conversations.contains(&served),
-        "{field}: {chat:?} is not in access.conversations"
+        served_chats.contains(&served),
+        "{field}: {chat:?} is not in access.chats"
     );
     Ok(served)
 }
@@ -417,7 +417,7 @@ fn entries(entries: &[String], platforms: &HashSet<&str>, field: &str) -> Result
 
 /// The server's sections of a file that configures no platform.
 #[cfg(test)]
-pub(super) const SERVER: &str = "[access]\nconversations = []\n[sessions]\ndir = \"d\"\n";
+pub(super) const SERVER: &str = "[access]\nchats = []\n[sessions]\ndir = \"d\"\n";
 
 #[cfg(test)]
 mod tests {
@@ -431,7 +431,7 @@ mod tests {
     fn the_file_is_read_within_bounds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("im.toml");
-        let file = "[slack]\n[access]\nconversations = []\n[sessions]\ndir = \"/data/sessions\"\n";
+        let file = "[slack]\n[access]\nchats = []\n[sessions]\ndir = \"/data/sessions\"\n";
         std::fs::write(&path, format!("{file}# {}", "x".repeat(64 * 1024))).unwrap();
         assert!(format!("{:#}", read_file(&path).err().unwrap()).contains("exceeds"));
     }
@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn entries_without_a_platform_or_an_id_are_refused() {
         for entry in ["C1", ":C1", "slack:"] {
-            let error = entries(&[entry.into()], &slack_only(), "access.conversations").unwrap_err();
+            let error = entries(&[entry.into()], &slack_only(), "access.chats").unwrap_err();
             assert!(error.to_string().contains("platform:id"), "{entry}: {error}");
         }
     }
@@ -468,10 +468,10 @@ mod tests {
     /// The schedules of a file that serves slack:C1, with `schedules` after its server's
     /// sections.
     fn checked_schedules(schedules: &str) -> Result<Vec<(Duration, Trigger)>> {
-        let config = format!("[access]\nconversations = [\"slack:C1\"]\n[sessions]\ndir = \"d\"\n{schedules}");
+        let config = format!("[access]\nchats = [\"slack:C1\"]\n[sessions]\ndir = \"d\"\n{schedules}");
         let file = ConfigFile::parse(&config)?;
-        let (conversations, _) = access(&file.access, &slack_only())?;
-        super::schedules(&file.schedules, &conversations, &slack_only())
+        let (served_chats, _) = access(&file.access, &slack_only())?;
+        super::schedules(&file.schedules, &served_chats, &slack_only())
     }
 
     const HOURLY: &str =
@@ -482,7 +482,7 @@ mod tests {
         let schedules = checked_schedules(HOURLY).unwrap();
         let trigger = Trigger {
             platform: "slack".into(),
-            chat: ConversationId("C1".into()),
+            chat: ChatId("C1".into()),
             title: "hourly".into(),
             prompt: "look around".into(),
             source: "schedule:hourly".into(),
@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn a_schedule_that_cannot_run_as_written_is_refused() {
         let cases = [
-            (HOURLY.replace("slack:C1", "slack:C2"), "is not in access.conversations"),
+            (HOURLY.replace("slack:C1", "slack:C2"), "is not in access.chats"),
             (HOURLY.replace("slack:C1", "teams:C1"), "not configured"),
             (HOURLY.replace("3600", "59"), "everySecs: at least 60"),
             (HOURLY.replace("look around", " "), "prompt is empty"),
@@ -519,11 +519,10 @@ mod tests {
     /// server's sections.
     fn checked_chats(chats: &str) -> Result<Vec<OwnChat>> {
         let platforms = HashSet::from(["slack", "feishu"]);
-        let config =
-            format!("[access]\nconversations = [\"slack:C1\", \"feishu:oc_1\"]\n[sessions]\ndir = \"d\"\n{chats}");
+        let config = format!("[access]\nchats = [\"slack:C1\", \"feishu:oc_1\"]\n[sessions]\ndir = \"d\"\n{chats}");
         let file = ConfigFile::parse(&config)?;
-        let (conversations, _) = access(&file.access, &platforms)?;
-        super::chats(&file.chats, &conversations, &platforms)
+        let (served_chats, _) = access(&file.access, &platforms)?;
+        super::chats(&file.chats, &served_chats, &platforms)
     }
 
     const PROD: &str = "[[chats]]\nchat = \"slack:C1\"\nagent = \"prod\"\napprovers = [\"slack:U9\"]\n";
@@ -532,7 +531,7 @@ mod tests {
     fn a_chat_has_an_agent_and_approvers_of_its_own() {
         let prod = OwnChat {
             platform: "slack".into(),
-            chat: ConversationId("C1".into()),
+            chat: ChatId("C1".into()),
             agent: Some("prod".into()),
             approvers: Some(vec![UserId("U9".into())]),
             daily: DailyLimit::default(),
@@ -551,7 +550,7 @@ mod tests {
         let cases = [
             (
                 PROD.replace("slack:C1", "slack:C2"),
-                "chats: \"slack:C2\" is not in access.conversations",
+                "chats: \"slack:C2\" is not in access.chats",
             ),
             (PROD.replace("slack:C1", "teams:C1"), "which is not configured"),
             (
@@ -614,8 +613,7 @@ mod tests {
     #[test]
     fn a_configuration_needs_access_and_a_session_directory() {
         assert!(ConfigFile::parse("[slack]\n").is_err());
-        let file =
-            ConfigFile::parse("[slack]\n[access]\nconversations = []\n[sessions]\ndir = \"/data/sessions\"\n").unwrap();
+        let file = ConfigFile::parse("[slack]\n[access]\nchats = []\n[sessions]\ndir = \"/data/sessions\"\n").unwrap();
         assert_eq!(file.platforms, [("slack".to_string(), toml::Table::new())]);
         assert_eq!(
             file.sessions.sessions_in().unwrap(),
@@ -625,7 +623,7 @@ mod tests {
 
     #[test]
     fn the_sessions_are_kept_in_a_directory_or_in_postgres_one_of_them() {
-        let file = |section: &str| ConfigFile::parse(&format!("[access]\nconversations = []\n[sessions]\n{section}"));
+        let file = |section: &str| ConfigFile::parse(&format!("[access]\nchats = []\n[sessions]\n{section}"));
         let sessions = |section: &str| file(section)?.sessions.sessions_in();
         let url = "postgres://zx:secret@db.internal:5432/zx";
         assert_eq!(
@@ -657,7 +655,7 @@ mod tests {
     fn the_strings_of_the_servers_sections_name_variables_and_only_the_url_is_a_credential() {
         let path = std::env::var("PATH").unwrap();
         let file = ConfigFile::parse(
-            "[access]\nconversations = []\n[sessions]\ndir = \"${PATH}/sessions\"\n[replies]\nworking = \"$5 or $$5\"\n",
+            "[access]\nchats = []\n[sessions]\ndir = \"${PATH}/sessions\"\n[replies]\nworking = \"$5 or $$5\"\n",
         )
         .unwrap();
         assert_eq!(

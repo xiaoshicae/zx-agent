@@ -136,7 +136,7 @@ impl SessionQuery {
     }
 
     /// `sessions`, each of which matches, in the order and number [`SessionList::new`] gives.
-    fn arrange(&self, mut sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
+    fn arrange(&self, mut sessions: Vec<ListedSession>) -> Vec<ListedSession> {
         // Newest first: a session started in the millisecond another was last written to is
         // the newer one. The ID breaks the ties left, so the order does not depend on the
         // storage's.
@@ -153,9 +153,9 @@ impl SessionQuery {
     }
 }
 
-/// One session in a listing.
+/// One session in a listing (pi: `SessionInfo`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionInfo {
+pub struct ListedSession {
     /// The session ID from the header.
     pub id: String,
     /// The working directory the session was started in.
@@ -165,7 +165,7 @@ pub struct SessionInfo {
     /// When the last record was written; the start for a session without records.
     pub last_activity_ms: u64,
     /// User and assistant messages in the model's context.
-    pub messages: usize,
+    pub message_count: usize,
     /// The first prompt typed into the session, as typed.
     pub first_prompt: Option<String>,
     /// The session's name, if it was given one.
@@ -174,7 +174,7 @@ pub struct SessionInfo {
     pub labels: BTreeMap<String, String>,
 }
 
-impl SessionInfo {
+impl ListedSession {
     /// What a listing shows of the session in `transcript`. A storage that keeps no listing
     /// of its sessions builds it from a snapshot ([`Transcript::snapshot`]).
     pub fn of(transcript: &Transcript) -> Self {
@@ -195,7 +195,7 @@ impl SessionInfo {
             cwd: header.cwd.clone(),
             started_ms: header.timestamp,
             last_activity_ms: transcript.entries().last().map_or(header.timestamp, Entry::timestamp),
-            messages: transcript
+            message_count: transcript
                 .messages()
                 .iter()
                 .filter(|message| matches!(message, Message::User(_) | Message::Assistant(_)))
@@ -229,7 +229,7 @@ pub struct Unreadable {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionList {
     /// The sessions asked for, most recently active first.
-    pub sessions: Vec<SessionInfo>,
+    pub sessions: Vec<ListedSession>,
     /// What the storage found where it looked for those sessions and could not read; it is
     /// left as it is.
     pub unreadable: Vec<Unreadable>,
@@ -241,7 +241,7 @@ impl SessionList {
     /// first, of those last active at the same moment the one started later first, and no
     /// more of them than the limit; `unreadable` in the order of their locations, so that a
     /// listing does not depend on the order in which the storage found what it holds.
-    pub fn new(query: &SessionQuery, sessions: Vec<SessionInfo>, mut unreadable: Vec<Unreadable>) -> Self {
+    pub fn new(query: &SessionQuery, sessions: Vec<ListedSession>, mut unreadable: Vec<Unreadable>) -> Self {
         unreadable.sort_by(|a, b| a.location.cmp(&b.location));
         Self {
             sessions: query.arrange(sessions),
@@ -257,13 +257,13 @@ mod tests {
     use super::*;
     use crate::transcript::SESSION_VERSION;
 
-    fn session(id: &str, last_activity_ms: u64) -> SessionInfo {
-        SessionInfo {
+    fn session(id: &str, last_activity_ms: u64) -> ListedSession {
+        ListedSession {
             id: id.into(),
             cwd: "/w".into(),
             started_ms: 0,
             last_activity_ms,
-            messages: 0,
+            message_count: 0,
             first_prompt: None,
             name: None,
             labels: BTreeMap::new(),
@@ -360,11 +360,11 @@ mod tests {
     #[test]
     fn of_sessions_last_active_at_the_same_moment_the_one_started_later_comes_first() {
         // A session started in the millisecond another was last written to is the newer one.
-        let older = SessionInfo {
+        let older = ListedSession {
             started_ms: 1,
             ..session("a", 5)
         };
-        let newer = SessionInfo {
+        let newer = ListedSession {
             started_ms: 5,
             ..session("z", 5)
         };

@@ -28,7 +28,7 @@ pub(super) enum Command {
     /// `/compact`: summarize the old part of the conversation.
     Compact,
     /// A command without what it needs, or with what it does not take, and how to use it.
-    Usage(&'static str),
+    Invalid(&'static str),
 }
 
 /// The command `text` runs, if it starts with one: its first word, slash included, names
@@ -40,10 +40,10 @@ pub(super) fn parse(text: &str) -> Option<Command> {
     match word.strip_prefix('/')? {
         NAME => Some(match SessionName::new(input) {
             Some(name) => Command::Name(name),
-            None => Command::Usage("give the session a name: /name <name>"),
+            None => Command::Invalid("give the session a name: /name <name>"),
         }),
         COMPACT if input.trim().is_empty() => Some(Command::Compact),
-        COMPACT => Some(Command::Usage("/compact takes no input")),
+        COMPACT => Some(Command::Invalid("/compact takes no input")),
         _ => None,
     }
 }
@@ -95,7 +95,7 @@ mod tests {
         match parse(text)? {
             Command::Name(name) => Some(name.as_str().to_string()),
             Command::Compact => Some("compact".to_string()),
-            Command::Usage(usage) => Some(format!("usage: {usage}")),
+            Command::Invalid(hint) => Some(format!("usage: {hint}")),
         }
     }
 

@@ -418,7 +418,7 @@ impl ImChannel for SlackChannel {
 
     /// `reactions.add` with the `eyes` reaction (needs `reactions:write`).
     async fn acknowledge(&self, message: &MessageRef) -> Result<(), ImError> {
-        let body = json!({"channel": message.at.conversation.0, "timestamp": message.id.0, "name": ACK_REACTION});
+        let body = json!({"channel": message.at.chat.0, "timestamp": message.id.0, "name": ACK_REACTION});
         match self
             .call("reactions.add", &self.config.bot_token, &[], Some(&body))
             .await
@@ -487,6 +487,6 @@ fn next_cursor(answer: &Value) -> Option<&str> {
 fn read_in_part(at: &Destination, thread: &ThreadId, why: &str) -> ImError {
     ImError::Transport(format!(
         "slack conversations.replies: thread {thread} in {} was not read to its end, so its latest messages may be missing: {why}",
-        at.conversation
+        at.chat
     ))
 }

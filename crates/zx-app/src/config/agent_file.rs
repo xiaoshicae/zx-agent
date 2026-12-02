@@ -141,7 +141,7 @@ impl AgentFile {
             agent.tools = tools;
         }
         if let Some(count) = continue_on_length {
-            agent.continue_on_length = count;
+            agent.max_continuations = count;
         }
         permissions.apply(&mut agent.permissions)?;
         limits.apply(&mut agent.limits)?;

@@ -297,9 +297,12 @@ mod tests {
             Asked::new(Asking::AsConfigured, &approving, &offered),
             Asked::Nothing
         ));
-        let mut asking = Permissions::default();
-        asking.ask = names(&["bash"]);
-        assert!(matches!(Asked::new(Asking::Never, &asking, &offered), Asked::Nothing));
+        let mut permissions = Permissions::default();
+        permissions.ask = names(&["bash"]);
+        assert!(matches!(
+            Asked::new(Asking::Never, &permissions, &offered),
+            Asked::Nothing
+        ));
     }
 
     #[test]

@@ -56,8 +56,8 @@ pub struct ContainerSettings {
     pub network: Option<String>,
     /// Whether commands may change the workspace; writable by default.
     pub workspace: Option<Access>,
-    /// Whether commands may change the container's own files; writable by default.
-    pub root: Option<Access>,
+    /// Whether commands may change the container's root filesystem; writable by default.
+    pub rootfs: Option<Access>,
 }
 
 /// An external MCP server whose listed tools the model may call, connected when the host
@@ -65,7 +65,7 @@ pub struct ContainerSettings {
 /// agent's `permissions.allow` lists them, or the server is trusted to say which only read.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct McpServer {
+pub struct McpServerSettings {
     /// ASCII lowercase letters, digits and `-`. Its tools reach the model as `<name>__<tool>`.
     pub name: String,
     /// The server's MCP endpoint (Streamable HTTP).
@@ -94,7 +94,7 @@ pub struct McpServer {
     pub timeout_secs: Option<u64>,
 }
 
-impl McpServer {
+impl McpServerSettings {
     /// The settings the server is connected with: every key of its entry, its calls bounded
     /// by `timeoutSecs` or else by `tool_timeout`, and its requests sent through `proxy`.
     fn server_config(&self, tool_timeout: Duration, proxy: &Proxy) -> ServerConfig {
@@ -155,7 +155,7 @@ pub struct Config {
     /// What is known about models, by ID (`[[models]]`): the context window and prices.
     pub models: HashMap<String, ModelMeta>,
     /// External MCP servers.
-    pub mcp: Vec<McpServer>,
+    pub mcp: Vec<McpServerSettings>,
     /// How the program's own connections reach the network: those to the model, the MCP
     /// servers, the chat platforms and the trace collector. `[proxy]` gives the proxies,
     /// which replace the environment's; without it, the environment's apply as the HTTP
@@ -209,7 +209,7 @@ struct RawConfig {
     container: ContainerSettings,
     tool_output: RawToolOutput,
     models: Vec<RawModel>,
-    mcp: Vec<McpServer>,
+    mcp: Vec<McpServerSettings>,
     /// `None` without a `[proxy]` table, which leaves the proxies to the environment.
     proxy: Option<RawProxy>,
 }
@@ -318,14 +318,14 @@ impl Config {
     pub(crate) fn mcp_tool_names(&self) -> Result<Vec<String>> {
         let mut servers = HashSet::new();
         let mut names = Vec::new();
-        for (server, config) in self.mcp.iter().zip(self.mcp_servers()) {
-            let name = server.name.as_str();
+        for (settings, server_config) in self.mcp.iter().zip(self.mcp_servers()) {
+            let name = settings.name.as_str();
             // Before the settings are checked, which would name the field they have for it.
             ensure!(
-                server.timeout_secs != Some(0),
+                settings.timeout_secs != Some(0),
                 "MCP server {name}: timeoutSecs must be greater than zero"
             );
-            names.extend(config.validate().map_err(anyhow::Error::msg)?);
+            names.extend(server_config.validate().map_err(anyhow::Error::msg)?);
             ensure!(servers.insert(name), "more than one MCP server is named {name:?}");
         }
         Ok(names)
@@ -398,7 +398,7 @@ impl ContainerSettings {
             pids_limit,
             network,
             workspace,
-            root,
+            rootfs,
         } = self;
         let Some(image) = image else {
             bail!("execution = \"container\" needs container.image");
@@ -419,8 +419,8 @@ impl ContainerSettings {
         if let Some(access) = *workspace {
             config.workspace_access = access;
         }
-        if let Some(access) = *root {
-            config.root_access = access;
+        if let Some(access) = *rootfs {
+            config.rootfs_access = access;
         }
         config.validate().map_err(container_error)?;
         Ok(config)
@@ -489,7 +489,7 @@ impl RawConfig {
             max_tokens,
             tool_timeout_secs,
             approval_timeout_secs,
-            secret_files: secret_files(secrets, parent)?,
+            secret_files: resolved_secret_files(secrets, parent)?,
             provider: ProviderSettings::from_table(provider)?,
             execution: execution.unwrap_or_else(|| LOCAL.to_string()),
             container,
@@ -557,7 +557,7 @@ fn check_model(id: &str, meta: &ModelMeta) -> Result<()> {
 }
 
 /// The secret files, relative to `parent`, the directory of config.toml.
-fn secret_files(paths: Vec<PathBuf>, parent: &Path) -> Result<Vec<PathBuf>> {
+fn resolved_secret_files(paths: Vec<PathBuf>, parent: &Path) -> Result<Vec<PathBuf>> {
     ensure!(
         paths.iter().all(|path| !path.as_os_str().is_empty()),
         "secretFiles: an entry must not be empty"

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use tokio_postgres::Row;
 
 use super::{Database, Failure, bigint};
-use crate::{ChatUsage, ConversationId, UsageStore};
+use crate::{ChatId, ChatUsage, UsageStore};
 
 /// The daily usage, kept in the database.
 pub(crate) struct PostgresUsage {
@@ -62,7 +62,7 @@ fn used(row: &Row) -> Result<ChatUsage, Failure> {
     let tokens: i64 = row.try_get(2)?;
     Ok(ChatUsage {
         platform: row.try_get(0)?,
-        chat: ConversationId(row.try_get(1)?),
+        chat: ChatId(row.try_get(1)?),
         tokens: u64::try_from(tokens).map_err(|_| Failure::Other(format!("{tokens} tokens is no count")))?,
         cost: row.try_get(3)?,
     })
@@ -76,7 +76,7 @@ mod tests {
     fn used(chat: &str, tokens: u64, cost: f64) -> ChatUsage {
         ChatUsage {
             platform: "slack".into(),
-            chat: ConversationId(chat.into()),
+            chat: ChatId(chat.into()),
             tokens,
             cost,
         }

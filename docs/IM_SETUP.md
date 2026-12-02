@@ -75,14 +75,14 @@
 # [feishu]
 
 [access]
-conversations = ["slack:C0123456789"]   # 只在这些频道、群或私聊中回答，其他地方只回 replies.unauthorized
+chats = ["slack:C0123456789"]   # 只在这些频道、群或私聊中回答，其他地方只回 replies.unauthorized
 approvers = ["slack:U0123456789"]       # 能批准或拒绝的人；为空时审批只能超时
 
 [sessions]
 dir = "/data/sessions"
 ```
 
-第一次接入还不知道 ID 时，可以先写 `conversations = []` 启动：此时每条要机器人回答的消息都被拒绝，日志里正好留下要填的 ID（见下一节），填好后让它重读名单（见本节末尾）。
+第一次接入还不知道 ID 时，可以先写 `chats = []` 启动：此时每条要机器人回答的消息都被拒绝，日志里正好留下要填的 ID（见下一节），填好后让它重读名单（见本节末尾）。
 
 凭据建议放在环境变量（Kubernetes 中为 Secret）里，`im.toml` 只引用变量；`zx-im` 执行的命令看不到存放密钥的变量（飞书的 App ID 不是密钥，不隐藏）。启动：
 
@@ -92,14 +92,14 @@ export SLACK_BOT_TOKEN=xoxb-...
 zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3600
 ```
 
-改了 `[access]`（`conversations` 与 `approvers`）不必重启：向 `zx-im` 进程发 SIGHUP（如 `kill -HUP "$(pidof zx-im)"`），日志记一条 `reloaded`；文件有错时保留原名单，记一条 `failed`。其他段的改动要重启，规则见 [REFERENCE.md](REFERENCE.md#名单与重读)；Kubernetes 中的做法见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
+改了 `[access]`（`chats` 与 `approvers`）不必重启：向 `zx-im` 进程发 SIGHUP（如 `kill -HUP "$(pidof zx-im)"`），日志记一条 `reloaded`；文件有错时保留原名单，记一条 `failed`。其他段的改动要重启，规则见 [REFERENCE.md](REFERENCE.md#名单与重读)；Kubernetes 中的做法见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
 
 ## 取得 ID
 
-名单写的是“平台:ID”。最省事的做法是从日志取：不在名单里的聊天发来要机器人回答的消息，会收到 `replies.unauthorized` 的回复（默认为 “Not authorized: …”，不调用模型），日志的 `unauthorized` 行写明平台、聊天（`conversation`）与发送人（`user`）。
+名单写的是“平台:ID”。最省事的做法是从日志取：不在名单里的聊天发来要机器人回答的消息，会收到 `replies.unauthorized` 的回复（默认为 “Not authorized: …”，不调用模型），日志的 `unauthorized` 行写明平台、聊天（`chat`）与发送人（`user`）。
 
-- **加一个群或频道：** 请人在里面 @ 机器人一次，取 `conversation`。
-- **加一个审批人：** 请这个人私聊机器人一句，取 `user`；要让这个人私聊使用机器人，同一行的 `conversation` 就是私聊的 ID，也加进 `conversations`。日志行没有姓名，一次只请一个人发，按时间对上人。
+- **加一个群或频道：** 请人在里面 @ 机器人一次，取 `chat`。
+- **加一个审批人：** 请这个人私聊机器人一句，取 `user`；要让这个人私聊使用机器人，同一行的 `chat` 就是私聊的 ID，也加进 `chats`。日志行没有姓名，一次只请一个人发，按时间对上人。
 - **审批人要在机器人发卡片的群里**，才能看到并点击卡片；私聊里的卡片只有提问的人看得到。
 
 飞书的 open_id（`ou_…`）按应用区分，同一个人在不同应用里的 open_id 不同，要用本应用的。日志之外还有三种取法：
@@ -139,11 +139,11 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 | 现象 | 原因与处理 |
 |---|---|
-| 机器人回复 “Not authorized…” | 聊天不在 `conversations` 中：从 `unauthorized` 日志行取 ID 加入，再发 SIGHUP 或重启 |
-| 聊天加进 `conversations` 并发了 SIGHUP，机器人仍回复 “Not authorized…” | 日志有一条这个聊天的 `deferred`：`[[chats]]` 给它的设置与生效中的不同（通常是文件给了它自己的设置），重读不让它按别的设置开始服务，重启后服务 |
+| 机器人回复 “Not authorized…” | 聊天不在 `chats` 中：从 `unauthorized` 日志行取 ID 加入，再发 SIGHUP 或重启 |
+| 聊天加进 `chats` 并发了 SIGHUP，机器人仍回复 “Not authorized…” | 日志有一条这个聊天的 `deferred`：`[[chats]]` 给它的设置与生效中的不同（通常是文件给了它自己的设置），重读不让它按别的设置开始服务，重启后服务 |
 | 点审批按钮后提示只有名单里的人能批 | 点的人不在 `approvers` 中 |
 | 审批卡片一直没人能点 | `approvers` 为空时审批只能超时 |
 
 ---
 
-IM_SETUP.md · v0.5 · 2026年11月
+IM_SETUP.md · v0.6 · 2026年12月

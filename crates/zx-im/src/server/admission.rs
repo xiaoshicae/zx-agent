@@ -134,10 +134,10 @@ mod tests {
     #[test]
     fn moving_between_queues_keeps_one_reservation() {
         let budget = budget(1, 6);
-        let inbox = budget.try_reserve(6).unwrap();
+        let permit = budget.try_reserve(6).unwrap();
         assert!(budget.try_reserve(0).is_none());
         let queues = InputQueues::default();
-        queues.steer(PendingInput::held("中文", inbox.resize("中文".len()).unwrap()));
+        queues.steer(PendingInput::held("中文", permit.resize("中文".len()).unwrap()));
         assert_eq!(budget.reserved(), (1, 6));
         for pending in queues.take_all() {
             assert!(budget.try_reserve(1).is_none(), "taken back, still reserved");

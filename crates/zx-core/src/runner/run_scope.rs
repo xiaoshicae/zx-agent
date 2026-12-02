@@ -214,7 +214,7 @@ impl<'a> RunScope<'a> {
     /// Open the run: announce it, record a result for each call an interrupted run left
     /// without one, and find the input the run starts with. An error says why the run cannot
     /// start.
-    pub(super) async fn open(&mut self, begin: Start) -> Result<FirstInput, String> {
+    pub(super) async fn open(&mut self, start: Start) -> Result<FirstInput, String> {
         let config = self.config;
         self.target
             .emit(EventKind::RunStart {
@@ -224,20 +224,20 @@ impl<'a> RunScope<'a> {
             .await;
         // A failed answer that a continuation drops goes before recovery would answer its
         // calls, which never ran.
-        if matches!(begin, Start::Continue) {
+        if matches!(start, Start::Continue) {
             self.omit_failed_answer().await?;
         }
         // Before any system prompt change or input, so that results directly follow their calls.
         self.recover_interrupted_calls()
             .await
             .map_err(|error| format!("{error:#}"))?;
-        match begin {
+        match start {
             Start::Message(message) => Ok(FirstInput::Message(message)),
             Start::Continue => self.continuation(),
         }
     }
 
-    /// Compact with `trigger`, summarizing the old prefix; the pause follows how it ends. When
+    /// Compact on `initiative`, summarizing the old prefix; the pause follows how it ends. When
     /// it ends `Completed`, the session's projection is the new context. `attempt` is the
     /// attempt of the run that compacts, for the events of the summary; 1 outside a run. A
     /// summary that the run's model would make, without the prices its cost budget needs,

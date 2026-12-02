@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use tokio_postgres::Row;
 use zx_agent::transcript::{
-    LoadedSession, LogRecord, SessionHeader, SessionInfo, SessionList, SessionLog, SessionQuery, SessionStorage,
+    ListedSession, LoadedSession, LogRecord, SessionHeader, SessionList, SessionLog, SessionQuery, SessionStorage,
     Transcript, Unreadable,
 };
 
@@ -142,7 +142,7 @@ impl SessionStorage for PostgresSessions {
             for session in loaded {
                 let id = session.header.id.clone();
                 match Transcript::snapshot(session) {
-                    Ok(transcript) => sessions.push(SessionInfo::of(&transcript)),
+                    Ok(transcript) => sessions.push(ListedSession::of(&transcript)),
                     Err(error) => unreadable.push(Unreadable {
                         error: format!("session {id}: {error:#}"),
                         location: id,

@@ -86,24 +86,24 @@ pub(super) enum What {
         stop: StopReason,
     },
     ToolStart {
-        call: String,
+        call_id: String,
         tool: String,
     },
     Decision {
-        call: String,
+        call_id: String,
         /// The policies' decision, without its reason, which may quote the call.
         decision: &'static str,
     },
     ApprovalRequested {
-        call: String,
+        call_id: String,
     },
     ApprovalResolved {
-        call: String,
+        call_id: String,
         result: ApprovalResult,
         wait_ms: u64,
     },
     ToolEnd {
-        call: String,
+        call_id: String,
         is_error: bool,
         /// What the tool spent on work of its own, when it reported some.
         usage: Option<Usage>,
@@ -130,7 +130,7 @@ pub(super) enum What {
         phase: &'static str,
     },
     Recovered {
-        call: String,
+        call_id: String,
         tool: String,
         state: Interruption,
     },
@@ -174,17 +174,17 @@ impl Signal {
                 tool_name,
                 ..
             } => What::ToolStart {
-                call: tool_call_id.clone(),
+                call_id: tool_call_id.clone(),
                 tool: tool_name.clone(),
             },
             EventKind::ToolDecision {
                 tool_call_id, decision, ..
             } => What::Decision {
-                call: tool_call_id.clone(),
+                call_id: tool_call_id.clone(),
                 decision: decision.name(),
             },
             EventKind::ApprovalRequested { tool_call_id, .. } => What::ApprovalRequested {
-                call: tool_call_id.clone(),
+                call_id: tool_call_id.clone(),
             },
             EventKind::ApprovalResolved {
                 tool_call_id,
@@ -192,7 +192,7 @@ impl Signal {
                 wait_ms,
                 ..
             } => What::ApprovalResolved {
-                call: tool_call_id.clone(),
+                call_id: tool_call_id.clone(),
                 result: *approval,
                 wait_ms: *wait_ms,
             },
@@ -202,7 +202,7 @@ impl Signal {
                 usage,
                 ..
             } => What::ToolEnd {
-                call: tool_call_id.clone(),
+                call_id: tool_call_id.clone(),
                 is_error: *is_error,
                 usage: usage.clone(),
             },
@@ -233,7 +233,7 @@ impl Signal {
                 tool_name,
                 state,
             } => What::Recovered {
-                call: tool_call_id.clone(),
+                call_id: tool_call_id.clone(),
                 tool: tool_name.clone(),
                 state: *state,
             },

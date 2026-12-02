@@ -13,13 +13,13 @@ use crate::time::duration_ms;
 impl Running<'_> {
     /// Recover from a context overflow by compacting once, or schedule a retry; an error
     /// says why the run ends instead. Both are requests, so both need budget. `failed` is
-    /// the response that failed, in the session as `entry_id`; `task_steps` counts the steps
-    /// of its attempt.
+    /// the response that failed, in the session as `failed_id`; `attempt_steps` counts the
+    /// steps of its attempt.
     pub(super) async fn after_failure(
         &mut self,
         failed: &AssistantMessage,
-        entry_id: &str,
-        task_steps: u32,
+        failed_id: &str,
+        attempt_steps: u32,
     ) -> Result<(), RunStop> {
         let error = failed.failure_reason();
         let cancelled = self.scope.is_cancelled();
@@ -28,7 +28,7 @@ impl Running<'_> {
             // A context the model rejects as too long fails again however often it is sent:
             // compact once and continue. Not a retry, so it has its own limit: once per run,
             // until an answer succeeds again (more than one step in the attempt).
-            let refusal = if self.overflow_recovered && task_steps <= 1 {
+            let refusal = if self.overflow_recovered && attempt_steps <= 1 {
                 Some("the context still overflowed after compacting it once".to_string())
             } else {
                 self.scope.pause.refusal()
@@ -40,7 +40,7 @@ impl Running<'_> {
                 return Err(RunStop::Failed(error.to_string()));
             }
             self.scope
-                .recover_overflow(error, entry_id, &mut self.accounting)
+                .recover_overflow(error, failed_id, &mut self.accounting)
                 .await?;
             self.overflow_recovered = true;
             return Ok(());
@@ -56,24 +56,24 @@ impl Running<'_> {
             )));
         }
         self.scope
-            .schedule_retry(self.retry, &mut self.accounting, failed, entry_id)
+            .schedule_retry(self.retry, &mut self.accounting, failed, failed_id)
             .await
     }
 }
 
 impl RunScope<'_> {
-    /// Keep the failed answer `entry_id` in the session but drop it from the model context, so
+    /// Keep the failed answer `answer_id` in the session but drop it from the model context, so
     /// that the next attempt continues from the message before it without repeating the user
     /// message.
-    pub(super) async fn omit_answer(&mut self, entry_id: &str) -> Result<(), String> {
+    pub(super) async fn omit_answer(&mut self, answer_id: &str) -> Result<(), String> {
         let index = self
             .transcript
             .projection()
             .iter()
-            .position(|item| item.entry_id == entry_id);
-        let edit = self
+            .position(|item| item.entry_id == answer_id);
+        let edit_id = self
             .transcript
-            .append_context_edit(entry_id, None)
+            .append_context_edit(answer_id, None)
             .await
             .map_err(|error| format!("cannot omit the failed attempt: {error:#}"))?;
         if let Some(index) = index {
@@ -81,7 +81,7 @@ impl RunScope<'_> {
                 .emit(EventKind::ContextEdited {
                     index,
                     replacement: None,
-                    entry_id: edit,
+                    entry_id: edit_id,
                 })
                 .await;
         }
@@ -94,13 +94,13 @@ impl RunScope<'_> {
     pub(super) async fn recover_overflow(
         &mut self,
         error: &str,
-        failed_entry: &str,
+        failed_id: &str,
         accounting: &mut RunAccounting,
     ) -> Result<(), RunStop> {
         self.target
             .emit(EventKind::ContextOverflow { error: error.into() })
             .await;
-        self.omit_answer(failed_entry).await.map_err(RunStop::Failed)?;
+        self.omit_answer(failed_id).await.map_err(RunStop::Failed)?;
         let compacted = self.compact_for_run(accounting).await;
         let reason = match compacted.end {
             End::Completed { .. } => return Ok(()),
@@ -125,9 +125,9 @@ impl RunScope<'_> {
         retry: &RetryPolicy,
         accounting: &mut RunAccounting,
         failed: &AssistantMessage,
-        failed_entry: &str,
+        failed_id: &str,
     ) -> Result<(), RunStop> {
-        self.omit_answer(failed_entry).await.map_err(RunStop::Failed)?;
+        self.omit_answer(failed_id).await.map_err(RunStop::Failed)?;
         accounting.retries = accounting.retries.saturating_add(1);
         let delay = retry.delay_for(accounting.retries, failed);
         self.target

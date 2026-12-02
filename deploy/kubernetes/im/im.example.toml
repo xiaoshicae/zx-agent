@@ -8,7 +8,7 @@
 # [feishu]
 
 [access]
-conversations = ["slack:C0123456789"]
+chats = ["slack:C0123456789"]
 approvers = ["slack:U0123456789"]
 
 [limits]

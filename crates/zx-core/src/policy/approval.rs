@@ -70,9 +70,9 @@ impl ApprovalGate {
         }
     }
 
-    /// Open a request for the host to answer, with an ID of its own ([`request_id`]).
+    /// Open a request for the host to answer, with an ID of its own ([`new_approval_id`]).
     pub(crate) fn open(&self) -> Waiting<'_> {
-        let id = request_id();
+        let id = new_approval_id();
         let (decide, answer) = oneshot::channel();
         lock(&self.state).waiting.insert(id.clone(), decide);
         Waiting { gate: self, id, answer }
@@ -91,7 +91,7 @@ impl ApprovalGate {
 
 /// A new ID for an approval request: the model chooses the IDs of its calls and may repeat
 /// one, and a late answer must not reach another request.
-pub(crate) fn request_id() -> String {
+pub(crate) fn new_approval_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
@@ -103,7 +103,7 @@ fn granted(calls: &[(String, Value)], call: &ToolCall) -> bool {
 
 /// How a request ended.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RequestEnd {
+pub(crate) enum ApprovalEnd {
     Decided(ApprovalDecision),
     /// Nobody answered within this time.
     TimedOut(Duration),
@@ -126,16 +126,16 @@ impl Waiting<'_> {
     }
 
     /// Wait for the host's answer, at most `timeout` and until `cancel` is cancelled.
-    pub(crate) async fn wait(&mut self, timeout: Duration, cancel: &CancellationToken) -> RequestEnd {
+    pub(crate) async fn wait(&mut self, timeout: Duration, cancel: &CancellationToken) -> ApprovalEnd {
         tokio::select! {
             biased;
-            () = cancel.cancelled() => RequestEnd::Cancelled,
+            () = cancel.cancelled() => ApprovalEnd::Cancelled,
             decision = &mut self.answer => match decision {
-                Ok(decision) => RequestEnd::Decided(decision),
+                Ok(decision) => ApprovalEnd::Decided(decision),
                 // Only this request's own withdrawal drops the sender unanswered.
-                Err(_) => RequestEnd::Cancelled,
+                Err(_) => ApprovalEnd::Cancelled,
             },
-            () = tokio::time::sleep(timeout) => RequestEnd::TimedOut(timeout),
+            () = tokio::time::sleep(timeout) => ApprovalEnd::TimedOut(timeout),
         }
     }
 }
@@ -166,7 +166,7 @@ mod tests {
         assert!(!gate.resolve(&id, ApprovalDecision::AllowOnce), "answered already");
 
         let end = request.wait(LONG, &CancellationToken::new()).await;
-        assert_eq!(end, RequestEnd::Decided(ApprovalDecision::Deny("not now".into())));
+        assert_eq!(end, ApprovalEnd::Decided(ApprovalDecision::Deny("not now".into())));
     }
 
     #[tokio::test]
@@ -176,14 +176,14 @@ mod tests {
         let mut request = gate.open();
         assert_eq!(
             request.wait(brief, &CancellationToken::new()).await,
-            RequestEnd::TimedOut(brief)
+            ApprovalEnd::TimedOut(brief)
         );
 
         let cancel = CancellationToken::new();
         cancel.cancel();
         // Cancellation counts even when an answer has arrived as well.
         assert!(gate.resolve(request.id(), ApprovalDecision::AllowOnce));
-        assert_eq!(request.wait(LONG, &cancel).await, RequestEnd::Cancelled);
+        assert_eq!(request.wait(LONG, &cancel).await, ApprovalEnd::Cancelled);
     }
 
     #[test]

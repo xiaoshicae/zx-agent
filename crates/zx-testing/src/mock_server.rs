@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 #[derive(Clone, Debug)]
 pub struct Captured {
     /// Request line and headers, lowercased.
-    pub headers: String,
+    pub head: String,
     /// The JSON body; `Null` when the body was empty.
     pub body: Value,
 }
@@ -251,7 +251,7 @@ async fn read_request(stream: &mut TcpStream) -> Option<Captured> {
     let request = crate::http::read_request(stream).await?;
     let body = request.json();
     Some(Captured {
-        headers: request.head_text().to_lowercase(),
+        head: request.head_text().to_lowercase(),
         body,
     })
 }

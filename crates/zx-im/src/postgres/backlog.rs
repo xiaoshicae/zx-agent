@@ -6,9 +6,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio_postgres::Row;
 
-use super::{Database, Failure, now};
+use super::{Database, Failure, now_ms};
 use crate::backlog::HANDLED_FOR;
-use crate::{Backlog, ConversationId, Kept, MessageId, MessageKey};
+use crate::{Backlog, ChatId, Kept, MessageId, MessageKey};
 
 /// The backlog, kept in the database.
 pub(crate) struct PostgresBacklog {
@@ -23,12 +23,12 @@ impl PostgresBacklog {
     /// Remove the rows of messages handled longer ago than [`HANDLED_FOR`].
     async fn prune(&self) -> Result<(), String> {
         // Beyond i64 milliseconds, 24 hours is a rounding error.
-        let window = i64::try_from(HANDLED_FOR.as_millis()).unwrap_or(i64::MAX);
-        let before = now().saturating_sub(window);
+        let window_ms = i64::try_from(HANDLED_FOR.as_millis()).unwrap_or(i64::MAX);
+        let before_ms = now_ms().saturating_sub(window_ms);
         self.database
             .write(
                 "DELETE FROM zx_im_backlog WHERE completed_ms < $1 AND zx_im_fence($2)",
-                &[&before],
+                &[&before_ms],
             )
             .await
             .map(drop)
@@ -42,10 +42,10 @@ impl Backlog for PostgresBacklog {
         let kept = self
             .database
             .write(
-                "INSERT INTO zx_im_backlog (platform, conversation, message, record) \
+                "INSERT INTO zx_im_backlog (platform, chat, message, record) \
                  SELECT $1::text, $2::text, $3::text, $4::text WHERE zx_im_fence($5) \
-                 ON CONFLICT (platform, conversation, message) DO NOTHING",
-                &[&key.platform, &key.conversation.0, &key.message.0, &record],
+                 ON CONFLICT (platform, chat, message) DO NOTHING",
+                &[&key.platform, &key.chat.0, &key.message.0, &record],
             )
             .await
             .map_err(|failure| format!("cannot keep message {}: {failure}", key.message))?;
@@ -54,14 +54,14 @@ impl Backlog for PostgresBacklog {
 
     /// Known as handled also when it was not kept, as [`keep`](Backlog::keep) requires.
     async fn complete(&self, key: &MessageKey) -> Result<(), String> {
-        let now = now();
+        let now_ms = now_ms();
         self.database
             .write(
-                "INSERT INTO zx_im_backlog (platform, conversation, message, record, completed_ms) \
+                "INSERT INTO zx_im_backlog (platform, chat, message, record, completed_ms) \
                  SELECT $1::text, $2::text, $3::text, '', $4::bigint WHERE zx_im_fence($5) \
-                 ON CONFLICT (platform, conversation, message) \
+                 ON CONFLICT (platform, chat, message) \
                  DO UPDATE SET record = '', completed_ms = EXCLUDED.completed_ms",
-                &[&key.platform, &key.conversation.0, &key.message.0, &now],
+                &[&key.platform, &key.chat.0, &key.message.0, &now_ms],
             )
             .await
             .map_err(|failure| format!("cannot complete message {}: {failure}", key.message))?;
@@ -76,7 +76,7 @@ impl Backlog for PostgresBacklog {
             let rows = self
                 .database
                 .query(
-                    "SELECT platform, conversation, message, record FROM zx_im_backlog \
+                    "SELECT platform, chat, message, record FROM zx_im_backlog \
                      WHERE completed_ms IS NULL ORDER BY kept_order",
                     &[],
                 )
@@ -92,7 +92,7 @@ impl Backlog for PostgresBacklog {
 fn pending(row: &Row) -> Result<(MessageKey, String), Failure> {
     let key = MessageKey {
         platform: row.try_get(0)?,
-        conversation: ConversationId(row.try_get(1)?),
+        chat: ChatId(row.try_get(1)?),
         message: MessageId(row.try_get(2)?),
     };
     Ok((key, row.try_get(3)?))
@@ -133,7 +133,7 @@ mod tests {
         };
         let backlog = PostgresBacklog::new(Arc::clone(&database));
         backlog.complete(&key("old")).await.unwrap();
-        let long_ago = now() - i64::try_from(HANDLED_FOR.as_millis()).unwrap() - 1;
+        let long_ago = now_ms() - i64::try_from(HANDLED_FOR.as_millis()).unwrap() - 1;
         database
             .execute("UPDATE zx_im_backlog SET completed_ms = $1", &[&long_ago])
             .await

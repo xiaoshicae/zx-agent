@@ -12,7 +12,7 @@ use zx_util::fs::create_private_dir;
 
 use super::{SessionKey, Shared};
 use crate::files::{RECORD, blocking, read_record, record_paths, remove_record, segment, write_record};
-use crate::{ConversationId, Destination, ImChannel, MessageId, MessageRef, Replacement, ThreadId};
+use crate::{ChatId, Destination, ImChannel, MessageId, MessageRef, Replacement, ThreadId};
 
 /// What [`blocking`] names in its error.
 const FILES: &str = "status files";
@@ -61,7 +61,7 @@ impl StatusFiles {
         self.dir.join(format!(
             "{}.{}.{}.{RECORD}",
             segment(&key.platform),
-            segment(&status.at.conversation.0),
+            segment(&status.at.chat.0),
             segment(&status.id.0)
         ))
     }
@@ -102,7 +102,7 @@ fn read_records(dir: &Path) -> Result<Vec<(SessionKey, MessageRef)>, String> {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Record {
     platform: String,
-    conversation: String,
+    chat: String,
     /// `None` for a direct chat.
     thread: Option<String>,
     status: StoredStatus,
@@ -112,7 +112,7 @@ struct Record {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct StoredStatus {
-    conversation: String,
+    chat: String,
     thread: Option<String>,
     id: String,
 }
@@ -121,10 +121,10 @@ impl Record {
     fn new(key: &SessionKey, status: &MessageRef) -> Self {
         Self {
             platform: key.platform.clone(),
-            conversation: key.conversation.0.clone(),
+            chat: key.chat.0.clone(),
             thread: key.thread.as_ref().map(|thread| thread.0.clone()),
             status: StoredStatus {
-                conversation: status.at.conversation.0.clone(),
+                chat: status.at.chat.0.clone(),
                 thread: status.at.thread.as_ref().map(|thread| thread.0.clone()),
                 id: status.id.0.clone(),
             },
@@ -134,12 +134,12 @@ impl Record {
     fn into_parts(self) -> (SessionKey, MessageRef) {
         let key = SessionKey {
             platform: self.platform,
-            conversation: ConversationId(self.conversation),
+            chat: ChatId(self.chat),
             thread: self.thread.map(ThreadId),
         };
         let status = MessageRef {
             at: Destination {
-                conversation: ConversationId(self.status.conversation),
+                chat: ChatId(self.status.chat),
                 thread: self.status.thread.map(ThreadId),
             },
             id: MessageId(self.status.id),
@@ -198,10 +198,10 @@ mod tests {
     use super::*;
     use crate::test_support::names;
 
-    fn key(platform: &str, conversation: &str, thread: &str) -> SessionKey {
+    fn key(platform: &str, chat: &str, thread: &str) -> SessionKey {
         SessionKey {
             platform: platform.into(),
-            conversation: ConversationId(conversation.into()),
+            chat: ChatId(chat.into()),
             thread: Some(ThreadId(thread.into())),
         }
     }
@@ -235,7 +235,7 @@ mod tests {
         let key = key("slack", "C1", "1700000000.000100");
         let posted = MessageRef {
             at: Destination {
-                conversation: ConversationId("C1".into()),
+                chat: ChatId("C1".into()),
                 thread: None,
             },
             id: MessageId("1700000000.000200".into()),
@@ -249,9 +249,9 @@ mod tests {
             record,
             serde_json::json!({
                 "platform": "slack",
-                "conversation": "C1",
+                "chat": "C1",
                 "thread": "1700000000.000100",
-                "status": {"conversation": "C1", "thread": null, "id": "1700000000.000200"},
+                "status": {"chat": "C1", "thread": null, "id": "1700000000.000200"},
             })
         );
         assert_eq!(store.list().await.unwrap(), [(key, posted)]);

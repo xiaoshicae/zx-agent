@@ -11,7 +11,7 @@ use crate::usage::Usage;
 
 /// The most of an invalid argument text that its error keeps: enough for the model to see
 /// what it sent, bounded so the session and the next request do not grow with it.
-const MAX_RECEIVED_ARGUMENTS: usize = 2048;
+const MAX_RECEIVED_ARGUMENT_BYTES: usize = 2048;
 
 /// Why a response ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ impl ToolCall {
             match serde_json::from_str::<Value>(raw) {
                 Ok(value) => (value, None),
                 Err(error) => {
-                    let received = prefix_noted(raw, MAX_RECEIVED_ARGUMENTS, |_, _| "...".to_string());
+                    let received = prefix_noted(raw, MAX_RECEIVED_ARGUMENT_BYTES, |_, _| "...".to_string());
                     let error = format!("arguments are not valid JSON: {error}\n\nReceived arguments:\n{received}");
                     (json!({}), Some(error))
                 }
@@ -184,9 +184,9 @@ impl AssistantMessage {
     }
 
     /// A message for a request that failed before or during generation.
-    pub fn failure(provider: &str, model: &str, stop_reason: StopReason, error: impl Into<String>) -> Self {
+    pub fn failure(provider: &str, model: &str, stop_reason: StopReason, error_message: impl Into<String>) -> Self {
         Self {
-            error_message: Some(error.into()),
+            error_message: Some(error_message.into()),
             ..Self::new(provider, model, stop_reason, Vec::new())
         }
     }

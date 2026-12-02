@@ -162,7 +162,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     credentials.extend(file.credentials.clone());
     let names: HashSet<&str> = channels.iter().map(|channel| channel.platform()).collect();
     let ServerSections {
-        conversations,
+        served_chats,
         approvers,
         chats,
         daily,
@@ -184,7 +184,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 place,
                 statuses,
                 backlog,
-                usage,
+                usage_store,
                 shown,
                 leadership,
             } = stores::open(&sessions).await?;
@@ -205,15 +205,15 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 cwd: agent.new_session_cwd(None)?,
                 statuses: Some(statuses),
                 backlog,
-                usage,
+                usage_store,
                 chats: built_chats,
                 daily,
-                ..server_config(&file.limits, file.replies, conversations, approvers)
+                ..server_config(&file.limits, file.replies, served_chats, approvers)
             };
             let files = Files {
                 im_toml: &path,
                 own_chats: chats,
-                sessions: &shown,
+                stores_shown: &shown,
             };
             let serving = Serving {
                 channels,
@@ -359,14 +359,14 @@ fn build_agent(app: &Application, name: &str, place: &SessionPlace) -> Result<Co
     app.build(name, app.model(), place, approvals)
 }
 
-/// Where the program's files are: im.toml, which a SIGHUP reads again, and the sessions, as
-/// the startup line says.
+/// Where the program's files are: im.toml, which a SIGHUP reads again, and the stores, as
+/// the startup line shows them.
 struct Files<'a> {
     im_toml: &'a Path,
     /// What the `[[chats]]` of im.toml gave chats of their own at the start, in effect until a
     /// restart: what a SIGHUP compares the file it reads with.
     own_chats: Vec<OwnChat>,
-    sessions: &'a str,
+    stores_shown: &'a str,
 }
 
 /// What the server serves besides its configuration and agent: the platforms' channels, the
@@ -415,7 +415,7 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
             eprint_line(&format!(
                 "[im] platforms={}; sessions in {}; schedules: {}",
                 names.join(","),
-                files.sessions,
+                files.stores_shown,
                 unprompted.schedules.len()
             ));
             Ok(serve_turn(server, channels, unprompted, &cancel, lead_lost).await)

@@ -408,7 +408,7 @@ async fn a_configuration_error_exits_2_without_a_model_request_or_session_file()
         ("config.toml", "broken = true", "", None),
         ("agent file", "", "", Some("broken = true")),
         ("context file", "", "", Some("[context]\nfiles = ['missing.md']")),
-        ("provider settings", "", "requestFields = { model = 'other' }", None),
+        ("provider settings", "", "extraFields = { model = 'other' }", None),
     ] {
         let dir = tempfile::tempdir().unwrap();
         write_config(&agent_home(dir.path()), &fake_model_config(KEY_VAR, top, provider));

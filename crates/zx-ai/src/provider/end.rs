@@ -21,17 +21,17 @@ pub enum Failure {
     /// The request failed, with its classification and the text for the message.
     Error {
         provider_error: ProviderError,
-        message: String,
+        error_message: String,
     },
 }
 
 impl Failure {
     /// A failed request: `provider_error`, a whole [`ProviderError`] or only its kind, and the
     /// text for the message.
-    pub fn error(provider_error: impl Into<ProviderError>, message: impl Into<String>) -> Self {
+    pub fn error(provider_error: impl Into<ProviderError>, error_message: impl Into<String>) -> Self {
         Self::Error {
             provider_error: provider_error.into(),
-            message: message.into(),
+            error_message: error_message.into(),
         }
     }
 }
@@ -42,11 +42,11 @@ pub trait Answer {
     /// ended, which [`end`] reports as broken off.
     fn finish(&self) -> Result<AssistantMessage, String>;
 
-    /// The message so far, ended by `stop_reason` with `error` and its `provider_error`.
+    /// The message so far, ended by `stop_reason` with `error_message` and its `provider_error`.
     fn failure(
         &self,
         stop_reason: StopReason,
-        error: impl Into<String>,
+        error_message: impl Into<String>,
         provider_error: Option<ProviderError>,
     ) -> AssistantMessage;
 }
@@ -65,8 +65,8 @@ pub async fn end(outcome: Result<(), Failure>, answer: &impl Answer, started: In
         Err(Failure::Closed) => return,
         Err(Failure::Error {
             provider_error,
-            message,
-        }) => answer.failure(StopReason::Error, message, Some(provider_error)),
+            error_message,
+        }) => answer.failure(StopReason::Error, error_message, Some(provider_error)),
     };
     message.duration_ms = Some(duration_ms(started.elapsed()));
     // Once the consumer closes, a terminal event has nobody left to report to.
@@ -92,13 +92,13 @@ mod tests {
         fn failure(
             &self,
             stop_reason: StopReason,
-            error: impl Into<String>,
+            error_message: impl Into<String>,
             provider_error: Option<ProviderError>,
         ) -> AssistantMessage {
             AssistantMessage {
                 content: vec![ContentBlock::Text { text: "so far".into() }],
                 provider_error,
-                ..AssistantMessage::failure("p", "m", stop_reason, error)
+                ..AssistantMessage::failure("p", "m", stop_reason, error_message)
             }
         }
     }

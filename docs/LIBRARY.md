@@ -38,7 +38,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 ## 要点
 
 - `Session` 的 `send`、`continue_run` 与 `compact` 返回 `Run`：读它运行才推进，读得慢运行就等，丢弃即取消。同一时间只有一次运行，重叠的调用返回 Busy。
-- 审批默认 `ApprovalMode::Deny`：策略询问的调用立即被拒绝。`AgentConfig::approvals` 设为 `Wait(时长)` 时，运行发出 `approval_requested`，宿主用 `Session::resolve_approval` 回答，超时或取消按拒绝处理。不要在读事件的循环里等人回答，否则超时与取消要到下一次读取才生效。
+- 审批默认 `ApprovalMode::Deny`：策略询问的调用立即被拒绝。`AgentConfig::approval_mode` 设为 `Wait(时长)` 时，运行发出 `approval_requested`，宿主用 `Session::resolve_approval` 回答，超时或取消按拒绝处理。不要在读事件的循环里等人回答，否则超时与取消要到下一次读取才生效。
 - 图片先经 `builtin::images::fit`（文件的字节）或 `fit_base64` 适配，再放进提问（`Input::User` 的 `images`）或工具结果（`ToolOutput::with_images`）；没适配的图片可能超出 API 的上限，此后每次请求都失败。模型能否看图写在 `AgentConfig::models` 的 `ModelMeta::takes_images`。
 - 调用者：`SessionOptions::labels`（如租户或所属对话）与 `Input::User` 的 `actor` 经 `PolicyContext`、`HookContext` 交给策略与钩子，内核只记录与传递。
 - 待处理的输入不限量：要计量时用 `PendingInput::held(输入, 凭证)`，凭证在输入离开队列或写入会话后被丢弃。
@@ -50,7 +50,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - 附带实现的设置可以在启动前检查：`ContainerConfig`、`OutputStoreConfig`、`mcp::ServerConfig` 与 `policy::ProgramOptions` 的 `validate`。
 - 连接经代理：provider 设置、`mcp::ServerConfig` 与 zx-im 平台设置的 `proxy`（`ai::Proxy`），默认读环境变量中的代理。
 - 长结果落盘：`OutputStore::new(cwd, OutputStoreConfig::new(目录))` 交给 `SpillOutputs::with_reader`。
-- 调整内置的策略与钩子：`CommandPolicy` 的 `deny_also`、`deny_programs_also`、`read_only_programs_also` 只能追加默认列表；`ContinueOnLength::with_prompt` 换续写的提示语；`AutoApprove` 交给 `RulePolicy::auto_approve`，只把 bash 命令的询问改为放行。
+- 调整内置的策略与钩子：`CommandPolicy` 的 `deny_also`、`deny_programs_also`、`data_argument_programs_also` 只能追加默认列表；`ContinueOnLength::with_prompt` 换续写的提示语；`AutoApprove` 交给 `RulePolicy::auto_approve`，只把 bash 命令的询问改为放行。
 
 ## 与命令行共用配置
 
@@ -71,11 +71,11 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 接入别的聊天平台 | 实现 `ImChannel` 与从 `im.toml` 的段建出它的 `PlatformFactory`，经 `Program::register_platform(名字, factory)` 登记：以这个名字为段名的段交给它，`platform()` 须等于这个名字。段的占位符用 `zx_app::config::expand_table` 展开，凭据经 `BuiltChannel::credentials` 报告 |
 | 给 agent 加工具、钩子、策略、provider 或执行环境 | `Program::customize`：闭包拿到 `Application`，动词同上 |
 | 不等人发消息就开始对话 | `Program::on_triggers` 给出的 `Triggers`：`start(Trigger { .. })` |
-| 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage`（`UsageStore`） |
+| 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage_store`（`UsageStore`） |
 | 统计运行 | `Server::new` 的 `ServerSink`：每次运行结束收到 `ServerEvent::Ran`（`RunRecord`） |
 
 直接用库的 `Server` 时：`ServerConfig::chats` 给聊天自己的 agent 与审批人（其中的 agent 要把会话存在服务的 agent 的存储里），`Server::new` 核对它并返回 `Result`；每天的上限用 `DailyLimit::new` 构造；换名单用 `Server::access` 给出的 `Access::replace`；触发用 `Server::triggers`。服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
 
 ---
 
-LIBRARY.md · v0.51 · 2026年11月
+LIBRARY.md · v0.52 · 2026年12月

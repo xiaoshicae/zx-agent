@@ -83,7 +83,7 @@ pub(crate) struct AgentDefinition {
     /// The limits of each run: model requests, time, tokens and cost.
     pub(crate) limits: RunLimits,
     /// Number of length-truncated responses to continue automatically.
-    pub(crate) continue_on_length: u32,
+    pub(crate) max_continuations: u32,
     /// Project guidance discovery and explicit file paths.
     pub(crate) context: ProjectContext,
     /// Catalog metadata; loading does not decode the skill bodies.
@@ -183,7 +183,7 @@ impl AgentDefinition {
             tools: Vec::new(),
             permissions: Permissions::default(),
             limits: RunLimits::default(),
-            continue_on_length: 0,
+            max_continuations: 0,
             context: ProjectContext {
                 discover: false,
                 files: Vec::new(),
@@ -214,9 +214,9 @@ impl AgentDefinition {
             );
             ensure!(known(name), "tools: unknown tool {name:?}");
         }
-        let asking = config.mcp_tool_names()?;
+        let mcp_tools = config.mcp_tool_names()?;
         self.permissions
-            .validate(|name| known(name) || session(name), &asking)?;
+            .validate(|name| known(name) || session(name), &mcp_tools)?;
         self.compaction.validate().map_err(|error| compaction_error(&error))?;
         validate_skills(&self.skills)
     }

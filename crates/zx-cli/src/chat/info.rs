@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use zx_agent::Session;
 use zx_agent::builtin::tools::BASH;
-use zx_agent::transcript::SessionInfo;
+use zx_agent::transcript::ListedSession;
 use zx_app::ConfiguredAgent;
 
 use super::output::{self, Output};
@@ -29,10 +29,10 @@ pub(super) struct About {
     /// Whether commands run apart from this machine, in a sandbox such as the container.
     pub(super) isolated: bool,
     pub(super) cwd: PathBuf,
-    pub(super) session: Option<PathBuf>,
+    pub(super) file: Option<PathBuf>,
     /// What a listing shows of the conversation the session file held already, when it held
     /// one.
-    pub(super) resumed: Option<SessionInfo>,
+    pub(super) resumed: Option<ListedSession>,
 }
 
 impl About {
@@ -49,9 +49,9 @@ impl About {
             },
             isolated: agent.isolates_commands(),
             cwd: session.cwd().to_path_buf(),
-            session: file,
+            file,
             resumed: session.with_transcript(|transcript| {
-                (!transcript.entries().is_empty()).then(|| SessionInfo::of(transcript))
+                (!transcript.entries().is_empty()).then(|| ListedSession::of(transcript))
             })?,
         })
     }
@@ -59,7 +59,7 @@ impl About {
 
 fn session_text(about: &About) -> String {
     about
-        .session
+        .file
         .as_deref()
         .map_or_else(|| "memory".to_string(), |path| path.display().to_string())
 }
@@ -83,7 +83,7 @@ fn resumed_line(about: &About) -> Option<String> {
         .unwrap_or_default();
     Some(format!(
         "[chat] resumed {} message(s) from the session file{when}",
-        resumed.messages
+        resumed.message_count
     ))
 }
 
@@ -175,7 +175,7 @@ mod tests {
             commands,
             isolated,
             cwd: PathBuf::from("/work"),
-            session: None,
+            file: None,
             resumed: None,
         }
     }

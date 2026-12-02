@@ -41,7 +41,7 @@ pub(crate) use self::context::ProjectContext;
 pub use self::definition::Builtin;
 pub(crate) use self::definition::{AgentDefinition, HostTools, known_tool};
 pub(crate) use self::env::{Unexpandable, env_value, expand, variables};
-pub use self::environment::{CONTAINER, Config, ContainerSettings, LOCAL, McpServer};
+pub use self::environment::{CONTAINER, Config, ContainerSettings, LOCAL, McpServerSettings};
 pub(crate) use self::permissions::Permissions;
 pub use self::placeholders::{Credentials, Holds, expand_table};
 pub use self::provider::{ANTHROPIC, OPENAI, ProviderSettings};
@@ -59,7 +59,7 @@ const HOME_DIR: &str = ".zx-agent";
 pub(crate) const CONFIG_FILE: &str = "config.toml";
 
 /// Maximum size of an agent file, context file or skill body.
-pub(crate) const MAX_FILE_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 64 * 1024;
 
 /// The zx-agent home directory, which holds `config.toml`, `agents/` and `sessions/`:
 /// [`HOME_ENV`] when it is set and not empty, else `~/.zx-agent`; `None` when neither is
@@ -87,7 +87,7 @@ pub fn home() -> Result<Option<PathBuf>> {
 /// cannot be read, is not a regular file, is larger or is not UTF-8; the error names the
 /// path.
 pub fn read_text(path: &Path) -> Result<String> {
-    read_text_blocking(path, MAX_FILE_BYTES)
+    read_text_blocking(path, MAX_CONFIG_FILE_BYTES)
 }
 
 /// `value` parsed by its type, with `key` naming it in the error.
@@ -105,7 +105,7 @@ mod tests {
     fn bounded_reads_accept_the_exact_limit_and_reject_oversize_and_invalid_utf8() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("text");
-        let exact = "x".repeat(usize::try_from(MAX_FILE_BYTES).unwrap());
+        let exact = "x".repeat(usize::try_from(MAX_CONFIG_FILE_BYTES).unwrap());
         std::fs::write(&path, &exact).unwrap();
         assert_eq!(read_text(&path).unwrap(), exact);
         std::fs::write(&path, format!("{exact}界")).unwrap();

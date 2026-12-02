@@ -108,7 +108,7 @@ impl Settings {
 /// one that disappears later is skipped, and one that becomes unusable later withholds the
 /// output (`RedactSecrets::with_secret_files`). The notice about short values describes the
 /// configuration, which stays the same while the process runs, so it is said once, at startup.
-pub(super) fn secret_files(configured: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub(super) fn all_secret_files(configured: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let from_environment: Vec<PathBuf> = match std::env::var_os(SECRET_FILES_ENV) {
         Some(value) => value
             .to_str()
@@ -143,7 +143,7 @@ mod tests {
     use zx_agent::ai::Reasoning;
 
     use super::*;
-    use crate::config::{McpServer, OPENAI};
+    use crate::config::{McpServerSettings, OPENAI};
 
     /// A config.toml that sets every key with a built-in default.
     fn file() -> Config {
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn the_credentials_among_the_values_join_those_the_configuration_names() {
-        let server = McpServer {
+        let server = McpServerSettings {
             name: "prom".into(),
             url: "https://prom.example/mcp".into(),
             token: Some("prom-token".into()),

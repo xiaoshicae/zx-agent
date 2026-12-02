@@ -17,7 +17,7 @@ use zx_agent::hooks::{Hook, HookContext, HookResult};
 use zx_agent::policy::{PolicyContext, PolicyDecision, ToolPolicy};
 use zx_agent::tools::{Tool, ToolContext, ToolOutput};
 use zx_agent::transcript::{SessionHeader, SessionName, SessionQuery};
-use zx_app::config::{Config, ContainerSettings, Credentials, McpServer};
+use zx_app::config::{Config, ContainerSettings, Credentials, McpServerSettings};
 use zx_app::{
     Application, Approvals, Asking, ExecutorFactory, ExecutorSession, Overrides, ProviderFactory, ProviderInput,
     SessionPlace, SessionTools,
@@ -406,7 +406,7 @@ async fn the_token_of_an_mcp_server_a_host_configures_is_redacted_from_tool_outp
     ])
     .await;
     let mut config = asking_model(dir.path(), &server);
-    config.mcp.push(McpServer {
+    config.mcp.push(McpServerSettings {
         name: "prom".into(),
         url: mcp.url.clone(),
         token: Some(TOKEN.into()),
@@ -713,7 +713,7 @@ async fn the_anthropic_provider_is_built_in() {
         .unwrap();
     assert_eq!(answer_of(app).await, "from claude");
     let request = &server.requests()[0];
-    assert_eq!(request.headers.lines().next(), Some("post /v1/messages"));
+    assert_eq!(request.head.lines().next(), Some("post /v1/messages"));
     assert_eq!(request.body["model"], json!("configured-model"));
 }
 

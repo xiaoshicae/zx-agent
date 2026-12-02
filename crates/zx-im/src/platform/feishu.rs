@@ -101,8 +101,8 @@ impl FeishuConfig {
     }
 }
 
-/// The `[feishu]` section of im.toml: which variables hold the app's credentials, and where
-/// its APIs are.
+/// The `[feishu]` section of im.toml, its placeholders expanded: the app's credentials, and
+/// where its APIs are.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FeishuSection {
@@ -198,16 +198,16 @@ impl FeishuChannel {
     /// Post `content` of type `msg_type`: a reply in the thread when `to` names one,
     /// otherwise a new message in the chat.
     async fn post(&self, to: &Destination, msg_type: &str, content: String) -> Result<MessageRef, ImError> {
-        self.posts.turn(&to.conversation.0).await;
+        self.posts.turn(&to.chat.0).await;
         let answer = match &to.thread {
             Some(root) => {
-                let direct = lock(&self.direct).contains(&to.conversation.0);
+                let direct = lock(&self.direct).contains(&to.chat.0);
                 let body = json!({"msg_type": msg_type, "content": content, "reply_in_thread": !direct});
                 let path = format!("/open-apis/im/v1/messages/{}/reply", root.0);
                 self.api(Method::POST, &path, &[], Some(&body)).await?
             }
             None => {
-                let body = json!({"receive_id": to.conversation.0, "msg_type": msg_type, "content": content});
+                let body = json!({"receive_id": to.chat.0, "msg_type": msg_type, "content": content});
                 let path = "/open-apis/im/v1/messages";
                 self.api(Method::POST, path, &[("receive_id_type", "chat_id")], Some(&body))
                     .await?
@@ -290,7 +290,7 @@ impl ImChannel for FeishuChannel {
                     json!({
                         "zx": choice,
                         "approval": id.0,
-                        "chat": to.conversation.0,
+                        "chat": to.chat.0,
                         "thread": to.thread.as_ref().map(|thread| &thread.0),
                     })
                 };

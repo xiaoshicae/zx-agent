@@ -9,7 +9,7 @@ use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use zx_ai::{ApiKey, Proxy};
-use zx_ai_http::DEFAULT_MAX_EVENT_BYTES;
+use zx_ai_http::DEFAULT_MAX_SSE_EVENT_BYTES;
 use zx_ai_http::settings::{check_base_url, check_headers, check_limits, check_provider_name};
 
 /// Default maximum raw SSE response bytes per model request, including reasoning.
@@ -43,7 +43,8 @@ pub struct OpenAiConfig {
     pub headers: Vec<(String, String)>,
     /// Name recorded on assistant messages and with every request; not blank.
     pub provider_name: String,
-    /// Longest wait for response headers and between two stream chunks.
+    /// Longest wait for each step of a request: the key from its source, the response
+    /// headers, each stream chunk, and the body of an error response.
     pub idle_timeout: Duration,
     /// How requests reach the network: the environment's proxies by default.
     pub proxy: Proxy,
@@ -66,7 +67,7 @@ impl Default for OpenAiConfig {
             idle_timeout: Duration::from_secs(120),
             proxy: Proxy::default(),
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
-            max_sse_event_bytes: DEFAULT_MAX_EVENT_BYTES,
+            max_sse_event_bytes: DEFAULT_MAX_SSE_EVENT_BYTES,
             body: BodyOptions::default(),
         }
     }

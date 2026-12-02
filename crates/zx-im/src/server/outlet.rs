@@ -215,9 +215,7 @@ impl Outlet {
     /// Whether the day's usage, of all chats or of this conversation's, leaves no room for
     /// new work here; the conversation is then told so ([`Replies::daily_limit`]).
     pub(super) async fn daily_limit_refuses(&self) -> bool {
-        let reached = self
-            .shared
-            .daily_limit_reached(&self.key.platform, &self.key.conversation);
+        let reached = self.shared.daily_limit_reached(&self.key.platform, &self.key.chat);
         if reached {
             self.post(self.replies().daily_limit.clone()).await;
         }
@@ -252,7 +250,7 @@ impl Outlet {
     }
 
     /// Open the conversation's session, or create its first one. Only that first session,
-    /// created for `trigger`, records what was said before it ([`Self::said_before`]), which
+    /// created for `mention`, records what was said before it ([`Self::said_before`]), which
     /// is read before the session is made: a session either starts with what came before or
     /// is not made. A session the conversation has already, such as one `/new` started, is
     /// opened as it is, however little it holds.
@@ -260,7 +258,7 @@ impl Outlet {
     /// A session the storage no longer has, such as one whose file was removed, is reported
     /// and replaced as if the conversation were new; any other failure is the caller's to
     /// report, and the next message tries again.
-    pub(super) async fn open(&self, trigger: Option<&MessageRef>) -> Result<Opened, String> {
+    pub(super) async fn open(&self, mention: Option<&MessageRef>) -> Result<Opened, String> {
         let shared = &self.shared;
         if let Some(id) = shared.session_of(&self.key) {
             match shared.agent_of(&self.key).open_session(&id).await {
@@ -271,8 +269,8 @@ impl Outlet {
                 Err(error) => return Err(format!("{error:#}")),
             }
         }
-        let earlier = match trigger {
-            Some(trigger) => self.said_before(trigger).await,
+        let earlier = match mention {
+            Some(mention) => self.said_before(mention).await,
             None => Vec::new(),
         };
         let opened = self.create().await?;
@@ -519,28 +517,28 @@ impl Outlet {
             .await;
     }
 
-    /// What was said before `trigger`, the mention of the bot that starts the conversation's
+    /// What was said before `mention`, the mention of the bot that starts the conversation's
     /// first session, as the model reads it: the first answer then knows the talk it joins.
     /// In a thread someone else started, the thread; for a mention posted in the chat itself,
     /// which starts its thread, what was said in the chat since the bot was last mentioned
     /// there, by the messages the platform keeps, not by a mark of the server's own. Nothing
     /// in a direct chat, and nothing when the platform cannot give it, which is reported.
     ///
-    /// A thread is read up to now, which can be well after `trigger` when the session waited
+    /// A thread is read up to now, which can be well after `mention` when the session waited
     /// for a run slot; what came after it is cut off, as it reaches the session as messages
-    /// of its own. When `trigger` is not among the messages read, all of them are kept.
-    async fn said_before(&self, trigger: &MessageRef) -> Vec<String> {
+    /// of its own. When `mention` is not among the messages read, all of them are kept.
+    async fn said_before(&self, mention: &MessageRef) -> Vec<String> {
         let Some(thread) = &self.key.thread else {
             return Vec::new();
         };
-        let history = if thread.0 == trigger.id.0 {
-            let read = self.channel.chat_history(trigger, HISTORY_MESSAGES);
+        let history = if thread.0 == mention.id.0 {
+            let read = self.channel.chat_history(mention, HISTORY_MESSAGES);
             let history = self.shared.bounded(Some(&self.key), "read the chat", read).await;
-            history.map(|history| since_last_mention(before(history, trigger)))
+            history.map(|history| since_last_mention(before(history, mention)))
         } else {
             let read = self.channel.thread_history(&self.to, HISTORY_MESSAGES);
             let history = self.shared.bounded(Some(&self.key), "read the thread", read).await;
-            history.map(|history| before(history, trigger))
+            history.map(|history| before(history, mention))
         };
         // A failure was reported; the conversation goes on without the earlier messages.
         let Some(history) = history else {
@@ -558,9 +556,9 @@ impl Outlet {
     }
 }
 
-/// The messages of `history` before `trigger`; all of them when `trigger` is not among them.
-fn before(mut history: Vec<Said>, trigger: &MessageRef) -> Vec<Said> {
-    if let Some(position) = history.iter().position(|said| said.id == trigger.id) {
+/// The messages of `history` before `mention`; all of them when `mention` is not among them.
+fn before(mut history: Vec<Said>, mention: &MessageRef) -> Vec<Said> {
+    if let Some(position) = history.iter().position(|said| said.id == mention.id) {
         history.truncate(position);
     }
     history
@@ -576,8 +574,6 @@ fn since_last_mention(mut history: Vec<Said>) -> Vec<Said> {
     history
 }
 
-/// What someone said without the bot answering, as the session records it: the model reads
-/// it with the next prompt.
 /// What the model reads of `image` when it cannot see it, and why.
 fn unusable(image: &ImageRef, reason: &str) -> String {
     format!("[image {} could not be used: {reason}]", image.name)
@@ -602,6 +598,8 @@ pub(super) fn with_notes(text: &str, notes: &[String]) -> String {
     }
 }
 
+/// What someone said without the bot answering, as the session records it: the model reads
+/// it with the next prompt.
 pub(super) fn said(content: String) -> CustomMessage {
     CustomMessage {
         custom_type: CustomType::new(SAID_TYPE).expect("the constant is not blank"),

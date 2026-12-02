@@ -7,7 +7,7 @@ use zx_agent::builtin::mcp::Server;
 use zx_agent::tools::{Effects, Tool};
 
 use super::settings::Settings;
-use crate::config::{Credentials, McpServer};
+use crate::config::{Credentials, McpServerSettings};
 
 /// The MCP servers of config.toml, connected once per process and shared by every session it
 /// opens; none without `[[mcp]]`.
@@ -31,7 +31,7 @@ impl McpTools {
         let connected = futures::future::join_all(config.mcp_servers().map(Server::connect)).await;
         let mut tools = Vec::new();
         let mut notices = Vec::new();
-        for (entry, server) in config.mcp.iter().zip(connected) {
+        for (settings, server) in config.mcp.iter().zip(connected) {
             let server = server.map_err(anyhow::Error::msg)?;
             let offered = server.tools();
             let listed: Vec<String> = offered
@@ -42,14 +42,14 @@ impl McpTools {
                 })
                 .collect();
             let origin = server.origin();
-            let plain = if sends_credentials(entry, &config.credentials) && origin.starts_with("http://") {
+            let plain = if sends_credentials(settings, &config.credentials) && origin.starts_with("http://") {
                 "; credentials are sent unencrypted"
             } else {
                 ""
             };
             notices.push(format!(
                 "[mcp] {}: {}; protocol {}; {origin}{plain}",
-                entry.name,
+                settings.name,
                 listed.join(", "),
                 server.protocol_version()
             ));
@@ -59,8 +59,12 @@ impl McpTools {
     }
 }
 
-/// Whether `server` sends a credential: its token, or a header whose value is among
+/// Whether the server of `settings` sends a credential: its token, or a header whose value is among
 /// `credentials`, as that of a header that names a variable in config.toml is.
-fn sends_credentials(server: &McpServer, credentials: &Credentials) -> bool {
-    server.token.is_some() || server.headers.values().any(|value| credentials.values.contains(value))
+fn sends_credentials(settings: &McpServerSettings, credentials: &Credentials) -> bool {
+    settings.token.is_some()
+        || settings
+            .headers
+            .values()
+            .any(|value| credentials.values.contains(value))
 }

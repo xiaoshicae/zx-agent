@@ -11,7 +11,7 @@ use crate::http::{Request, read_request};
 
 /// What a client asked the proxy for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Asked {
+pub struct ProxyRequest {
     /// `CONNECT host:port`, or the method and the absolute URL of a request it forwarded.
     pub line: String,
     /// The `Proxy-Authorization` the client sent.
@@ -22,7 +22,7 @@ pub struct Asked {
 pub struct FakeProxy {
     /// Where it listens, `127.0.0.1:<port>`.
     pub address: String,
-    asked: Arc<Mutex<Vec<Asked>>>,
+    asked: Arc<Mutex<Vec<ProxyRequest>>>,
 }
 
 impl FakeProxy {
@@ -51,17 +51,17 @@ impl FakeProxy {
     }
 
     /// What the clients have asked for so far, in order.
-    pub fn asked(&self) -> Vec<Asked> {
+    pub fn asked(&self) -> Vec<ProxyRequest> {
         self.asked.lock().unwrap().clone()
     }
 }
 
 /// Serve one client: record its request, then tunnel or forward it.
-async fn serve(mut client: TcpStream, asked: Arc<Mutex<Vec<Asked>>>) {
+async fn serve(mut client: TcpStream, asked: Arc<Mutex<Vec<ProxyRequest>>>) {
     let Some(request) = read_request(&mut client).await else {
         return;
     };
-    asked.lock().unwrap().push(Asked {
+    asked.lock().unwrap().push(ProxyRequest {
         line: format!("{} {}", request.method, request.path),
         authorization: request.header("proxy-authorization").map(str::to_string),
     });

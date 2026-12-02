@@ -4,7 +4,7 @@
 use crate::ai::{Message, StopReason, UserMessage, UserMessageKind};
 
 /// Whether the last answer in `messages` was cut off at the output token limit.
-pub(super) fn cut_off(messages: &[Message]) -> bool {
+pub(super) fn is_truncated(messages: &[Message]) -> bool {
     messages
         .iter()
         .rev()

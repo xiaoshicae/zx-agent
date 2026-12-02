@@ -18,7 +18,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use zx_core::transcript::{
-    LoadedSession, SessionHeader, SessionInfo, SessionList, SessionLog, SessionQuery, SessionStorage, Transcript,
+    ListedSession, LoadedSession, SessionHeader, SessionList, SessionLog, SessionQuery, SessionStorage, Transcript,
     Unreadable,
 };
 
@@ -277,12 +277,12 @@ fn session_files_in(directory: &Path) -> Result<Vec<PathBuf>> {
 
 /// What a listing shows of the session in `path`, if `query` asks for it. Only a session it
 /// asks for is read whole.
-fn listed(path: &Path, query: &SessionQuery) -> Result<Option<SessionInfo>> {
+fn listed(path: &Path, query: &SessionQuery) -> Result<Option<ListedSession>> {
     if !query.matches(&file::read_header(path)?) {
         return Ok(None);
     }
     let transcript = Transcript::snapshot(file::read(path)?).with_context(|| path.display().to_string())?;
-    Ok(Some(SessionInfo::of(&transcript)))
+    Ok(Some(ListedSession::of(&transcript)))
 }
 
 /// The session files in each of `directories`, and the directories that cannot be read.

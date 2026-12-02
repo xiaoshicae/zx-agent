@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 
 use super::{
-    LoadedSession, LogRecord, SessionHeader, SessionInfo, SessionList, SessionLog, SessionQuery, SessionStorage,
+    ListedSession, LoadedSession, LogRecord, SessionHeader, SessionList, SessionLog, SessionQuery, SessionStorage,
     Transcript, Unreadable,
 };
 use crate::sync::lock;
@@ -137,7 +137,7 @@ impl SessionStorage for MemoryStorage {
             for loaded in matching {
                 let id = loaded.header.id.clone();
                 match Transcript::snapshot(loaded) {
-                    Ok(transcript) => sessions.push(SessionInfo::of(&transcript)),
+                    Ok(transcript) => sessions.push(ListedSession::of(&transcript)),
                     Err(error) => unreadable.push(Unreadable {
                         error: format!("session {id}: {error:#}"),
                         location: id,

@@ -3,7 +3,7 @@
 
 use tokio::sync::mpsc;
 
-use crate::ConversationId;
+use crate::ChatId;
 
 /// Triggers waiting for the router: a host that sends more waits until it takes one.
 const TRIGGER_CAPACITY: usize = 16;
@@ -17,8 +17,8 @@ pub struct Trigger {
     /// ([`ImChannel::platform`](crate::ImChannel::platform)).
     pub platform: String,
     /// A channel or a group the server serves
-    /// ([`ServerConfig::conversations`](crate::ServerConfig::conversations)).
-    pub chat: ConversationId,
+    /// ([`ServerConfig::served_chats`](crate::ServerConfig::served_chats)).
+    pub chat: ChatId,
     /// What the post that opens the thread says, such as `Hourly check`.
     pub title: String,
     /// What the model is asked in the thread.

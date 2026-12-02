@@ -21,10 +21,10 @@ pub enum FauxStep {
     },
     /// Fail before streaming, as a provider reports a failed request: `provider_error` says
     /// what kind of failure it was, which decides whether a run retries or compacts, and
-    /// `message` is its text.
+    /// `error_message` is its text.
     Fail {
         provider_error: ProviderError,
-        message: String,
+        error_message: String,
     },
     /// Wait until cancelled, then end with `Aborted`.
     Hang,
@@ -52,11 +52,11 @@ impl FauxStep {
 
     /// Fail before streaming with `provider_error`, a
     /// [`ProviderErrorKind`](crate::ProviderErrorKind) or a whole [`ProviderError`], and the
-    /// error text `message`.
-    pub fn fail(provider_error: impl Into<ProviderError>, message: impl Into<String>) -> Self {
+    /// error text `error_message`.
+    pub fn fail(provider_error: impl Into<ProviderError>, error_message: impl Into<String>) -> Self {
         FauxStep::Fail {
             provider_error: provider_error.into(),
-            message: message.into(),
+            error_message: error_message.into(),
         }
     }
 
@@ -157,9 +157,9 @@ async fn final_message(
         None => failure(StopReason::Error, "faux provider: no scripted response left"),
         Some(FauxStep::Fail {
             provider_error,
-            message,
+            error_message,
         }) => {
-            let mut failed = failure(StopReason::Error, &message);
+            let mut failed = failure(StopReason::Error, &error_message);
             failed.provider_error = Some(provider_error);
             failed
         }

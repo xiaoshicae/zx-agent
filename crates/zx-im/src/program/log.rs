@@ -8,7 +8,7 @@ use zx_agent::events::RunOutcome;
 use zx_util::stdio::print_line;
 use zx_util::time::now_ms;
 
-use crate::{ConversationId, ErrorReport, ImError, RunEnd, RunRecord, ServerEvent, ServerSink, SessionKey};
+use crate::{ChatId, ErrorReport, ImError, RunEnd, RunRecord, ServerEvent, ServerSink, SessionKey};
 
 /// Reports what the channel of `platform` goes on after as `failed` lines, like the server's
 /// own.
@@ -21,8 +21,8 @@ pub(super) fn failure_log(platform: &str) -> ErrorReport {
 }
 
 /// Log that a reload of im.toml replaced the lists: with how many chats and approvers.
-pub(super) fn reloaded(conversations: usize, approvers: usize) {
-    let line = json!({"type": "reloaded", "conversations": conversations, "approvers": approvers, "timeMs": now_ms()});
+pub(super) fn reloaded(served_chats: usize, approvers: usize) {
+    let line = json!({"type": "reloaded", "chats": served_chats, "approvers": approvers, "timeMs": now_ms()});
     print_line(&line.to_string());
 }
 
@@ -36,20 +36,20 @@ const SETTINGS_WAIT: &str =
 /// Log that a reload of im.toml left the chat `chat` on `platform` off the lists: the file
 /// newly serves it, with other settings of its own than those in effect, so it is served
 /// after a restart.
-pub(super) fn held_back(platform: &str, chat: &ConversationId) {
+pub(super) fn held_back(platform: &str, chat: &ChatId) {
     print_line(&deferred_line(platform, chat, SERVICE_WAITS).to_string());
 }
 
 /// Log that a reload of im.toml goes on serving the chat `chat` on `platform` with its own
 /// settings in effect: the file changes them, which takes effect at a restart.
-pub(super) fn settings_wait(platform: &str, chat: &ConversationId) {
+pub(super) fn settings_wait(platform: &str, chat: &ChatId) {
     print_line(&deferred_line(platform, chat, SETTINGS_WAIT).to_string());
 }
 
 /// The `deferred` line of the chat `chat` on `platform`: `change` is what a reload of im.toml
 /// left for a restart there.
-fn deferred_line(platform: &str, chat: &ConversationId, change: &str) -> Value {
-    json!({"type": "deferred", "platform": platform, "conversation": chat.0, "change": change, "timeMs": now_ms()})
+fn deferred_line(platform: &str, chat: &ChatId, change: &str) -> Value {
+    json!({"type": "deferred", "platform": platform, "chat": chat.0, "change": change, "timeMs": now_ms()})
 }
 
 /// Log a failure of the program's own, of no platform and no conversation.
@@ -69,7 +69,7 @@ fn run_line(record: &RunRecord) -> Value {
     let mut line = Map::new();
     line.insert("type".into(), json!("run"));
     line.insert("platform".into(), json!(record.key.platform));
-    line.insert("conversation".into(), json!(record.key.conversation.0));
+    line.insert("chat".into(), json!(record.key.chat.0));
     line.insert("thread".into(), thread(&record.key));
     insert_end(&mut line, record.end);
     line.insert("modelRequests".into(), json!(record.model_requests));
@@ -111,11 +111,11 @@ impl ServerSink for Log {
             ServerEvent::Approval(record) => json!({
                 "type": "approval",
                 "platform": record.key.platform,
-                "conversation": record.key.conversation.0,
+                "chat": record.key.chat.0,
                 "thread": thread(&record.key),
                 "toolCallId": record.tool_call_id,
                 "tool": record.tool,
-                "approval": record.approval.as_ref().map(|id| id.0.as_str()),
+                "approvalId": record.approval_id.as_ref().map(|id| id.0.as_str()),
                 "user": record.user.as_ref().map(|user| user.0.as_str()),
                 "result": record.result,
                 "endedMs": record.ended_ms,
@@ -123,14 +123,14 @@ impl ServerSink for Log {
             ServerEvent::Released { key } => json!({
                 "type": "released",
                 "platform": key.platform,
-                "conversation": key.conversation.0,
+                "chat": key.chat.0,
                 "thread": thread(key),
                 "timeMs": now_ms(),
             }),
             ServerEvent::Unauthorized { key, user } => json!({
                 "type": "unauthorized",
                 "platform": key.platform,
-                "conversation": key.conversation.0,
+                "chat": key.chat.0,
                 "thread": thread(key),
                 "user": user.0,
                 "timeMs": now_ms(),
@@ -138,7 +138,7 @@ impl ServerSink for Log {
             ServerEvent::Triggered { key, source } => json!({
                 "type": "triggered",
                 "platform": key.platform,
-                "conversation": key.conversation.0,
+                "chat": key.chat.0,
                 "thread": thread(key),
                 "source": source,
                 "timeMs": now_ms(),
@@ -147,7 +147,7 @@ impl ServerSink for Log {
                 let mut line = json!({"type": "failed", "error": error, "timeMs": now_ms()});
                 if let (Some(key), Value::Object(fields)) = (key, &mut line) {
                     fields.insert("platform".into(), json!(key.platform));
-                    fields.insert("conversation".into(), json!(key.conversation.0));
+                    fields.insert("chat".into(), json!(key.chat.0));
                     fields.insert("thread".into(), thread(key));
                 }
                 line
@@ -172,7 +172,7 @@ mod tests {
         RunRecord {
             key: SessionKey {
                 platform: "slack".into(),
-                conversation: ConversationId("C1".into()),
+                chat: ChatId("C1".into()),
                 thread: Some(ThreadId("t1".into())),
             },
             end,
@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(
             line,
             json!({
-                "type": "run", "platform": "slack", "conversation": "C1", "thread": "t1",
+                "type": "run", "platform": "slack", "chat": "C1", "thread": "t1",
                 "work": "prompt", "outcome": "budget_exhausted", "budget": "cost_budget", "truncated": false,
                 "modelRequests": 3, "inputTokens": 100, "outputTokens": 20, "cacheReadTokens": 50,
                 "cacheWriteTokens": 0, "cost": 0.25, "durationMs": 1500,
@@ -215,12 +215,12 @@ mod tests {
 
     #[test]
     fn a_deferred_line_names_the_chat_and_says_what_waits_for_a_restart() {
-        let mut line = deferred_line("slack", &ConversationId("C2".into()), SERVICE_WAITS);
+        let mut line = deferred_line("slack", &ChatId("C2".into()), SERVICE_WAITS);
         let time = line.as_object_mut().unwrap().remove("timeMs").unwrap();
         assert!(time.as_u64().unwrap() > 0);
         assert_eq!(
             line,
-            json!({"type": "deferred", "platform": "slack", "conversation": "C2", "change": SERVICE_WAITS})
+            json!({"type": "deferred", "platform": "slack", "chat": "C2", "change": SERVICE_WAITS})
         );
     }
 }

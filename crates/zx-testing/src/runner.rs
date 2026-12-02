@@ -76,7 +76,7 @@ pub struct RunnerSetup {
     /// The session the runs go to: a new one by default.
     pub session: Start,
     /// Who answers the approval requests of the runs. With one, the session waits for
-    /// answers, two minutes unless `config.approvals` says how long.
+    /// answers, two minutes unless `config.approval_mode` says how long.
     pub approver: Option<Arc<dyn Approver>>,
 }
 
@@ -114,8 +114,8 @@ impl RunnerSetup {
             session,
             approver,
         } = self;
-        if approver.is_some() && config.approvals == ApprovalMode::Deny {
-            config.approvals = ApprovalMode::Wait(APPROVAL_TIMEOUT);
+        if approver.is_some() && config.approval_mode == ApprovalMode::Deny {
+            config.approval_mode = ApprovalMode::Wait(APPROVAL_TIMEOUT);
         }
         config.retry = retry;
         config.limits = limits;

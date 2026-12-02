@@ -7,7 +7,7 @@ use zx_agent::events::ApprovalResult;
 use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
 use crate::platform::split_text;
 use crate::{
-    Addressee, ApprovalCard, ApprovalId, CardLabels, ChatKind, Choice, ConversationId, Destination, ImageRef, Inbound,
+    Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef, Inbound,
     MessageId, Said, ThreadId, UserId,
 };
 
@@ -48,14 +48,14 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
     } else {
         payload
     };
-    let chat = match (event["type"].as_str(), event["channel_type"].as_str()) {
+    let chat_kind = match (event["type"].as_str(), event["channel_type"].as_str()) {
         (Some("app_mention"), _) | (Some("message"), Some("channel" | "group")) => ChatKind::Group,
         (Some("message"), Some("im")) => ChatKind::Direct,
         _ => return None,
     };
     let by_bot = event.get("bot_id").is_some();
     // Every direct message is meant for the bot, so none there is taken from a bot.
-    if !me.hears(event) || (by_bot && chat == ChatKind::Direct) {
+    if !me.hears(event) || (by_bot && chat_kind == ChatKind::Direct) {
         return None;
     }
     let sender = speaker(event)?;
@@ -66,22 +66,22 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
     let raw = text_of(event)?;
     let bot = me.user.as_deref();
     let thread = event["thread_ts"].as_str().map(|ts| ThreadId(ts.into()));
-    let addressee = match (chat, event["type"].as_str()) {
+    let addressee = match (chat_kind, event["type"].as_str()) {
         _ if by_bot => Addressee::Others,
         (ChatKind::Direct, _) | (ChatKind::Group, Some("app_mention")) => Addressee::Bot,
         (ChatKind::Group, _) => addressee(&raw, bot),
     };
     // Talk in the channel itself is none of the bot's business unless it is mentioned.
-    if chat == ChatKind::Group && thread.is_none() && addressee != Addressee::Bot {
+    if chat_kind == ChatKind::Group && thread.is_none() && addressee != Addressee::Bot {
         return None;
     }
     Some(Inbound::Message {
         id: MessageId(ts.into()),
         at: Destination {
-            conversation: ConversationId(channel.into()),
+            chat: ChatId(channel.into()),
             thread,
         },
-        chat,
+        chat_kind,
         addressee,
         sender: UserId(sender.into()),
         text: unescape(&without_mention(&raw, bot)),
@@ -227,7 +227,7 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
             };
             Some(Inbound::Decision {
                 at: Destination {
-                    conversation: ConversationId(channel.into()),
+                    chat: ChatId(channel.into()),
                     thread: thread.map(|ts| ThreadId(ts.into())),
                 },
                 user: UserId(user.into()),

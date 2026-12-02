@@ -58,7 +58,7 @@ input = ["text", "image"]                                  # 这个模型能看�
 | `provider.maxTokensField` | 仅 `openai`。输出上限（`maxTokens` 与 `compaction.maxSummaryTokens`）写进请求体的字段：`max_tokens`（默认）或 `max_completion_tokens`（OpenAI 的 o 系列模型只接受后者） |
 | `provider.fillMissingReasoning` | 仅 `openai`。`true` 时，只要此前有一个回答带 `reasoning_content`，其余回答发送时补一个空的，用于拒绝“只有部分回答带推理”的思考模式服务 |
 | `provider.promptCacheKey` | 仅 `openai`。`true` 时把会话 ID 作为 `prompt_cache_key` 发送；拒绝未知字段的服务不能打开 |
-| `provider.requestFields` | 加到每个请求体中的字段，TOML 的值按 JSON 发送。不能写 zx-agent 自己设置的字段：`openai` 为 `model`、`messages`、`stream`、`stream_options`、`tools`、`max_tokens`、`max_completion_tokens`（打开 `promptCacheKey` 时还有 `prompt_cache_key`），`anthropic` 为 `model`、`messages`、`system`、`tools`、`max_tokens`、`stream`。推理强度写入的字段（`openai` 按 `reasoningFormat`；`anthropic` 为 `thinking.type`、`thinking.display` 与 `output_config.effort`）在设了 `reasoning` 时不能写；没设时可以写，只在请求不带推理强度时发送（运行中经 `/reasoning` 或 ACP 设了强度的请求不发送，`off` 也算） |
+| `provider.extraFields` | 加到每个请求体中的字段，TOML 的值按 JSON 发送。不能写 zx-agent 自己设置的字段：`openai` 为 `model`、`messages`、`stream`、`stream_options`、`tools`、`max_tokens`、`max_completion_tokens`（打开 `promptCacheKey` 时还有 `prompt_cache_key`），`anthropic` 为 `model`、`messages`、`system`、`tools`、`max_tokens`、`stream`。推理强度写入的字段（`openai` 按 `reasoningFormat`；`anthropic` 为 `thinking.type`、`thinking.display` 与 `output_config.effort`）在设了 `reasoning` 时不能写；没设时可以写，只在请求不带推理强度时发送（运行中经 `/reasoning` 或 ACP 设了强度的请求不发送，`off` 也算） |
 | `provider.headers` | 每个请求都发送的请求头，如网关的路由头；不能是携带 API key 的头（`openai` 的 `Authorization`，`anthropic` 由 `apiKeyHeader` 定） |
 | `provider.idleTimeoutSecs` | 等待响应头或下一段流的最长时间，秒，至少 1，默认 120 |
 | `provider.maxRetries` | 临时性错误的重试次数，默认 3 |
@@ -67,7 +67,7 @@ input = ["text", "image"]                                  # 这个模型能看�
 | `[[mcp]]` | 外部 MCP 服务器，见下文“MCP 服务器” |
 | `[proxy]` | 程序自己的出网连接经过的代理，见下文“代理” |
 
-`reasoning`、`maxTokens` 与 provider 中决定请求体写法的键（`systemUpdates`、`reasoningFormat`、`maxTokensField`、`fillMissingReasoning`、`promptCacheKey`、`requestFields`）随请求记入会话；服务地址、`headers` 与 API key 不记录。
+`reasoning`、`maxTokens` 与 provider 中决定请求体写法的键（`systemUpdates`、`reasoningFormat`、`maxTokensField`、`fillMissingReasoning`、`promptCacheKey`、`extraFields`）随请求记入会话；服务地址、`headers` 与 API key 不记录。
 
 ### provider 示例：Anthropic
 
@@ -84,7 +84,7 @@ api = "anthropic"                  # API key 默认取 ANTHROPIC_API_KEY
 ```
 
 - 请求带 `anthropic-version: 2026-10-21`，`headers` 中的同名头替换它，其他请求头原样发送。不设 `maxTokens` 时每次请求的输出上限为 64000 token（这个 API 要求给出上限）。
-- `reasoning` 写成自适应思考（`thinking.type = "adaptive"`、`display = "summarized"`）加 `output_config.effort`，`minimal` 与 `low` 都写成 `low`；`off` 写成 `thinking.type = "disabled"`，不接受它的模型（如 Claude Opus 5.5）返回 400，这时去掉 `reasoning`。不设 `reasoning` 时请求不带思考设置；只接受 `budget_tokens` 的旧模型把 `thinking` 写进 `requestFields`。
+- `reasoning` 写成自适应思考（`thinking.type = "adaptive"`、`display = "summarized"`）加 `output_config.effort`，`minimal` 与 `low` 都写成 `low`；`off` 写成 `thinking.type = "disabled"`，不接受它的模型（如 Claude Opus 5.5）返回 400，这时去掉 `reasoning`。不设 `reasoning` 时请求不带思考设置；只接受 `budget_tokens` 的旧模型把 `thinking` 写进 `extraFields`。
 - 思考块连同签名记入会话，只回传给产生它的 provider 名与模型。系统提示词、工具定义与对话末尾标为缓存断点（`cache_control`）。
 - 思考块的签名绑定产生它时的对话开头；之后的请求开头不同时（如 `collapse` 下系统提示词变了），服务按 `thinking.block_binding.prefix_mismatch_behavior` 处理：`"error"` 以 400 拒绝，`"drop_block"` 丢掉这些思考块后照常回答，不设时由模型与账号决定。服务报告的改动（`input_transformations`）记入回答的 `inputTransformations`；provider 不改写请求。要让服务丢掉这些思考块，带上请求头并设这个字段（不设 `reasoning` 时 `thinking` 还要写 `type`）：
 
@@ -93,7 +93,7 @@ api = "anthropic"                  # API key 默认取 ANTHROPIC_API_KEY
 api = "anthropic"
 systemUpdates = "inline"           # 模型接受对话中间的 system 消息时，系统提示词的变化不改动开头
 headers = { anthropic-beta = "thinking-binding-controls-2026-08-01" }
-requestFields = { thinking = { block_binding = { prefix_mismatch_behavior = "drop_block" } } }
+extraFields = { thinking = { block_binding = { prefix_mismatch_behavior = "drop_block" } } }
 ```
 
 ### provider 示例：DeepSeek
@@ -109,10 +109,10 @@ model = "deepseek-flash"
 baseUrl = "https://api.deepseek.com"
 apiKey = "${DEEPSEEK_API_KEY}"
 # 关闭思考模式：
-# requestFields = { thinking = { type = "disabled" } }
+# extraFields = { thinking = { type = "disabled" } }
 ```
 
-- 思考模式默认开启（实测不带 `thinking` 字段时与显式开启相同），`requestFields` 中的 `reasoning_effort` 调整强度。回答中的 `reasoning_content` 记入会话并回传（官方文档：带工具的请求必须回传，否则返回 400）；历史中混有不带推理内容的回答（如中途换过模型）时打开 `provider.fillMissingReasoning`：pi #3668 记录过这种历史经 OpenRouter 调用时返回 400 “The `reasoning_content` in the thinking mode must be passed back to the API.”，本项目没有实测。
+- 思考模式默认开启（实测不带 `thinking` 字段时与显式开启相同），`extraFields` 中的 `reasoning_effort` 调整强度。回答中的 `reasoning_content` 记入会话并回传（官方文档：带工具的请求必须回传，否则返回 400）；历史中混有不带推理内容的回答（如中途换过模型）时打开 `provider.fillMissingReasoning`：pi #3668 记录过这种历史经 OpenRouter 调用时返回 400 “The `reasoning_content` in the thinking mode must be passed back to the API.”，本项目没有实测。
 - `deepseek-flash` 收图片（[Vision 指南](https://api-docs.deepseek.com/guides/vision)，实测通过），要发图片时在 `[[models]]` 写 `input = ["text", "image"]`；`deepseek-v4-pro` 不收（据[价格页](https://api-docs.deepseek.com/quick_start/pricing)）。
 
 ### provider 示例：OpenRouter
@@ -156,7 +156,7 @@ apiKeyHeader = "authorization"
 | `container.pidsLimit` | 进程数上限，大于零，默认 256 |
 | `container.network` | Docker 网络：`bridge`（默认）、`none`（无网络）或自建网络的名字；`host` 与 `container:<名字>` 报配置错误 |
 | `container.workspace` | `readWrite`（默认）或 `readOnly`：命令能否修改工作目录 |
-| `container.root` | `readWrite`（默认）或 `readOnly`：命令能否修改容器自身的文件；`readOnly` 时只有内存中的 `/tmp` 可写 |
+| `container.rootfs` | `readWrite`（默认）或 `readOnly`：命令能否修改容器的根文件系统；`readOnly` 时只有内存中的 `/tmp` 可写 |
 
 ### 代理
 
@@ -335,7 +335,7 @@ agent 启用 `read_output` 时，超过阈值的工具结果在脱敏之后写�
 
 ## im.toml
 
-`zx-im --config <im.toml>` 读取的 IM 服务配置，与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。`[access]`（含 `conversations`）、`[sessions]` 与至少一个平台的段必须写。服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`）以外，每个段配置以段名注册的平台：内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
+`zx-im --config <im.toml>` 读取的 IM 服务配置，与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段必须写。服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`）以外，每个段配置以段名注册的平台：内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
 
 ```toml
 [slack]
@@ -351,7 +351,7 @@ agent 启用 `read_output` 时，超过阈值的工具结果在脱敏之后写�
 # tokenUrl = "https://accounts.feishu.cn/oauth/v3/token"
 
 [access]
-conversations = ["slack:C0123456789"]   # 只在这些频道或私聊中回答，其他地方只回一句“未授权”
+chats = ["slack:C0123456789"]   # 只在这些频道或私聊中回答，其他地方只回一句“未授权”
 approvers = ["slack:U0123456789"]       # 只有这些用户能批准或拒绝；默认为空，审批只能超时
 
 [limits]
@@ -371,14 +371,14 @@ dir = "/data/sessions"       # 会话文件在 <dir>/--<工作目录>--/ 下；<
 # 可选：定时开始对话，可以写多个（行为见 REFERENCE.md 的“主动发起”）
 [[schedules]]
 name = "hourly"                    # 不能重复；对话的来源记为 schedule:hourly
-chat = "slack:C0123456789"         # 须在 access.conversations 里
+chat = "slack:C0123456789"         # 须在 access.chats 里
 everySecs = 3600                   # 至少 60；第一次在启动后一个间隔
 prompt = "检查集群：未就绪的 Pod 与最近一小时的 Warning 事件，有问题再展开。"
 # title = "定时巡检"                 # 开出线程的那条消息，默认为 name
 
 # 可选：某个聊天用自己的 agent、审批人或每天的上限，可以写多个
 [[chats]]
-chat = "slack:C0987654321"         # 须在 access.conversations 里，不能重复
+chat = "slack:C0987654321"         # 须在 access.chats 里，不能重复
 agent = "prod-readonly"            # 主目录的 agents/prod-readonly.md；不写时用 assistant
 approvers = ["slack:U0123456789"]  # 替换 access.approvers，只能是这个聊天所在平台的用户
 # dailyCost = 1.0                  # 这个聊天每天的花费，在 [limits] 的上限之内另算
@@ -398,4 +398,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.59 · 2026年11月
+CONFIGURATION.md · v0.60 · 2026年12月

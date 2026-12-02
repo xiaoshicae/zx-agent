@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::config_file::{OwnChat, ServerSections, read_file};
 use super::log;
-use crate::{Access, ConversationId, UserId};
+use crate::{Access, ChatId, UserId};
 
 /// What the start settled and every reload goes by: where im.toml is, the `platforms` the
 /// server runs, and what `[[chats]]` gave chats of their own, in effect until a restart.
@@ -70,13 +70,13 @@ fn reload(started: &Started, access: &Access) {
     match read_file(path).and_then(|file| file.server_sections(&names)) {
         Ok(sections) => {
             let Plan {
-                conversations,
+                served_chats,
                 approvers,
                 held_back,
                 changed,
             } = plan(|platform, chat| access.serves(platform, chat), chats, sections);
-            log::reloaded(conversations.len(), approvers.len());
-            access.replace(conversations, approvers);
+            log::reloaded(served_chats.len(), approvers.len());
+            access.replace(served_chats, approvers);
             for (platform, chat) in &held_back {
                 log::held_back(platform, chat);
             }
@@ -94,14 +94,14 @@ fn reload(started: &Started, access: &Access) {
 /// What a reload does with the file it read: the lists it gives the server, and the chats
 /// whose own settings wait for a restart, which it tells the operator.
 struct Plan {
-    conversations: Vec<(String, ConversationId)>,
+    served_chats: Vec<(String, ChatId)>,
     approvers: Vec<(String, UserId)>,
     /// Chats the file serves that were not served, with other settings of their own than
     /// those in effect: left off `conversations`, and served after a restart.
-    held_back: Vec<(String, ConversationId)>,
+    held_back: Vec<(String, ChatId)>,
     /// Chats served before and after, whose own settings the file changes: served with those
     /// in effect until a restart.
-    changed: Vec<(String, ConversationId)>,
+    changed: Vec<(String, ChatId)>,
 }
 
 /// What a reload of `file` does in a server that answers where `was_served` says, with the
@@ -112,9 +112,9 @@ struct Plan {
 /// not served, to be served after a restart, and stays served when it was, with the settings
 /// in effect; the plan names both. The settings are the same when the file gives the chat the
 /// entry of `[[chats]]` that the start read, or none as the start read none ([`OwnChat`]).
-fn plan(was_served: impl Fn(&str, &ConversationId) -> bool, in_effect: &[OwnChat], file: ServerSections) -> Plan {
+fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file: ServerSections) -> Plan {
     let ServerSections {
-        conversations: listed,
+        served_chats: listed,
         approvers,
         chats,
         // A restart's, like the chats' own settings.
@@ -123,18 +123,18 @@ fn plan(was_served: impl Fn(&str, &ConversationId) -> bool, in_effect: &[OwnChat
         sessions: _,
     } = file;
     let mut plan = Plan {
-        conversations: Vec::with_capacity(listed.len()),
+        served_chats: Vec::with_capacity(listed.len()),
         approvers,
         held_back: Vec::new(),
         changed: Vec::new(),
     };
     for (platform, chat) in listed {
         if own(&chats, &platform, &chat) == own(in_effect, &platform, &chat) {
-            plan.conversations.push((platform, chat));
+            plan.served_chats.push((platform, chat));
         } else if was_served(&platform, &chat) {
             // Named and served: one copy for each list.
             plan.changed.push((platform.clone(), chat.clone()));
-            plan.conversations.push((platform, chat));
+            plan.served_chats.push((platform, chat));
         } else {
             plan.held_back.push((platform, chat));
         }
@@ -143,7 +143,7 @@ fn plan(was_served: impl Fn(&str, &ConversationId) -> bool, in_effect: &[OwnChat
 }
 
 /// What `chats` give the chat `chat` on `platform` of its own, if anything.
-fn own<'a>(chats: &'a [OwnChat], platform: &str, chat: &ConversationId) -> Option<&'a OwnChat> {
+fn own<'a>(chats: &'a [OwnChat], platform: &str, chat: &ChatId) -> Option<&'a OwnChat> {
     chats.iter().find(|own| own.platform == platform && own.chat == *chat)
 }
 
@@ -160,7 +160,7 @@ mod tests {
     fn file(chats: &[&str], own: &str) -> ServerSections {
         let listed: Vec<String> = chats.iter().map(|chat| format!("\"slack:{chat}\"")).collect();
         let text = format!(
-            "[access]\nconversations = [{}]\napprovers = [\"slack:U1\"]\n[sessions]\ndir = \"d\"\n{own}",
+            "[access]\nchats = [{}]\napprovers = [\"slack:U1\"]\n[sessions]\ndir = \"d\"\n{own}",
             listed.join(", ")
         );
         let file = ConfigFile::parse(&text).unwrap();
@@ -170,20 +170,19 @@ mod tests {
     /// What a reload of `file` does in a server that serves `served` on slack and was started
     /// with `start`.
     fn planned(served: &[&str], start: &ServerSections, file: ServerSections) -> Plan {
-        let was_served =
-            |platform: &str, chat: &ConversationId| platform == "slack" && served.contains(&chat.0.as_str());
+        let was_served = |platform: &str, chat: &ChatId| platform == "slack" && served.contains(&chat.0.as_str());
         plan(was_served, &start.chats, file)
     }
 
-    fn slack(chat: &str) -> (String, ConversationId) {
-        ("slack".into(), ConversationId(chat.into()))
+    fn slack(chat: &str) -> (String, ChatId) {
+        ("slack".into(), ChatId(chat.into()))
     }
 
     #[test]
     fn a_new_chat_with_settings_of_its_own_is_held_back_and_named() {
         let start = file(&["C1"], "");
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], PROD));
-        assert_eq!(plan.conversations, [slack("C1")]);
+        assert_eq!(plan.served_chats, [slack("C1")]);
         assert_eq!(plan.held_back, [slack("C2")]);
         assert_eq!(plan.changed, []);
     }
@@ -192,7 +191,7 @@ mod tests {
     fn a_new_chat_without_settings_of_its_own_is_served() {
         let start = file(&["C1"], "");
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], ""));
-        assert_eq!(plan.conversations, [slack("C1"), slack("C2")]);
+        assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
         assert_eq!(plan.held_back, []);
         assert_eq!(plan.changed, []);
     }
@@ -202,7 +201,7 @@ mod tests {
         // Taken off the lists by an earlier reload, with its entry, and now back with it.
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], PROD));
-        assert_eq!(plan.conversations, [slack("C1"), slack("C2")]);
+        assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
         assert_eq!(plan.held_back, []);
         assert_eq!(plan.changed, []);
     }
@@ -212,7 +211,7 @@ mod tests {
         // Back on the lists without the entry the start read: it would be served with that one.
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], ""));
-        assert_eq!(plan.conversations, [slack("C1")]);
+        assert_eq!(plan.served_chats, [slack("C1")]);
         assert_eq!(plan.held_back, [slack("C2")]);
         assert_eq!(plan.changed, []);
     }
@@ -222,7 +221,7 @@ mod tests {
         let start = file(&["C1", "C2"], PROD);
         for own in [PROD.replace("slack:U9", "slack:U8"), String::new()] {
             let plan = planned(&["C1", "C2"], &start, file(&["C1", "C2"], &own));
-            assert_eq!(plan.conversations, [slack("C1"), slack("C2")], "{own}");
+            assert_eq!(plan.served_chats, [slack("C1"), slack("C2")], "{own}");
             assert_eq!(plan.held_back, [], "{own}");
             assert_eq!(plan.changed, [slack("C2")], "{own}");
         }
@@ -232,7 +231,7 @@ mod tests {
     fn a_served_chat_that_the_file_gives_settings_of_its_own_stays_served_and_is_named() {
         let start = file(&["C1", "C2"], "");
         let plan = planned(&["C1", "C2"], &start, file(&["C1", "C2"], PROD));
-        assert_eq!(plan.conversations, [slack("C1"), slack("C2")]);
+        assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
         assert_eq!(plan.held_back, []);
         assert_eq!(plan.changed, [slack("C2")]);
     }
@@ -241,7 +240,7 @@ mod tests {
     fn a_chat_the_file_no_longer_serves_is_dropped() {
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1", "C2"], &start, file(&["C1"], ""));
-        assert_eq!(plan.conversations, [slack("C1")]);
+        assert_eq!(plan.served_chats, [slack("C1")]);
         assert_eq!(plan.held_back, []);
         assert_eq!(plan.changed, []);
     }

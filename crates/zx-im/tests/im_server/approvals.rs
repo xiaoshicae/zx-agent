@@ -160,7 +160,7 @@ async fn an_approver_allows_a_call_and_the_card_shows_the_decision() {
                 (
                     record.tool_call_id.as_str(),
                     record.tool.as_str(),
-                    record.approval,
+                    record.approval_id,
                     record.user,
                     record.result
                 ),

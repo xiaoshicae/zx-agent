@@ -244,13 +244,13 @@ impl HookChain {
     /// that asks to continue the answer or to follow up decides.
     pub(crate) async fn finish_step(
         &self,
-        step: &FinishedStep<'_>,
+        finished: &FinishedStep<'_>,
         ctx: &HookContext,
     ) -> Result<StepDecision, HookError> {
         let mut decision = StepDecision::Default;
         for entry in &self.hooks {
             let next = entry
-                .run(HookPhase::FinishStep, entry.hook.finish_step(step, ctx), ctx)
+                .run(HookPhase::FinishStep, entry.hook.finish_step(finished, ctx), ctx)
                 .await?;
             match next {
                 StepDecision::Stop => return Ok(StepDecision::Stop),
@@ -281,7 +281,7 @@ impl HookChain {
             if let Err(error) = entry
                 .run(HookPhase::OnEvent, entry.hook.on_event(event, ctx), ctx)
                 .await
-                && !error.cancelled()
+                && !error.is_cancelled()
             {
                 errors.push(error);
             }
@@ -373,7 +373,7 @@ mod tests {
     struct Finish(StepDecision);
     #[async_trait]
     impl Hook for Finish {
-        async fn finish_step(&self, _step: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+        async fn finish_step(&self, _finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
             Ok(self.0.clone())
         }
     }

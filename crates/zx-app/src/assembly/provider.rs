@@ -125,8 +125,8 @@ mod tests {
     #[test]
     fn the_built_in_factories_check_the_settings_against_the_reasoning_level() {
         for (api, text) in [
-            (OPENAI, "requestFields = { reasoning_effort = 'high' }"),
-            (ANTHROPIC, "requestFields = { thinking = { type = 'disabled' } }"),
+            (OPENAI, "extraFields = { reasoning_effort = 'high' }"),
+            (ANTHROPIC, "extraFields = { thinking = { type = 'disabled' } }"),
         ] {
             let error = format!("{:#}", built(api, text, Some(Reasoning::Low)).err().unwrap());
             assert!(error.contains("conflicts with reasoning"), "{api}: {error}");

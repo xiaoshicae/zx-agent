@@ -9,8 +9,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use zx_im::{
-    Addressee, Backlog, ConversationId, Destination, ImChannel, ImError, Inbound, Inlet, Kept, MemoryBacklog,
-    MessageId, MessageKey, Said, ThreadId, UserId,
+    Addressee, Backlog, ChatId, Destination, ImChannel, ImError, Inbound, Inlet, Kept, MemoryBacklog, MessageId,
+    MessageKey, Said, ThreadId, UserId,
 };
 
 /// A running channel: what it passes on, and how to stop it.
@@ -90,10 +90,10 @@ impl Backlog for FullBacklog {
     }
 }
 
-/// Where a message is: in `conversation`, in the thread under `root` when there is one.
-pub(crate) fn at(conversation: &str, root: Option<&str>) -> Destination {
+/// Where a message is: in `chat`, in the thread under `root` when there is one.
+pub(crate) fn at(chat: &str, root: Option<&str>) -> Destination {
     Destination {
-        conversation: ConversationId(conversation.into()),
+        chat: ChatId(chat.into()),
         thread: root.map(|root| ThreadId(root.into())),
     }
 }

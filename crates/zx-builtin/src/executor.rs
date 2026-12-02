@@ -23,7 +23,7 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 use zx_core::tools::ExecutionMode;
 
-pub(crate) use self::capture::CAPTURE_LIMIT;
+pub(crate) use self::capture::CAPTURE_MAX_BYTES;
 pub use self::container::{
     Access, ContainerConfig, ContainerExecutor, InvalidContainerConfig, Network, UnusableWorkspace,
 };
@@ -43,7 +43,7 @@ pub struct ShellCommand<'a> {
 pub struct Captured {
     pub bytes: Vec<u8>,
     /// Older bytes discarded to stay within the limit.
-    pub dropped: usize,
+    pub dropped_bytes: usize,
 }
 
 /// How a command ended.

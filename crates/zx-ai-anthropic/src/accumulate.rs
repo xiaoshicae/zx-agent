@@ -309,10 +309,10 @@ impl Answer for Accumulator {
     fn failure(
         &self,
         stop_reason: StopReason,
-        error: impl Into<String>,
+        error_message: impl Into<String>,
         provider_error: Option<ProviderError>,
     ) -> AssistantMessage {
-        self.message(stop_reason, Some(error.into()), provider_error)
+        self.message(stop_reason, Some(error_message.into()), provider_error)
     }
 }
 

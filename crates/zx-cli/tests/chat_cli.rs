@@ -1620,8 +1620,8 @@ async fn request_headers_and_the_prompt_cache_key_reach_the_server() {
     .await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let request = &server.requests()[0];
-    assert!(request.headers.contains("x-route: blue"), "{}", request.headers);
-    assert!(request.headers.contains("x-tenant: a"), "{}", request.headers);
+    assert!(request.head.contains("x-route: blue"), "{}", request.head);
+    assert!(request.head.contains("x-tenant: a"), "{}", request.head);
     let session_id = zx_testing::open_session_file(&dir.path().join("s.jsonl"))
         .await
         .unwrap()

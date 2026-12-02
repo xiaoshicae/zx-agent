@@ -54,7 +54,7 @@ impl FeishuChannel {
         // the bound is inclusive or not; what came after it within that second is left out
         // below.
         let end = (sent / 1000 + 1).to_string();
-        let chat = mention.at.conversation.0.as_str();
+        let chat = mention.at.chat.0.as_str();
         let page = self
             .list(&[
                 ("container_id_type", "chat"),

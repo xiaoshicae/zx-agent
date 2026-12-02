@@ -105,10 +105,10 @@ pub fn is_retryable(message: &AssistantMessage) -> bool {
         Some(
             ProviderErrorKind::ContextOverflow
             | ProviderErrorKind::AccessDenied
-            | ProviderErrorKind::ApiKey
+            | ProviderErrorKind::ApiKeyUnusable
             | ProviderErrorKind::Refused
             | ProviderErrorKind::Protocol
-            | ProviderErrorKind::ResourceLimit
+            | ProviderErrorKind::ResponseTooLarge
             | ProviderErrorKind::Other,
         )
         | None => false,
@@ -158,10 +158,10 @@ mod tests {
         ProviderErrorKind::Timeout,
         ProviderErrorKind::ContextOverflow,
         ProviderErrorKind::AccessDenied,
-        ProviderErrorKind::ApiKey,
+        ProviderErrorKind::ApiKeyUnusable,
         ProviderErrorKind::Refused,
         ProviderErrorKind::Protocol,
-        ProviderErrorKind::ResourceLimit,
+        ProviderErrorKind::ResponseTooLarge,
         ProviderErrorKind::Other,
     ];
 

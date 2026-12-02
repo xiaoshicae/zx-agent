@@ -352,7 +352,7 @@ impl Repl<'_> {
                 let file = self
                     .built
                     .about
-                    .session
+                    .file
                     .as_deref()
                     .map(|path| format!("; session={}", path.display()))
                     .unwrap_or_default();

@@ -9,8 +9,8 @@ use super::FeishuChannel;
 use super::connection::PREFIX;
 use crate::platform::report;
 use crate::{
-    Addressee, ApprovalCard, ApprovalId, CardLabels, ChatKind, Choice, ConversationId, Destination, ImError, ImageRef,
-    Inbound, MessageId, ThreadId, UserId,
+    Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImError, ImageRef, Inbound,
+    MessageId, ThreadId, UserId,
 };
 
 impl FeishuChannel {
@@ -31,12 +31,12 @@ impl FeishuChannel {
             Some("im.message.receive_v1") => match message(&value["event"]) {
                 Some(said) => {
                     if let Inbound::Message {
-                        chat: ChatKind::Direct,
+                        chat_kind: ChatKind::Direct,
                         at,
                         ..
                     } = &said
                     {
-                        lock(&self.direct).insert(at.conversation.0.clone());
+                        lock(&self.direct).insert(at.chat.0.clone());
                     }
                     vec![said]
                 }
@@ -60,7 +60,7 @@ fn message(event: &Value) -> Option<Inbound> {
     }
     let message = &event["message"];
     let kind = message["message_type"].as_str()?;
-    let chat = match message["chat_type"].as_str()? {
+    let chat_kind = match message["chat_type"].as_str()? {
         "p2p" => ChatKind::Direct,
         "group" => ChatKind::Group,
         _ => return None,
@@ -74,24 +74,24 @@ fn message(event: &Value) -> Option<Inbound> {
         .map(|root| ThreadId(root.into()));
     // A mention of any bot counts as one of this bot: the event does not say which bot is
     // this app's.
-    let addressee = match chat {
+    let addressee = match chat_kind {
         ChatKind::Direct => Addressee::Bot,
         ChatKind::Group if mentions.iter().any(|mention| mention["mentioned_type"] == "bot") => Addressee::Bot,
         ChatKind::Group if mentions.is_empty() => Addressee::Nobody,
         ChatKind::Group => Addressee::Others,
     };
     // Talk in the group itself is none of the bot's business unless it is mentioned.
-    if chat == ChatKind::Group && thread.is_none() && addressee != Addressee::Bot {
+    if chat_kind == ChatKind::Group && thread.is_none() && addressee != Addressee::Bot {
         return None;
     }
     let (text, images) = text_and_images(kind, message["content"].as_str()?, mentions)?;
     Some(Inbound::Message {
         id: MessageId(message["message_id"].as_str()?.into()),
         at: Destination {
-            conversation: ConversationId(message["chat_id"].as_str()?.into()),
+            chat: ChatId(message["chat_id"].as_str()?.into()),
             thread,
         },
-        chat,
+        chat_kind,
         addressee,
         sender: UserId(event["sender"]["sender_id"]["open_id"].as_str()?.into()),
         text,
@@ -186,7 +186,7 @@ fn decision(event: &Value) -> Option<Inbound> {
         .or_else(|| value["chat"].as_str())?;
     Some(Inbound::Decision {
         at: Destination {
-            conversation: ConversationId(chat.into()),
+            chat: ChatId(chat.into()),
             thread: value["thread"].as_str().map(|thread| ThreadId(thread.into())),
         },
         user: UserId(event["operator"]["open_id"].as_str()?.into()),

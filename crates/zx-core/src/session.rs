@@ -219,13 +219,13 @@ impl Session {
         self.start(Start::Continue)
     }
 
-    fn start(&self, from: Start) -> Result<Run, SessionError> {
+    fn start(&self, start: Start) -> Result<Run, SessionError> {
         let (mut lease, link, receiver) = self.begin()?;
         let id = link.id.clone();
         Ok(Run::new(
             id,
             receiver,
-            async move { lease.runner().run(from, &link).await },
+            async move { lease.runner().run(start, &link).await },
         ))
     }
 
@@ -433,7 +433,7 @@ impl Session {
     }
 
     /// Move the conversation to another point of its session tree while idle (pi:
-    /// `navigateTree`): the next run continues after `entry`, or before the first entry
+    /// `navigateTree`): the next run continues after `entry_id`, or before the first entry
     /// for `None`, on a new branch there. The entries of the branch left behind stay in the
     /// session, and a run after an answer whose tool calls have their results on that
     /// branch records those calls as interrupted, as after a crash: one that started there
@@ -442,8 +442,8 @@ impl Session {
     /// until the next append, so a session opened again from its storage continues where
     /// its records end. A run returns Busy; an ID that is not in the session returns
     /// EntryNotFound, and the position does not change.
-    pub fn branch(&self, entry: Option<&str>) -> Result<(), SessionError> {
-        self.idle(|runner| match entry {
+    pub fn branch(&self, entry_id: Option<&str>) -> Result<(), SessionError> {
+        self.idle(|runner| match entry_id {
             // The transcript's only error is an unknown ID, which the variant names.
             Some(id) => runner
                 .transcript_mut()

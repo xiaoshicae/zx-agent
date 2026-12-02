@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use zx_agent::ai::Usage;
 use zx_util::time::now_ms;
 
-use crate::ConversationId;
+use crate::ChatId;
 
 /// Milliseconds in a day.
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -72,7 +72,7 @@ pub enum InvalidDailyLimit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatUsage {
     pub platform: String,
-    pub chat: ConversationId,
+    pub chat: ChatId,
     /// Input plus output tokens, as the providers report them.
     pub tokens: u64,
     /// In the unit of the configured prices; responses without prices cost nothing here.
@@ -81,7 +81,7 @@ pub struct ChatUsage {
 
 impl ChatUsage {
     /// What `usage`, the usage of work in the chat `chat` on `platform`, counts.
-    pub(super) fn of(platform: &str, chat: &ConversationId, usage: &Usage) -> Self {
+    pub(super) fn of(platform: &str, chat: &ChatId, usage: &Usage) -> Self {
         Self {
             platform: platform.to_string(),
             chat: chat.clone(),
@@ -92,10 +92,10 @@ impl ChatUsage {
     }
 }
 
-/// Keeps what the work of each day used ([`ServerConfig::usage`]), so that a restart, or the
+/// Keeps what the work of each day used ([`ServerConfig::usage_store`]), so that a restart, or the
 /// replica that takes over, counts the day on.
 ///
-/// [`ServerConfig::usage`]: super::ServerConfig::usage
+/// [`ServerConfig::usage_store`]: super::ServerConfig::usage_store
 #[async_trait]
 pub trait UsageStore: Send + Sync {
     /// What the work of `day`, in days since 1970-01-01 UTC, used so far: each chat's.
@@ -125,12 +125,12 @@ pub(super) struct DayUsage {
     /// Days since 1970-01-01, UTC.
     day: u64,
     all: Used,
-    chats: HashMap<(String, ConversationId), Used>,
+    chats: HashMap<(String, ChatId), Used>,
 }
 
 impl DayUsage {
     /// What the work of `day` used so far: in all, and in the chat `chat` on `platform`.
-    pub(super) fn used(&mut self, day: u64, platform: &str, chat: &ConversationId) -> (Used, Used) {
+    pub(super) fn used(&mut self, day: u64, platform: &str, chat: &ChatId) -> (Used, Used) {
         self.go_to(day);
         let in_chat = self
             .chats
@@ -176,14 +176,14 @@ mod tests {
     fn in_chat(platform: &str, chat: &str, tokens: u64, cost: f64) -> ChatUsage {
         ChatUsage {
             platform: platform.into(),
-            chat: ConversationId(chat.into()),
+            chat: ChatId(chat.into()),
             tokens,
             cost,
         }
     }
 
-    fn chat(id: &str) -> ConversationId {
-        ConversationId(id.into())
+    fn chat(id: &str) -> ChatId {
+        ChatId(id.into())
     }
 
     #[test]

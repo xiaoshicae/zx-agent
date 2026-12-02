@@ -90,7 +90,7 @@ fn streams(stdout: &Captured, stderr: &Captured) -> String {
     let mut text = String::new();
     if err.trim().is_empty() {
         let kept = truncate_tail(&out, MAX_LINES, MAX_BYTES);
-        if kept.truncated || stdout.dropped + stderr.dropped > 0 {
+        if kept.truncated || stdout.dropped_bytes + stderr.dropped_bytes > 0 {
             text.push_str("[output truncated; showing the end]\n");
         }
         text.push_str(&kept.text);
@@ -100,7 +100,7 @@ fn streams(stdout: &Captured, stderr: &Captured) -> String {
     let (out_lines, err_lines) = split(MAX_LINES, out.lines().count(), err.lines().count());
     let kept_out = truncate_tail(&out, out_lines, out_bytes);
     let kept_err = truncate_tail(&err, err_lines, err_bytes);
-    if kept_out.truncated || stdout.dropped > 0 {
+    if kept_out.truncated || stdout.dropped_bytes > 0 {
         text.push_str("[output truncated; showing the end]\n");
     }
     text.push_str(&kept_out.text);
@@ -108,7 +108,7 @@ fn streams(stdout: &Captured, stderr: &Captured) -> String {
         text.push('\n');
     }
     text.push_str("[stderr]\n");
-    if kept_err.truncated || stderr.dropped > 0 {
+    if kept_err.truncated || stderr.dropped_bytes > 0 {
         text.push_str("[stderr truncated; showing the end]\n");
     }
     text.push_str(&kept_err.text);

@@ -364,13 +364,13 @@ async fn connect_and_list(
     let server = config.name.as_str();
     // rmcp starts a new session and sends the request again when the server answers 404, as
     // it does once it lost the session (`reinit_on_expired_session`, on by default).
-    let mut transport =
+    let mut transport_config =
         StreamableHttpClientTransportConfig::with_uri(config.url.as_str()).custom_headers(checked.headers.clone());
     if let Some(token) = &config.token {
-        transport = transport.auth_header(token.as_str());
+        transport_config = transport_config.auth_header(token.as_str());
     }
-    let client = http_client(&config.proxy).map_err(|error| fault(server, error))?;
-    let transport = StreamableHttpClientTransport::with_client(client, transport);
+    let http = http_client(&config.proxy).map_err(|error| fault(server, error))?;
+    let transport = StreamableHttpClientTransport::with_client(http, transport_config);
     let lifecycle = ClientLifecycleMode::Auto {
         preferred_versions: vec![ProtocolVersion::LATEST],
         legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),

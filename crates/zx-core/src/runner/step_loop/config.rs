@@ -36,7 +36,7 @@ pub(crate) struct LoopConfig {
     /// The policies that decide whether a tool call may run; none allows every call.
     pub(crate) policies: PolicyChain,
     /// Who answers when a policy asks about a call.
-    pub(crate) approvals: ApprovalMode,
+    pub(crate) approval_mode: ApprovalMode,
     pub(crate) queues: Arc<InputQueues>,
     /// Which of `tools` the requests offer; every one by default.
     pub(crate) active_tools: Arc<ActiveTools>,
@@ -61,7 +61,7 @@ impl LoopConfig {
             reasoning: None,
             hooks: HookChain::new(),
             policies: PolicyChain::new(),
-            approvals: ApprovalMode::Deny,
+            approval_mode: ApprovalMode::Deny,
             queues: Arc::new(InputQueues::default()),
             active_tools: Arc::new(ActiveTools::default()),
             models: HashMap::new(),

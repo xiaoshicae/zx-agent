@@ -407,18 +407,18 @@ impl Hook for SpillOutputs {
                 .store
                 .config
                 .threshold_bytes
-                .is_some_and(|limit| output.content.len() > limit)
+                .is_some_and(|threshold| output.content.len() > threshold)
         {
-            let limit = self.store.config.write_timeout;
+            let timeout = self.store.config.write_timeout;
             let storing = async {
                 if !self.swept.swap(true, Ordering::Relaxed) {
                     self.store.remove_expired().await;
                 }
                 self.store.write(&output.content).await
             };
-            let stored = match tokio::time::timeout(limit, storing).await {
+            let stored = match tokio::time::timeout(timeout, storing).await {
                 Ok(stored) => stored,
-                Err(_) => Err(format!("storing took longer than {limit:?}")),
+                Err(_) => Err(format!("storing took longer than {timeout:?}")),
             };
             match stored {
                 // The first page, not only a reference: the model sees how the result starts

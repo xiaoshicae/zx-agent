@@ -44,7 +44,7 @@ pub(super) struct Runs {
 
 struct Open {
     /// The session the run belongs to.
-    session: String,
+    session_id: String,
     run: Option<Context>,
     attempt: Option<Context>,
     step: Option<Context>,
@@ -55,9 +55,9 @@ struct Open {
 }
 
 impl Open {
-    fn new(session: String) -> Self {
+    fn new(session_id: String) -> Self {
         Self {
-            session,
+            session_id,
             run: None,
             attempt: None,
             step: None,
@@ -73,8 +73,8 @@ impl Open {
     }
 
     /// The span of a tool call, or the innermost open one when the call has none.
-    fn for_call(&self, call: &str) -> Option<&Context> {
-        self.tools.get(call).or(self.current())
+    fn for_call(&self, call_id: &str) -> Option<&Context> {
+        self.tools.get(call_id).or(self.current())
     }
 
     /// End what an attempt holds open: tools, the request, a compaction and the step.
@@ -150,11 +150,19 @@ impl Runs {
             What::StepEnd => run.step_end(),
             What::RequestStart { kind, model, attempt } => run.request_start(kind, model, attempt),
             What::Response { usage, stop } => run.response(&usage, stop),
-            What::ToolStart { call, tool } => run.tool_start(call, tool),
-            What::Decision { call, decision } => run.decision(&call, decision),
-            What::ApprovalRequested { call } => run.approval_requested(&call),
-            What::ApprovalResolved { call, result, wait_ms } => run.approval_resolved(&call, result, wait_ms),
-            What::ToolEnd { call, is_error, usage } => run.tool_end(&call, is_error, usage.as_ref()),
+            What::ToolStart { call_id, tool } => run.tool_start(call_id, tool),
+            What::Decision { call_id, decision } => run.decision(&call_id, decision),
+            What::ApprovalRequested { call_id } => run.approval_requested(&call_id),
+            What::ApprovalResolved {
+                call_id,
+                result,
+                wait_ms,
+            } => run.approval_resolved(&call_id, result, wait_ms),
+            What::ToolEnd {
+                call_id,
+                is_error,
+                usage,
+            } => run.tool_end(&call_id, is_error, usage.as_ref()),
             What::CompactionStart {
                 automatic,
                 input_bytes,
@@ -165,7 +173,7 @@ impl Runs {
             What::Retry { retry, delay_ms } => run.retry(retry, delay_ms),
             What::Overflow => run.overflow(),
             What::HookFailed { hook, phase } => run.hook_failed(hook, phase),
-            What::Recovered { call, tool, state } => run.recovered(call, tool, state),
+            What::Recovered { call_id, tool, state } => run.recovered(call_id, tool, state),
         }
         // A manual compaction leaves nothing open once it ends; neither does a run's end.
         if open.get(&run_id).is_some_and(Open::is_empty) {
@@ -173,10 +181,10 @@ impl Runs {
         }
     }
 
-    /// End what the runs of `session` still hold open, as another of its runs starts.
-    fn end_lost_runs(&mut self, session: &str, at: SystemTime) {
+    /// End what the runs of `session_id` still hold open, as another of its runs starts.
+    fn end_lost_runs(&mut self, session_id: &str, at: SystemTime) {
         self.open.retain(|_, spans| {
-            let lost = spans.session == session;
+            let lost = spans.session_id == session_id;
             if lost {
                 spans.end_all(at);
             }
@@ -277,37 +285,37 @@ impl OpenRun<'_> {
         }
     }
 
-    fn tool_start(&mut self, call: String, tool: String) {
+    fn tool_start(&mut self, call_id: String, tool: String) {
         let name = format!("tool {tool}");
         let attributes = vec![
             KeyValue::new("zx.tool.name", tool),
-            KeyValue::new("zx.tool.call_id", call.clone()),
+            KeyValue::new("zx.tool.call_id", call_id.clone()),
         ];
-        let cx = start(self.tracer, name, self.at, attributes, self.spans.current().cloned());
-        self.spans.tools.insert(call, cx);
+        let context = start(self.tracer, name, self.at, attributes, self.spans.current().cloned());
+        self.spans.tools.insert(call_id, context);
     }
 
-    fn decision(&self, call: &str, decision: &'static str) {
+    fn decision(&self, call_id: &str, decision: &'static str) {
         let attributes = vec![KeyValue::new("zx.decision", decision)];
-        event(self.spans.for_call(call), "decision", self.at, attributes);
+        event(self.spans.for_call(call_id), "decision", self.at, attributes);
     }
 
-    fn approval_requested(&self, call: &str) {
-        event(self.spans.for_call(call), "approval_requested", self.at, Vec::new());
+    fn approval_requested(&self, call_id: &str) {
+        event(self.spans.for_call(call_id), "approval_requested", self.at, Vec::new());
     }
 
-    fn approval_resolved(&self, call: &str, result: ApprovalResult, wait_ms: u64) {
+    fn approval_resolved(&self, call_id: &str, result: ApprovalResult, wait_ms: u64) {
         let attributes = vec![
             KeyValue::new("zx.approval.result", result.name()),
             KeyValue::new("zx.approval.wait_ms", saturate(wait_ms)),
         ];
-        event(self.spans.for_call(call), "approval_resolved", self.at, attributes);
+        event(self.spans.for_call(call_id), "approval_resolved", self.at, attributes);
     }
 
     /// End the call's span; `usage` is what the tool spent on work of its own, set on its
     /// span as a model's tokens are on the request.
-    fn tool_end(&mut self, call: &str, is_error: bool, usage: Option<&Usage>) {
-        if let Some(tool) = self.spans.tools.remove(call) {
+    fn tool_end(&mut self, call_id: &str, is_error: bool, usage: Option<&Usage>) {
+        if let Some(tool) = self.spans.tools.remove(call_id) {
             let mut attributes = vec![KeyValue::new("zx.tool.is_error", is_error)];
             if let Some(usage) = usage {
                 attributes.extend(usage_attributes(usage));
@@ -363,10 +371,10 @@ impl OpenRun<'_> {
         event(self.spans.current(), "hook_failed", self.at, attributes);
     }
 
-    fn recovered(&self, call: String, tool: String, state: Interruption) {
+    fn recovered(&self, call_id: String, tool: String, state: Interruption) {
         let attributes = vec![
             KeyValue::new("zx.tool.name", tool),
-            KeyValue::new("zx.tool.call_id", call),
+            KeyValue::new("zx.tool.call_id", call_id),
             KeyValue::new("zx.recovery.state", state.name()),
         ];
         event(self.spans.run.as_ref(), "tool_call_recovered", self.at, attributes);

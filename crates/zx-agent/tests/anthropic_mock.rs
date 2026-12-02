@@ -105,7 +105,7 @@ async fn the_key_goes_as_a_bearer_token_when_the_settings_say_so() {
 
     assert_eq!(report.outcome, RunOutcome::Completed);
     // The fake records the request head in lower case.
-    let headers = &server.requests()[0].headers;
+    let headers = &server.requests()[0].head;
     assert!(headers.contains("authorization: bearer test-key"), "{headers}");
     assert!(!headers.contains("x-api-key"), "{headers}");
 }
@@ -129,7 +129,7 @@ async fn a_tool_round_trip_sends_thinking_back_with_its_signature() {
     assert_eq!(report.outcome, RunOutcome::Completed);
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
-    let headers = &requests[0].headers;
+    let headers = &requests[0].head;
     assert_eq!(headers.lines().next(), Some("post /v1/messages"), "{headers}");
     assert!(headers.contains("x-api-key: test-key"), "{headers}");
     assert!(

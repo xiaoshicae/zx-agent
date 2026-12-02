@@ -15,7 +15,7 @@ use serde_json::Value;
 use super::{Halt, StepLoop};
 use crate::ai::{Message, ToolCall, ToolResultMessage};
 use crate::events::{ApprovalResult, EventKind};
-use crate::policy::{ApprovalDecision, ApprovalMode, NO_HUMAN, PolicyDecision, RequestEnd, request_id};
+use crate::policy::{ApprovalDecision, ApprovalEnd, ApprovalMode, NO_HUMAN, PolicyDecision, new_approval_id};
 use crate::time::{duration_ms, now_ms};
 use crate::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, MAX_QUEUED_PROGRESS, Tool, ToolContext, ToolOutput};
 
@@ -151,13 +151,13 @@ impl StepLoop<'_> {
     /// for its answer. Without a person to ask, the request is denied at once and never
     /// waits at the gate, so no answer reaches it. Returns why the call may not run.
     async fn ask(&mut self, call: &ToolCall, reason: String) -> Result<(), String> {
-        let waiting = match self.scope.config.approvals {
+        let waiting = match self.scope.config.approval_mode {
             ApprovalMode::Deny => None,
             ApprovalMode::Wait(timeout) => Some((self.approvals.open(), timeout)),
         };
         let approval_id = waiting
             .as_ref()
-            .map_or_else(request_id, |(request, _)| request.id().to_string());
+            .map_or_else(new_approval_id, |(request, _)| request.id().to_string());
         self.emit(EventKind::ApprovalRequested {
             approval_id: approval_id.clone(),
             tool_call_id: call.id.clone(),
@@ -168,23 +168,23 @@ impl StepLoop<'_> {
         .await;
         let asked = Instant::now();
         let answer = match waiting {
-            None => RequestEnd::Decided(ApprovalDecision::Deny(NO_HUMAN.into())),
+            None => ApprovalEnd::Decided(ApprovalDecision::Deny(NO_HUMAN.into())),
             // Withdrawn as this arm ends, before it is reported: an answer that comes later
             // finds no request.
             Some((mut request, timeout)) => request.wait(timeout, self.scope.cancel()).await,
         };
         let (approval, denial) = match answer {
-            RequestEnd::Decided(ApprovalDecision::AllowOnce) => (ApprovalResult::AllowOnce, None),
-            RequestEnd::Decided(ApprovalDecision::AllowSession) => {
+            ApprovalEnd::Decided(ApprovalDecision::AllowOnce) => (ApprovalResult::AllowOnce, None),
+            ApprovalEnd::Decided(ApprovalDecision::AllowSession) => {
                 self.approvals.remember(call);
                 (ApprovalResult::AllowSession, None)
             }
-            RequestEnd::Decided(ApprovalDecision::Deny(reason)) => (ApprovalResult::Denied, Some(reason)),
-            RequestEnd::TimedOut(timeout) => (
+            ApprovalEnd::Decided(ApprovalDecision::Deny(reason)) => (ApprovalResult::Denied, Some(reason)),
+            ApprovalEnd::TimedOut(timeout) => (
                 ApprovalResult::TimedOut,
                 Some(format!("nobody answered the approval request within {timeout:?}")),
             ),
-            RequestEnd::Cancelled => (
+            ApprovalEnd::Cancelled => (
                 ApprovalResult::Cancelled,
                 Some("the run was cancelled while the call waited for approval".to_string()),
             ),
@@ -308,8 +308,8 @@ impl StepLoop<'_> {
     /// that the run's cancellation kept from starting or interrupted goes past them.
     async fn execute_checked<'c>(&self, call: &'c ToolCall, checked: Checked<'c>) -> CallOutput {
         let (prepared, ended) = match checked {
-            Checked::Blocked(outcome) => (Cow::Borrowed(call), Ended::Output(outcome)),
-            Checked::NotStarted => (Cow::Borrowed(call), Ended::not_started()),
+            Checked::Blocked(outcome) => (Cow::Borrowed(call), CallEnd::Output(outcome)),
+            Checked::NotStarted => (Cow::Borrowed(call), CallEnd::not_started()),
             Checked::Ready(Runnable {
                 tool,
                 effects,
@@ -320,8 +320,8 @@ impl StepLoop<'_> {
             }
         };
         let outcome = match ended {
-            Ended::Output(outcome) => self.apply_output_hooks(&prepared, outcome).await,
-            Ended::Cancelled(outcome) => outcome,
+            CallEnd::Output(outcome) => self.apply_output_hooks(&prepared, outcome).await,
+            CallEnd::Cancelled(outcome) => outcome,
         };
         self.tool_end(call, &outcome).await;
         outcome
@@ -330,10 +330,10 @@ impl StepLoop<'_> {
     /// Run `tool`, which declared it has `effects`, on `call` until it finishes or the run is
     /// cancelled, reporting its progress on the way. A failure or a panic of the tool becomes
     /// an error result.
-    async fn execute(&self, tool: &dyn Tool, effects: Effects, call: &ToolCall) -> Ended {
+    async fn execute(&self, tool: &dyn Tool, effects: Effects, call: &ToolCall) -> CallEnd {
         let cancel = self.scope.cancel();
         if cancel.is_cancelled() {
-            return Ended::not_started();
+            return CallEnd::not_started();
         }
         let (progress, mut updates) = tokio::sync::mpsc::channel(MAX_QUEUED_PROGRESS);
         let ctx = ToolContext {
@@ -351,7 +351,7 @@ impl StepLoop<'_> {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
-                    return Ended::Cancelled(CallOutput {
+                    return CallEnd::Cancelled(CallOutput {
                         output: ToolOutput::error(interrupted(effects)),
                         duration_ms: Some(duration_ms(started.elapsed())),
                     });
@@ -373,7 +373,7 @@ impl StepLoop<'_> {
             Ok(Err(error)) => ToolOutput::error(error),
             Err(_) => ToolOutput::error(format!("Failed: the tool {:?} panicked.", tool.name())),
         };
-        Ended::Output(CallOutput {
+        CallEnd::Output(CallOutput {
             output,
             duration_ms: Some(duration_ms(started.elapsed())),
         })
@@ -530,7 +530,7 @@ fn blocked_by_policy(reason: &str) -> String {
 }
 
 /// What a call came to, before the output hooks.
-enum Ended {
+enum CallEnd {
     /// The tool's result, or the result of a blocked call: the output hooks see it, and one
     /// that fails withholds it.
     Output(CallOutput),
@@ -540,7 +540,7 @@ enum Ended {
     Cancelled(CallOutput),
 }
 
-impl Ended {
+impl CallEnd {
     /// The end of a call that never started because the run was cancelled first.
     fn not_started() -> Self {
         Self::Cancelled(CallOutput::blocked(not_executed(CANCELLED_FIRST)))

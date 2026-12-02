@@ -21,7 +21,7 @@ use super::access::Access;
 use super::usage::{ChatUsage, DayUsage, UsageStore, today};
 use super::{ChatConfig, DailyLimit, Replies, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore};
 use crate::platform::RATE_LIMIT_BUDGET;
-use crate::{ConversationId, ImChannel, ImError, MessageRef, UserId};
+use crate::{ChatId, ImChannel, ImError, MessageRef, UserId};
 
 /// Limit for each call the server waits for ([`timed`]): long enough for a platform's
 /// rate-limit queue, short enough that a platform that stopped answering does not hold a
@@ -44,7 +44,7 @@ pub(super) struct Shared {
     /// replace while the server runs.
     access: Access,
     /// What chats have of their own, by platform and chat.
-    chats: HashMap<String, HashMap<ConversationId, OwnSettings>>,
+    chats: HashMap<String, HashMap<ChatId, OwnSettings>>,
     pub(super) replies: Replies,
     pub(super) max_conversations: NonZeroUsize,
     pub(super) max_pending_messages: NonZeroUsize,
@@ -53,7 +53,7 @@ pub(super) struct Shared {
     pub(super) long_answer_chars: NonZeroUsize,
     /// Run slots of all conversations. Tokio's semaphore is fair: it hands permits out in
     /// the order they were requested.
-    pub(super) permits: Arc<Semaphore>,
+    pub(super) run_slots: Arc<Semaphore>,
     /// What the work of all chats may use in a day, what the work of the day used, and where
     /// that is kept beyond the process, if anywhere.
     daily: DailyLimit,
@@ -84,7 +84,7 @@ impl Shared {
         let ServerConfig {
             cwd,
             // Taken into `access` before.
-            conversations: _,
+            served_chats: _,
             approvers: _,
             chats,
             max_running,
@@ -94,7 +94,7 @@ impl Shared {
             idle,
             long_answer_chars,
             daily,
-            usage,
+            usage_store,
             replies,
             statuses,
             // The channels' and the receipts', through the router.
@@ -109,10 +109,10 @@ impl Shared {
             replies,
             idle,
             long_answer_chars,
-            permits: Arc::new(Semaphore::new(max_running.get())),
+            run_slots: Arc::new(Semaphore::new(max_running.get())),
             daily,
             used: Mutex::default(),
-            usage_store: usage,
+            usage_store,
             max_conversations,
             max_pending_messages,
             max_pending_bytes,
@@ -193,23 +193,23 @@ impl Shared {
     }
 
     /// Whether the server answers in the chat `chat` on `platform`.
-    pub(super) fn serves(&self, platform: &str, chat: &ConversationId) -> bool {
+    pub(super) fn serves(&self, platform: &str, chat: &ChatId) -> bool {
         self.access.serves(platform, chat)
     }
 
     /// What the chat of the conversation `key` has of its own, if anything.
     fn own(&self, key: &SessionKey) -> Option<&OwnSettings> {
-        self.own_chat(&key.platform, &key.conversation)
+        self.own_chat(&key.platform, &key.chat)
     }
 
     /// What the chat `chat` on `platform` has of its own, if anything.
-    fn own_chat(&self, platform: &str, chat: &ConversationId) -> Option<&OwnSettings> {
+    fn own_chat(&self, platform: &str, chat: &ChatId) -> Option<&OwnSettings> {
         self.chats.get(platform)?.get(chat)
     }
 
     /// Whether the work of today used up what the work of all chats, or of the chat `chat` on
     /// `platform`, may use in a day: then no work starts there.
-    pub(super) fn daily_limit_reached(&self, platform: &str, chat: &ConversationId) -> bool {
+    pub(super) fn daily_limit_reached(&self, platform: &str, chat: &ChatId) -> bool {
         let (all, in_chat) = lock(&self.used).used(today(), platform, chat);
         let own = self.own_chat(platform, chat).map(|own| own.daily);
         self.daily.reached_by(all) || own.is_some_and(|daily| daily.reached_by(in_chat))
@@ -220,7 +220,7 @@ impl Shared {
     /// here all the same.
     pub(super) async fn spend(&self, key: &SessionKey, usage: &Usage) {
         let day = today();
-        let used = ChatUsage::of(&key.platform, &key.conversation, usage);
+        let used = ChatUsage::of(&key.platform, &key.chat, usage);
         lock(&self.used).add(day, &used);
         if let Some(store) = &self.usage_store {
             self.bounded(Some(key), "keep the day's usage", store.add(day, &used))
@@ -304,8 +304,8 @@ pub(super) async fn timed<T, E: Display>(
 
 /// The settings of `chats` by platform and chat, which the server checked to be given once
 /// each.
-fn own_settings(chats: Vec<ChatConfig>) -> HashMap<String, HashMap<ConversationId, OwnSettings>> {
-    let mut grouped: HashMap<String, HashMap<ConversationId, OwnSettings>> = HashMap::new();
+fn own_settings(chats: Vec<ChatConfig>) -> HashMap<String, HashMap<ChatId, OwnSettings>> {
+    let mut grouped: HashMap<String, HashMap<ChatId, OwnSettings>> = HashMap::new();
     for ChatConfig {
         platform,
         chat,

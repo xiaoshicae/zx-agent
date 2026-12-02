@@ -10,7 +10,7 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::{Client, Error, ErrorCode};
 use anyhow::{Context, Result};
 use zx_agent::Session;
-use zx_agent::transcript::SessionInfo as StoredSession;
+use zx_agent::transcript::ListedSession;
 use zx_app::{ConfiguredAgent, resolve_cwd};
 use zx_util::stdio::eprint_line;
 
@@ -117,7 +117,7 @@ pub(super) async fn list(configured: &ConfiguredAgent, request: &ListSessionsReq
 
 /// A listed session as the client shows it: its name, else its first prompt, as the title,
 /// and its last activity as the time.
-fn session_info(session: &StoredSession) -> SessionInfo {
+fn session_info(session: &ListedSession) -> SessionInfo {
     let updated_at =
         utc_time(session.last_activity_ms).map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     SessionInfo::new(SessionId::new(session.id.as_str()), PathBuf::from(&session.cwd))

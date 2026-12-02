@@ -325,7 +325,7 @@ pub trait Hook: Send + Sync {
     /// Decide what follows a successful task response, after tool results and `StepEnd`.
     /// Stop wins; otherwise the first non-default decision wins. A failure stops the attempt.
     /// There is no corresponding decision hook at step start; observe `StepStart` in `on_event`.
-    async fn finish_step(&self, _step: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+    async fn finish_step(&self, _finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
         Ok(StepDecision::Default)
     }
 
@@ -383,7 +383,7 @@ impl HookError {
     /// Whether the callback gave no value because the run was cancelled. That is a normal
     /// shutdown: it ends what the hook was asked for, and nobody reports it as the hook's
     /// failure.
-    pub(crate) fn cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.failure == HookFailure::Stopped(Stopped::Cancelled)
     }
 }

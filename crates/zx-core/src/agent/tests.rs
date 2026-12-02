@@ -124,7 +124,7 @@ async fn a_created_session_runs_and_is_kept_in_the_storage_with_its_labels() {
         panic!("one session is kept: {:?}", list.sessions);
     };
     assert_eq!(
-        (stored.id.as_str(), stored.cwd.as_str(), stored.messages),
+        (stored.id.as_str(), stored.cwd.as_str(), stored.message_count),
         (session.id(), "/work", 2)
     );
     assert_eq!(stored.labels.get("tenant").map(String::as_str), Some("a"));
@@ -474,7 +474,7 @@ fn unusable() -> Vec<(AgentConfig, &'static str)> {
         ),
         (
             AgentConfig {
-                approvals: ApprovalMode::Wait(Duration::ZERO),
+                approval_mode: ApprovalMode::Wait(Duration::ZERO),
                 ..config()
             },
             "the wait for an approval must be longer than zero",

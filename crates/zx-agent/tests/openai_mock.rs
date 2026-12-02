@@ -64,7 +64,7 @@ async fn response_budget_failure_is_not_retried() {
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
     assert_eq!(
         runner.provider_error(),
-        ProviderError::from(ProviderErrorKind::ResourceLimit)
+        ProviderError::from(ProviderErrorKind::ResponseTooLarge)
     );
     assert!(report.error.unwrap().contains("response exceeds the 64 byte limit"));
     assert_eq!(server.requests().len(), 1);
@@ -88,7 +88,7 @@ async fn sse_event_budget_is_enforced() {
     assert_eq!(report.outcome, RunOutcome::Failed);
     assert_eq!(
         runner.provider_error(),
-        ProviderError::from(ProviderErrorKind::ResourceLimit)
+        ProviderError::from(ProviderErrorKind::ResponseTooLarge)
     );
     assert!(report.error.unwrap().contains("SSE event exceeds the 32 byte limit"));
 }
@@ -398,7 +398,7 @@ async fn tool_call_round_trip_over_http() {
 
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
-    assert!(requests[0].headers.contains("authorization: bearer test-key"));
+    assert!(requests[0].head.contains("authorization: bearer test-key"));
     let first = &requests[0].body;
     assert_eq!(first["model"], "mock-model");
     assert_eq!(first["stream"], true);
@@ -571,11 +571,11 @@ async fn custom_headers_and_a_dynamic_api_key_reach_every_request() {
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     for (request, key) in requests.iter().zip(["key-1", "key-2"]) {
-        assert!(request.headers.contains("x-route: blue"), "{}", request.headers);
+        assert!(request.head.contains("x-route: blue"), "{}", request.head);
         assert!(
-            request.headers.contains(&format!("authorization: bearer {key}")),
+            request.head.contains(&format!("authorization: bearer {key}")),
             "{}",
-            request.headers
+            request.head
         );
     }
 }
@@ -610,7 +610,10 @@ async fn a_key_source_that_does_not_answer_fails_the_request_within_the_idle_tim
     let report = runner.run("go").await;
 
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
-    assert_eq!(runner.provider_error(), ProviderError::from(ProviderErrorKind::ApiKey));
+    assert_eq!(
+        runner.provider_error(),
+        ProviderError::from(ProviderErrorKind::ApiKeyUnusable)
+    );
     assert!(
         report
             .error
@@ -643,7 +646,10 @@ async fn a_failing_api_key_source_fails_the_request_without_sending_or_retrying(
     let report = runner.run("go").await;
 
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
-    assert_eq!(runner.provider_error(), ProviderError::from(ProviderErrorKind::ApiKey));
+    assert_eq!(
+        runner.provider_error(),
+        ProviderError::from(ProviderErrorKind::ApiKeyUnusable)
+    );
     assert!(
         report
             .error

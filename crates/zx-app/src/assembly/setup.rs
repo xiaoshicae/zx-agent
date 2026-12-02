@@ -26,7 +26,7 @@ pub(super) struct PerSession {
     /// The tools the agent enables, by name: those of the executor are made for each
     /// session's working directory, and read_skill and read_output read files of this
     /// machine, wherever commands run.
-    pub(super) tools: Vec<String>,
+    pub(super) enabled_tools: Vec<String>,
     /// Which project instructions the agent reads from a session's working directory.
     pub(super) context: ProjectContext,
     /// read_skill and the catalog of its skills for the prompt, when the agent enables it.
@@ -47,7 +47,7 @@ pub(super) struct PerSession {
     /// The sections the host adds after the assembly's own, as `(name, content)`.
     pub(super) host_sections: Vec<(String, String)>,
     /// What makes the host's own tools of each session, after the assembly's.
-    pub(super) host_tools: Vec<Arc<dyn SessionTools>>,
+    pub(super) session_tools: Vec<Arc<dyn SessionTools>>,
 }
 
 /// The prompt sections a session gets: where commands run, the project's instructions such
@@ -81,11 +81,11 @@ impl SessionSetup for PerSession {
         let mut hooks = HookChain::new();
         let mut on_this_machine: Vec<Arc<dyn Tool>> = Vec::new();
         let mut catalog = "";
-        if let Some((tool, skills)) = &self.skills {
+        if let Some((tool, skill_catalog)) = &self.skills {
             on_this_machine.push(tool.clone());
-            catalog = skills;
+            catalog = skill_catalog;
         }
-        if self.tools.iter().any(|name| name == READ_OUTPUT) {
+        if self.enabled_tools.iter().any(|name| name == READ_OUTPUT) {
             let store = OutputStore::new(cwd, self.tool_output.clone())?;
             // The tools that page their own output are exempt: a page of theirs is not stored
             // again.
@@ -108,14 +108,14 @@ impl SessionSetup for PerSession {
         // The agent's tools were checked when it was loaded: the others are those of
         // `on_this_machine`.
         let on_executor: Vec<String> = self
-            .tools
+            .enabled_tools
             .iter()
             .filter(|name| EXECUTOR_TOOL_NAMES.contains(&name.as_str()))
             .cloned()
             .collect();
         let mut tools = tools::executor_tools(&on_executor, self.tool_timeout, &executor, &self.file_queue)?;
         tools.extend(on_this_machine);
-        tools.extend(self.host_tools.iter().flat_map(|host| host.tools(header)));
+        tools.extend(self.session_tools.iter().flat_map(|factory| factory.tools(header)));
         let mut prompt_sections = vec![
             (ENVIRONMENT.to_string(), environment),
             (PROJECT_CONTEXT.to_string(), context),

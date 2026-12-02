@@ -197,7 +197,7 @@ async fn messages_answered_without_a_run_leave_the_backlog() {
     h.posted(&thread("m1"), text(&replies.nothing_to_cancel)).await;
     h.say_in("C-other", "m2", None, "hello").await;
     let elsewhere = Destination {
-        conversation: ConversationId("C-other".into()),
+        chat: ChatId("C-other".into()),
         thread: Some(ThreadId("m2".into())),
     };
     h.posted(&elsewhere, text(&replies.unauthorized)).await;

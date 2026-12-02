@@ -46,7 +46,7 @@ use self::mcp::McpTools;
 pub use self::place::SessionPlace;
 pub use self::provider::{ProviderFactory, ProviderInput};
 pub use self::settings::NoModel;
-use self::settings::{Settings, checked_secret_files, secret_files};
+use self::settings::{Settings, all_secret_files, checked_secret_files};
 use crate::config::{Config, Credentials, cost_budget};
 use crate::otel::TraceHook;
 
@@ -68,7 +68,8 @@ pub struct Application {
     /// which calls ask.
     overrides: Overrides,
     mcp: McpTools,
-    /// The files whose contents are redacted from tool output.
+    /// The files whose contents are redacted from tool output: those of `ZX_SECRET_FILES`
+    /// and of config.toml.
     secret_files: Vec<PathBuf>,
     /// What startup has to say, for the host to show: [`notices`](Self::notices).
     notices: Vec<String>,
@@ -133,7 +134,7 @@ impl Application {
     /// config.toml cannot be read.
     pub async fn from_environment(overrides: Overrides) -> Result<Self> {
         let settings = Settings::from_environment(overrides.model.clone())?;
-        let secret_files = secret_files(&settings.config.secret_files)?;
+        let secret_files = all_secret_files(&settings.config.secret_files)?;
         Self::connect(settings, secret_files, overrides).await
     }
 

@@ -63,8 +63,10 @@ pub enum ProviderErrorKind {
     /// The service refused the client's credentials, permissions or quota, which someone has
     /// to fix before a request can succeed.
     AccessDenied,
-    /// The host's API key source failed, so no request was sent.
-    ApiKey,
+    /// No API key could be sent: the host's key source failed, or the key cannot be a header
+    /// value. No request was sent.
+    #[serde(rename = "api_key")]
+    ApiKeyUnusable,
     /// The service ended the response with a reason of its own instead of an answer, such as
     /// a content filter; the error's `code` holds the reason.
     Refused,
@@ -72,7 +74,8 @@ pub enum ProviderErrorKind {
     /// stream was asked for.
     Protocol,
     /// The response exceeded a byte limit of the provider's settings.
-    ResourceLimit,
+    #[serde(rename = "resource_limit")]
+    ResponseTooLarge,
     /// Any other failure, such as a request the service rejected as invalid.
     Other,
 }

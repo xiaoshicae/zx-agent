@@ -92,7 +92,7 @@ fn each_built_in_agent_has_the_settings_of_its_file() {
         assert_eq!(agent.tools, ["bash", "read_file", "read_skill"]);
         assert_eq!(agent.limits.max_model_requests, Some(30));
         assert_eq!(agent.limits.timeout, Some(Duration::from_secs(900)));
-        assert_eq!(agent.continue_on_length, 1);
+        assert_eq!(agent.max_continuations, 1);
         assert!(agent.permissions.allowed_commands().is_empty());
         assert_eq!(agent.compaction.trigger_bytes, None);
     }
@@ -109,7 +109,7 @@ fn each_built_in_agent_has_the_settings_of_its_file() {
     );
     assert_eq!(assistant.limits.max_model_requests, None);
     assert_eq!(assistant.limits.timeout, None);
-    assert_eq!(assistant.continue_on_length, 0);
+    assert_eq!(assistant.max_continuations, 0);
     assert_eq!(
         assistant.tools,
         [
@@ -277,7 +277,7 @@ fn an_agent_without_extends_starts_from_nothing_and_needs_instructions() {
     assert!(agent.permissions.ask.is_empty() && agent.permissions.allowed_commands().is_empty());
     assert_eq!(agent.limits.max_model_requests, RunLimits::default().max_model_requests);
     assert_eq!(agent.limits.timeout, RunLimits::default().timeout);
-    assert_eq!(agent.continue_on_length, 0);
+    assert_eq!(agent.max_continuations, 0);
     assert!(!agent.context.discover);
     assert!(agent.skills.is_empty());
     assert_eq!(

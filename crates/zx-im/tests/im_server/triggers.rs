@@ -3,7 +3,7 @@ use super::*;
 /// The chat itself, where a trigger's title opens its thread.
 fn the_chat() -> Destination {
     Destination {
-        conversation: ConversationId(CHAT.into()),
+        chat: ChatId(CHAT.into()),
         thread: None,
     }
 }
@@ -12,7 +12,7 @@ fn the_chat() -> Destination {
 fn hourly() -> Trigger {
     Trigger {
         platform: PLATFORM.into(),
-        chat: ConversationId(CHAT.into()),
+        chat: ChatId(CHAT.into()),
         title: "Hourly check".into(),
         prompt: "look around".into(),
         source: "schedule:hourly".into(),
@@ -69,7 +69,7 @@ async fn a_mention_in_a_triggered_thread_goes_on_in_its_session() {
 async fn a_trigger_for_a_chat_not_served_posts_nothing_and_is_reported() {
     let mut h = start(Setup::default());
     let elsewhere = Trigger {
-        chat: ConversationId("C-other".into()),
+        chat: ChatId("C-other".into()),
         ..hourly()
     };
     h.triggers.start(elsewhere).await;

@@ -104,7 +104,7 @@ fn take_text(table: &mut toml::Table, key: &str) -> Result<Option<String>> {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct BuiltInKeys {
     base_url: Option<String>,
-    request_fields: Map<String, Value>,
+    extra_fields: Map<String, Value>,
     headers: BTreeMap<String, String>,
     idle_timeout_secs: Option<u64>,
     system_updates: Option<String>,
@@ -131,8 +131,8 @@ impl BuiltInKeys {
             "provider.idleTimeoutSecs must be greater than zero"
         );
         ensure!(
-            keys.request_fields.keys().all(|field| !field.trim().is_empty()),
-            "provider.requestFields: a field has no name"
+            keys.extra_fields.keys().all(|field| !field.trim().is_empty()),
+            "provider.extraFields: a field has no name"
         );
         for name in keys.headers.keys() {
             ensure!(!name.trim().is_empty(), "provider.headers: a header has no name");
@@ -173,7 +173,7 @@ fn refuse_key_header(headers: &BTreeMap<String, String>, key_header: &str) -> Re
 pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>) -> Result<OpenAiConfig> {
     let BuiltInKeys {
         base_url,
-        request_fields,
+        extra_fields,
         headers,
         idle_timeout_secs,
         system_updates,
@@ -203,7 +203,7 @@ pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>)
     }
     config.body.fill_missing_reasoning = fill_missing_reasoning;
     config.body.prompt_cache_key = prompt_cache_key;
-    config.body.extra_fields = request_fields;
+    config.body.extra_fields = extra_fields;
     config.headers = headers.into_iter().collect();
     if let Some(secs) = idle_timeout_secs {
         config.idle_timeout = Duration::from_secs(secs);
@@ -212,7 +212,7 @@ pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>)
         && let Some(field) = config.body.reasoning_overlap()
     {
         anyhow::bail!(
-            "provider.requestFields.{field} conflicts with reasoning, which sets it with provider.reasoningFormat {}; use one of them",
+            "provider.extraFields.{field} conflicts with reasoning, which sets it with provider.reasoningFormat {}; use one of them",
             config.body.reasoning_format
         );
     }
@@ -227,7 +227,7 @@ pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasonin
     keys.refuse_openai_keys(ANTHROPIC)?;
     let BuiltInKeys {
         base_url,
-        request_fields,
+        extra_fields,
         headers,
         idle_timeout_secs,
         system_updates,
@@ -252,7 +252,7 @@ pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasonin
     if let Some(updates) = parsed("provider.systemUpdates", system_updates)? {
         config.body.system_updates = updates;
     }
-    config.body.extra_fields = request_fields;
+    config.body.extra_fields = extra_fields;
     config.headers = headers.into_iter().collect();
     if let Some(secs) = idle_timeout_secs {
         config.idle_timeout = Duration::from_secs(secs);
@@ -260,7 +260,7 @@ pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasonin
     if reasoning.is_some()
         && let Some(field) = config.body.reasoning_overlap()
     {
-        anyhow::bail!("provider.requestFields.{field} conflicts with reasoning, which sets it; use one of them");
+        anyhow::bail!("provider.extraFields.{field} conflicts with reasoning, which sets it; use one of them");
     }
     Ok(config)
 }
@@ -341,7 +341,7 @@ mod tests {
             &table(
                 "baseUrl = 'http://localhost:8000/v1'\nsystemUpdates = 'inline'\nreasoningFormat = 'thinking'\n\
              maxTokensField = 'max_completion_tokens'\nfillMissingReasoning = true\npromptCacheKey = true\n\
-             idleTimeoutSecs = 15\nrequestFields = { top_k = 5 }\nheaders = { X-Route = 'eu' }",
+             idleTimeoutSecs = 15\nextraFields = { top_k = 5 }\nheaders = { X-Route = 'eu' }",
             ),
             None,
         )
@@ -361,7 +361,7 @@ mod tests {
         let config = anthropic_config(
             &table(
                 "baseUrl = 'https://gateway.example/anthropic'\nsystemUpdates = 'inline'\nidleTimeoutSecs = 30\n\
-             requestFields = { metadata = { user_id = 'u' } }\nheaders = { anthropic-beta = 'x' }",
+             extraFields = { metadata = { user_id = 'u' } }\nheaders = { anthropic-beta = 'x' }",
             ),
             None,
         )
@@ -419,32 +419,32 @@ mod tests {
     }
 
     #[test]
-    fn request_fields_that_the_reasoning_level_sets_are_refused() {
+    fn extra_fields_that_the_reasoning_level_sets_are_refused() {
         for (api, text, expected) in [
             (
                 OPENAI,
-                "requestFields = { reasoning_effort = 'high' }",
-                "provider.requestFields.reasoning_effort conflicts with reasoning",
+                "extraFields = { reasoning_effort = 'high' }",
+                "provider.extraFields.reasoning_effort conflicts with reasoning",
             ),
             (
                 OPENAI,
-                "reasoningFormat = 'thinking'\nrequestFields = { thinking = { type = 'enabled' } }",
-                "provider.requestFields.thinking conflicts with reasoning",
+                "reasoningFormat = 'thinking'\nextraFields = { thinking = { type = 'enabled' } }",
+                "provider.extraFields.thinking conflicts with reasoning",
             ),
             (
                 ANTHROPIC,
-                "requestFields = { thinking = { type = 'disabled' } }",
-                "provider.requestFields.thinking.type conflicts with reasoning",
+                "extraFields = { thinking = { type = 'disabled' } }",
+                "provider.extraFields.thinking.type conflicts with reasoning",
             ),
             (
                 ANTHROPIC,
-                "requestFields = { thinking = { display = 'omitted' } }",
-                "provider.requestFields.thinking.display conflicts with reasoning",
+                "extraFields = { thinking = { display = 'omitted' } }",
+                "provider.extraFields.thinking.display conflicts with reasoning",
             ),
             (
                 ANTHROPIC,
-                "requestFields = { output_config = { effort = 'max' } }",
-                "provider.requestFields.output_config.effort conflicts with reasoning",
+                "extraFields = { output_config = { effort = 'max' } }",
+                "provider.extraFields.output_config.effort conflicts with reasoning",
             ),
         ] {
             let error = format!("{:#}", with_reasoning(api, text).unwrap_err());
@@ -452,18 +452,18 @@ mod tests {
         }
         // Without a reasoning level, the field is the only one that sets it; the other
         // settings of `output_config` are not the level's.
-        openai_config(&table("requestFields = { reasoning_effort = 'high' }"), None).unwrap();
-        anthropic_config(&table("requestFields = { thinking = { type = 'disabled' } }"), None).unwrap();
+        openai_config(&table("extraFields = { reasoning_effort = 'high' }"), None).unwrap();
+        anthropic_config(&table("extraFields = { thinking = { type = 'disabled' } }"), None).unwrap();
         with_reasoning(
             ANTHROPIC,
-            "requestFields = { output_config = { format = { type = 'json_schema', schema = {} } } }",
+            "extraFields = { output_config = { format = { type = 'json_schema', schema = {} } } }",
         )
         .unwrap();
         // Nor are the other settings of `thinking`, such as what the API does with thinking
         // bound to another conversation.
         with_reasoning(
             ANTHROPIC,
-            "requestFields = { thinking = { block_binding = { prefix_mismatch_behavior = 'drop_block' } } }",
+            "extraFields = { thinking = { block_binding = { prefix_mismatch_behavior = 'drop_block' } } }",
         )
         .unwrap();
     }

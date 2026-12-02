@@ -154,14 +154,13 @@ impl Permissions {
 
     /// Check that `ask` is empty where every call is approved; the tool names against what is
     /// registered: `known` for the tools that run unless asked about, the built-in ones and the
-    /// host's own, and `asking` for those that ask unless allowed, the MCP tools; and the
-    /// program options.
-    pub(super) fn validate(&self, known: impl Fn(&str) -> bool, asking: &[String]) -> Result<()> {
+    /// host's own, and `mcp_tools` for the tools of the MCP servers; and the program options.
+    pub(super) fn validate(&self, known: impl Fn(&str) -> bool, mcp_tools: &[String]) -> Result<()> {
         ensure!(
             !self.approve_all || self.ask.is_empty(),
             "permissions.approveAll asks for no approval, so permissions.ask must be empty"
         );
-        let registered = |tool: &str| known(tool) || asking.iter().any(|name| name == tool);
+        let registered = |tool: &str| known(tool) || mcp_tools.iter().any(|name| name == tool);
         for tool in &self.ask {
             ensure!(registered(tool), "permissions.ask: unknown tool {tool:?}");
         }

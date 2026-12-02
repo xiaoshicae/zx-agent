@@ -10,7 +10,7 @@ use zx_ai::{
     AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, ToolResultMessage, UserMessage,
 };
 
-use crate::accumulate::REASONING_FIELDS;
+use crate::accumulate::REASONING_TEXT_FIELDS;
 use crate::config::{BodyOptions, ReasoningFormat, SystemUpdates};
 
 /// The name of this conversion in the recorded options.
@@ -263,7 +263,9 @@ fn replayed_reasoning(assistant: &AssistantMessage, provider: &str, model: &str)
         })
         .peekable();
     let (signature, _) = *blocks.peek()?;
-    let field = REASONING_FIELDS.into_iter().find(|field| signature == Some(*field))?;
+    let field = REASONING_TEXT_FIELDS
+        .into_iter()
+        .find(|field| signature == Some(*field))?;
     let text: Vec<&str> = blocks.map(|(_, text)| text).collect();
     Some((field, text.join("\n")))
 }

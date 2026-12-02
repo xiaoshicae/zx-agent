@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 pub use self::approval::{ApprovalDecision, ApprovalMode};
-pub(crate) use self::approval::{ApprovalGate, NO_HUMAN, RequestEnd, request_id};
+pub(crate) use self::approval::{ApprovalEnd, ApprovalGate, NO_HUMAN, new_approval_id};
 pub use self::chain::{DEFAULT_POLICY_TIMEOUT, PolicyChain};
 use crate::ai::ToolCall;
 use crate::guard::CancelSignal;

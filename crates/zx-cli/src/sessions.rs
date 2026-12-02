@@ -2,7 +2,7 @@
 //! line each, most recent first.
 
 use anyhow::Result;
-use zx_agent::transcript::{SessionInfo, SessionList};
+use zx_agent::transcript::{ListedSession, SessionList};
 use zx_app::{SessionPlace, resolve_cwd};
 use zx_util::stdio::{eprint_line, print_line};
 
@@ -45,7 +45,7 @@ fn lines(list: &SessionList) -> Vec<String> {
                 "{}  {}  {:>3} message(s)  {}",
                 short_id(&session.id),
                 local_time(session.last_activity_ms).unwrap_or_else(|| "-".to_string()),
-                session.messages,
+                session.message_count,
                 preview(session)
             )
         })
@@ -57,7 +57,7 @@ fn short_id(id: &str) -> String {
     id.chars().take(SHORT_ID_CHARS).collect()
 }
 
-fn preview(session: &SessionInfo) -> String {
+fn preview(session: &ListedSession) -> String {
     match session.title() {
         Some(title) => preview_text(title),
         None => "(no prompt)".to_string(),
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn a_preview_shows_the_first_line_and_marks_what_it_leaves_out() {
-        let session = |prompt: Option<&str>| SessionInfo {
+        let session = |prompt: Option<&str>| ListedSession {
             first_prompt: prompt.map(str::to_string),
             ..test_support::session("")
         };
@@ -84,7 +84,7 @@ mod tests {
             format!("{}…", "界".repeat(60))
         );
         assert_eq!(preview(&session(None)), "(no prompt)");
-        let named = SessionInfo {
+        let named = ListedSession {
             name: SessionName::new(&"名".repeat(61)),
             ..session(Some("fix the build"))
         };
