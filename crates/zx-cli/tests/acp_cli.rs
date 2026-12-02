@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use zx_testing::fake_mcp::{Era, FakeMcp, Reply as McpReply, tool};
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
-use zx_testing::program::{Home, fake_model_config, seed_session, session_dir, write_agent, write_config};
+use zx_testing::program::{Home, fake_model_config, session_dir, write_agent, write_config, write_session_file};
 use zx_testing::{stderr, summary_json};
 
 use self::common::zx_agent_in;
@@ -991,8 +991,8 @@ async fn sessions_are_listed_most_recent_first_with_their_first_prompt() {
     // Session files that say when they were last written: the order of the listing does not
     // depend on when the test runs. By their IDs alone the order would be the other one.
     let dir = session_dir(home.path(), &cwd);
-    seed_session(&dir, "aaaa0001", &cwd, 1_000, "first question");
-    seed_session(&dir, "bbbb0002", &cwd, 2_000, "second question");
+    write_session_file(&dir, "aaaa0001", &cwd, 1_000, "first question");
+    write_session_file(&dir, "bbbb0002", &cwd, 2_000, "second question");
     let server = MockServer::start(Vec::new()).await;
     let mut acp = Acp::start_in(&server, &cwd, &[], Some(home.path())).await;
     let initialized = acp.initialize().await;
@@ -1049,7 +1049,7 @@ async fn a_listing_names_the_session_files_it_cannot_read_on_stderr() {
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().canonicalize().unwrap();
     let dir = session_dir(home.path(), &cwd);
-    seed_session(&dir, "aaaa0001", &cwd, 1_000, "first question");
+    write_session_file(&dir, "aaaa0001", &cwd, 1_000, "first question");
     std::fs::write(dir.join("broken.jsonl"), "not json\n").unwrap();
     write_config(&home.path().join(".zx-agent"), &fake_model_config(KEY_VAR, "", ""));
     // The harness passes stderr through, so this agent is driven by hand.

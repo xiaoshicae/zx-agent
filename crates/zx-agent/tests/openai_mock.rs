@@ -398,7 +398,7 @@ async fn tool_call_round_trip_over_http() {
 
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
-    assert!(requests[0].headers.contains("authorization: bearer test-key"));
+    assert!(requests[0].head.contains("authorization: bearer test-key"));
     let first = &requests[0].body;
     assert_eq!(first["model"], "mock-model");
     assert_eq!(first["stream"], true);
@@ -571,11 +571,11 @@ async fn custom_headers_and_a_dynamic_api_key_reach_every_request() {
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     for (request, key) in requests.iter().zip(["key-1", "key-2"]) {
-        assert!(request.headers.contains("x-route: blue"), "{}", request.headers);
+        assert!(request.head.contains("x-route: blue"), "{}", request.head);
         assert!(
-            request.headers.contains(&format!("authorization: bearer {key}")),
+            request.head.contains(&format!("authorization: bearer {key}")),
             "{}",
-            request.headers
+            request.head
         );
     }
 }

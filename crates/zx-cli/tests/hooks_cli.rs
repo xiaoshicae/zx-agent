@@ -73,9 +73,9 @@ async fn a_key_written_in_config_toml_is_sent_and_redacted_as_one_from_a_variabl
     let requests = server.requests();
     // The headers are lowercased as received.
     assert!(
-        requests[0].headers.contains(&format!("authorization: bearer {KEY}")),
+        requests[0].head.contains(&format!("authorization: bearer {KEY}")),
         "{}",
-        requests[0].headers
+        requests[0].head
     );
     let messages = requests[1].body["messages"].to_string();
     assert!(!messages.contains(KEY) && messages.contains("[REDACTED]"), "{messages}");

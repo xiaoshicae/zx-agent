@@ -141,7 +141,7 @@ pub fn session_dir(home: &Path, cwd: &Path) -> PathBuf {
 /// Write a session file in `dir`: the session `id`, started in `cwd`, with one prompt, last
 /// written at `at_ms`. A test gets a session of a known age this way, whatever the clock
 /// says, and the program reads it as one of its own.
-pub fn seed_session(dir: &Path, id: &str, cwd: &Path, at_ms: u64, prompt: &str) -> PathBuf {
+pub fn write_session_file(dir: &Path, id: &str, cwd: &Path, at_ms: u64, prompt: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let header = serde_json::json!({"type": "session", "version": zx_agent::transcript::SESSION_VERSION, "id": id,
         "timestamp": at_ms - 1, "cwd": cwd.display().to_string()});

@@ -713,7 +713,7 @@ async fn the_anthropic_provider_is_built_in() {
         .unwrap();
     assert_eq!(answer_of(app).await, "from claude");
     let request = &server.requests()[0];
-    assert_eq!(request.headers.lines().next(), Some("post /v1/messages"));
+    assert_eq!(request.head.lines().next(), Some("post /v1/messages"));
     assert_eq!(request.body["model"], json!("configured-model"));
 }
 

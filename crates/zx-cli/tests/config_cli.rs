@@ -137,5 +137,5 @@ async fn the_model_settings_without_a_command_line_option_are_read_from_config_t
     assert_eq!(request.body["max_tokens"], 77);
     assert_eq!(request.body["reasoning_effort"], "low");
     assert_eq!(request.body["seed"], 7);
-    assert!(request.headers.contains("x-route: blue"), "{}", request.headers);
+    assert!(request.head.contains("x-route: blue"), "{}", request.head);
 }
