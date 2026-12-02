@@ -154,9 +154,10 @@ mod tests {
             .await
             .unwrap();
         let error = super::make(&client).await.unwrap_err().to_string();
-        assert!(
-            error.starts_with("they are of version 99, and this zx-im knows version 2"),
-            "{error}"
+        let expected = format!(
+            "they are of version 99, and this zx-im knows version {}",
+            super::VERSION
         );
+        assert!(error.starts_with(&expected), "{error}");
     }
 }
