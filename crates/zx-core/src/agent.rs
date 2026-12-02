@@ -269,7 +269,7 @@ impl Agent {
             .create(&header)
             .await
             .context("cannot create the session")?;
-        self.register(self.start(assembled, Transcript::with_log(header, log)))
+        self.register(Session::new(assembled, Transcript::with_log(header, log)))
     }
 
     /// The session `id`: the open one when it is open, else the one in the storage, opened
@@ -338,7 +338,7 @@ impl Agent {
             .with_context(|| format!("cannot load session {id}"))?;
         let parts = self.set_up(transcript.header()).await?;
         let assembled = self.assemble(transcript.header(), parts)?;
-        Ok(self.start(assembled, transcript))
+        Ok(Session::new(assembled, transcript))
     }
 
     /// What the host's setup makes for the session with `header`.
@@ -349,45 +349,61 @@ impl Agent {
         }
     }
 
-    /// What the loops of the session with `header` run with, in the directory the header
+    /// What the runs of the session with `header` run with, in the directory the header
     /// names: the agent's role, then the session's own `parts`.
+    ///
+    /// Every field of the role is named, so that a field added to it has to be placed here.
     fn assemble(&self, header: &SessionHeader, parts: SessionParts) -> Result<LoopConfig> {
-        let config = &self.shared.config;
-        let tools: Vec<Arc<dyn Tool>> = config.tools.iter().cloned().chain(parts.tools).collect();
-        let mut hooks = config.hooks.clone();
+        let AgentConfig {
+            provider,
+            model,
+            system_prompt,
+            tools,
+            max_tokens,
+            reasoning,
+            hooks,
+            policies,
+            approval_mode,
+            models,
+            limits,
+            retry,
+            compaction,
+            summarizer,
+            // Where the agent keeps its sessions and what sets each up: the agent's, not the
+            // runs'.
+            storage: _,
+            session_setup: _,
+        } = &self.shared.config;
+        let tools: Vec<Arc<dyn Tool>> = tools.iter().cloned().chain(parts.tools).collect();
+        let mut hooks = hooks.clone();
         hooks.extend(parts.hooks);
         let system_prompt = parts
             .prompt_sections
             .iter()
-            .fold(config.system_prompt.clone(), |prompt, (name, content)| {
+            .fold(system_prompt.clone(), |prompt, (name, content)| {
                 prompt.with_section(name, content)
             });
         Ok(LoopConfig {
+            provider: Arc::clone(provider),
+            model: model.clone(),
             system_prompt,
             // The tool set's own check covers names, declarations and panics.
             tools: Toolbox::new(tools).map_err(anyhow::Error::msg)?,
             cwd: PathBuf::from(&header.cwd),
-            max_tokens: config.max_tokens,
-            reasoning: config.reasoning,
+            max_tokens: *max_tokens,
+            reasoning: *reasoning,
             hooks,
-            policies: config.policies.clone(),
-            approval_mode: config.approval_mode,
-            models: config.models.clone(),
-            summarizer: config.summarizer.clone(),
-            ..LoopConfig::new(config.provider.clone(), config.model.clone())
+            policies: policies.clone(),
+            approval_mode: *approval_mode,
+            // The session's own, which its handles and its hooks share.
+            queues: Arc::default(),
+            active_tools: Arc::default(),
+            models: models.clone(),
+            summarizer: summarizer.clone(),
+            retry: retry.clone(),
+            limits: limits.clone(),
+            compaction: compaction.clone(),
         })
-    }
-
-    /// The session that records in `transcript` and runs with `assembled`.
-    fn start(&self, assembled: LoopConfig, transcript: Transcript) -> Session {
-        let config = &self.shared.config;
-        Session::new(
-            assembled,
-            config.retry.clone(),
-            config.limits.clone(),
-            config.compaction.clone(),
-            transcript,
-        )
     }
 
     /// Put `session`, which this call made, into the table of open sessions. Fails when the

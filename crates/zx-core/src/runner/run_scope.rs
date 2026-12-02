@@ -1,5 +1,5 @@
 //! The scope of a run: what it borrows from the Runner (the session it records in, the
-//! configuration with the model it summarizes with, the compaction settings and pause) with
+//! configuration with the model it summarizes with and the compaction settings, and the pause) with
 //! what is its own (where its events go, and where it started), and what it does across its
 //! attempts with them. The Runner builds one per run, and each attempt's loop records through
 //! it: recording goes to the session as it would without a run, and preparing the context may
@@ -121,18 +121,15 @@ fn resume_above(transcript: &Transcript, compaction: &compaction::Config, trigge
 }
 
 /// Everything one run works with: its borrow of the Runner (the session, the configuration
-/// with its hooks and model, the compaction settings and pause) and its own event target,
-/// start and cost budget. The loop of each attempt and the compactor work through it.
+/// with its hooks, model, budgets and compaction settings, and the pause) and its own event
+/// target and start. The loop of each attempt and the compactor work through it.
 pub(super) struct RunScope<'a> {
     pub(super) transcript: &'a mut Transcript,
     /// How many entries the session had when the run started: what follows is the run's.
     pub(super) run_start: usize,
     pub(super) target: EventTarget<'a>,
     pub(super) config: &'a LoopConfig,
-    pub(super) compaction: &'a compaction::Config,
     pub(super) pause: &'a mut CompactionPause,
-    /// The run's cost budget, which every summary request must be priced for.
-    pub(super) cost_budget: Option<f64>,
 }
 
 impl<'a> RunScope<'a> {
@@ -205,9 +202,7 @@ impl<'a> RunScope<'a> {
             run_start: self.run_start,
             target: self.target,
             config: self.config,
-            compaction: self.compaction,
             pause: &mut *self.pause,
-            cost_budget: self.cost_budget,
         }
     }
 
@@ -245,7 +240,7 @@ impl<'a> RunScope<'a> {
     pub(super) async fn compact(&mut self, initiative: Initiative, attempt: u32) -> Compacted {
         // The kernel asks the model only when the host has no summarizer.
         if self.config.summarizer.is_none()
-            && let Err(error) = check_priced(&self.config.models, &self.config.model, self.cost_budget)
+            && let Err(error) = check_priced(&self.config.models, &self.config.model, self.config.limits.cost_budget)
         {
             return Compacted::without_request(0, End::Failed(error));
         }
@@ -255,7 +250,7 @@ impl<'a> RunScope<'a> {
             model: &self.config.model,
             models: &self.config.models,
             summarizer: self.config.summarizer.as_deref(),
-            compaction: self.compaction,
+            compaction: &self.config.compaction,
             events: &self.target,
             // The field, not `cancel()`: the transcript above is borrowed mutably.
             cancel: self.target.trace.cancel(),
@@ -264,7 +259,7 @@ impl<'a> RunScope<'a> {
         };
         let compacted = compactor.run().await;
         let triggers = self.triggers();
-        let (transcript, compaction) = (&*self.transcript, self.compaction);
+        let (transcript, compaction) = (&*self.transcript, &self.config.compaction);
         self.pause
             .note(&compacted, || resume_above(transcript, compaction, triggers));
         compacted
@@ -331,15 +326,18 @@ impl<'a> RunScope<'a> {
     /// Whether automatic compaction is on for the model the run asks now: the session's
     /// model, which a switch between runs changes.
     pub(super) fn compacts_automatically(&self) -> bool {
-        self.compaction.automatic(&self.config.models, &self.config.model)
+        self.config
+            .compaction
+            .automatic(&self.config.models, &self.config.model)
     }
 
     /// The triggers of automatic compaction: the byte trigger, and the token trigger of the
     /// model the run asks now.
     fn triggers(&self) -> Triggers {
         Triggers {
-            bytes: self.compaction.trigger_bytes,
+            bytes: self.config.compaction.trigger_bytes,
             tokens: self
+                .config
                 .compaction
                 .trigger_tokens_for(&self.config.models, &self.config.model),
         }

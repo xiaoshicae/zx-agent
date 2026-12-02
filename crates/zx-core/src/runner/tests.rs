@@ -29,7 +29,7 @@ fn config(provider: &Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> LoopConfig
 
 /// A runner without retries or limits.
 fn runner(config: LoopConfig, transcript: Transcript) -> Runner {
-    Runner::new(config, RetryPolicy::default(), RunLimits::default(), transcript)
+    Runner::new(config, transcript)
 }
 
 /// Run `prompt` on `runner` to its end, cancelled by `cancel`, with a reader that drops
@@ -113,11 +113,17 @@ async fn compaction_write_failures_fail_the_run_before_any_further_model_request
             FauxStep::text(summary),
             FauxStep::text("must not execute"),
         ]));
-        let mut runner = runner(config(&provider, vec![]), transcript).with_compaction(compaction::Config {
-            trigger_bytes: Some(1024),
-            keep_recent_bytes: 1,
-            ..compaction::Config::default()
-        });
+        let mut runner = runner(
+            LoopConfig {
+                compaction: compaction::Config {
+                    trigger_bytes: Some(1024),
+                    keep_recent_bytes: 1,
+                    ..compaction::Config::default()
+                },
+                ..config(&provider, vec![])
+            },
+            transcript,
+        );
         let report = run(&mut runner, "continue", &CancellationToken::new()).await;
         assert_eq!(report.outcome, RunOutcome::Failed, "{rejected}: {report:?}");
         assert!(report.error.unwrap().contains(&format!("disk full on {rejected}")));
@@ -147,11 +153,17 @@ async fn a_cancelled_summary_whose_failure_cannot_be_recorded_ends_the_run_as_an
         cancel_on_request.cancel();
         FauxStep::Hang
     })]));
-    let mut runner = runner(config(&provider, vec![]), transcript).with_compaction(compaction::Config {
-        trigger_bytes: Some(1024),
-        keep_recent_bytes: 1,
-        ..compaction::Config::default()
-    });
+    let mut runner = runner(
+        LoopConfig {
+            compaction: compaction::Config {
+                trigger_bytes: Some(1024),
+                keep_recent_bytes: 1,
+                ..compaction::Config::default()
+            },
+            ..config(&provider, vec![])
+        },
+        transcript,
+    );
 
     let report = run(&mut runner, "continue", &cancel).await;
 

@@ -5,7 +5,7 @@
 use super::run_scope::{RunScope, RunStop};
 use super::{Ending, RunAccounting, Running};
 use crate::ai::AssistantMessage;
-use crate::ai::retry::{RetryPolicy, is_context_overflow, is_retryable};
+use crate::ai::retry::{is_context_overflow, is_retryable};
 use crate::compaction::End;
 use crate::events::EventKind;
 use crate::time::duration_ms;
@@ -21,6 +21,8 @@ impl Running<'_> {
         failed_id: &str,
         attempt_steps: u32,
     ) -> Result<(), RunStop> {
+        let config = self.scope.config;
+        let retry = &config.retry;
         let error = failed.failure_reason();
         let cancelled = self.scope.is_cancelled();
         let no_further_request = self.accounting.exhausted().is_some() || cancelled;
@@ -46,18 +48,16 @@ impl Running<'_> {
             return Ok(());
         }
         // Without budget, the provider error is the reason the run ends.
-        if !is_retryable(failed) || self.accounting.retries >= self.retry.max_retries || no_further_request {
+        if !is_retryable(failed) || self.accounting.retries >= retry.max_retries || no_further_request {
             return Err(RunStop::Failed(error.to_string()));
         }
-        if let Some(asked) = self.retry.wait_beyond_limit(failed) {
+        if let Some(asked) = retry.wait_beyond_limit(failed) {
             return Err(RunStop::Failed(format!(
                 "{error}; the service asks to wait {asked:?} before it is asked again, longer than a retry waits ({:?})",
-                self.retry.max_delay
+                retry.max_delay
             )));
         }
-        self.scope
-            .schedule_retry(self.retry, &mut self.accounting, failed, failed_id)
-            .await
+        self.scope.schedule_retry(&mut self.accounting, failed, failed_id).await
     }
 }
 
@@ -122,11 +122,12 @@ impl RunScope<'_> {
     /// run when the session cannot record the edit or the wait is cancelled.
     pub(super) async fn schedule_retry(
         &mut self,
-        retry: &RetryPolicy,
         accounting: &mut RunAccounting,
         failed: &AssistantMessage,
         failed_id: &str,
     ) -> Result<(), RunStop> {
+        let config = self.config;
+        let retry = &config.retry;
         self.omit_answer(failed_id).await.map_err(RunStop::Failed)?;
         accounting.retries = accounting.retries.saturating_add(1);
         let delay = retry.delay_for(accounting.retries, failed);

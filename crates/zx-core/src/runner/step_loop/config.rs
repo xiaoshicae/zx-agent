@@ -1,4 +1,5 @@
-//! What a loop runs with: the model, the tools, and the host's hooks and policies.
+//! What a session's runs run with: the model, the tools, the host's hooks and policies, and
+//! the bounds, retries and compaction of each run.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -6,18 +7,20 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::ai::retry::RetryPolicy;
 use crate::ai::{ModelMeta, Provider, Reasoning, SystemPrompt};
-use crate::compaction::Summarizer;
+use crate::compaction::{self, Summarizer};
 use crate::guard::CancelSignal;
 use crate::hooks::{HookChain, HookContext};
 use crate::input::InputQueues;
 use crate::policy::{ApprovalMode, PolicyChain};
-use crate::runner::RunTrace;
+use crate::runner::{RunLimits, RunTrace};
 use crate::tools::{ActiveTools, Toolbox};
 use crate::transcript::Transcript;
 
-/// What the loops of one session run with: the model and tools, and the host's hooks and
-/// policies around them, as the agent assembled them for the session. Queues and the active
+/// What the runs of one session run with: the model and tools, the host's hooks and policies
+/// around them, and the bounds, retries and compaction of each run, as the agent assembled
+/// them for the session. Queues and the active
 /// tool set have shared ownership because frontends and hooks change them while a run borrows
 /// this configuration.
 pub(crate) struct LoopConfig {
@@ -45,11 +48,19 @@ pub(crate) struct LoopConfig {
     pub(crate) models: HashMap<String, ModelMeta>,
     /// Makes the summaries of compactions; without one the kernel asks the model.
     pub(crate) summarizer: Option<Arc<dyn Summarizer>>,
+    /// How often and how patiently a failed response is tried again.
+    pub(crate) retry: RetryPolicy,
+    /// The bounds of each run.
+    pub(crate) limits: RunLimits,
+    /// When and how the old part of the conversation is summarized, as the agent checked it
+    /// when it was made ([`compaction::Config::validate`]).
+    pub(crate) compaction: compaction::Config,
 }
 
 impl LoopConfig {
-    /// A loop that asks `model` of `provider`, with no system prompt, no tool, no hook and no
-    /// human to approve calls, in the current directory.
+    /// A loop that asks `model` of `provider`, with no system prompt, no tool, no hook, no
+    /// human to approve calls, no retry and no limit, in the current directory.
+    #[cfg(test)]
     pub(crate) fn new(provider: Arc<dyn Provider>, model: impl Into<String>) -> Self {
         Self {
             provider,
@@ -66,6 +77,9 @@ impl LoopConfig {
             active_tools: Arc::new(ActiveTools::default()),
             models: HashMap::new(),
             summarizer: None,
+            retry: RetryPolicy::default(),
+            limits: RunLimits::default(),
+            compaction: compaction::Config::default(),
         }
     }
 

@@ -40,7 +40,6 @@ use self::run_scope::PERSIST_FAILED;
 use self::run_scope::{CompactionPause, RunScope, RunStop};
 pub(crate) use self::step_loop::{FirstInput, Halt, LoopConfig, StepLoop};
 pub(crate) use self::trace::{EventTarget, RunTrace};
-use crate::ai::retry::RetryPolicy;
 use crate::ai::{Provider, Reasoning};
 use crate::compaction::{self, Initiative};
 use crate::events::{Event, EventKind, RunOutcome, RunReport};
@@ -82,35 +81,22 @@ pub(crate) struct RunLink {
 /// One Runner owns one conversation, and `&mut self` keeps its runs from overlapping.
 pub(crate) struct Runner {
     config: LoopConfig,
-    retry: RetryPolicy,
-    limits: RunLimits,
     transcript: Transcript,
     /// Shared with the session's handles, which answer the requests that wait there.
     approvals: Arc<ApprovalGate>,
-    compaction: compaction::Config,
     pause: CompactionPause,
 }
 
 impl Runner {
     /// Create a runner. Each step of a run is recorded in `transcript` before it takes
     /// effect; its events follow.
-    pub(crate) fn new(config: LoopConfig, retry: RetryPolicy, limits: RunLimits, transcript: Transcript) -> Self {
+    pub(crate) fn new(config: LoopConfig, transcript: Transcript) -> Self {
         Self {
             config,
-            retry,
-            limits,
             transcript,
             approvals: Arc::default(),
-            compaction: compaction::Config::default(),
             pause: CompactionPause::default(),
         }
-    }
-
-    /// Opt into automatic context preparation or tune manual summary budgets, which the
-    /// agent checked when it was made ([`compaction::Config::validate`]).
-    pub(crate) fn with_compaction(mut self, config: compaction::Config) -> Self {
-        self.compaction = config;
-        self
     }
 
     /// Summarize the old prefix without executing a task or tools, as the run `link` names.
@@ -133,9 +119,7 @@ impl Runner {
             run_start,
             target,
             config: &self.config,
-            compaction: &self.compaction,
             pause: &mut self.pause,
-            cost_budget: self.limits.cost_budget,
         };
         scope.compact(Initiative::Manual, 1).await.into()
     }
@@ -184,14 +168,11 @@ impl Runner {
         // Dropping this future must cancel background providers even when the session
         // keeps the run's token alive.
         let _cancel_on_drop = run_cancel.drop_guard_ref();
-        let timer = RunTimer::start(self.limits.timeout, &run_cancel);
+        let timer = RunTimer::start(self.config.limits.timeout, &run_cancel);
         let Self {
             config,
-            retry,
-            limits,
             transcript,
             approvals,
-            compaction,
             pause,
         } = self;
         let trace = config.trace(transcript, link.id.clone(), run_cancel.clone());
@@ -209,13 +190,10 @@ impl Runner {
                 run_start,
                 target,
                 config,
-                compaction,
                 pause,
-                cost_budget: limits.cost_budget,
             },
-            retry,
             approvals,
-            accounting: RunAccounting::new(limits),
+            accounting: RunAccounting::new(&config.limits),
             overflow_recovered: false,
             timer,
         };
@@ -227,7 +205,6 @@ impl Runner {
 /// Runner, and what its attempts have spent so far.
 struct Running<'a> {
     scope: RunScope<'a>,
-    retry: &'a RetryPolicy,
     approvals: &'a ApprovalGate,
     accounting: RunAccounting,
     /// A context overflow was recovered from once already.
