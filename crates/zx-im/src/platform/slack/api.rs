@@ -3,8 +3,7 @@
 
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
-use serde_json::{Map, Value, json};
-use tokio_util::sync::CancellationToken;
+use serde_json::{Value, json};
 
 use super::{HISTORY_PAGE_MESSAGES, SETUP_ERRORS, SlackChannel};
 use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, asked_wait};
@@ -35,10 +34,7 @@ impl SlackChannel {
         body: Option<&Value>,
         rate_limit_retries: u32,
     ) -> Result<Value, CallError> {
-        let mut url = self.api_base.at(&format!("/{method}"));
-        if !args.is_empty() {
-            url.query_pairs_mut().extend_pairs(args);
-        }
+        let url = self.api_base.at(&format!("/{method}"), args);
         let mut waits = RateLimitWaits::new(rate_limit_retries);
         loop {
             let request = self.http.post(url.clone()).bearer_auth(token);
@@ -70,20 +66,6 @@ impl SlackChannel {
                 method: method.to_string(),
                 code: answer["error"].as_str().unwrap_or("no error code").to_string(),
             });
-        }
-    }
-
-    /// A Web API call without a body, given up when `cancel` is triggered: `None`.
-    pub(super) async fn call_unless_cancelled(
-        &self,
-        method: &str,
-        token: &str,
-        cancel: &CancellationToken,
-    ) -> Option<Result<Value, ImError>> {
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => None,
-            answer = self.call(method, token, &[], None) => Some(answer.map_err(ImError::from)),
         }
     }
 
@@ -135,22 +117,15 @@ impl SlackChannel {
         blocks: Option<Value>,
     ) -> Result<MessageRef, ImError> {
         self.posts.turn(&to.chat.0).await;
-        let mut body = Map::new();
-        body.insert("channel".into(), json!(to.chat.0));
-        body.insert("text".into(), json!(text));
+        let mut body = json!({"channel": to.chat.0, "text": text});
         if let Some(thread) = &to.thread {
-            body.insert("thread_ts".into(), json!(thread.0));
+            body["thread_ts"] = json!(thread.0);
         }
         if let Some(blocks) = blocks {
-            body.insert("blocks".into(), blocks);
+            body["blocks"] = blocks;
         }
         let answer = self
-            .call(
-                "chat.postMessage",
-                &self.config.bot_token,
-                &[],
-                Some(&Value::Object(body)),
-            )
+            .call("chat.postMessage", &self.config.bot_token, &[], Some(&body))
             .await?;
         let ts = answer["ts"]
             .as_str()
@@ -187,13 +162,10 @@ impl SlackChannel {
         if sent.status() != StatusCode::OK {
             return Err(ImError::Transport(format!("slack file upload: HTTP {}", sent.status())));
         }
-        let mut body = Map::new();
-        body.insert("files".into(), json!([{"id": file_id, "title": file.name}]));
-        body.insert("channel_id".into(), json!(to.chat.0));
+        let mut body = json!({"files": [{"id": file_id, "title": file.name}], "channel_id": to.chat.0});
         if let Some(thread) = &to.thread {
-            body.insert("thread_ts".into(), json!(thread.0));
+            body["thread_ts"] = json!(thread.0);
         }
-        let body = Value::Object(body);
         self.call("files.completeUploadExternal", token, &[], Some(&body))
             .await?;
         Ok(())
@@ -203,14 +175,10 @@ impl SlackChannel {
     /// shows `text` (chat.update: "If the `text` argument is provided and `blocks` are not
     /// provided, the `blocks` will be removed").
     pub(super) async fn edit(&self, posted: &MessageRef, text: &str, blocks: Option<Value>) -> Result<(), CallError> {
-        let mut body = Map::new();
-        body.insert("channel".into(), json!(posted.at.chat.0));
-        body.insert("ts".into(), json!(posted.id.0));
-        body.insert("text".into(), json!(text));
+        let mut body = json!({"channel": posted.at.chat.0, "ts": posted.id.0, "text": text});
         if let Some(blocks) = blocks {
-            body.insert("blocks".into(), blocks);
+            body["blocks"] = blocks;
         }
-        let body = Value::Object(body);
         self.call("chat.update", &self.config.bot_token, &[], Some(&body))
             .await
             .map(drop)

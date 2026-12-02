@@ -208,20 +208,21 @@ impl ImChannel for SlackChannel {
         let mut backoff = Backoff::default();
         // The bot's own IDs tell its messages apart; asking also checks the bot token.
         let me = loop {
-            match self
-                .call_unless_cancelled("auth.test", &self.config.bot_token, cancel)
-                .await
-            {
-                None => return Ok(()),
-                Some(Ok(answer)) => {
+            let answer = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(()),
+                answer = self.call("auth.test", &self.config.bot_token, &[], None) => answer,
+            };
+            match answer.map_err(ImError::from) {
+                Ok(answer) => {
                     let id = |field: &str| answer[field].as_str().map(String::from);
                     break Me {
                         user: id("user_id"),
                         bot: id("bot_id"),
                     };
                 }
-                Some(Err(error @ ImError::Config(_))) => return Err(error),
-                Some(Err(error @ ImError::Transport(_))) => {
+                Err(error @ ImError::Config(_)) => return Err(error),
+                Err(error @ ImError::Transport(_)) => {
                     report(self.config.on_error.as_ref(), &error);
                     if !backoff.wait(cancel).await {
                         return Ok(());

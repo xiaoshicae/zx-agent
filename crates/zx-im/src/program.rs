@@ -44,7 +44,7 @@ use self::config_file::{ConfigFile, OwnChat, ServerSections, read_file, server_c
 use self::log::{Log, failure_log};
 use self::send_file::SendFiles;
 use self::stores::{LeadLost, Leadership, Stores};
-use crate::platform::{self, BuiltChannel, PlatformFactory, PlatformInput};
+use crate::platform::{self, PlatformFactory, PlatformInput};
 use crate::server::{CONVERSATION, CONVERSATION_SECTION};
 use crate::{ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers};
 
@@ -53,7 +53,7 @@ use crate::{ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Tr
 /// refused.
 const EXIT_COMPLETED: u8 = 0;
 const EXIT_ERROR: u8 = 1;
-pub(crate) const EXIT_USAGE: u8 = 2;
+const EXIT_USAGE: u8 = 2;
 /// The traces' `service.name` when the environment names no service: the program's name.
 const SERVICE_NAME: &str = "zx-im";
 /// The agent of the conversations in every chat without one of its own.
@@ -155,10 +155,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     // The platforms and the trace export start before the application, which reads
     // config.toml again.
     let proxy = Config::from_environment()?.proxy;
-    let BuiltChannels {
-        channels,
-        mut credentials,
-    } = build_channels(&file, &registered, &path, &proxy)?;
+    let (channels, mut credentials) = build_channels(&file, &registered, &path, &proxy)?;
     credentials.extend(file.credentials.clone());
     let names: HashSet<&str> = channels.iter().map(|channel| channel.platform()).collect();
     let ServerSections {
@@ -465,34 +462,20 @@ async fn serve_turn(
     }
 }
 
-/// The channels of the configured IM platforms, and their credentials, whose variables commands
-/// must not see.
-#[derive(Default)]
-struct BuiltChannels {
-    channels: Vec<Arc<dyn ImChannel>>,
-    credentials: Credentials,
-}
-
-impl BuiltChannels {
-    /// Add a platform's channel and its credentials.
-    fn add(&mut self, built: BuiltChannel) {
-        self.channels.push(built.channel);
-        self.credentials.extend(built.credentials);
-    }
-}
-
 /// The channels of the platforms `file` configures, each built by the factory `registered`
-/// under its section's name, reaching its platform through `proxy`. An error when it
-/// configures none, when no factory or two are registered under a name, and when a channel
-/// goes by another name than its section's.
+/// under its section's name, reaching its platform through `proxy`, and their credentials,
+/// whose variables commands must not see. An error when it configures none, when no factory
+/// or two are registered under a name, and when a channel goes by another name than its
+/// section's.
 fn build_channels(
     file: &ConfigFile,
     registered: &Registry<dyn PlatformFactory>,
     path: &Path,
     proxy: &Proxy,
-) -> Result<BuiltChannels> {
+) -> Result<(Vec<Arc<dyn ImChannel>>, Credentials)> {
     registered.check_names().map_err(anyhow::Error::msg)?;
-    let mut channels = BuiltChannels::default();
+    let mut channels = Vec::with_capacity(file.platforms.len());
+    let mut credentials = Credentials::default();
     for (name, section) in &file.platforms {
         let factory = registered
             .get(name)
@@ -510,14 +493,15 @@ fn build_channels(
             platform == name,
             "[{name}]: its channel goes by the platform {platform:?}; a channel goes by the name its platform is registered under"
         );
-        channels.add(built);
+        channels.push(built.channel);
+        credentials.extend(built.credentials);
     }
     ensure!(
-        !channels.channels.is_empty(),
+        !channels.is_empty(),
         "{}: no IM platform is configured; add the section of one, such as [slack]",
         path.display()
     );
-    Ok(channels)
+    Ok((channels, credentials))
 }
 
 /// How serving ended, as an exit code; a failure is reported on stderr.
@@ -538,6 +522,7 @@ mod tests {
 
     use self::config_file::SERVER;
     use super::*;
+    use crate::platform::BuiltChannel;
     use crate::{Destination, Inlet, MessageRef, Post, Replacement};
 
     /// A channel that only goes by its platform's name.
@@ -598,10 +583,11 @@ mod tests {
     #[test]
     fn a_section_configures_the_platform_registered_under_its_name() {
         let file = ConfigFile::parse(&format!("[teams]\n{SERVER}")).unwrap();
-        let built = build_channels(&file, &with_teams(), Path::new("im.toml"), &Proxy::Direct).unwrap();
-        let names: Vec<&str> = built.channels.iter().map(|channel| channel.platform()).collect();
+        let (channels, credentials) =
+            build_channels(&file, &with_teams(), Path::new("im.toml"), &Proxy::Direct).unwrap();
+        let names: Vec<&str> = channels.iter().map(|channel| channel.platform()).collect();
         assert_eq!(names, ["teams"]);
-        assert_eq!(built.credentials.variables, ["TEAMS_TOKEN"]);
+        assert_eq!(credentials.variables, ["TEAMS_TOKEN"]);
     }
 
     #[test]

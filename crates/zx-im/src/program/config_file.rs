@@ -34,10 +34,10 @@ type Approvers = Vec<(String, UserId)>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct ConfigFile {
-    pub(super) access: AccessSection,
+    access: AccessSection,
     #[serde(default)]
     pub(super) limits: LimitsSection,
-    pub(super) sessions: SessionsSection,
+    sessions: SessionsSection,
     /// Texts the server posts besides answers; each field is optional, the defaults English.
     #[serde(default)]
     pub(super) replies: Replies,
@@ -46,10 +46,10 @@ pub(super) struct ConfigFile {
     pub(super) card_labels: CardLabels,
     /// Conversations the server starts at fixed intervals, `[[schedules]]`.
     #[serde(default)]
-    pub(super) schedules: Vec<ScheduleSection>,
+    schedules: Vec<ScheduleSection>,
     /// Chats with an agent, approvers or a daily limit of their own, `[[chats]]`.
     #[serde(default)]
-    pub(super) chats: Vec<ChatSection>,
+    chats: Vec<ChatSection>,
     /// The section of each platform, by its name: what is left of the file but the server's,
     /// its placeholders not replaced, which the platform does.
     #[serde(skip)]
@@ -121,7 +121,7 @@ fn holds(keys: &[&str]) -> Holds {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct AccessSection {
+struct AccessSection {
     /// Chats the bot answers in, as `platform:id`.
     chats: Vec<String>,
     /// Users who may approve, as `platform:id`.
@@ -154,7 +154,7 @@ impl LimitsSection {
 /// Where the sessions and the program's stores are kept: `dir` or `postgresUrl`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct SessionsSection {
+struct SessionsSection {
     /// A directory of files, on a disk of the process's own or a persistent volume.
     dir: Option<PathBuf>,
     /// The connection string of Postgres, which the replicas of a deployment share, its
@@ -188,7 +188,7 @@ impl SessionsSection {
 /// One of `[[schedules]]`: a conversation started in `chat` every `every_secs`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct ScheduleSection {
+struct ScheduleSection {
     /// Unique among the schedules: the source of its conversations is `schedule:<name>`.
     name: String,
     /// A served chat, as `platform:id`.
@@ -203,7 +203,7 @@ pub(super) struct ScheduleSection {
 /// One of `[[chats]]`: what a chat the server serves has of its own.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct ChatSection {
+struct ChatSection {
     /// A served chat, as `platform:id`, given once among the chats.
     chat: String,
     /// The agent of its conversations, by name: `agents/<agent>.md` in the zx-agent home, or
@@ -230,7 +230,7 @@ pub(super) struct OwnChat {
 }
 
 /// The chats of the file with settings of their own, checked: each names a chat among
-/// `conversations`, on one of `platforms`, once, and gives an agent, approvers, those on the
+/// `served_chats`, on one of `platforms`, once, and gives an agent, approvers, those on the
 /// chat's platform, or a daily limit. Whether the agent exists is known once it is built.
 fn chats(sections: &[ChatSection], served_chats: &ServedChats, platforms: &HashSet<&str>) -> Result<Vec<OwnChat>> {
     let mut given = HashSet::new();
@@ -289,7 +289,7 @@ fn approvers_on(listed: &[String], platform: &str, platforms: &HashSet<&str>, fi
 }
 
 /// The schedules of the file, checked: each with its interval and the trigger it asks for.
-/// Each names a chat among `conversations`, on one of `platforms`, and has a unique name, a
+/// Each names a chat among `served_chats`, on one of `platforms`, and has a unique name, a
 /// prompt and an interval of at least a minute.
 fn schedules(
     sections: &[ScheduleSection],
@@ -352,34 +352,22 @@ pub(super) fn server_config(
     served_chats: ServedChats,
     approvers: Approvers,
 ) -> ServerConfig {
-    let mut config = ServerConfig {
+    let defaults = ServerConfig::default();
+    ServerConfig {
         served_chats,
         approvers,
         replies,
-        ..ServerConfig::default()
-    };
-    if let Some(running) = limits.max_running {
-        config.max_running = running;
+        max_running: limits.max_running.unwrap_or(defaults.max_running),
+        max_conversations: limits.max_conversations.unwrap_or(defaults.max_conversations),
+        max_pending_messages: limits.max_pending_messages.unwrap_or(defaults.max_pending_messages),
+        max_pending_bytes: limits.max_pending_bytes.unwrap_or(defaults.max_pending_bytes),
+        idle: limits.idle_secs.map_or(defaults.idle, Duration::from_secs),
+        long_answer_chars: limits.long_answer_chars.unwrap_or(defaults.long_answer_chars),
+        ..defaults
     }
-    if let Some(limit) = limits.max_conversations {
-        config.max_conversations = limit;
-    }
-    if let Some(limit) = limits.max_pending_messages {
-        config.max_pending_messages = limit;
-    }
-    if let Some(limit) = limits.max_pending_bytes {
-        config.max_pending_bytes = limit;
-    }
-    if let Some(secs) = limits.idle_secs {
-        config.idle = Duration::from_secs(secs);
-    }
-    if let Some(chars) = limits.long_answer_chars {
-        config.long_answer_chars = chars;
-    }
-    config
 }
 
-/// The chat the `platform:id` entry `chat` names for `field`: one among `conversations`, on
+/// The chat the `platform:id` entry `chat` names for `field`: one among `served_chats`, on
 /// one of `platforms`.
 fn served_chat(
     chat: &str,
@@ -387,8 +375,7 @@ fn served_chat(
     platforms: &HashSet<&str>,
     field: &str,
 ) -> Result<(String, ChatId)> {
-    let mut split = entries(&[chat.to_string()], platforms, field)?;
-    let (platform, id) = split.pop().expect("entries gives one pair for each entry");
+    let (platform, id) = entry(chat, platforms, field)?;
     let served = (platform, ChatId(id));
     ensure!(
         served_chats.contains(&served),
@@ -397,22 +384,22 @@ fn served_chat(
     Ok(served)
 }
 
-/// Split `platform:id` entries, each naming a configured platform.
+/// Split `platform:id` entries, each naming a configured platform ([`entry`]).
 fn entries(entries: &[String], platforms: &HashSet<&str>, field: &str) -> Result<Vec<(String, String)>> {
-    entries
-        .iter()
-        .map(|entry| {
-            let (platform, id) = entry
-                .split_once(':')
-                .filter(|(platform, id)| !platform.is_empty() && !id.is_empty())
-                .with_context(|| format!("{field}: {entry:?} is not of the form platform:id"))?;
-            anyhow::ensure!(
-                platforms.contains(platform),
-                "{field}: {entry:?} names {platform:?}, which is not configured"
-            );
-            Ok((platform.to_string(), id.to_string()))
-        })
-        .collect()
+    entries.iter().map(|listed| entry(listed, platforms, field)).collect()
+}
+
+/// Split the `platform:id` entry `entry` of `field`, which names a configured platform.
+fn entry(entry: &str, platforms: &HashSet<&str>, field: &str) -> Result<(String, String)> {
+    let (platform, id) = entry
+        .split_once(':')
+        .filter(|(platform, id)| !platform.is_empty() && !id.is_empty())
+        .with_context(|| format!("{field}: {entry:?} is not of the form platform:id"))?;
+    ensure!(
+        platforms.contains(platform),
+        "{field}: {entry:?} names {platform:?}, which is not configured"
+    );
+    Ok((platform.to_string(), id.to_string()))
 }
 
 /// The server's sections of a file that configures no platform.

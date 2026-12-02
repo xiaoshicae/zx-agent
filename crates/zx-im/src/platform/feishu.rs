@@ -52,9 +52,6 @@ const DEFAULT_TOKEN_URL: &str = "https://accounts.feishu.cn/oauth/v3/token";
 /// others.
 const DEFAULT_APP_ID_ENV: &str = "FEISHU_APP_ID";
 const DEFAULT_APP_SECRET_ENV: &str = "FEISHU_APP_SECRET";
-/// Longest interval accepted from the server, for pings and reconnection, so that a bad value
-/// can neither stop pings nor put off reconnecting for days.
-const MAX_INTERVAL: Duration = Duration::from_secs(3600);
 /// Least time between two posts to one chat, by default: see [`FeishuConfig::post_interval`].
 const DEFAULT_POST_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -368,11 +365,8 @@ impl ImChannel for FeishuChannel {
     /// The image `image` of `message`, by the message resource API, which needs one of the
     /// permissions `im:message`, `im:message:readonly` and `im:message.history:readonly`.
     async fn image(&self, message: &MessageRef, image: &ImageRef, max_bytes: usize) -> Result<Vec<u8>, ImError> {
-        let path = format!(
-            "/open-apis/im/v1/messages/{}/resources/{}?type=image",
-            message.id.0, image.key
-        );
-        self.resource(&path, max_bytes).await
+        let path = format!("/open-apis/im/v1/messages/{}/resources/{}", message.id.0, image.key);
+        self.resource(&path, &[("type", "image")], max_bytes).await
     }
 }
 

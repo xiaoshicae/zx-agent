@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::future::Future;
-use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -320,15 +319,6 @@ fn own_settings(chats: Vec<ChatConfig>) -> HashMap<String, HashMap<ChatId, OwnSe
             daily,
         };
         grouped.entry(platform).or_default().insert(chat, own);
-    }
-    grouped
-}
-
-/// `pairs` by platform.
-pub(super) fn group<T: Eq + Hash>(pairs: Vec<(String, T)>) -> HashMap<String, HashSet<T>> {
-    let mut grouped: HashMap<String, HashSet<T>> = HashMap::new();
-    for (platform, item) in pairs {
-        grouped.entry(platform).or_default().insert(item);
     }
     grouped
 }

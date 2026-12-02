@@ -39,14 +39,17 @@ impl PostgresSessions {
 
     /// The session `id` as kept: its header and its records in order.
     async fn load(&self, id: &str) -> Result<LoadedSession> {
-        let failed = |failure: Failure| anyhow!("cannot read session {id}: {failure}");
         let headers = self
             .database
             .query("SELECT header FROM zx_im_sessions WHERE id = $1", &[&id])
             .await
-            .map_err(failed)?;
+            .map_err(|failure| anyhow!("cannot read session {id}: {failure}"))?;
         let row = headers.first().ok_or_else(|| anyhow!("no session {id}"))?;
-        let header = header_of(row)?;
+        self.with_records(id, header_of(row, 0)?).await
+    }
+
+    /// The session `id`, whose header is `header`, with its records in order.
+    async fn with_records(&self, id: &str, header: SessionHeader) -> Result<LoadedSession> {
         let rows = self
             .database
             .query(
@@ -54,7 +57,7 @@ impl PostgresSessions {
                 &[&id],
             )
             .await
-            .map_err(failed)?;
+            .map_err(|failure| anyhow!("cannot read session {id}: {failure}"))?;
         let records = rows
             .iter()
             .map(|row| row.try_get(0))
@@ -117,7 +120,7 @@ impl SessionStorage for PostgresSessions {
     async fn headers(&self, query: &SessionQuery) -> Result<Vec<SessionHeader>> {
         let rows = self.matching(query).await?;
         // A header that cannot be read is left out; a listing reports it.
-        let headers = rows.iter().filter_map(|row| header_of_column(row, 1).ok()).collect();
+        let headers = rows.iter().filter_map(|row| header_of(row, 1).ok()).collect();
         Ok(query.arrange_headers(headers))
     }
 
@@ -127,7 +130,11 @@ impl SessionStorage for PostgresSessions {
         let mut unreadable = Vec::new();
         for row in &rows {
             let id: String = row.try_get(0).context("cannot read a session's ID")?;
-            match self.load(&id).await {
+            let session = match header_of(row, 1) {
+                Ok(header) => self.with_records(&id, header).await,
+                Err(error) => Err(error),
+            };
+            match session {
                 Ok(session) => loaded.push(session),
                 Err(error) => unreadable.push(Unreadable {
                     error: format!("session {id}: {error:#}"),
@@ -180,13 +187,8 @@ impl SessionLog for PostgresLog {
     }
 }
 
-/// The header in the first column of `row`.
-fn header_of(row: &Row) -> Result<SessionHeader> {
-    header_of_column(row, 0)
-}
-
 /// The header in the column `column` of `row`.
-fn header_of_column(row: &Row, column: usize) -> Result<SessionHeader> {
+fn header_of(row: &Row, column: usize) -> Result<SessionHeader> {
     let text: String = row.try_get(column).context("cannot read a session's header")?;
     serde_json::from_str(&text).context("invalid session header")
 }

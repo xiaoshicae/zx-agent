@@ -2,17 +2,27 @@
 //! approvals, which the host may replace while the server runs ([`Access`]).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
 use zx_util::sync::lock;
 
-use super::shared::group;
 use crate::{ChatId, UserId};
 
 /// The lists, by platform, as the server looks them up.
 struct Lists {
     served_chats: HashMap<String, HashSet<ChatId>>,
     approvers: HashMap<String, HashSet<UserId>>,
+}
+
+impl Lists {
+    /// `served_chats` and `approvers`, by platform.
+    fn new(served_chats: Vec<(String, ChatId)>, approvers: Vec<(String, UserId)>) -> Self {
+        Self {
+            served_chats: group(served_chats),
+            approvers: group(approvers),
+        }
+    }
 }
 
 /// Where the host replaces who may use a server, before it runs and while it does
@@ -25,13 +35,10 @@ pub struct Access(Arc<Mutex<Lists>>);
 
 impl Access {
     pub(super) fn new(served_chats: Vec<(String, ChatId)>, approvers: Vec<(String, UserId)>) -> Self {
-        Self(Arc::new(Mutex::new(Lists {
-            served_chats: group(served_chats),
-            approvers: group(approvers),
-        })))
+        Self(Arc::new(Mutex::new(Lists::new(served_chats, approvers))))
     }
 
-    /// Answer in `conversations` and take the clicks of `approvers` from now on, in place of
+    /// Answer in `served_chats` and take the clicks of `approvers` from now on, in place of
     /// the lists so far, given as [`ServerConfig::served_chats`] and
     /// [`ServerConfig::approvers`] are. Work that runs goes on. A message from a chat no longer
     /// served gets [`Replies::unauthorized`], and a click by a user no longer listed decides
@@ -47,10 +54,7 @@ impl Access {
     /// [`ServerConfig::chats`]: super::ServerConfig::chats
     /// [`Replies::unauthorized`]: super::Replies::unauthorized
     pub fn replace(&self, served_chats: Vec<(String, ChatId)>, approvers: Vec<(String, UserId)>) {
-        let lists = Lists {
-            served_chats: group(served_chats),
-            approvers: group(approvers),
-        };
+        let lists = Lists::new(served_chats, approvers);
         *lock(&self.0) = lists;
     }
 
@@ -71,4 +75,13 @@ impl Access {
             .get(platform)
             .is_some_and(|users| users.contains(user))
     }
+}
+
+/// `pairs` by platform.
+fn group<T: Eq + Hash>(pairs: Vec<(String, T)>) -> HashMap<String, HashSet<T>> {
+    let mut grouped: HashMap<String, HashSet<T>> = HashMap::new();
+    for (platform, item) in pairs {
+        grouped.entry(platform).or_default().insert(item);
+    }
+    grouped
 }

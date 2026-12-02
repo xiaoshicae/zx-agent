@@ -36,7 +36,6 @@ mod usage;
 mod worker;
 
 use std::collections::{BTreeMap, HashSet};
-use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;

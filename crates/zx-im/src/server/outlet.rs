@@ -344,6 +344,19 @@ impl Outlet {
         }
     }
 
+    /// Answer `/cancel`, which dropped `dropped` inputs that were asked: that it cancelled them
+    /// ([`Replies::cancelled`]), or, with none dropped, that there was nothing to cancel
+    /// ([`Replies::nothing_to_cancel`]).
+    pub(super) async fn answer_cancel(&self, dropped: usize) {
+        let replies = self.replies();
+        let text = if dropped == 0 {
+            replies.nothing_to_cancel.clone()
+        } else {
+            replies.cancelled.clone()
+        };
+        self.post(text).await;
+    }
+
     /// Tell the conversation, and the operator, that its session could not be opened.
     pub(super) async fn cannot_open(&self, error: &str) {
         self.post(format!("{}{error}", self.replies().cannot_open)).await;

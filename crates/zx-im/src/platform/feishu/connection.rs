@@ -14,9 +14,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_util::sync::CancellationToken;
 use zx_util::random::random_u64;
 
+use super::FeishuChannel;
 use super::frame::Frame;
-use super::{FeishuChannel, MAX_INTERVAL};
-use crate::platform::{Connection, Ended, Keepalive, Next, Socket, keep, next_message, open_socket, report};
+use crate::platform::{Connection, Ended, Keepalive, MAX_INTERVAL, Socket, keep, next_message, open_socket, report};
 use crate::{ImError, Inlet};
 
 /// The prefix of every error of the long connection.
@@ -126,7 +126,7 @@ impl FeishuChannel {
     /// Ask for the long connection's address and open it. An error is a failure that
     /// retrying cannot fix.
     pub(super) async fn connect(&self, config: &mut ClientConfig) -> Result<Connection<Link>, ImError> {
-        let url = self.api_base.at(ENDPOINT_PATH);
+        let url = self.api_base.at(ENDPOINT_PATH, &[]);
         let body = json!({
             "AppID": self.config.app_id,
             "AppSecret": self.config.app_secret,
@@ -202,13 +202,11 @@ impl FeishuChannel {
         let ping_frame = Message::binary(ping(link.service).encode());
         loop {
             let bytes = match next_message(&mut link.socket, &mut link.keepalive, &ping_frame, cancel).await {
-                Next::Message(Message::Binary(bytes)) => bytes,
+                Ok(Message::Binary(bytes)) => bytes,
                 // The Go SDK reads only binary messages; anything else still shows life.
-                Next::Message(Message::Text(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
-                Next::Message(Message::Close(_)) => return Ended::Closed,
-                Next::Lost(why) => return Ended::Lost(why),
-                Next::Silent(silence) => return Ended::Silent(silence),
-                Next::Cancelled => return Ended::Cancelled,
+                Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
+                Ok(Message::Close(_)) => return Ended::Closed,
+                Err(ended) => return ended,
             };
             let frame = match Frame::decode(&bytes) {
                 Ok(frame) => frame,
