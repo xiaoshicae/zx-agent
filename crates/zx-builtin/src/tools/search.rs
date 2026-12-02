@@ -156,28 +156,6 @@ fn bound(text: &str) -> (String, bool) {
     (kept.text, cut || kept.truncated)
 }
 
-/// The result text: the lines, then the `notes`, then the errors the programs reported
-/// alongside their results.
-fn report(searched: &Searched, lines: &str, mut notes: Vec<String>) -> ToolOutput {
-    if !searched.stderr.trim().is_empty() {
-        let first = searched.stderr.lines().next().unwrap_or_default();
-        let first = prefix_noted(first, MAX_LINE_BYTES, |_, _| LINE_TRUNCATED.to_string());
-        notes.push(format!("some paths could not be searched: {first}"));
-    }
-    let mut text = lines.to_string();
-    for note in &notes {
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&format!("[{note}]\n"));
-    }
-    let output = ToolOutput::ok(text);
-    match &searched.engine {
-        Some(engine) => output.with_details(json!({ "engine": engine })),
-        None => output,
-    }
-}
-
 /// What a search says about its result: when nothing was found, when not every line it
 /// found is shown, and when lines were cut short.
 #[derive(Clone, Copy)]
@@ -197,18 +175,18 @@ struct Wording {
 /// The result of a search that shows at most `shown` of its lines: the lines, then the notes
 /// `wording` gives, then which program searched, what it left out and what it reported. A
 /// note says how many lines are shown whenever some are not, by `shown` or by the bound of a
-/// result.
+/// result. A search that printed nothing but errors fails with them, bounded like a result.
 fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOutput, String> {
-    if let Some(error) = failed(searched) {
-        return Err(error);
-    }
     if searched.stdout.trim().is_empty() {
-        return Ok(ToolOutput::ok(wording.empty));
+        return match searched.stderr.trim() {
+            "" => Ok(ToolOutput::ok(wording.empty)),
+            errors => Err(truncate_head_noted(errors, "errors")),
+        };
     }
     let mut all: Vec<&str> = searched.stdout.lines().collect();
     let more = all.len() > shown || searched.dropped_bytes > 0;
     all.truncate(shown);
-    let (text, cut) = bound(&all.join("\n"));
+    let (mut text, cut) = bound(&all.join("\n"));
     let kept = text.lines().count();
     let mut notes = Vec::new();
     if more || kept < all.len() {
@@ -228,15 +206,22 @@ fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOut
             "ripgrep is not installed, so {program} searched and {not_applied} not applied"
         ));
     }
-    Ok(report(searched, &text, notes))
-}
-
-/// The error when a search produced nothing but errors, bounded like a result.
-fn failed(searched: &Searched) -> Option<String> {
-    if !searched.stdout.trim().is_empty() || searched.stderr.trim().is_empty() {
-        return None;
+    if !searched.stderr.trim().is_empty() {
+        let first = searched.stderr.lines().next().unwrap_or_default();
+        let first = prefix_noted(first, MAX_LINE_BYTES, |_, _| LINE_TRUNCATED.to_string());
+        notes.push(format!("some paths could not be searched: {first}"));
     }
-    Some(truncate_head_noted(searched.stderr.trim(), "errors"))
+    for note in &notes {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!("[{note}]\n"));
+    }
+    let output = ToolOutput::ok(text);
+    Ok(match &searched.engine {
+        Some(engine) => output.with_details(json!({ "engine": engine })),
+        None => output,
+    })
 }
 
 /// The glob the model wrote as both programs take it: a leading `./` only names the search
@@ -246,9 +231,9 @@ fn glob_of(raw: &str) -> &str {
 }
 
 /// `raw`, or `.` when absent or blank, read as read_file reads a path.
-fn search_path(raw: Option<&str>) -> String {
+fn search_path(raw: Option<&str>) -> &str {
     // An absent or blank path is the working directory.
-    path_text(raw.unwrap_or_default()).unwrap_or(".").into()
+    path_text(raw.unwrap_or_default()).unwrap_or(".")
 }
 
 /// The limit asked for, at most [`MAX_LINES`], which is all a result can show anyway, or
@@ -301,7 +286,7 @@ mod tests {
             Err("not a file executor".into())
         }
 
-        async fn write_file(&self, _: &Path, _: &[u8]) -> Result<(), String> {
+        async fn write_file(&self, _: &Path, _: Vec<u8>) -> Result<(), String> {
             Err("not a file executor".into())
         }
     }

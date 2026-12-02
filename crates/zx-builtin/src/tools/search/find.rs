@@ -61,7 +61,7 @@ impl Args {
     /// The shell script, run in the search directory: `rg --files` when installed, otherwise
     /// `find`, sorted, at most `limit + 1` paths.
     fn script(&self, limit: usize) -> String {
-        let directory = quote(&search_path(self.path.as_deref()));
+        let directory = quote(search_path(self.path.as_deref()));
         let glob = glob_of(&self.pattern);
         format!(
             "cd -- {directory} || exit 2; {} | LC_ALL=C sort | {}",

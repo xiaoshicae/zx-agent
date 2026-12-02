@@ -371,7 +371,7 @@ impl Executor for SlowReads {
         bytes
     }
 
-    async fn write_file(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String> {
         LocalExecutor::default().write_file(path, contents).await
     }
 }

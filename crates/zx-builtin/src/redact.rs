@@ -39,8 +39,8 @@ const MAX_FILE_SECRETS: usize = 32;
 pub struct RedactSecrets {
     secrets: Vec<String>,
     files: Vec<PathBuf>,
-    /// Values read from `files`, newest last: the current ones and at most
-    /// [`MAX_FILE_SECRETS`] earlier ones.
+    /// Values read from `files`: at most [`MAX_FILE_SECRETS`] earlier ones, oldest first, then
+    /// the current ones.
     file_secrets: Mutex<Vec<String>>,
 }
 
@@ -64,9 +64,9 @@ impl RedactSecrets {
     /// that is not UTF-8 is matched as the built-in tools print it, decoded lossily. A file
     /// that is missing, or that this process may not read, is skipped: commands running as
     /// the same user cannot read it either. Any other failure, such as a file over
-    /// [`MAX_SECRET_FILE_BYTES`] or
-    /// one that is not a regular file, fails the hook, which discards the tool output; check
-    /// the files with [`check_secret_files`] before use to report those at startup.
+    /// [`MAX_SECRET_FILE_BYTES`] or one that is not a regular file, fails the hook, which
+    /// discards the tool output; check the files with [`check_secret_files`] before use to
+    /// report those at startup.
     pub fn with_secret_files(mut self, files: impl IntoIterator<Item = PathBuf>) -> Self {
         self.files.extend(files);
         self
@@ -85,20 +85,16 @@ impl RedactSecrets {
             .await
             .map_err(|error| format!("cannot read the secret files to redact tool output: {error}"))??;
         let mut seen = lock(&self.file_secrets);
-        for value in &current {
-            if !seen.contains(value) {
-                seen.push(value.clone());
+        // The current values go last, so that one that stops being current becomes the newest
+        // earlier value, and the oldest earlier ones go first.
+        seen.retain(|value| !current.contains(value));
+        let excess = seen.len().saturating_sub(MAX_FILE_SECRETS);
+        seen.drain(..excess);
+        for value in current {
+            if !seen.contains(&value) {
+                seen.push(value);
             }
         }
-        // Current values always stay; of the earlier ones, the oldest go first.
-        let mut earlier = seen.iter().filter(|value| !current.contains(value)).count();
-        seen.retain(|value| {
-            let drop = earlier > MAX_FILE_SECRETS && !current.contains(value);
-            if drop {
-                earlier -= 1;
-            }
-            !drop
-        });
         // A copy, so the lock is not held while the output is rewritten.
         Ok(seen.clone())
     }
@@ -216,11 +212,10 @@ fn redact_json(value: &mut Value, secrets: &[&str]) {
 /// [`RedactSecrets::with_secret_files`], can be redacted.
 ///
 /// Each must be a regular file of at most [`MAX_SECRET_FILE_BYTES`]. A larger file could never
-/// be matched whole
-/// in the output of a built-in tool, and it usually holds structured data, whose single
-/// values should be registered instead. Content that is not UTF-8 is fine. Files that are
-/// missing or that this process may not read are not errors here: the redaction skips them.
-/// Returns one message naming every file that cannot be used; a file that only becomes
+/// be matched whole in the output of a built-in tool, and it usually holds structured data,
+/// whose single values should be registered instead. Content that is not UTF-8 is fine. Files
+/// that are missing or that this process may not read are not errors here: the redaction skips
+/// them. Returns one message naming every file that cannot be used; a file that only becomes
 /// unusable later fails the redaction instead.
 pub fn check_secret_files(paths: &[PathBuf]) -> Result<(), String> {
     let mut problems = Vec::new();
@@ -274,4 +269,33 @@ pub fn short_secret_files(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// Whether a secret file is missing or not readable by this process.
 fn is_missing_or_forbidden(unreadable: &Unreadable) -> bool {
     matches!(unreadable, Unreadable::Io(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_value_that_stops_being_current_outlasts_older_earlier_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let (steady, rotating) = (dir.path().join("steady"), dir.path().join("rotating"));
+        std::fs::write(&steady, "steady-0").unwrap();
+        let hook = RedactSecrets::new(Vec::new()).with_secret_files([steady.clone(), rotating.clone()]);
+        // One file rotates more often than earlier values are kept, while the other stays.
+        for round in 0..=MAX_FILE_SECRETS {
+            std::fs::write(&rotating, format!("rotating-{round}")).unwrap();
+            hook.file_secrets().await.unwrap();
+        }
+        std::fs::write(&steady, "steady-1").unwrap();
+
+        let secrets = hook.file_secrets().await.unwrap();
+
+        let kept = |value: &str| secrets.iter().any(|secret| secret == value);
+        assert!(kept("steady-0") && !kept("rotating-0"), "{secrets:?}");
+        assert!(
+            kept("steady-1") && kept(&format!("rotating-{MAX_FILE_SECRETS}")),
+            "{secrets:?}"
+        );
+        assert_eq!(secrets.len(), MAX_FILE_SECRETS + 2, "{secrets:?}");
+    }
 }

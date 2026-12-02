@@ -74,10 +74,10 @@ impl Executor for Recorder {
         Ok(self.file.as_bytes().to_vec())
     }
 
-    async fn write_file(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String> {
         self.requests.lock().unwrap().push(Request::Write {
             path: path.into(),
-            contents: String::from_utf8_lossy(contents).into_owned(),
+            contents: String::from_utf8_lossy(&contents).into_owned(),
         });
         Ok(())
     }
@@ -196,7 +196,7 @@ impl Executor for OneAtATime {
         Err("not used".into())
     }
 
-    async fn write_file(&self, _path: &Path, _contents: &[u8]) -> Result<(), String> {
+    async fn write_file(&self, _path: &Path, _contents: Vec<u8>) -> Result<(), String> {
         Err("not used".into())
     }
 }
@@ -313,7 +313,7 @@ impl Executor for Probe {
         self.0.read_file(path, max_bytes).await
     }
 
-    async fn write_file(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String> {
         self.0.write_file(path, contents).await
     }
 }

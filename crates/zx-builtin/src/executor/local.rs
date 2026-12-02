@@ -112,7 +112,7 @@ impl Executor for LocalExecutor {
             })
     }
 
-    async fn write_file(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String> {
         let display = path.display();
         match tokio::fs::metadata(path).await {
             Ok(meta) => check_regular_file(path, &meta)?,
@@ -125,12 +125,12 @@ impl Executor for LocalExecutor {
             }
             Err(error) => return Err(format!("cannot write {display}: {error}")),
         }
-        let (target, bytes) = (path.to_path_buf(), contents.to_vec());
+        let target = path.to_path_buf();
         // The whole write is one step on a blocking thread, which nothing interrupts: once it
         // has begun it runs to its end, whether this future is dropped, as a cancelled run
         // drops its calls, or the runtime shuts down. Done step by step from here, a drop
         // between the steps of a write in place would leave the file empty or cut short.
-        let written = tokio::task::spawn_blocking(move || overwrite_regular_file(&target, &bytes)).await;
+        let written = tokio::task::spawn_blocking(move || overwrite_regular_file(&target, &contents)).await;
         match written {
             Ok(result) => result,
             // The thread never ran the write, or panicked in it.
@@ -142,13 +142,8 @@ impl Executor for LocalExecutor {
 }
 
 /// Replace the contents of the file at `path` with `bytes`, creating it when missing and
-/// refusing what is not a regular file.
-///
-/// The bytes go into a new file beside the old one, which is renamed into its place: no reader
-/// and no crash finds the file empty or cut short, and a write that fails, such as on a full
-/// disk, leaves it as it was ([`replace`]). Where the new file would not be the same file, the
-/// file is written in place, as it is through a symbolic link: truncated, once known to be a
-/// regular file, and written.
+/// refusing what is not a regular file: renamed into place ([`replace`]) or written in place,
+/// as [`Executor::write_file`] says.
 fn overwrite_regular_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let link = match std::fs::symlink_metadata(path) {
         Ok(found) => Some(found.file_type().is_symlink()),
@@ -207,12 +202,11 @@ enum Replacement {
     InPlace,
 }
 
-/// Write `bytes` into a new file in the directory of `path`, to disk, and rename it over
-/// `path`, where it takes the place of the `existing` file, with its permissions and group,
-/// or of none. Nothing changes, for a write in place, when the new file would not be the same
-/// file: `existing` has more than one name or another owner, the directory takes no new file,
-/// or the group or the rename is refused. Fails, with nothing changed, when the new file
-/// cannot be written whole.
+/// Write `bytes` into a new file beside `path`, to disk, and rename it over `path` in place of
+/// the `existing` file, with its permissions and group, or of none. `InPlace`, with nothing
+/// changed, where the new file would not be the same file ([`Executor::write_file`]), and when
+/// the group or the rename is refused. Fails, with nothing changed, when the new file cannot be
+/// written whole.
 #[cfg(unix)]
 fn replace(path: &Path, existing: Option<&Metadata>, bytes: &[u8]) -> Result<Replacement, String> {
     use std::os::unix::fs::MetadataExt;

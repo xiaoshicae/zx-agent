@@ -9,7 +9,7 @@ use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::edit_text::{Edit, NO_EDITS, add_patch, apply_edits, split_bom};
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
-use super::{DEFAULT_MAX_FILE_BYTES, check_path, looks_binary, parse_args, path_text, resolve, unless_cancelled};
+use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_cancelled};
 use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 
@@ -45,7 +45,7 @@ impl Args {
         if args.edits.is_empty() {
             return Err(NO_EDITS.into());
         }
-        check_path(&args.path)?;
+        path_text(&args.path)?;
         Ok(args)
     }
 }
@@ -143,7 +143,7 @@ impl Tool for EditFileTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let args = Args::parse(&args)?;
         let shown = path_text(&args.path)?;
-        let path = resolve(&ctx.cwd, &args.path)?;
+        let path = ctx.cwd.join(shown);
         let turn = unless_cancelled(ctx, self.queue.turn(&path))
             .await
             .ok_or(CHANGE_CANCELLED)?;

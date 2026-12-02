@@ -166,12 +166,15 @@ fn auto_approval_exceptions_replace_the_inherited_ones_and_program_options_limit
     .unwrap();
     assert_eq!(agent.permissions.allow_except, ["token"]);
     let list = agent.permissions.auto_approval();
-    assert!(list.covers("tool get pods -n prod -A --namespace=x | grep web"));
-    assert!(!list.covers("tool get pods --raw /api"));
-    assert!(!list.covers("tool get pods -Ap"));
-    assert!(!list.covers("tool get tokens"));
+    assert!(
+        list.uncovered("tool get pods -n prod -A --namespace=x | grep web")
+            .is_none()
+    );
+    assert!(list.uncovered("tool get pods --raw /api").is_some());
+    assert!(list.uncovered("tool get pods -Ap").is_some());
+    assert!(list.uncovered("tool get tokens").is_some());
     // The assistant's "secret" no longer applies: the file's list replaced it.
-    assert!(list.covers("grep secret app.log"));
+    assert!(list.uncovered("grep secret app.log").is_none());
 }
 
 #[test]
@@ -224,7 +227,7 @@ fn the_kubernetes_deployment_agent_keeps_kubectl_reads_and_asks_for_the_rest() {
         "kubectl config current-context",
         "grep -i error app.log | head -n 5",
     ] {
-        assert!(list.covers(command), "{command}");
+        assert!(list.uncovered(command).is_none(), "{command}");
     }
     for command in [
         "kubectl get secret db -o yaml",
@@ -239,7 +242,7 @@ fn the_kubernetes_deployment_agent_keeps_kubectl_reads_and_asks_for_the_rest() {
         "kubectl delete pod web-1",
         "grep secret app.log",
     ] {
-        assert!(!list.covers(command), "{command}");
+        assert!(list.uncovered(command).is_some(), "{command}");
     }
 }
 

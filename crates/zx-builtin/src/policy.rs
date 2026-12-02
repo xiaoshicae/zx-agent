@@ -46,28 +46,20 @@ fn bash_call(call: &ToolCall) -> BashCall<'_> {
     }
 }
 
-/// Whether a pipeline segment starts with `prefix` at a word boundary. Both have their
-/// whitespace collapsed and keep their case.
-pub(super) fn begins_with(segment: &str, prefix: &str) -> bool {
-    segment
-        .strip_prefix(prefix)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-}
-
 /// `text` with every run of whitespace as one space and none at either end.
-pub(super) fn collapse_whitespace(text: &str) -> String {
+fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `text` as the texts that deny a command or keep it asking are compared: whitespace
 /// collapsed and lowercased. Ignoring case there only catches more commands; what lets a
 /// command run is compared in its own case (see `AutoApprove`).
-pub(super) fn normalize(text: &str) -> String {
+fn normalize(text: &str) -> String {
     collapse_whitespace(text).to_lowercase()
 }
 
 /// Each of `texts` through `form`, without those that come out empty.
-pub(super) fn non_empty(texts: impl IntoIterator<Item = impl AsRef<str>>, form: fn(&str) -> String) -> Vec<String> {
+fn non_empty(texts: impl IntoIterator<Item = impl AsRef<str>>, form: fn(&str) -> String) -> Vec<String> {
     texts
         .into_iter()
         .map(|text| form(text.as_ref()))

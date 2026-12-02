@@ -139,9 +139,9 @@ impl ContainerExecutor {
     /// that it can run commands. Fails, and removes the container, when the settings are
     /// invalid ([`ContainerConfig::validate`], whose error the result holds), the workspace is
     /// not an absolute path that Docker can mount, Docker cannot run, the image is not present
-    /// locally, the container does not accept commands within [`Self::START_TIMEOUT`], the image lacks a
-    /// required program, commands would run as root, or the command user cannot use the
-    /// workspace ([`UnusableWorkspace`], which the result holds too).
+    /// locally, the container does not accept commands within [`Self::START_TIMEOUT`], the
+    /// image lacks a required program, commands would run as root, or the command user cannot
+    /// use the workspace ([`UnusableWorkspace`], which the result holds too).
     ///
     /// Everything in the workspace is readable inside the container, and with
     /// [`Access::ReadWrite`] changeable, so keep files the container must not read or change,
@@ -207,36 +207,16 @@ impl ContainerExecutor {
 /// otherwise block it.
 const FILE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A file operation, by the words that name it in errors.
-struct FileOperation {
-    /// Such as `read`.
-    verb: &'static str,
-    /// Such as `reading`.
-    doing: &'static str,
-}
-
-/// Reading one file.
-const READING: FileOperation = FileOperation {
-    verb: "read",
-    doing: "reading",
-};
-
-/// Writing one file.
-const WRITING: FileOperation = FileOperation {
-    verb: "write",
-    doing: "writing",
-};
-
-/// Run the file script `command` for `path`, within [`FILE_TIMEOUT`]. `transfer`
-/// takes the pipes it needs from the started script and moves the file's bytes through them;
-/// then the script's exit status and error output are collected. Returns the status, what
-/// `transfer` returned and the error output.
+/// Run the file script `command` that does `verb` (`read` or `write`) to `path`, within
+/// [`FILE_TIMEOUT`]. `transfer` takes the pipes it needs from the started script and moves the
+/// file's bytes through them; then the script's exit status and error output are collected.
+/// Returns the status, what `transfer` returned and the error output.
 ///
 /// The caller holds the executor's turn meanwhile: a sweep for a command would also stop
 /// this script.
 async fn file_script<T, F>(
     mut command: Command,
-    operation: &FileOperation,
+    verb: &str,
     path: &Path,
     transfer: impl FnOnce(&mut Child) -> F,
 ) -> Result<(ExitStatus, T, Vec<u8>), String>
@@ -251,13 +231,12 @@ where
         let status = child
             .wait()
             .await
-            .map_err(|e| format!("cannot {} {}: {e}", operation.verb, path.display()))?;
+            .map_err(|e| format!("cannot {verb} {}: {e}", path.display()))?;
         Ok((status, moved, stderr.finish().await.bytes))
     };
     tokio::time::timeout(FILE_TIMEOUT, script).await.map_err(|_| {
         format!(
-            "{} {} in the container took longer than {FILE_TIMEOUT:?}",
-            operation.doing,
+            "cannot {verb} {} in the container: took longer than {FILE_TIMEOUT:?}",
             path.display()
         )
     })?
@@ -282,7 +261,7 @@ async fn write_script(command: Command, path: &Path, contents: &[u8]) -> Result<
             Ok(())
         }
     };
-    let (status, (), stderr) = file_script(command, &WRITING, path, write).await?;
+    let (status, (), stderr) = file_script(command, "write", path, write).await?;
     match status.code() {
         Some(0) => Ok(()),
         Some(EXIT_DIRECTORY) => Err(directory_write_error(path)),
@@ -387,13 +366,12 @@ impl Executor for ContainerExecutor {
         };
         let (status, bytes, stderr) = {
             let _turn = self.turn.lock().await;
-            file_script(command, &READING, path, read).await?
+            file_script(command, "read", path, read).await?
         };
         match status.code() {
-            Some(0) => {
-                check_read_within(path, &bytes, max_bytes)?;
-                Ok(bytes)
-            }
+            // A length that does not fit in a u64 is over any limit.
+            Some(0) if u64::try_from(bytes.len()).is_ok_and(|read| read <= max_bytes) => Ok(bytes),
+            Some(0) => Err(over_limit_error(path, max_bytes)),
             Some(EXIT_DIRECTORY) => Err(directory_read_error(path)),
             Some(EXIT_MISSING) => Err(format!("cannot read {}: no such file in the container", path.display())),
             Some(EXIT_SPECIAL) => Err(special_file_error(path)),
@@ -409,7 +387,7 @@ impl Executor for ContainerExecutor {
         }
     }
 
-    async fn write_file(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String> {
         let length = contents.len().to_string();
         let mut command = self.target.exec(
             None,
@@ -420,7 +398,7 @@ impl Executor for ContainerExecutor {
         );
         command.stdout(Stdio::null());
         let turn = Arc::clone(&self.turn);
-        let (target, bytes) = (path.to_path_buf(), contents.to_vec());
+        let target = path.to_path_buf();
         // Awaited here, but not aborted when this future is dropped, as a cancelled run
         // drops its calls: where the script writes in place, it truncates the file before it
         // writes, and stopping it in between would leave the file empty or cut short. So the
@@ -428,7 +406,7 @@ impl Executor for ContainerExecutor {
         // time a write may take.
         let writing = tokio::spawn(async move {
             let _turn = turn.lock_owned().await;
-            write_script(command, &target, &bytes).await
+            write_script(command, &target, &contents).await
         });
         match writing.await {
             Ok(written) => written,
@@ -592,16 +570,6 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
     // from starting with Docker's own error instead of the probe's explanation.
     args.extend(["--entrypoint".into(), "cat".into(), image.clone()]);
     args
-}
-
-/// Check that the `bytes` read from `path` are within `max_bytes`.
-fn check_read_within(path: &Path, bytes: &[u8], max_bytes: u64) -> Result<(), String> {
-    // A length that does not fit in a u64 is over any limit.
-    if u64::try_from(bytes.len()).is_ok_and(|read| read <= max_bytes) {
-        Ok(())
-    } else {
-        Err(over_limit_error(path, max_bytes))
-    }
 }
 
 /// The most characters of a client's output that an error message quotes: Docker's errors

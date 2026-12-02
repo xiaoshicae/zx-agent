@@ -65,7 +65,7 @@ pub(super) async fn write_locked(
     // Not aborted on drop: the lock must live as long as the executor's actual write.
     tokio::spawn(async move {
         let _turn = turn;
-        executor.write_file(&path, &contents).await
+        executor.write_file(&path, contents).await
     })
     .await
     .map_err(|error| format!("file mutation did not finish: {error}"))?

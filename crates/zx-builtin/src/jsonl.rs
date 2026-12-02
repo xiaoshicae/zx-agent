@@ -41,7 +41,7 @@ const EXTENSION: &str = "jsonl";
 /// Tokio runtime.
 pub struct JsonlStorage {
     /// Shared with the blocking threads that do the file work.
-    files: Arc<Files>,
+    layout: Arc<Layout>,
 }
 
 /// Where the session files are.
@@ -50,10 +50,6 @@ enum Layout {
     Directory(PathBuf),
     /// One file, which holds at most one session.
     File(PathBuf),
-}
-
-struct Files {
-    layout: Layout,
 }
 
 impl JsonlStorage {
@@ -65,25 +61,23 @@ impl JsonlStorage {
     /// Directories are created with the first session that needs them, readable only by this
     /// user on Unix. Files found there under other names are sessions too.
     pub fn in_directory(root: impl Into<PathBuf>) -> Self {
-        Self::new(Layout::Directory(root.into()))
+        Self {
+            layout: Arc::new(Layout::Directory(root.into())),
+        }
     }
 
     /// One session file, `path`: a storage that holds the session in that file, or none
     /// while the file does not exist. Creating a second session fails.
     pub fn file(path: impl Into<PathBuf>) -> Self {
-        Self::new(Layout::File(path.into()))
-    }
-
-    fn new(layout: Layout) -> Self {
         Self {
-            files: Arc::new(Files { layout }),
+            layout: Arc::new(Layout::File(path.into())),
         }
     }
 
     /// Where the sessions started in `cwd` are kept: their directory, or the storage's one
     /// file.
     pub fn location(&self, cwd: &Path) -> PathBuf {
-        match &self.files.layout {
+        match &*self.layout {
             Layout::Directory(root) => root.join(directory_name(&cwd.display().to_string())),
             Layout::File(path) => path.clone(),
         }
@@ -92,13 +86,13 @@ impl JsonlStorage {
     /// The file that holds session `id`; `None` when the storage holds no such session.
     pub async fn path_of(&self, id: &str) -> Result<Option<PathBuf>> {
         let id = id.to_string();
-        self.blocking(move |files| files.find(&id)).await
+        self.blocking(move |layout| layout.find(&id)).await
     }
 
     /// Run `work` on a blocking thread: it reads, creates or locks files.
-    async fn blocking<T: Send + 'static>(&self, work: impl FnOnce(&Files) -> Result<T> + Send + 'static) -> Result<T> {
-        let files = Arc::clone(&self.files);
-        tokio::task::spawn_blocking(move || work(&files))
+    async fn blocking<T: Send + 'static>(&self, work: impl FnOnce(&Layout) -> Result<T> + Send + 'static) -> Result<T> {
+        let layout = Arc::clone(&self.layout);
+        tokio::task::spawn_blocking(move || work(&layout))
             .await
             .context("reading or writing session files stopped")?
     }
@@ -108,38 +102,38 @@ impl JsonlStorage {
 impl SessionStorage for JsonlStorage {
     async fn create(&self, header: &SessionHeader) -> Result<Box<dyn SessionLog>> {
         let header = header.clone();
-        let file = self.blocking(move |files| files.create(&header)).await?;
+        let file = self.blocking(move |layout| layout.create(&header)).await?;
         Ok(Box::new(file))
     }
 
     async fn open(&self, id: &str) -> Result<(LoadedSession, Box<dyn SessionLog>)> {
         let id = id.to_string();
-        let (loaded, file) = self.blocking(move |files| files.open(&id)).await?;
+        let (loaded, file) = self.blocking(move |layout| layout.open(&id)).await?;
         Ok((loaded, Box::new(file)))
     }
 
     async fn read(&self, id: &str) -> Result<LoadedSession> {
         let id = id.to_string();
-        self.blocking(move |files| files.read(&id)).await
+        self.blocking(move |layout| layout.read(&id)).await
     }
 
     async fn headers(&self, query: &SessionQuery) -> Result<Vec<SessionHeader>> {
         let query = query.clone();
-        self.blocking(move |files| files.headers(&query)).await
+        self.blocking(move |layout| layout.headers(&query)).await
     }
 
     async fn list(&self, query: &SessionQuery) -> Result<SessionList> {
         let query = query.clone();
-        self.blocking(move |files| files.list(&query)).await
+        self.blocking(move |layout| layout.list(&query)).await
     }
 }
 
-impl Files {
+impl Layout {
     /// Create the file of a new session. In a directory, fails when a file there is named
     /// after the same session ID; one placed there under another name is not noticed.
     fn create(&self, header: &SessionHeader) -> Result<JsonlFile> {
         header.check_version()?;
-        let path = match &self.layout {
+        let path = match self {
             Layout::File(path) => path.clone(),
             Layout::Directory(root) => {
                 let name = file_name(header)?;
@@ -194,7 +188,7 @@ impl Files {
     /// The files in which `query` may find its sessions, and the directories it would look in
     /// that cannot be read.
     fn candidates(&self, query: &SessionQuery) -> Result<(Vec<PathBuf>, Vec<Unreadable>)> {
-        match &self.layout {
+        match self {
             Layout::File(path) => Ok((if path.is_file() { vec![path.clone()] } else { Vec::new() }, Vec::new())),
             Layout::Directory(root) => {
                 let directories = match &query.cwd {
@@ -209,14 +203,14 @@ impl Files {
     /// The file of session `id`, or an error that says where it was looked for.
     fn existing(&self, id: &str) -> Result<PathBuf> {
         self.find(id)?.ok_or_else(|| {
-            let (Layout::Directory(place) | Layout::File(place)) = &self.layout;
+            let (Layout::Directory(place) | Layout::File(place)) = self;
             anyhow!("no session {id} in {}", place.display())
         })
     }
 
     /// The file that holds session `id`, if there is one.
     fn find(&self, id: &str) -> Result<Option<PathBuf>> {
-        let root = match &self.layout {
+        let root = match self {
             Layout::File(path) => {
                 // The one candidate: a file that cannot be read is an error, not an absence.
                 return Ok(if path.is_file() && file::read_header(path)?.id == id {
