@@ -18,7 +18,7 @@ fn ended(reason: &str) -> Value {
 
 #[test]
 fn an_empty_id_or_model_names_nothing() {
-    let mut acc = Accumulator::new("anthropic", "claude-opus-5-5", 1);
+    let mut acc = Accumulator::new("anthropic", "claude-opus-5-5");
     apply_all(
         &mut acc,
         &[
@@ -32,7 +32,7 @@ fn an_empty_id_or_model_names_nothing() {
 
 /// A streamed text answer: its deltas and the message it makes.
 fn text_answer() -> (Vec<Delta>, AssistantMessage) {
-    let mut acc = Accumulator::new("anthropic", "claude-opus-5-5", 1);
+    let mut acc = Accumulator::new("anthropic", "claude-opus-5-5");
     let deltas = apply_all(
         &mut acc,
         &[
@@ -86,7 +86,7 @@ fn cached_prompt_tokens_count_as_input() {
 /// An answer that thinks, holds a redacted thinking block and a server tool's block, then
 /// calls a tool: its deltas and the message it makes.
 fn thinking_then_a_call() -> (Vec<Delta>, AssistantMessage) {
-    let mut acc = Accumulator::new("anthropic", "m", 1);
+    let mut acc = Accumulator::new("anthropic", "m");
     let deltas = apply_all(
         &mut acc,
         &[
@@ -170,7 +170,7 @@ fn a_server_tools_block_is_not_kept() {
 
 /// The message of a response that ended with `reason`, and `details` as its `stop_details`.
 fn finished(reason: &str, details: &Value) -> AssistantMessage {
-    let mut acc = Accumulator::new("anthropic", "m", 1);
+    let mut acc = Accumulator::new("anthropic", "m");
     acc.apply(&json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_details": details}}))
         .unwrap_or_else(|failure| panic!("{failure:?}"));
     acc.finish().unwrap()
@@ -235,7 +235,7 @@ fn started_with(listed: &Value) -> Value {
 
 /// The changes to the request that the answer made of `events` records.
 fn transformations(events: &[Value]) -> Vec<InputTransformation> {
-    let mut acc = Accumulator::new("anthropic", "m", 1);
+    let mut acc = Accumulator::new("anthropic", "m");
     apply_all(&mut acc, events);
     acc.finish().unwrap().input_transformations
 }
@@ -288,7 +288,7 @@ fn the_list_after_a_fallback_replaces_the_first() {
 
 /// An answer that streamed some text and then ended without a stop reason.
 fn cut_off_text() -> Accumulator {
-    let mut acc = Accumulator::new("anthropic", "m", 1);
+    let mut acc = Accumulator::new("anthropic", "m");
     apply_all(
         &mut acc,
         &[json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "par"}})],
@@ -306,7 +306,7 @@ fn a_stream_without_a_stop_reason_does_not_finish() {
 
 #[test]
 fn a_failed_answer_keeps_what_streamed() {
-    assert_eq!(cut_off_text().failure(StopReason::Error, "cut", None).text(), "par");
+    assert_eq!(cut_off_text().message(StopReason::Error).text(), "par");
 }
 
 #[test]

@@ -401,15 +401,11 @@ impl<'a> Compactor<'a> {
     async fn record_request(&mut self, compaction_id: &str, input: String) -> Result<(Request, String)> {
         let system_timestamp = now_ms();
         let user_timestamp = now_ms();
+        // No images: the records reach the summary as text, their images as their media types.
+        let messages = summary_messages(SUMMARY_INSTRUCTIONS, input, system_timestamp, user_timestamp);
         let request = Request {
-            model: self.model.to_string(),
-            messages: summary_messages(SUMMARY_INSTRUCTIONS, input, system_timestamp, user_timestamp),
-            tools: Vec::new(),
             max_tokens: Some(self.compaction.max_summary_tokens),
-            reasoning: None,
-            cache_key: None,
-            // The records reach the summary as text, their images as their media types.
-            takes_images: false,
+            ..Request::new(self.model, messages)
         };
         let source = RequestSource::Summary {
             compaction_id: compaction_id.into(),

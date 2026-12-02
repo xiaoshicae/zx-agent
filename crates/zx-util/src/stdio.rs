@@ -16,7 +16,6 @@ pub fn print_line(text: &str) {
 /// Print `text` and a newline on stderr, unlike `eprintln!` without panicking when stderr is
 /// closed. A synchronous write, as [`print_line`]'s.
 pub fn eprint_line(text: &str) {
-    // A closed stderr leaves nobody to tell; the program goes on, and its exit code says how
-    // it ended.
+    // Dropped for the reason `print_line` gives.
     let _ = writeln!(std::io::stderr().lock(), "{text}");
 }

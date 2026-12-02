@@ -350,13 +350,11 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_the_ins
         .await
         .unwrap();
     let sent = Request {
-        model: "summary-model".into(),
-        messages: summary_messages("Summarize", summary_input(&read).unwrap(), 5, 6),
-        tools: Vec::new(),
         max_tokens: Some(77),
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
+        ..Request::new(
+            "summary-model",
+            summary_messages("Summarize", summary_input(&read).unwrap(), 5, 6),
+        )
     };
     let checkpoint = RequestSource::Summary {
         compaction_id: started.clone(),
@@ -447,13 +445,8 @@ async fn a_summarizer_needs_a_name_and_has_no_request_in_the_session() {
     };
     let started = transcript.append_compaction_started(named).await.unwrap();
     let request = Request {
-        model: "m".into(),
-        messages: Vec::new(),
-        tools: Vec::new(),
         max_tokens: Some(100),
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
+        ..Request::new("m", Vec::new())
     };
     let source = RequestSource::Summary {
         compaction_id: started,

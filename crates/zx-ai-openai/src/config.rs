@@ -9,11 +9,8 @@ use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use zx_ai::{ApiKey, Proxy};
-use zx_ai_http::DEFAULT_MAX_SSE_EVENT_BYTES;
 use zx_ai_http::settings::{check_base_url, check_headers, check_limits, check_provider_name};
-
-/// Default maximum raw SSE response bytes per model request, including reasoning.
-pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+use zx_ai_http::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_SSE_EVENT_BYTES};
 
 /// Request body fields that the provider sets itself, so that
 /// [`BodyOptions::extra_fields`] cannot replace them. The output token limit is the

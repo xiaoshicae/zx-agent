@@ -1,7 +1,23 @@
-//! The proxies an HTTP client sends through ([`Proxy`]), for the providers and for the other
-//! clients of a program: its MCP servers, its chat platforms and its trace export.
+//! The client of a provider ([`provider_client`]), and the proxies an HTTP client sends
+//! through ([`Proxy`]), for the providers and for the other clients of a program: its MCP
+//! servers, its chat platforms and its trace export.
+
+use std::time::Duration;
 
 use zx_ai::{Proxies, Proxy};
+
+/// Longest wait for a connection to the server to be established. Fixed, unlike a provider's
+/// idle timeout: how long a server takes to answer varies with the model and the request, how
+/// long connecting takes does not.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The HTTP client of a provider: it sends through `proxy` ([`with_proxy`]) and connects
+/// within a fixed timeout. Fails for a given proxy that [`check_proxy`] refuses and for a
+/// client that cannot be built.
+pub fn provider_client(proxy: &Proxy) -> anyhow::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
+    Ok(with_proxy(builder, proxy).map_err(anyhow::Error::msg)?.build()?)
+}
 
 /// `builder` sending through `proxy`. The environment's proxies are the client's default;
 /// given proxies replace them (a client with a proxy of its own reads no environment), and
