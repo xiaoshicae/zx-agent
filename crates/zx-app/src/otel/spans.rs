@@ -87,10 +87,15 @@ impl Open {
         end(self.step.take(), at);
     }
 
-    /// End every span still open, without what only a run's end tells.
-    fn end_all(&mut self, at: SystemTime) {
+    /// End the attempt, after what it holds open, without what only its end tells.
+    fn end_attempt(&mut self, at: SystemTime) {
         self.end_attempt_parts(at);
         end(self.attempt.take(), at);
+    }
+
+    /// End every span still open, without what only a run's end tells.
+    fn end_all(&mut self, at: SystemTime) {
+        self.end_attempt(at);
         end(self.run.take(), at);
     }
 
@@ -221,8 +226,7 @@ impl OpenRun<'_> {
     }
 
     fn run_end(&mut self, outcome: RunOutcome, model_requests: u32, retries: u32, usage: &Usage) {
-        self.spans.end_attempt_parts(self.at);
-        end(self.spans.attempt.take(), self.at);
+        self.spans.end_attempt(self.at);
         if let Some(run) = self.spans.run.take() {
             let mut attributes = outcome_attributes(outcome);
             attributes.extend([
@@ -235,8 +239,7 @@ impl OpenRun<'_> {
     }
 
     fn attempt_start(&mut self, attempt: u32) {
-        self.spans.end_attempt_parts(self.at);
-        end(self.spans.attempt.take(), self.at);
+        self.spans.end_attempt(self.at);
         let attributes = vec![KeyValue::new("zx.attempt", i64::from(attempt))];
         let parent = self.spans.run.clone();
         self.spans.attempt = Some(start(self.tracer, "attempt", self.at, attributes, parent));

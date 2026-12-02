@@ -1,12 +1,10 @@
-//! The sessions a client opens: created for its project directory, found again by ID among
-//! the session files of a directory, replayed when it loads one, and listed.
+//! The sessions a client opens again: found by ID among the session files of a directory,
+//! replayed when it loads one, and listed.
 
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::ConnectionTo;
-use agent_client_protocol::v1::schema::{
-    ListSessionsRequest, LoadSessionRequest, ResumeSessionRequest, SessionId, SessionInfo,
-};
+use agent_client_protocol::v1::schema::{ListSessionsRequest, LoadSessionRequest, SessionId, SessionInfo};
 use agent_client_protocol::{Client, Error, ErrorCode};
 use anyhow::{Context, Result};
 use zx_agent::Session;
@@ -18,19 +16,14 @@ use super::updates::{ClientSupport, Updates};
 use crate::application::open_session;
 use crate::render::{preview_text, utc_time, visible};
 
-/// Create a session for `cwd`, the client's project directory, whatever `--cwd` says.
-/// It is kept among the session files, where `session/load` finds it again.
-pub(super) async fn create(configured: &ConfiguredAgent, cwd: &Path) -> Result<Session> {
-    configured.create(Some(cwd)).await
-}
-
-/// The session `id` for `cwd`: the one this process has open, or the one kept among the
-/// session files, opened, when it was started in `cwd`.
+/// The session `id` for `cwd`, to go on with: the one this process has open, or the one kept
+/// among the session files, opened, when it was started in `cwd`. `session/resume` goes on
+/// with it as it is, without a replay: the client keeps what it shows; [`load`] replays it.
 ///
 /// A kept session is asked for by its ID: its file must be among the sessions of `cwd`
 /// before it is opened, which sets it up. A listing of the directory would read every
 /// session in it.
-async fn locate(configured: &ConfiguredAgent, id: &SessionId, cwd: &Path) -> Result<Session> {
+pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &Path) -> Result<Session> {
     let open = configured.agent().session(&id.0);
     let (id, place) = (&*id.0, configured.place());
     // Resolving the directory is a synchronous read of its metadata.
@@ -78,18 +71,12 @@ pub(super) async fn load(
     request: &LoadSessionRequest,
 ) -> Result<Session> {
     let id = &request.session_id;
-    let session = locate(configured, id, &request.cwd).await?;
+    let session = resume(configured, id, &request.cwd).await?;
     let updates = Updates::new(cx.clone(), id.clone(), session.cwd().to_path_buf(), client);
     session
         .with_transcript(|transcript| updates.replay(transcript))
         .with_context(|| format!("cannot replay session {}", id.0))?;
     Ok(session)
-}
-
-/// Continue the session `request` names without replaying it (`session/resume`): the
-/// client keeps what it shows, and the conversation goes on from the file.
-pub(super) async fn resume(configured: &ConfiguredAgent, request: &ResumeSessionRequest) -> Result<Session> {
-    locate(configured, &request.session_id, &request.cwd).await
 }
 
 /// The sessions kept that were started in `request.cwd`, or in `--cwd`'s directory when

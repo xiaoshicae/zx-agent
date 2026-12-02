@@ -89,13 +89,7 @@ pub(crate) struct RunArgs {
     pub(crate) session: Option<PathBuf>,
 
     #[command(flatten)]
-    pub(crate) base: BaseArgs,
-
-    #[command(flatten)]
-    pub(crate) budget: BudgetArgs,
-
-    #[command(flatten)]
-    pub(crate) approvals: ApprovalArgs,
+    pub(crate) agent: AgentArgs,
 
     /// text: progress on stderr, final answer on stdout. jsonl: one event per line on stdout.
     #[arg(long, value_enum, default_value_t = OutputMode::Text)]
@@ -115,13 +109,7 @@ pub(crate) enum OutputMode {
 #[derive(Args)]
 pub(crate) struct ChatArgs {
     #[command(flatten)]
-    pub(crate) base: BaseArgs,
-
-    #[command(flatten)]
-    pub(crate) budget: BudgetArgs,
-
-    #[command(flatten)]
-    pub(crate) approvals: ApprovalArgs,
+    pub(crate) agent: AgentArgs,
 
     /// text: stream replies on stdout. jsonl: emit events and per-prompt reports.
     #[arg(long, value_enum, default_value_t = OutputMode::Text)]
@@ -168,13 +156,7 @@ const ACP_CWD_HELP: &str = "Directory whose sessions session/list shows when the
 #[command(mut_arg("cwd", |arg| arg.help(ACP_CWD_HELP)))]
 pub(crate) struct AcpArgs {
     #[command(flatten)]
-    pub(crate) base: BaseArgs,
-
-    #[command(flatten)]
-    pub(crate) budget: BudgetArgs,
-
-    #[command(flatten)]
-    pub(crate) approvals: ApprovalArgs,
+    pub(crate) agent: AgentArgs,
 
     /// Keep conversations in memory only: no session file is written, and `session/load` is
     /// not offered. Otherwise each session has a file in sessions/--<cwd with / as ->-- of
@@ -191,10 +173,13 @@ pub(crate) struct SessionsArgs {
     pub(crate) cwd: Option<PathBuf>,
 }
 
-// zx-im has these options and those of `BudgetArgs`, with the same help: zx-app does not use
-// clap, and the two programs share no code.
+// zx-im has these options but --dangerously-skip-approvals, with the same help: zx-app does
+// not use clap, and the two programs share no code.
+/// What one invocation says over the agent and config.toml: the model, the working directory,
+/// the tools, the limits of each prompt (a run is one prompt; `None` keeps the agent's value)
+/// and whether anything asks before it runs.
 #[derive(Args)]
-pub(crate) struct BaseArgs {
+pub(crate) struct AgentArgs {
     /// Model id passed to the provider. Defaults to ZX_MODEL, else model in config.toml.
     #[arg(long)]
     pub(crate) model: Option<String>,
@@ -206,11 +191,7 @@ pub(crate) struct BaseArgs {
     /// Enabled tools, comma-separated. Defaults to the agent's; explicit values replace them.
     #[arg(long, value_delimiter = ',')]
     pub(crate) tools: Option<Vec<String>>,
-}
 
-/// RunLimits per prompt; `None` keeps the agent's value. A run is one prompt.
-#[derive(Args)]
-pub(crate) struct BudgetArgs {
     /// Maximum model requests per prompt, failed attempts included. Defaults to the agent's.
     #[arg(long)]
     pub(crate) max_model_requests: Option<u32>,
@@ -231,12 +212,8 @@ pub(crate) struct BudgetArgs {
     /// The model must have prices. 0 disables it. Defaults to the agent's.
     #[arg(long)]
     pub(crate) cost_budget: Option<f64>,
-}
 
-/// What asks before it runs. The one permission the command line sets, for one invocation,
-/// which says so on stderr; zx-im has no such option.
-#[derive(Args)]
-pub(crate) struct ApprovalArgs {
+    // The one permission the command line sets, for one invocation, which says so on stderr.
     /// Run every tool call without asking, wherever commands run: bash commands, the tools of
     /// MCP servers and those the agent's permissions.ask lists. Its deny rules and the denied
     /// commands still apply. Refused as root unless execution in config.toml isolates
@@ -246,23 +223,24 @@ pub(crate) struct ApprovalArgs {
     pub(crate) dangerously_skip_approvals: bool,
 }
 
-/// What `base`, `budget` and `approvals` say over the agent and config.toml, as the
-/// application takes it and checks it.
-pub(crate) fn overrides(base: BaseArgs, budget: &BudgetArgs, approvals: &ApprovalArgs) -> Overrides {
-    let asking = if approvals.dangerously_skip_approvals {
-        Asking::Never
-    } else {
-        Asking::AsConfigured
-    };
-    Overrides {
-        model: base.model,
-        asking,
-        cwd: base.cwd,
-        tools: base.tools,
-        max_model_requests: budget.max_model_requests,
-        timeout_secs: budget.timeout_secs,
-        token_budget: budget.token_budget,
-        cost_budget: budget.cost_budget,
+impl AgentArgs {
+    /// What these arguments say, as the application takes it and checks it.
+    pub(crate) fn overrides(self) -> Overrides {
+        let asking = if self.dangerously_skip_approvals {
+            Asking::Never
+        } else {
+            Asking::AsConfigured
+        };
+        Overrides {
+            model: self.model,
+            asking,
+            cwd: self.cwd,
+            tools: self.tools,
+            max_model_requests: self.max_model_requests,
+            timeout_secs: self.timeout_secs,
+            token_budget: self.token_budget,
+            cost_budget: self.cost_budget,
+        }
     }
 }
 
@@ -270,64 +248,61 @@ pub(crate) fn overrides(base: BaseArgs, budget: &BudgetArgs, approvals: &Approva
 mod tests {
     use super::*;
 
+    /// The subcommands that run an agent, with what follows the options: `run`'s prompt.
+    const RUNNING: [&[&str]; 3] = [&["run", "go"], &["chat"], &["acp"]];
+
+    /// What `zx-agent <name> <options>` says over the agent, for the `subcommand` of
+    /// [`RUNNING`] that `name` begins.
+    fn agent_args(subcommand: &[&str], options: &[&str]) -> AgentArgs {
+        let args = ["zx-agent", subcommand[0]]
+            .into_iter()
+            .chain(options.iter().copied())
+            .chain(subcommand[1..].iter().copied());
+        match Cli::try_parse_from(args).unwrap().command {
+            Command::Run(RunArgs { agent, .. })
+            | Command::Chat(ChatArgs { agent, .. })
+            | Command::Acp(AcpArgs { agent, .. }) => agent,
+            Command::Sessions(_) => panic!("{subcommand:?} parsed as sessions"),
+        }
+    }
+
     #[test]
     fn model_request_limit_is_available_in_each_subcommand_that_runs() {
-        let flag = "--max-model-requests";
-        for subcommand in [&["run", "go"][..], &["chat"], &["acp"]] {
-            let args = ["zx-agent", subcommand[0], "--model", "m", flag, "3"];
-            let cli = Cli::try_parse_from(args.into_iter().chain(subcommand[1..].iter().copied())).unwrap();
-            let budget = match cli.command {
-                Command::Run(args) => args.budget,
-                Command::Chat(args) => args.budget,
-                Command::Acp(args) => args.budget,
-                Command::Sessions(_) => panic!("{subcommand:?} parsed as sessions"),
-            };
-            assert_eq!(budget.max_model_requests, Some(3), "{subcommand:?}");
+        for subcommand in RUNNING {
+            let agent = agent_args(subcommand, &["--model", "m", "--max-model-requests", "3"]);
+            assert_eq!(agent.max_model_requests, Some(3), "{subcommand:?}");
         }
     }
 
     #[test]
     fn approvals_can_be_skipped_in_each_subcommand_that_runs_and_are_not_by_default() {
-        for subcommand in [&["run", "go"][..], &["chat"], &["acp"]] {
-            for (flag, expected) in [
-                (None, Asking::AsConfigured),
-                (Some("--dangerously-skip-approvals"), Asking::Never),
+        for subcommand in RUNNING {
+            for (options, expected) in [
+                (&[][..], Asking::AsConfigured),
+                (&["--dangerously-skip-approvals"], Asking::Never),
             ] {
-                let args = ["zx-agent", subcommand[0]]
-                    .into_iter()
-                    .chain(flag)
-                    .chain(subcommand[1..].iter().copied());
-                let overrides = match Cli::try_parse_from(args).unwrap().command {
-                    Command::Run(args) => overrides(args.base, &args.budget, &args.approvals),
-                    Command::Chat(args) => overrides(args.base, &args.budget, &args.approvals),
-                    Command::Acp(args) => overrides(args.base, &args.budget, &args.approvals),
-                    Command::Sessions(_) => panic!("{subcommand:?} parsed as sessions"),
-                };
-                assert_eq!(overrides.asking, expected, "{subcommand:?} {flag:?}");
+                let asking = agent_args(subcommand, options).overrides().asking;
+                assert_eq!(asking, expected, "{subcommand:?} {options:?}");
             }
         }
     }
 
     #[test]
     fn omitted_budgets_and_tools_keep_the_agent_values() {
-        let cli = Cli::try_parse_from(["zx-agent", "run", "--model", "m", "go"]).unwrap();
-        match cli.command {
-            Command::Run(args) => {
-                assert_eq!(args.budget.max_model_requests, None);
-                assert_eq!(args.budget.timeout_secs, None);
-                assert_eq!(args.base.tools, None);
-            }
-            Command::Chat(_) | Command::Sessions(_) | Command::Acp(_) => panic!("run command"),
+        for subcommand in RUNNING {
+            let agent = agent_args(subcommand, &["--model", "m"]);
+            assert_eq!(agent.max_model_requests, None, "{subcommand:?}");
+            assert_eq!(agent.timeout_secs, None, "{subcommand:?}");
+            assert_eq!(agent.tools, None, "{subcommand:?}");
         }
         let cli = Cli::try_parse_from(["zx-agent", "chat", "--model", "m"]).unwrap();
-        match cli.command {
-            Command::Chat(args) => {
-                assert_eq!(args.budget.max_model_requests, None);
-                assert_eq!(args.budget.timeout_secs, None);
-                assert_eq!(args.output, OutputMode::Text);
-            }
-            Command::Run(_) | Command::Sessions(_) | Command::Acp(_) => panic!("chat command"),
-        }
+        assert!(matches!(
+            cli.command,
+            Command::Chat(ChatArgs {
+                output: OutputMode::Text,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -447,19 +422,10 @@ mod tests {
 
     #[test]
     fn explicit_values_override_even_when_zero_or_empty() {
-        let cli =
-            Cli::try_parse_from(["zx-agent", "chat", "--model", "m", "--timeout-secs", "0", "--tools", ""]).unwrap();
-        match cli.command {
-            Command::Chat(args) => {
-                assert_eq!(args.budget.timeout_secs, Some(0));
-                assert_eq!(args.base.tools, Some(vec![String::new()]));
-            }
-            Command::Run(_) | Command::Sessions(_) | Command::Acp(_) => panic!("chat command"),
-        }
-        let cli = Cli::try_parse_from(["zx-agent", "run", "--model", "m", "--timeout-secs", "900", "go"]).unwrap();
-        match cli.command {
-            Command::Run(args) => assert_eq!(args.budget.timeout_secs, Some(900)),
-            Command::Chat(_) | Command::Sessions(_) | Command::Acp(_) => panic!("run command"),
-        }
+        let chat = agent_args(&["chat"], &["--model", "m", "--timeout-secs", "0", "--tools", ""]);
+        assert_eq!(chat.timeout_secs, Some(0));
+        assert_eq!(chat.tools, Some(vec![String::new()]));
+        let run = agent_args(&["run", "go"], &["--model", "m", "--timeout-secs", "900"]);
+        assert_eq!(run.timeout_secs, Some(900));
     }
 }

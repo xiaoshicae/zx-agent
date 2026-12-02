@@ -42,7 +42,6 @@ use zx_util::registry::Registry;
 
 pub use self::agent::{Approvals, ConfiguredAgent};
 pub use self::execution::{ExecutorFactory, ExecutorSession};
-use self::mcp::McpTools;
 pub use self::place::SessionPlace;
 pub use self::provider::{ProviderFactory, ProviderInput};
 pub use self::settings::NoModel;
@@ -67,15 +66,19 @@ pub struct Application {
     /// What the host says over the agent: the working directory, the tools, the budgets and
     /// which calls ask.
     overrides: Overrides,
-    mcp: McpTools,
+    /// The tools of the MCP servers of config.toml, connected once for every session of the
+    /// process and offered to every agent, in the order of `[[mcp]]`; none without `[[mcp]]`.
+    /// Which of them ask depends on the agent, so each agent decides when it is built: by
+    /// their names, and by which of them a server trusted with `trustReadOnly` says only read
+    /// ([`Effects::ReadOnly`](zx_agent::tools::Effects::ReadOnly)).
+    mcp_tools: Vec<Arc<dyn Tool>>,
     /// The files whose contents are redacted from tool output: those of `ZX_SECRET_FILES`
     /// and of config.toml.
     secret_files: Vec<PathBuf>,
     /// What startup has to say, for the host to show: [`notices`](Self::notices).
     notices: Vec<String>,
-    /// The host's credentials, besides those of the configuration, such as an IM service's
-    /// tokens: commands do not inherit their variables, and their values are redacted like
-    /// the key's.
+    /// The host's credentials, besides those of the configuration:
+    /// [`add_credentials`](Self::add_credentials).
     credentials: Credentials,
     /// The hook that exports every session's runs as traces, when the host exports them.
     traces: Option<TraceHook>,
@@ -102,17 +105,9 @@ pub struct Application {
 impl Application {
     /// Connect with `config` as the host gives it, with `overrides` over it. `home` is only
     /// where the agent files are (`agents/`): no config.toml is read from it, and neither
-    /// `ZX_MODEL`, `ZX_BASE_URL` nor `ZX_SECRET_FILES` is read.
-    ///
-    /// The configuration holds final values: a `${NAME}` placeholder is replaced only where
-    /// config.toml is read, but for the API key (`provider.api_key`), which is expanded
-    /// wherever it comes from, and read from the provider's own variable when it is unset.
-    /// The credentials are protected as those of the file are: the API key, the token of
-    /// each MCP server and a proxy that carries a user or password are redacted from tool
-    /// output, and the variables the API key names are hidden from commands. What the values
-    /// do not tell, the host names, in [`Config::credentials`] or with
-    /// [`add_credentials`](Self::add_credentials): the variables it took a credential from,
-    /// and a header that carries one.
+    /// `ZX_MODEL`, `ZX_BASE_URL` nor `ZX_SECRET_FILES` is read. The configuration holds final
+    /// values ([`Config`]), and its credentials are protected as those of a file are
+    /// ([`Config::credentials`]).
     ///
     /// Fails on a configuration that [`Config::validate`] refuses, without a model
     /// ([`NoModel`]), on invalid [`Overrides`], an MCP server that cannot be used, and a secret
@@ -124,11 +119,11 @@ impl Application {
     }
 
     /// Connect with the environment's configuration: config.toml in the zx-agent home
-    /// ([`config::home`](crate::config::home)), with [`Overrides::model`], else `ZX_MODEL`,
-    /// over its model, `ZX_BASE_URL` over its provider's address, and the files of
-    /// `ZX_SECRET_FILES` redacted besides its own; with `overrides` over the agent. The
-    /// `${NAME}` placeholders of the file are replaced as it is read, and the credentials
-    /// among its strings found with the variables they name.
+    /// ([`config::home`](crate::config::home)), its `${NAME}` placeholders replaced as it is
+    /// read, with `overrides` over the agent. The model is [`Overrides::model`], else
+    /// `ZX_MODEL`'s, else config.toml's; the provider's address `ZX_BASE_URL`'s, else
+    /// config.toml's, else the provider's own default; and the files of `ZX_SECRET_FILES` are
+    /// redacted besides those of config.toml.
     ///
     /// Fails as [`from_config`](Self::from_config) does, and when the home directory or
     /// config.toml cannot be read.
@@ -141,8 +136,11 @@ impl Application {
     /// What both ways of starting share once `settings` and the `secret_files` are checked:
     /// check `overrides`, connect the MCP servers, and note what startup has to say.
     async fn connect(settings: Settings, secret_files: Vec<PathBuf>, overrides: Overrides) -> Result<Self> {
-        overrides.validate()?;
-        let (mcp, mut notices) = McpTools::connect(&settings).await?;
+        // Refused as in an agent file; the tools are checked with the agent they replace.
+        if let Some(amount) = overrides.cost_budget {
+            cost_budget(amount)?;
+        }
+        let (mcp_tools, mut notices) = mcp::connect(&settings.config).await?;
         if overrides.asking == Asking::Never {
             notices.insert(0, SKIPPED_APPROVALS.to_string());
         }
@@ -157,7 +155,7 @@ impl Application {
         Ok(Self {
             settings,
             overrides,
-            mcp,
+            mcp_tools,
             secret_files,
             notices,
             credentials: Credentials::default(),
@@ -190,8 +188,7 @@ impl Application {
     }
 
     /// Add `credentials` beside the API key and those of the configuration, such as the
-    /// tokens of an IM service's platforms: their variables are hidden from commands, and
-    /// their values, with those the variables hold, are redacted from tool output.
+    /// tokens of an IM service's platforms, protected as those are ([`Config::credentials`]).
     pub fn add_credentials(mut self, credentials: Credentials) -> Self {
         self.credentials.extend(credentials);
         self
@@ -265,8 +262,9 @@ impl Application {
     /// Fails on a name of other characters than letters, digits, `-` and `_`, on one that is
     /// no built-in agent's and has no file, on an agent file or a tool setting that cannot be
     /// used, a cost budget without prices, invalid provider settings, a provider or an
-    /// executor that no factory is registered for, and a part of the host's whose name
-    /// another part goes by already.
+    /// executor that no factory is registered for, an agent that approves every call where
+    /// commands run on this machine, skipped approvals there as root, and a part of the
+    /// host's whose name another part goes by already.
     pub fn build(
         &self,
         name: &str,
@@ -277,8 +275,7 @@ impl Application {
         ConfiguredAgent::build(self, name, model, place, approvals)
     }
 
-    /// The model ID: the host's, else `ZX_MODEL`'s where the environment is read, else
-    /// config.toml's.
+    /// The model ID startup settled on, as [`from_environment`](Self::from_environment) tells.
     pub fn model(&self) -> &str {
         &self.settings.model
     }
@@ -333,7 +330,7 @@ pub trait SessionTools: Send + Sync {
 /// arguments: `None`, and [`Asking::AsConfigured`], keep their value.
 #[derive(Default)]
 pub struct Overrides {
-    /// The model ID, over `ZX_MODEL` and the `model` of config.toml.
+    /// The model ID, over the configuration's ([`Application::from_environment`]).
     pub model: Option<String>,
     /// Which tool calls ask before they run, over the agent's permissions.
     pub asking: Asking,
@@ -368,17 +365,6 @@ pub enum Asking {
 
 /// The notice of a start that skips approvals ([`Asking::Never`]).
 const SKIPPED_APPROVALS: &str = "[danger] approvals are skipped: every tool call runs without asking, bash commands on this machine unless execution isolates them; only the agent's deny rules still apply";
-
-impl Overrides {
-    /// Refuse what an agent file may not say either: a cost budget that is negative or not
-    /// finite. The tools are checked with the agent they replace.
-    fn validate(&self) -> Result<()> {
-        if let Some(amount) = self.cost_budget {
-            cost_budget(amount)?;
-        }
-        Ok(())
-    }
-}
 
 /// The working directory of a new session, which is what its header records: `cwd`, or the
 /// current directory, by its real path. Local and container execution record a directory

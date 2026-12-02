@@ -28,6 +28,11 @@ const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = ".zx-agent/outputs";
 /// otherwise.
 const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
 
+/// How long a person has to answer an approval unless `approvalTimeoutSecs` says otherwise, in
+/// seconds: long enough to notice a card in an IM thread, short enough that a forgotten one
+/// does not hold a task.
+const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 600;
+
 /// A day, the unit of `toolOutput.maxAgeDays`.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
@@ -70,15 +75,11 @@ pub struct McpServerSettings {
     pub name: String,
     /// The server's MCP endpoint (Streamable HTTP).
     pub url: String,
-    /// The token sent as `Authorization: Bearer`, as it is; unset sends none. A credential:
-    /// its value is redacted from tool output, whether config.toml gave it or a host did.
-    /// The variables it names in config.toml are hidden from commands; a host that takes
-    /// it from a variable itself hides that variable
-    /// ([`Application::add_credentials`](crate::Application::add_credentials)).
+    /// The token sent as `Authorization: Bearer`, as it is; unset sends none. A credential
+    /// ([`Config::credentials`]).
     pub token: Option<String>,
-    /// Headers sent with every request, by name, as they are. In config.toml, a value that
-    /// names a variable is a credential, as the token is, and one written as it is, is not.
-    /// A host that sets a credential here names it among [`Config::credentials`].
+    /// Headers sent with every request, by name, as they are. Which values are credentials,
+    /// [`Config::credentials`] says.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     /// The server's tools to offer the model, by the names the server gives them.
@@ -126,8 +127,7 @@ impl McpServerSettings {
 pub struct Config {
     /// Where the file is, or would be; `None` without a home directory.
     pub path: Option<PathBuf>,
-    /// The model ID, unless the host names one ([`Overrides::model`](crate::Overrides::model)),
-    /// or `ZX_MODEL` does where the environment is read
+    /// The model ID, unless the host or `ZX_MODEL` names one
     /// ([`Application::from_environment`](crate::Application::from_environment)).
     pub model: Option<String>,
     /// How hard a reasoning model thinks.
@@ -161,13 +161,16 @@ pub struct Config {
     /// which replace the environment's; without it, the environment's apply as the HTTP
     /// client reads them. The commands an agent runs see the environment as it is.
     pub proxy: Proxy,
-    /// The credentials the configuration holds, but for the API key, which the assembly
-    /// expands: commands do not inherit their variables, and their values are redacted from
-    /// tool output. The reading of config.toml lists them: the MCP servers' tokens, the
-    /// headers that name variables and the proxies that carry a user or password, with the
-    /// variables they name. A host that builds the configuration lists what its values do
-    /// not tell: the variables it took a credential from, and a header that carries one. The
-    /// tokens and such proxies are redacted whether listed or not.
+    /// The credentials the configuration holds: commands do not inherit their variables, and
+    /// their values, with those the variables hold, are redacted from tool output. The
+    /// reading of config.toml lists them: the MCP servers' tokens, the header values that name
+    /// a variable (one written as it is, is no credential) and the proxies that carry a user
+    /// or password, with the variables they name. A host that builds the configuration lists
+    /// what its values do not tell: the variables it took a credential from, and a header that
+    /// carries one; the tokens and such proxies are redacted whether listed or not. The API
+    /// key is not among them: the assembly expands it, and protects it and the variables it
+    /// names the same way. A host adds credentials of its own, such as an IM service's tokens,
+    /// with [`Application::add_credentials`](crate::Application::add_credentials).
     pub credentials: Credentials,
 }
 
@@ -301,6 +304,12 @@ impl Config {
         Duration::from_secs(self.tool_timeout_secs.unwrap_or(DEFAULT_TOOL_TIMEOUT_SECS))
     }
 
+    /// How long a tool call waits for a person's approval: `approvalTimeoutSecs`, or its
+    /// default.
+    pub(crate) fn approval_timeout(&self) -> Duration {
+        Duration::from_secs(self.approval_timeout_secs.unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS))
+    }
+
     /// The settings each `[[mcp]]` server is connected with, in the order of the entries:
     /// what its entry says, its calls bounded by [`tool_timeout`](Self::tool_timeout) where
     /// it gives no `timeoutSecs`, and its requests sent through `[proxy]`.
@@ -332,9 +341,7 @@ impl Config {
     }
 
     /// The values that are credentials by what they are, whether a file gave them or a host:
-    /// the token of each MCP server, and each proxy that carries a user or password. The
-    /// reading of a file finds them too, with the variables they name and the headers that
-    /// name one, which only the file as written tells.
+    /// the token of each MCP server, and each proxy that carries a user or password.
     pub(crate) fn credential_values(&self) -> Vec<String> {
         let tokens = self.mcp.iter().filter_map(|server| server.token.clone());
         let proxies = match &self.proxy {

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOption,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SetSessionConfigOptionRequest,
 };
 use agent_client_protocol::{Error, ErrorCode};
 use anyhow::Result;
@@ -31,25 +31,20 @@ pub(super) fn of(session: &Session, models: &Models) -> Result<Vec<SessionConfig
     ])
 }
 
-/// A change the client asks for: the option, and the value it picked.
-pub(super) struct Change<'a> {
-    pub(super) option: &'a str,
-    pub(super) value: &'a SessionConfigOptionValue,
-}
-
-/// Make `change` to `session`, whose model is asked through `provider`, and return the
-/// options as they are then. A value that is not one of the option's choices, an option the
-/// agent does not have and a running session are refused, with nothing changed.
+/// Make the change `request` asks for to `session`, whose model is asked through `provider`,
+/// and return the options as they are then. A value that is not one of the option's choices,
+/// an option the agent does not have and a running session are refused, with nothing changed.
 pub(super) fn set(
     session: &Session,
     provider: &Arc<dyn Provider>,
     models: &Models,
-    change: &Change<'_>,
+    request: &SetSessionConfigOptionRequest,
 ) -> Result<Vec<SessionConfigOption>> {
-    let Some(value) = change.value.as_value_id().map(|value| value.0.as_ref()) else {
-        return Err(invalid(format!("option {:?} takes one of its choices", change.option)).into());
+    let option: &str = &request.config_id.0;
+    let Some(value) = request.value.as_value_id().map(|value| value.0.as_ref()) else {
+        return Err(invalid(format!("option {option:?} takes one of its choices")).into());
     };
-    match change.option {
+    match option {
         MODEL => {
             if !models.lists(value) && session.model().map_err(refusal)? != value {
                 return Err(invalid(format!("unknown model {value:?}: config.toml lists no such model")).into());

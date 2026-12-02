@@ -10,6 +10,7 @@ use serde_json::Value;
 use zx_agent::ai::ToolResultMessage;
 use zx_agent::builtin::tools::{BASH, FIND, GREP, LS, READ_FILE, READ_OUTPUT, WRITE_FILE};
 
+use super::call_file;
 use crate::render::patch_of;
 
 /// The built-in tools whose result is output to show as it is, not prose.
@@ -35,10 +36,7 @@ pub(super) fn result_content(result: &ToolResultMessage, args: Option<&Value>, c
         ..
     } = result;
     let name = name.as_str();
-    let file = args
-        .and_then(|args| args.get("path"))
-        .and_then(Value::as_str)
-        .map(|file| cwd.join(file));
+    let file = args.and_then(|args| call_file(args, cwd));
     let mut shown = match patch_of(name, details.as_ref()) {
         Some(patch) => patch_content(patch, file.as_deref()),
         None if name == WRITE_FILE && !is_error => new_file(args, file.as_deref()),

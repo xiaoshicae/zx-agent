@@ -2,7 +2,7 @@
 //! Client Protocol (JSON-RPC, one message per line). The client renders everything, so this
 //! module only maps between the protocol and `Session`; it answers the requests:
 //!
-//! - `sessions`: the sessions a client creates, loads, resumes and lists
+//! - `sessions`: the sessions a client loads, resumes and lists
 //! - `turn`: a prompt's turn: the run it starts, read to its end
 //! - `updates`: run events as session updates, and the replay of a loaded session
 //! - `permissions`: approvals as permission requests
@@ -57,11 +57,10 @@ use zx_util::stdio::eprint_line;
 
 use self::commands::Command;
 use self::models::Models;
-use self::options::Change;
 use self::turn::{Prompt, Running, Turn};
 use self::updates::{ClientSupport, Updates};
 use crate::application::connect;
-use crate::cli::{self, AcpArgs};
+use crate::cli::AcpArgs;
 use crate::process::{EXIT_COMPLETED, cancel_on_signals, with_telemetry};
 
 struct Host {
@@ -133,14 +132,14 @@ impl Host {
         )
     }
 
-    /// `session/new`: a session for the client's project directory.
+    /// `session/new`: a session for the client's project directory, whatever `--cwd` says.
     async fn new_session(
         &self,
         request: &NewSessionRequest,
         responder: Responder<NewSessionResponse, V1>,
         cx: &ConnectionTo<Client>,
     ) -> Result<(), Error> {
-        let result = sessions::create(&self.configured, &request.cwd).await;
+        let result = self.configured.create(Some(request.cwd.as_path())).await;
         opened(responder, cx, &self.models, result, |id, options| {
             NewSessionResponse::new(id).config_options(options)
         })
@@ -166,7 +165,7 @@ impl Host {
         responder: Responder<ResumeSessionResponse, V1>,
         cx: &ConnectionTo<Client>,
     ) -> Result<(), Error> {
-        let result = sessions::resume(&self.configured, request).await;
+        let result = sessions::resume(&self.configured, &request.session_id, &request.cwd).await;
         opened(responder, cx, &self.models, result, |_, options| {
             ResumeSessionResponse::new().config_options(options)
         })
@@ -259,11 +258,7 @@ impl Host {
         let Some(session) = self.session(&request.session_id) else {
             return responder.respond_with_error(self.not_open(&request.session_id));
         };
-        let change = Change {
-            option: &request.config_id.0,
-            value: &request.value,
-        };
-        match options::set(&session, self.configured.provider(), &self.models, &change) {
+        match options::set(&session, self.configured.provider(), &self.models, request) {
             Ok(options) => {
                 responder.respond(SetSessionConfigOptionResponse::new(options))?;
                 usage::of_session(cx, &request.session_id, &session, &self.models);
@@ -304,9 +299,7 @@ pub(crate) async fn run(args: AcpArgs) -> Result<u8> {
 /// the answers is not waited for. The sessions close as the connection and the agent are
 /// dropped on the way out, before what remains of the traces is exported.
 async fn serve(args: AcpArgs, traces: Option<TraceHook>) -> Result<u8> {
-    let app = connect(cli::overrides(args.base, &args.budget, &args.approvals))
-        .await?
-        .set_traces(traces);
+    let app = connect(args.agent.overrides()).await?.set_traces(traces);
     let place = if args.no_session {
         SessionPlace::memory()
     } else {

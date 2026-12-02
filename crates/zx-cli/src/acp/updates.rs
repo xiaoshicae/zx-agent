@@ -236,19 +236,10 @@ impl Updates {
         if ![READ_FILE, EDIT_FILE, WRITE_FILE].contains(&name) {
             return Vec::new();
         }
-        args.get("path")
-            .and_then(Value::as_str)
-            .map(|path| vec![ToolCallLocation::new(self.absolute(path))])
-            .unwrap_or_default()
-    }
-
-    fn absolute(&self, path: &str) -> PathBuf {
-        let path = Path::new(path);
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            self.cwd.join(path)
-        }
+        call_file(args, &self.cwd)
+            .map(ToolCallLocation::new)
+            .into_iter()
+            .collect()
     }
 
     /// Streamed answer text, which the answer's end then need not repeat.
@@ -347,6 +338,11 @@ pub(super) fn send(cx: &ConnectionTo<Client>, session_id: &SessionId, update: Se
         // The connection is going away; what was underway still ends, and its response says how.
         eprint_line(&format!("[acp] cannot send a session update: {error}"));
     }
+}
+
+/// The file the `path` argument among a call's `args` names, absolute against `cwd`.
+fn call_file(args: &Value, cwd: &Path) -> Option<PathBuf> {
+    args.get("path").and_then(Value::as_str).map(|path| cwd.join(path))
 }
 
 impl Updates {

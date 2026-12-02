@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use zx_agent::builtin::jsonl::JsonlStorage;
 use zx_agent::transcript::{MemoryStorage, SessionList, SessionQuery, SessionStorage};
 
-use crate::config;
+use crate::config::{self, HOME_ENV};
 
 /// Under the zx-agent home directory: the sessions of every working directory.
 const SESSIONS_DIR: &str = "sessions";
@@ -63,7 +63,8 @@ impl SessionPlace {
     /// `sessions` in the zx-agent home directory (`ZX_AGENT_HOME`, else `~/.zx-agent`).
     /// Fails when no home directory is known.
     pub fn home() -> Result<Self> {
-        let home = config::home()?.context("cannot find the home directory for session files; set ZX_AGENT_HOME")?;
+        let home = config::home()?
+            .with_context(|| format!("cannot find the home directory for session files; set {HOME_ENV}"))?;
         Ok(Self::directory(&home.join(SESSIONS_DIR)))
     }
 
