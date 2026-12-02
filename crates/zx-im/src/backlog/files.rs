@@ -16,7 +16,7 @@ use super::{Backlog, HANDLED_FOR, Kept, MessageKey};
 use crate::files::{
     RECORD, blocking, create_private_file, read_record, record_paths, remove_record, segment, write_record,
 };
-use crate::{ConversationId, MessageId};
+use crate::{ChatId, MessageId};
 
 /// How often the marks of messages handled longer ago than that are removed, besides as the
 /// server starts: a mark kept a little longer only keeps its message known longer.
@@ -29,7 +29,7 @@ const FILES: &str = "backlog files";
 /// A [`Backlog`] in a directory: `pending/` holds a JSON file per message pending, written
 /// under a temporary name and then renamed, as status files are, and `handled/` an empty file
 /// per message handled within the last 24 hours. Both are named
-/// `<platform>.<conversation>.<message>`, each part encoded so that no ID can name another
+/// `<platform>.<chat>.<message>`, each part encoded so that no ID can name another
 /// file. On Unix only the owner may read them, as with session files.
 ///
 /// Completing a message marks it handled first, then removes its record: a process that ends
@@ -83,13 +83,13 @@ impl BacklogFiles {
     }
 }
 
-/// `<platform>.<conversation>.<message>`, each part encoded ([`segment`]) so that it never
+/// `<platform>.<chat>.<message>`, each part encoded ([`segment`]) so that it never
 /// contains a `.`.
 fn name(key: &MessageKey) -> String {
     format!(
         "{}.{}.{}",
         segment(&key.platform),
-        segment(&key.conversation.0),
+        segment(&key.chat.0),
         segment(&key.message.0)
     )
 }
@@ -105,7 +105,7 @@ impl Backlog for BacklogFiles {
         let mark = mark_path(&self.handled, key);
         let stored = Stored {
             platform: key.platform.clone(),
-            conversation: key.conversation.0.clone(),
+            chat: key.chat.0.clone(),
             message: key.message.0.clone(),
             order: self.next_order(),
             record: record.to_string(),
@@ -208,7 +208,7 @@ fn read_pending(pending: &Path, handled: &Path) -> Result<Vec<Stored>, String> {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Stored {
     platform: String,
-    conversation: String,
+    chat: String,
     message: String,
     /// Kept after every message with a lower order.
     order: u64,
@@ -220,7 +220,7 @@ impl Stored {
     fn key(&self) -> MessageKey {
         MessageKey {
             platform: self.platform.clone(),
-            conversation: ConversationId(self.conversation.clone()),
+            chat: ChatId(self.chat.clone()),
             message: MessageId(self.message.clone()),
         }
     }

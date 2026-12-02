@@ -20,7 +20,7 @@ fn own_agent(storage: &Arc<MemoryStorage>, steps: Vec<FauxStep>) -> (Agent, Arc<
 fn own_settings(chat: &str, agent: Option<Agent>, approver: Option<&str>) -> ChatConfig {
     ChatConfig {
         platform: PLATFORM.into(),
-        chat: ConversationId(chat.into()),
+        chat: ChatId(chat.into()),
         agent,
         approvers: approver.map(|user| vec![UserId(user.into())]),
         daily: DailyLimit::default(),
@@ -121,7 +121,7 @@ async fn a_server_runs_after_a_chat_with_settings_of_its_own_left_its_lists() {
     // to serve: the lists no longer hold the chat whose settings the server was made with.
     let mut h = start_after(setup, |access| {
         access.replace(
-            vec![(PLATFORM.into(), ConversationId(CHAT.into()))],
+            vec![(PLATFORM.into(), ChatId(CHAT.into()))],
             vec![(PLATFORM.into(), UserId(APPROVER.into()))],
         );
     });

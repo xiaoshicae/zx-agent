@@ -208,7 +208,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::{ConversationId, ImError, Inlet, MessageRef, Post, Replacement, ThreadId};
+    use crate::{ChatId, ImError, Inlet, MessageRef, Post, Replacement, ThreadId};
 
     /// A channel that keeps what is posted as files, or refuses them for `refusal`.
     #[derive(Default)]
@@ -247,7 +247,7 @@ mod tests {
     /// The thread t1 of slack:C1.
     fn thread() -> Destination {
         Destination {
-            conversation: ConversationId("C1".into()),
+            chat: ChatId("C1".into()),
             thread: Some(ThreadId("t1".into())),
         }
     }
@@ -348,7 +348,7 @@ mod tests {
         assert!(tools.tools(&header).is_empty());
         let key = SessionKey {
             platform: "slack".into(),
-            conversation: ConversationId("C1".into()),
+            chat: ChatId("C1".into()),
             thread: Some(ThreadId("t1".into())),
         };
         header.labels = key.labels();

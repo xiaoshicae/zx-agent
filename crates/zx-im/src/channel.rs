@@ -172,7 +172,7 @@ macro_rules! id {
 
 id!(
     /// A chat: a channel, a group or a direct conversation.
-    ConversationId
+    ChatId
 );
 id!(
     /// A thread, named by its root message: the replies to that message form the thread.
@@ -194,7 +194,7 @@ id!(
 /// Where a message goes, or where an inbound one was posted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
-    pub conversation: ConversationId,
+    pub chat: ChatId,
     /// The root message of the thread; `None` for a message posted in the chat itself.
     pub thread: Option<ThreadId>,
 }
@@ -211,7 +211,7 @@ impl MessageRef {
     /// the parts after the first of a long text go.
     pub(crate) fn thread(&self) -> Destination {
         Destination {
-            conversation: self.at.conversation.clone(),
+            chat: self.at.chat.clone(),
             thread: Some(self.at.thread.clone().unwrap_or_else(|| ThreadId(self.id.0.clone()))),
         }
     }
@@ -271,7 +271,7 @@ pub enum Inbound {
     Message {
         id: MessageId,
         at: Destination,
-        chat: ChatKind,
+        chat_kind: ChatKind,
         addressee: Addressee,
         sender: UserId,
         text: String,

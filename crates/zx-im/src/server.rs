@@ -59,7 +59,7 @@ pub use self::status::StatusStore;
 use self::status::{left_behind, replace_left_behind};
 pub use self::trigger::{Trigger, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
-use crate::{ApprovalId, Backlog, ConversationId, Destination, ImChannel, ImError, MemoryBacklog, ThreadId, UserId};
+use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, ThreadId, UserId};
 
 const DEFAULT_MAX_RUNNING: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
 const DEFAULT_MAX_CONVERSATIONS: NonZeroUsize = NonZeroUsize::new(128).expect("128 is not zero");
@@ -74,7 +74,7 @@ const DEFAULT_LONG_ANSWER_CHARS: NonZeroUsize = NonZeroUsize::new(8000).expect("
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SessionKey {
     pub platform: String,
-    pub conversation: ConversationId,
+    pub chat: ChatId,
     /// The thread in a group; `None` for a direct chat, which is one conversation as a whole.
     pub thread: Option<ThreadId>,
 }
@@ -82,7 +82,7 @@ pub struct SessionKey {
 /// The labels of a conversation's sessions: its platform, its chat, and its thread, which is
 /// empty for a direct chat.
 const PLATFORM_LABEL: &str = "im.platform";
-const CONVERSATION_LABEL: &str = "im.conversation";
+const CHAT_LABEL: &str = "im.chat";
 const THREAD_LABEL: &str = "im.thread";
 
 impl SessionKey {
@@ -95,7 +95,7 @@ impl SessionKey {
         let thread = self.thread.as_ref().map(|thread| thread.0.clone());
         BTreeMap::from([
             (PLATFORM_LABEL.to_string(), self.platform.clone()),
-            (CONVERSATION_LABEL.to_string(), self.conversation.0.clone()),
+            (CHAT_LABEL.to_string(), self.chat.0.clone()),
             (THREAD_LABEL.to_string(), thread.unwrap_or_default()),
         ])
     }
@@ -106,7 +106,7 @@ impl SessionKey {
         let thread = labels.get(THREAD_LABEL)?;
         Some(Self {
             platform: labels.get(PLATFORM_LABEL)?.clone(),
-            conversation: ConversationId(labels.get(CONVERSATION_LABEL)?.clone()),
+            chat: ChatId(labels.get(CHAT_LABEL)?.clone()),
             thread: (!thread.is_empty()).then(|| ThreadId(thread.clone())),
         })
     }
@@ -114,7 +114,7 @@ impl SessionKey {
     /// Where the server posts for this conversation: the direct chat, or the thread.
     pub(crate) fn destination(&self) -> Destination {
         Destination {
-            conversation: self.conversation.clone(),
+            chat: self.chat.clone(),
             thread: self.thread.clone(),
         }
     }
@@ -135,7 +135,7 @@ pub enum ServerEvent {
     Released { key: SessionKey },
     /// A message meant for the bot came from a chat the server does not serve and got
     /// [`Replies::unauthorized`]: where it came from and who wrote it, the IDs that adding the
-    /// chat to [`ServerConfig::conversations`] or the person to [`ServerConfig::approvers`]
+    /// chat to [`ServerConfig::served_chats`] or the person to [`ServerConfig::approvers`]
     /// takes.
     Unauthorized { key: SessionKey, user: UserId },
     /// A [`Trigger`] of `source` opened the thread of the conversation `key`, which now
@@ -194,12 +194,12 @@ pub struct ServerConfig {
     /// Chats the server answers in, per platform. A message from another chat gets
     /// [`Replies::unauthorized`] and nothing else. [`Server::access`] replaces this list and
     /// [`approvers`](Self::approvers) while the server runs.
-    pub conversations: Vec<(String, ConversationId)>,
+    pub served_chats: Vec<(String, ChatId)>,
     /// Users whose clicks decide approvals, per platform, in the chats without approvers of
     /// their own ([`chats`](Self::chats)). A click by anyone else gets
     /// [`Replies::not_approver`] and decides nothing.
     pub approvers: Vec<(String, UserId)>,
-    /// Chats among [`conversations`](Self::conversations) with an agent, approvers or a daily
+    /// Chats among [`served_chats`](Self::served_chats) with an agent, approvers or a daily
     /// limit of their own. [`Server::new`] refuses one that is not among them, and one given
     /// twice. The settings of a chat that the lists later lose ([`Access::replace`]) go unused.
     pub chats: Vec<ChatConfig>,
@@ -249,7 +249,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             cwd: PathBuf::from("."),
-            conversations: Vec::new(),
+            served_chats: Vec::new(),
             approvers: Vec::new(),
             chats: Vec::new(),
             max_running: DEFAULT_MAX_RUNNING,
@@ -272,7 +272,7 @@ impl Default for ServerConfig {
 /// production.
 pub struct ChatConfig {
     pub platform: String,
-    pub chat: ConversationId,
+    pub chat: ChatId,
     /// The agent whose sessions the chat's conversations are, in place of the server's. It
     /// keeps them in the storage of the server's agent, where the server looks for the
     /// session of each conversation as it starts.
@@ -339,14 +339,14 @@ impl Server {
     /// with an agent of their own, and which reports to `sink`.
     ///
     /// A configuration error when a chat with settings of its own ([`ServerConfig::chats`])
-    /// is not among [`ServerConfig::conversations`], or is given more than once. The lists
+    /// is not among [`ServerConfig::served_chats`], or is given more than once. The lists
     /// are checked here, as the server is made with them, and not again: a chat that
     /// [`Access::replace`] takes off them afterwards, before or while the server runs, only
     /// leaves its settings unused.
     pub fn new(mut config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
         let (triggers, triggered) = Triggers::channel();
         let access = Access::new(
-            std::mem::take(&mut config.conversations),
+            std::mem::take(&mut config.served_chats),
             std::mem::take(&mut config.approvers),
         );
         served_once(&config.chats, &access)?;
@@ -473,10 +473,10 @@ fn distinct_platforms(channels: &[Arc<dyn ImChannel>]) -> Result<(), ImError> {
 mod tests {
     use super::*;
 
-    fn key(platform: &str, conversation: &str, thread: Option<&str>) -> SessionKey {
+    fn key(platform: &str, chat: &str, thread: Option<&str>) -> SessionKey {
         SessionKey {
             platform: platform.into(),
-            conversation: ConversationId(conversation.into()),
+            chat: ChatId(chat.into()),
             thread: thread.map(|thread| ThreadId(thread.into())),
         }
     }
@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(
             labels(key("slack", "C1", Some("t1"))),
             [
-                pair("im.conversation", "C1"),
+                pair("im.chat", "C1"),
                 pair("im.platform", "slack"),
                 pair("im.thread", "t1")
             ]
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(
             labels(key("slack", "D1", None)),
             [
-                pair("im.conversation", "D1"),
+                pair("im.chat", "D1"),
                 pair("im.platform", "slack"),
                 pair("im.thread", "")
             ]

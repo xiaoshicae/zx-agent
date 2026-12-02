@@ -87,11 +87,11 @@ fn direct_message(ts: &str, text: &str) -> Inbound {
 }
 
 /// The message `ts` from U1 at `at`, in a chat of kind `chat`, addressed to `addressee`.
-fn said(ts: &str, at: Destination, chat: ChatKind, addressee: Addressee, text: &str) -> Inbound {
+fn said(ts: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, text: &str) -> Inbound {
     Inbound::Message {
         id: MessageId(ts.into()),
         at,
-        chat,
+        chat_kind,
         addressee,
         sender: UserId("U1".into()),
         text: text.into(),
@@ -783,7 +783,7 @@ async fn another_bots_reply_in_a_thread_is_heard_and_starts_nothing() {
         Inbound::Message {
             id: MessageId("9.1".into()),
             at: at.clone(),
-            chat: ChatKind::Group,
+            chat_kind: ChatKind::Group,
             addressee: Addressee::Others,
             sender: UserId("B9".into()),
             text: "resolved".into(),

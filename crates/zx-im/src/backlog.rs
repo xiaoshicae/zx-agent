@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use zx_util::sync::lock;
 
 pub(crate) use self::files::BacklogFiles;
-use crate::{Addressee, ChatKind, ConversationId, Destination, ImageRef, Inbound, MessageId, ThreadId, UserId};
+use crate::{Addressee, ChatId, ChatKind, Destination, ImageRef, Inbound, MessageId, ThreadId, UserId};
 
 /// Handled messages a [`MemoryBacklog`] remembers, to know them when they are delivered
 /// again: platforms redeliver only for a short while, and this covers far more messages than
@@ -32,7 +32,7 @@ pub(crate) const HANDLED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MessageKey {
     pub platform: String,
-    pub conversation: ConversationId,
+    pub chat: ChatId,
     pub message: MessageId,
 }
 
@@ -160,7 +160,7 @@ impl Seen {
 struct Record {
     /// `None` for a message posted in the chat itself.
     thread: Option<String>,
-    chat: ChatKind,
+    chat_kind: ChatKind,
     addressee: Addressee,
     sender: String,
     text: String,
@@ -177,7 +177,7 @@ pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, Str
         Inbound::Message {
             id,
             at,
-            chat,
+            chat_kind,
             addressee,
             sender,
             text,
@@ -185,12 +185,12 @@ pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, Str
         } => {
             let key = MessageKey {
                 platform: platform.to_string(),
-                conversation: at.conversation.clone(),
+                chat: at.chat.clone(),
                 message: id.clone(),
             };
             let record = Record {
                 thread: at.thread.as_ref().map(|thread| thread.0.clone()),
-                chat: *chat,
+                chat_kind: *chat_kind,
                 addressee: *addressee,
                 sender: sender.0.clone(),
                 text: text.clone(),
@@ -211,10 +211,10 @@ pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Inbound, String>
     Ok(Inbound::Message {
         id: key.message.clone(),
         at: Destination {
-            conversation: key.conversation.clone(),
+            chat: key.chat.clone(),
             thread: record.thread.map(ThreadId),
         },
-        chat: record.chat,
+        chat_kind: record.chat_kind,
         addressee: record.addressee,
         sender: UserId(record.sender),
         text: record.text,
@@ -262,10 +262,10 @@ mod tests {
         let event = Inbound::Message {
             id: MessageId("m1".into()),
             at: Destination {
-                conversation: ConversationId("C1".into()),
+                chat: ChatId("C1".into()),
                 thread: Some(ThreadId("t1".into())),
             },
-            chat: ChatKind::Group,
+            chat_kind: ChatKind::Group,
             addressee: Addressee::Others,
             sender: UserId("U1".into()),
             text: "多字节 \"quoted\"".into(),
@@ -280,7 +280,7 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&record).unwrap(),
             serde_json::json!({
                 "thread": "t1",
-                "chat": "group",
+                "chatKind": "group",
                 "addressee": "others",
                 "sender": "U1",
                 "text": "多字节 \"quoted\"",
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_record_kept_before_images_were_is_a_message_without_any() {
-        let record = r#"{"thread":null,"chat":"direct","addressee":"bot","sender":"U1","text":"hi"}"#;
+        let record = r#"{"thread":null,"chatKind":"direct","addressee":"bot","sender":"U1","text":"hi"}"#;
         let Ok(Inbound::Message { images, text, .. }) = message(&key("m1"), record) else {
             panic!("the record is a message");
         };

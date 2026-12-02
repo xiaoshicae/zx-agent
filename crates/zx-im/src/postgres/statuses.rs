@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use tokio_postgres::Row;
 
 use super::{Database, Failure};
-use crate::{ConversationId, Destination, MessageId, MessageRef, SessionKey, StatusStore, ThreadId};
+use crate::{ChatId, Destination, MessageId, MessageRef, SessionKey, StatusStore, ThreadId};
 
 /// The statuses, kept in the database.
 pub(crate) struct PostgresStatuses {
@@ -27,15 +27,15 @@ impl StatusStore for PostgresStatuses {
         self.database
             .write(
                 "INSERT INTO zx_im_statuses \
-                 (platform, status_conversation, status_thread, status_id, conversation, thread) \
+                 (platform, status_chat, status_thread, status_id, chat, thread) \
                  SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text WHERE zx_im_fence($7) \
                  ON CONFLICT DO NOTHING",
                 &[
                     &key.platform,
-                    &status.at.conversation.0,
+                    &status.at.chat.0,
                     &status_thread,
                     &status.id.0,
-                    &key.conversation.0,
+                    &key.chat.0,
                     &thread,
                 ],
             )
@@ -48,8 +48,8 @@ impl StatusStore for PostgresStatuses {
         self.database
             .write(
                 "DELETE FROM zx_im_statuses \
-                 WHERE platform = $1 AND status_conversation = $2 AND status_id = $3 AND zx_im_fence($4)",
-                &[&key.platform, &status.at.conversation.0, &status.id.0],
+                 WHERE platform = $1 AND status_chat = $2 AND status_id = $3 AND zx_im_fence($4)",
+                &[&key.platform, &status.at.chat.0, &status.id.0],
             )
             .await
             .map(drop)
@@ -61,7 +61,7 @@ impl StatusStore for PostgresStatuses {
             let rows = self
                 .database
                 .query(
-                    "SELECT platform, status_conversation, status_thread, status_id, conversation, thread \
+                    "SELECT platform, status_chat, status_thread, status_id, chat, thread \
                      FROM zx_im_statuses ORDER BY kept_order",
                     &[],
                 )
@@ -77,12 +77,12 @@ impl StatusStore for PostgresStatuses {
 fn kept(row: &Row) -> Result<(SessionKey, MessageRef), Failure> {
     let key = SessionKey {
         platform: row.try_get(0)?,
-        conversation: ConversationId(row.try_get(4)?),
+        chat: ChatId(row.try_get(4)?),
         thread: row.try_get::<_, Option<String>>(5)?.map(ThreadId),
     };
     let status = MessageRef {
         at: Destination {
-            conversation: ConversationId(row.try_get(1)?),
+            chat: ChatId(row.try_get(1)?),
             thread: row.try_get::<_, Option<String>>(2)?.map(ThreadId),
         },
         id: MessageId(row.try_get(3)?),
@@ -99,12 +99,12 @@ mod tests {
     /// thread.
     fn status(thread: Option<&str>, id: &str) -> (SessionKey, MessageRef) {
         let at = Destination {
-            conversation: ConversationId("C1".into()),
+            chat: ChatId("C1".into()),
             thread: thread.map(|thread| ThreadId(thread.into())),
         };
         let key = SessionKey {
             platform: "slack".into(),
-            conversation: at.conversation.clone(),
+            chat: at.chat.clone(),
             thread: at.thread.clone(),
         };
         (

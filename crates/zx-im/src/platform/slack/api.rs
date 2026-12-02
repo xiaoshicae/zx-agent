@@ -98,7 +98,7 @@ impl SlackChannel {
     ) -> Result<Value, ImError> {
         let page_size = HISTORY_PAGE_MESSAGES.to_string();
         let mut args = vec![
-            ("channel", at.conversation.0.as_str()),
+            ("channel", at.chat.0.as_str()),
             ("ts", thread.0.as_str()),
             ("limit", page_size.as_str()),
         ];
@@ -119,7 +119,7 @@ impl SlackChannel {
         // `latest` leaves the mention out: "If a message has the same timestamp as oldest or
         // latest it will not be included in the list".
         let args = [
-            ("channel", mention.at.conversation.0.as_str()),
+            ("channel", mention.at.chat.0.as_str()),
             ("latest", mention.id.0.as_str()),
             ("limit", page_size.as_str()),
         ];
@@ -134,9 +134,9 @@ impl SlackChannel {
         text: &str,
         blocks: Option<Value>,
     ) -> Result<MessageRef, ImError> {
-        self.posts.turn(&to.conversation.0).await;
+        self.posts.turn(&to.chat.0).await;
         let mut body = Map::new();
-        body.insert("channel".into(), json!(to.conversation.0));
+        body.insert("channel".into(), json!(to.chat.0));
         body.insert("text".into(), json!(text));
         if let Some(thread) = &to.thread {
             body.insert("thread_ts".into(), json!(thread.0));
@@ -189,7 +189,7 @@ impl SlackChannel {
         }
         let mut body = Map::new();
         body.insert("files".into(), json!([{"id": file_id, "title": file.name}]));
-        body.insert("channel_id".into(), json!(to.conversation.0));
+        body.insert("channel_id".into(), json!(to.chat.0));
         if let Some(thread) = &to.thread {
             body.insert("thread_ts".into(), json!(thread.0));
         }
@@ -204,7 +204,7 @@ impl SlackChannel {
     /// provided, the `blocks` will be removed").
     pub(super) async fn edit(&self, posted: &MessageRef, text: &str, blocks: Option<Value>) -> Result<(), CallError> {
         let mut body = Map::new();
-        body.insert("channel".into(), json!(posted.at.conversation.0));
+        body.insert("channel".into(), json!(posted.at.chat.0));
         body.insert("ts".into(), json!(posted.id.0));
         body.insert("text".into(), json!(text));
         if let Some(blocks) = blocks {

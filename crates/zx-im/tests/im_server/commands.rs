@@ -322,7 +322,7 @@ async fn a_message_that_arrives_while_new_cancels_a_run_is_answered_in_the_new_s
     // the one before it waits in the conversation's inbox.
     h.say_in("C2", "m1", None, "hello").await;
     let elsewhere = Destination {
-        conversation: ConversationId("C2".into()),
+        chat: ChatId("C2".into()),
         thread: Some(ThreadId("m1".into())),
     };
     h.posted(&elsewhere, text(&replies.unauthorized)).await;
@@ -398,7 +398,7 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
     // the one before it waits in the conversation's inbox.
     h.say_in("C2", "m1", None, "hello").await;
     let elsewhere = Destination {
-        conversation: ConversationId("C2".into()),
+        chat: ChatId("C2".into()),
         thread: Some(ThreadId("m1".into())),
     };
     h.posted(&elsewhere, text(&replies.unauthorized)).await;

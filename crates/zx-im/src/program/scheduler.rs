@@ -37,7 +37,7 @@ async fn tick(every: Duration, trigger: Trigger, triggers: Triggers, cancel: Can
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ConversationId;
+    use crate::ChatId;
 
     /// Long enough for a test that does not fail, reached only when it does.
     const WAIT: Duration = Duration::from_secs(10);
@@ -45,7 +45,7 @@ mod tests {
     fn trigger(name: &str) -> Trigger {
         Trigger {
             platform: "slack".into(),
-            chat: ConversationId("C1".into()),
+            chat: ChatId("C1".into()),
             title: name.into(),
             prompt: "look around".into(),
             source: format!("schedule:{name}"),

@@ -215,9 +215,7 @@ impl Outlet {
     /// Whether the day's usage, of all chats or of this conversation's, leaves no room for
     /// new work here; the conversation is then told so ([`Replies::daily_limit`]).
     pub(super) async fn daily_limit_refuses(&self) -> bool {
-        let reached = self
-            .shared
-            .daily_limit_reached(&self.key.platform, &self.key.conversation);
+        let reached = self.shared.daily_limit_reached(&self.key.platform, &self.key.chat);
         if reached {
             self.post(self.replies().daily_limit.clone()).await;
         }

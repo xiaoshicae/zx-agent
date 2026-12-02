@@ -54,10 +54,10 @@ use zx_agent::transcript::{
     SessionStorage, SummaryFact, Transcript,
 };
 use zx_im::{
-    Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatKind, ChatUsage, Choice,
-    ConversationId, DailyLimit, Destination, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog,
-    MessageId, MessageRef, Post, Replacement, Replies, RunEnd, RunRecord, Said, Server, ServerConfig, ServerEvent,
-    ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
+    Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
+    DailyLimit, Destination, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog, MessageId, MessageRef,
+    Post, Replacement, Replies, RunEnd, RunRecord, Said, Server, ServerConfig, ServerEvent, ServerSink, SessionKey,
+    StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
@@ -585,9 +585,9 @@ impl Default for Setup {
         Self {
             steps: Vec::new(),
             config: ServerConfig {
-                conversations: vec![
-                    (PLATFORM.into(), ConversationId(CHAT.into())),
-                    (PLATFORM.into(), ConversationId(DIRECT.into())),
+                served_chats: vec![
+                    (PLATFORM.into(), ChatId(CHAT.into())),
+                    (PLATFORM.into(), ChatId(DIRECT.into())),
                 ],
                 approvers: vec![(PLATFORM.into(), UserId(APPROVER.into()))],
                 ..ServerConfig::default()
@@ -724,7 +724,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
 
 fn thread(root: &str) -> Destination {
     Destination {
-        conversation: ConversationId(CHAT.into()),
+        chat: ChatId(CHAT.into()),
         thread: Some(ThreadId(root.into())),
     }
 }
@@ -754,7 +754,7 @@ fn text<T: Plain>(text: &str) -> T {
 /// The direct chat with the asker.
 fn direct() -> Destination {
     Destination {
-        conversation: ConversationId(DIRECT.into()),
+        chat: ChatId(DIRECT.into()),
         thread: None,
     }
 }
@@ -776,10 +776,10 @@ fn group_message(
     Inbound::Message {
         id: MessageId(id.into()),
         at: Destination {
-            conversation: ConversationId(chat.into()),
+            chat: ChatId(chat.into()),
             thread: thread.map(|root| ThreadId(root.into())),
         },
-        chat: ChatKind::Group,
+        chat_kind: ChatKind::Group,
         addressee,
         sender: UserId(sender.into()),
         text: text.into(),
@@ -808,7 +808,7 @@ impl Harness {
         let message = Inbound::Message {
             id: MessageId(id.into()),
             at: direct(),
-            chat: ChatKind::Direct,
+            chat_kind: ChatKind::Direct,
             addressee: Addressee::Bot,
             sender: UserId(ASKER.into()),
             text: text.into(),
@@ -930,7 +930,7 @@ impl Harness {
 fn key(root: &str) -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
-        conversation: ConversationId(CHAT.into()),
+        chat: ChatId(CHAT.into()),
         thread: Some(ThreadId(root.into())),
     }
 }
@@ -939,7 +939,7 @@ fn key(root: &str) -> SessionKey {
 fn direct_key() -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
-        conversation: ConversationId(DIRECT.into()),
+        chat: ChatId(DIRECT.into()),
         thread: None,
     }
 }

@@ -162,7 +162,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     credentials.extend(file.credentials.clone());
     let names: HashSet<&str> = channels.iter().map(|channel| channel.platform()).collect();
     let ServerSections {
-        conversations,
+        served_chats,
         approvers,
         chats,
         daily,
@@ -208,7 +208,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 usage_store,
                 chats: built_chats,
                 daily,
-                ..server_config(&file.limits, file.replies, conversations, approvers)
+                ..server_config(&file.limits, file.replies, served_chats, approvers)
             };
             let files = Files {
                 im_toml: &path,

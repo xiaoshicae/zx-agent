@@ -5,7 +5,7 @@ use super::*;
 /// The thread under message `root` in the chat `chat`.
 fn thread_in(chat: &str, root: &str) -> Destination {
     Destination {
-        conversation: ConversationId(chat.into()),
+        chat: ChatId(chat.into()),
         thread: Some(ThreadId(root.into())),
     }
 }
@@ -21,8 +21,8 @@ async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
 
     h.access.replace(
         vec![
-            (PLATFORM.into(), ConversationId(CHAT.into())),
-            (PLATFORM.into(), ConversationId("C2".into())),
+            (PLATFORM.into(), ChatId(CHAT.into())),
+            (PLATFORM.into(), ChatId("C2".into())),
         ],
         vec![(PLATFORM.into(), UserId(OTHER.into()))],
     );

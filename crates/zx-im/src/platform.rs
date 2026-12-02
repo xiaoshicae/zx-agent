@@ -452,13 +452,13 @@ impl Pacer {
         }
     }
 
-    /// Wait for the next turn to post to `conversation`.
-    async fn turn(&self, conversation: &str) {
+    /// Wait for the next turn to post to `chat`.
+    async fn turn(&self, chat: &str) {
         let at = {
             let mut next = lock(&self.next);
             let now = Instant::now();
-            let at = next.get(conversation).copied().filter(|at| *at > now).unwrap_or(now);
-            next.insert(conversation.to_string(), at + self.interval);
+            let at = next.get(chat).copied().filter(|at| *at > now).unwrap_or(now);
+            next.insert(chat.to_string(), at + self.interval);
             at
         };
         tokio::time::sleep_until(at).await;
@@ -665,7 +665,7 @@ mod tests {
     use reqwest::header::{HeaderValue, RETRY_AFTER};
 
     use super::*;
-    use crate::{Addressee, ChatKind, ConversationId, Destination, MemoryBacklog, MessageId, UserId};
+    use crate::{Addressee, ChatId, ChatKind, Destination, MemoryBacklog, MessageId, UserId};
 
     #[test]
     fn a_platforms_section_names_its_default_variables_and_keeps_its_credentials_apart() {
@@ -876,10 +876,10 @@ mod tests {
         Inbound::Message {
             id: MessageId(id.into()),
             at: Destination {
-                conversation: ConversationId("C1".into()),
+                chat: ChatId("C1".into()),
                 thread: None,
             },
-            chat: ChatKind::Group,
+            chat_kind: ChatKind::Group,
             addressee: Addressee::Bot,
             sender: UserId("U1".into()),
             text: "hello".into(),

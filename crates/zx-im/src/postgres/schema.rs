@@ -7,7 +7,7 @@ use zx_util::random::random_u64;
 use super::Failure;
 
 /// The version of the tables this program makes and reads.
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 /// The advisory lock a start holds while it makes the tables: "zx-im" and 1, a key no other
 /// program is likely to take.
 const MAKING: i64 = 0x7a78_2d69_6d01;
@@ -15,7 +15,7 @@ const MAKING: i64 = 0x7a78_2d69_6d01;
 /// that no error of Postgres is taken for it.
 pub(super) const FENCED: &str = "ZXI01";
 
-/// The tables of version 2. Texts of JSON are kept as the program wrote them; times are
+/// The tables of version 3. Texts of JSON are kept as the program wrote them; times are
 /// milliseconds since the Unix epoch.
 const TABLES: &str = "
 -- Who leads: the term of the replica that leads, raised as each takes the lead, and the key of
@@ -43,28 +43,28 @@ CREATE TABLE zx_im_records (
 );
 CREATE TABLE zx_im_backlog (
     platform TEXT NOT NULL,
-    conversation TEXT NOT NULL,
+    chat TEXT NOT NULL,
     message TEXT NOT NULL,
     -- What the server keeps of the message; emptied once it is handled.
     record TEXT NOT NULL,
     -- NULL while the message is pending.
     completed_ms BIGINT,
     kept_order BIGSERIAL,
-    PRIMARY KEY (platform, conversation, message)
+    PRIMARY KEY (platform, chat, message)
 );
 CREATE INDEX zx_im_backlog_completed ON zx_im_backlog (completed_ms);
 CREATE TABLE zx_im_statuses (
     platform TEXT NOT NULL,
     -- The status message: the chat it was posted in, its thread there, NULL for none, and
     -- its ID.
-    status_conversation TEXT NOT NULL,
+    status_chat TEXT NOT NULL,
     status_thread TEXT,
     status_id TEXT NOT NULL,
-    -- The conversation of the run, its thread NULL for a direct chat.
-    conversation TEXT NOT NULL,
+    -- The conversation of the run: its chat, and its thread, NULL for a direct chat.
+    chat TEXT NOT NULL,
     thread TEXT,
     kept_order BIGSERIAL,
-    PRIMARY KEY (platform, status_conversation, status_id)
+    PRIMARY KEY (platform, status_chat, status_id)
 );
 CREATE TABLE zx_im_usage (
     -- Days since 1970-01-01, UTC.

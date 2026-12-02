@@ -35,12 +35,12 @@ const MAX_CONTROL_BYTES: usize = 64;
 /// belongs to no conversation, `None`.
 fn conversation(
     platform: String,
-    chat: ChatKind,
+    chat_kind: ChatKind,
     addressee: Addressee,
     id: &MessageId,
     at: &Destination,
 ) -> Option<SessionKey> {
-    let thread = match (chat, &at.thread) {
+    let thread = match (chat_kind, &at.thread) {
         (ChatKind::Direct, _) => None,
         (ChatKind::Group, Some(thread)) => Some(thread.clone()),
         (ChatKind::Group, None) if addressee == Addressee::Bot => Some(ThreadId(id.0.clone())),
@@ -48,7 +48,7 @@ fn conversation(
     };
     Some(SessionKey {
         platform,
-        conversation: at.conversation.clone(),
+        chat: at.chat.clone(),
         thread,
     })
 }
@@ -296,7 +296,7 @@ impl Router {
             Inbound::Message {
                 id,
                 at,
-                chat,
+                chat_kind,
                 addressee,
                 sender,
                 text,
@@ -305,13 +305,13 @@ impl Router {
                 // Dropped with the message wherever the message ends here, which handles it.
                 let receipt = self.receipts.receipt(MessageKey {
                     platform: platform.clone(),
-                    conversation: at.conversation.clone(),
+                    chat: at.chat.clone(),
                     message: id.clone(),
                 });
-                let Some(key) = conversation(platform, chat, addressee, &id, &at) else {
+                let Some(key) = conversation(platform, chat_kind, addressee, &id, &at) else {
                     return;
                 };
-                if self.shared.serves(&key.platform, &key.conversation) {
+                if self.shared.serves(&key.platform, &key.chat) {
                     let incoming = Incoming {
                         message: MessageRef { at, id },
                         sender,
@@ -338,7 +338,7 @@ impl Router {
                 // chat itself.
                 let key = SessionKey {
                     platform,
-                    conversation: at.conversation,
+                    chat: at.chat,
                     thread: at.thread,
                 };
                 self.decision(&key, WorkerInput::Decision { user, approval, choice });
@@ -458,7 +458,7 @@ impl Router {
         let shared = Arc::clone(&self.shared);
         self.openings.spawn(async move {
             let to = Destination {
-                conversation: trigger.chat.clone(),
+                chat: trigger.chat.clone(),
                 thread: None,
             };
             let act = format!("open a thread in {} for {}", trigger.chat, trigger.source);
@@ -485,7 +485,7 @@ impl Router {
         let channel = Arc::clone(&self.channels[index]);
         let key = SessionKey {
             platform: trigger.platform,
-            conversation: trigger.chat,
+            chat: trigger.chat,
             thread: Some(ThreadId(root.id.0.clone())),
         };
         let source = UserId(trigger.source.clone());
@@ -535,7 +535,7 @@ impl Router {
         let shared = Arc::clone(&self.shared);
         self.refusals.spawn(async move {
             let text = Post::Text(text);
-            let act = format!("answer in {}", to.conversation);
+            let act = format!("answer in {}", to.chat);
             shared.bounded(None, &act, channel.send(&to, &text)).await;
         });
     }

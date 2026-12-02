@@ -61,7 +61,7 @@ async fn a_chat_that_is_not_served_gets_a_refusal_and_nothing_else() {
     let mut h = start(Setup::default());
     h.say_in("C2", "m1", None, "hello").await;
     let refused = Destination {
-        conversation: ConversationId("C2".into()),
+        chat: ChatId("C2".into()),
         thread: Some(ThreadId("m1".into())),
     };
     h.posted(&refused, text(&h.replies.unauthorized)).await;
@@ -74,7 +74,7 @@ async fn a_chat_that_is_not_served_gets_a_refusal_and_nothing_else() {
 async fn the_operator_hears_where_a_refused_message_came_from_and_who_wrote_it() {
     let mut h = start(Setup::default());
     let refused = |root: &str| Destination {
-        conversation: ConversationId("C2".into()),
+        chat: ChatId("C2".into()),
         thread: Some(ThreadId(root.into())),
     };
     h.say_in("C2", "m1", None, "hello").await;
@@ -89,7 +89,7 @@ async fn the_operator_hears_where_a_refused_message_came_from_and_who_wrote_it()
     let unauthorized = |root: &str| ServerEvent::Unauthorized {
         key: SessionKey {
             platform: PLATFORM.into(),
-            conversation: ConversationId("C2".into()),
+            chat: ChatId("C2".into()),
             thread: Some(ThreadId(root.into())),
         },
         user: UserId(ASKER.into()),

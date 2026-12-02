@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::{ConversationId, MessageId, MessageKey};
+use crate::{ChatId, MessageId, MessageKey};
 
 /// The names of the files in `dir`, sorted.
 pub(crate) fn names(dir: &Path) -> Vec<String> {
@@ -19,7 +19,7 @@ pub(crate) fn names(dir: &Path) -> Vec<String> {
 pub(crate) fn message_key(message: &str) -> MessageKey {
     MessageKey {
         platform: "slack".into(),
-        conversation: ConversationId("C1".into()),
+        chat: ChatId("C1".into()),
         message: MessageId(message.into()),
     }
 }

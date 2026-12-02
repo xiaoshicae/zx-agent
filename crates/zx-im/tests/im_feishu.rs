@@ -78,11 +78,11 @@ fn direct(id: &str, text: &str) -> Inbound {
     said(id, at("oc_d", None), ChatKind::Direct, Addressee::Bot, text)
 }
 
-fn said(id: &str, at: Destination, chat: ChatKind, addressee: Addressee, text: &str) -> Inbound {
+fn said(id: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, text: &str) -> Inbound {
     Inbound::Message {
         id: MessageId(id.into()),
         at,
-        chat,
+        chat_kind,
         addressee,
         sender: UserId("ou_u1".into()),
         text: text.into(),
@@ -713,7 +713,7 @@ async fn an_image_and_rich_text_are_passed_on_with_their_images() {
         let Inbound::Message {
             id,
             at,
-            chat,
+            chat_kind,
             addressee,
             sender,
             text,
@@ -725,7 +725,7 @@ async fn an_image_and_rich_text_are_passed_on_with_their_images() {
         Inbound::Message {
             id,
             at,
-            chat,
+            chat_kind,
             addressee,
             sender,
             text,

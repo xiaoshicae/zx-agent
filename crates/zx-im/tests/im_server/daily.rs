@@ -16,7 +16,7 @@ fn tokens(tokens: u64) -> DailyLimit {
 fn in_the_group(tokens: u64) -> ChatUsage {
     ChatUsage {
         platform: PLATFORM.into(),
-        chat: ConversationId(CHAT.into()),
+        chat: ChatId(CHAT.into()),
         tokens,
         cost: 0.0,
     }
@@ -127,7 +127,7 @@ async fn a_chat_that_used_up_its_day_leaves_the_other_chats_their_work() {
     };
     setup.config.chats = vec![ChatConfig {
         platform: PLATFORM.into(),
-        chat: ConversationId(DIRECT.into()),
+        chat: ChatId(DIRECT.into()),
         agent: None,
         approvers: None,
         daily: tokens(ONE_ANSWER),
