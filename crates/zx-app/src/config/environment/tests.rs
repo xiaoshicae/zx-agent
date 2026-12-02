@@ -45,7 +45,7 @@ fn the_model_and_its_provider_are_read_from_the_file() {
          apiKey = '${LOCAL_KEY}'\nsystemUpdates = 'inline'\nreasoningFormat = 'thinking'\n\
          maxTokensField = 'max_completion_tokens'\n\
          fillMissingReasoning = true\npromptCacheKey = true\nidleTimeoutSecs = 15\nmaxRetries = 0\n\
-         requestFields = { metadata = { user_id = 'u' }, top_k = 5 }\n\
+         extraFields = { metadata = { user_id = 'u' }, top_k = 5 }\n\
          headers = { X-Route = 'eu' }",
     )
     .unwrap();
@@ -105,11 +105,11 @@ fn an_invalid_value_is_an_error_that_names_its_key() {
             "provider.headers: a header has no name",
         ),
         (
-            "[provider]\nrequestFields = { ' ' = 1 }",
-            "provider.requestFields: a field has no name",
+            "[provider]\nextraFields = { ' ' = 1 }",
+            "provider.extraFields: a field has no name",
         ),
-        ("[provider]\nrequestFields = { seed = 1, seed = 2 }", "duplicate key"),
-        ("[provider]\nrequestFields = 'seed=1'", "invalid type"),
+        ("[provider]\nextraFields = { seed = 1, seed = 2 }", "duplicate key"),
+        ("[provider]\nextraFields = 'seed=1'", "invalid type"),
         ("[provider]\nmaxRetries = -1", "maxRetries"),
         ("secretFiles = ['']", "secretFiles: an entry must not be empty"),
         ("maxTokens = 'many'", "maxTokens"),
@@ -130,8 +130,8 @@ fn unknown_keys_and_invalid_values_are_errors_that_name_the_file() {
         ("[provider]\nsystemUpdates = 'merge'", "provider.systemUpdates"),
         ("[provider]\nreasoningFormat = 'x'", "provider.reasoningFormat"),
         (
-            "reasoning = 'low'\n[provider]\nrequestFields = { reasoning_effort = 'high' }",
-            "provider.requestFields.reasoning_effort conflicts with reasoning",
+            "reasoning = 'low'\n[provider]\nextraFields = { reasoning_effort = 'high' }",
+            "provider.extraFields.reasoning_effort conflicts with reasoning",
         ),
         (
             "[provider]\nmaxTokensField = 'max_output_tokens'",

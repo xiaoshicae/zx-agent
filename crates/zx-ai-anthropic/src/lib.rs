@@ -28,8 +28,8 @@ use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Request, StreamEvent};
 use zx_ai_http::CONNECT_TIMEOUT;
 use zx_ai_http::client::with_proxy;
 use zx_ai_http::failure::answers_json;
-use zx_ai_http::request::{api_key, send};
-use zx_ai_http::stream::Events;
+use zx_ai_http::request::{resolve_api_key, send};
+use zx_ai_http::stream::SseEvents;
 use zx_util::time::now_ms;
 
 use self::accumulate::Accumulator;
@@ -143,13 +143,13 @@ async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
     for (name, value) in &config.headers {
         request = request.header(name.as_str(), value.as_str());
     }
-    if let Some(key) = api_key(&config.api_key, config.idle_timeout).await? {
+    if let Some(key) = resolve_api_key(&config.api_key, config.idle_timeout).await? {
         let value = match config.api_key_header {
             ApiKeyHeader::XApiKey => key,
             ApiKeyHeader::Authorization => format!("Bearer {key}"),
         };
         let mut value =
-            reqwest::header::HeaderValue::from_str(&value).expect("`api_key` gives keys a header can carry");
+            reqwest::header::HeaderValue::from_str(&value).expect("`resolve_api_key` gives keys a header can carry");
         // Kept out of debug output, as `bearer_auth` keeps the OpenAI-compatible provider's.
         value.set_sensitive(true);
         request = request.header(config.api_key_header.name(), value);
@@ -165,7 +165,7 @@ async fn read_stream(
     acc: &mut Accumulator,
     tx: &mut EventSender,
 ) -> Result<(), Failure> {
-    let mut events = Events::new(
+    let mut events = SseEvents::new(
         response,
         config.idle_timeout,
         config.max_response_bytes,

@@ -201,7 +201,7 @@ impl Turns {
 
     /// End a run of tool results: a result for each call of `pending` that has none, then the
     /// images of the failed results, which the API takes after all results of the turn.
-    fn close_calls(&mut self, pending: &mut Vec<String>) {
+    fn close_tool_results(&mut self, pending: &mut Vec<String>) {
         for id in pending.drain(..) {
             self.push("user", tool_result(&id, MISSING_TOOL_RESULT, true));
         }
@@ -300,7 +300,7 @@ fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -
                 }
             }
             Message::User(UserMessage { content, images, .. }) => {
-                turns.close_calls(&mut pending);
+                turns.close_tool_results(&mut pending);
                 let text = if images.is_empty() || request.takes_images {
                     images.iter().for_each(|image| turns.push("user", image_block(image)));
                     content.clone()
@@ -319,7 +319,7 @@ fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -
                 turns.push_result(result, request.takes_images);
             }
             Message::Assistant(answer) => {
-                turns.close_calls(&mut pending);
+                turns.close_tool_results(&mut pending);
                 let (blocks, calls) = answer_blocks(answer, provider, model);
                 if blocks.is_empty() {
                     continue;
@@ -332,7 +332,7 @@ fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -
             }
         }
     }
-    turns.close_calls(&mut pending);
+    turns.close_tool_results(&mut pending);
     turns.release(&mut held);
     turns.mark_end_cached();
     (system, turns.turns)

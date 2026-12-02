@@ -631,10 +631,10 @@ async fn commands_cannot_see_the_headers_for_a_trace_collector() {
 }
 
 #[tokio::test]
-async fn request_fields_reach_the_model_and_the_audit() {
+async fn extra_fields_reach_the_model_and_the_audit() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("ok")]).await;
-    let fields = r#"requestFields = { thinking = { type = "disabled" }, reasoning_effort = "low" }"#;
+    let fields = r#"extraFields = { thinking = { type = "disabled" }, reasoning_effort = "low" }"#;
     let output = run_with_home(&server, dir.path(), &home(dir.path(), "", fields), &GO)
         .args(["--session", "audit.jsonl"])
         .output()

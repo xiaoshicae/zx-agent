@@ -11,7 +11,7 @@ use crate::failure::transport_failure;
 use crate::sse::SseParser;
 
 /// The data of each event of a streaming response, in order, read as the caller asks for it.
-pub struct Events {
+pub struct SseEvents {
     response: reqwest::Response,
     parser: SseParser,
     idle_timeout: Duration,
@@ -23,7 +23,7 @@ pub struct Events {
     ended: bool,
 }
 
-impl Events {
+impl SseEvents {
     /// The events of `response`, whose body may take `max_response_bytes` in all and each of
     /// its events `max_sse_event_bytes`, with no more than `idle_timeout` without data.
     pub fn new(
@@ -71,7 +71,7 @@ impl Events {
             };
             if chunk.len() > self.max_response_bytes.saturating_sub(self.received_bytes) {
                 return Err(Failure::error(
-                    ProviderErrorKind::ResourceLimit,
+                    ProviderErrorKind::ResponseTooLarge,
                     format!("stream response exceeds the {} byte limit", self.max_response_bytes),
                 ));
             }
@@ -79,7 +79,7 @@ impl Events {
             let events = self
                 .parser
                 .push(&chunk)
-                .map_err(|error| Failure::error(ProviderErrorKind::ResourceLimit, error))?;
+                .map_err(|error| Failure::error(ProviderErrorKind::ResponseTooLarge, error))?;
             self.ready.extend(events);
         }
     }

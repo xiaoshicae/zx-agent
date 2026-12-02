@@ -10,7 +10,7 @@ use crate::failure::kind;
 
 /// Response fields that carry reasoning text: `reasoning_content` (DeepSeek, vLLM) or
 /// `reasoning` (OpenRouter, Ollama). The first one present wins; replay uses the same name.
-pub(crate) const REASONING_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
+pub(crate) const REASONING_TEXT_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
 
 /// One block of the answer as it arrives.
 enum Block {
@@ -81,7 +81,7 @@ impl Accumulator {
             return deltas;
         };
         if let Some(delta) = choice.get("delta") {
-            let reasoning = REASONING_FIELDS.into_iter().find_map(|field| {
+            let reasoning = REASONING_TEXT_FIELDS.into_iter().find_map(|field| {
                 delta
                     .get(field)
                     .and_then(Value::as_str)
@@ -309,10 +309,10 @@ impl Answer for Accumulator {
     fn failure(
         &self,
         stop_reason: StopReason,
-        error: impl Into<String>,
+        error_message: impl Into<String>,
         provider_error: Option<ProviderError>,
     ) -> AssistantMessage {
-        self.message(stop_reason, Some(error.into()), provider_error)
+        self.message(stop_reason, Some(error_message.into()), provider_error)
     }
 }
 

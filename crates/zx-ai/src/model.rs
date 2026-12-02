@@ -58,11 +58,11 @@ impl ModelCost {
             .saturating_sub(usage.cache_read)
             .saturating_sub(usage.cache_write);
         // Token counts are far below 2^53, so the conversions are exact.
-        let tokens = |count: u64, price: f64| count as f64 * price;
-        (tokens(fresh, self.input)
-            + tokens(usage.cache_read, self.cache_read)
-            + tokens(usage.cache_write, self.cache_write)
-            + tokens(usage.output, self.output))
+        let cost = |count: u64, price: f64| count as f64 * price;
+        (cost(fresh, self.input)
+            + cost(usage.cache_read, self.cache_read)
+            + cost(usage.cache_write, self.cache_write)
+            + cost(usage.output, self.output))
             / 1_000_000.0
     }
 }

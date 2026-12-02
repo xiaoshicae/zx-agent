@@ -16,7 +16,7 @@ pub enum ApiKey {
     Fixed(String),
     /// A key asked for before every request, for credentials that expire (pi:
     /// `getApiKey`). A failure fails the request as
-    /// [`ProviderErrorKind::ApiKey`](crate::ProviderErrorKind::ApiKey), which is not retried.
+    /// [`ProviderErrorKind::ApiKeyUnusable`](crate::ProviderErrorKind::ApiKeyUnusable), which is not retried.
     Dynamic(Arc<dyn ApiKeySource>),
 }
 

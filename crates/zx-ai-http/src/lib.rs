@@ -24,7 +24,7 @@ pub mod stream;
 
 use std::time::Duration;
 
-pub use self::sse::DEFAULT_MAX_EVENT_BYTES;
+pub use self::sse::DEFAULT_MAX_SSE_EVENT_BYTES;
 
 /// Longest wait for a connection to the server to be established. Fixed, unlike a provider's
 /// idle timeout: how long a server takes to answer varies with the model and the request, how

@@ -1,8 +1,8 @@
 //! Server-Sent Events: the `data` payload of each event of a stream, read incrementally with a
-//! byte limit per event. [`Events`](crate::stream::Events) reads a response with it.
+//! byte limit per event. [`SseEvents`](crate::stream::SseEvents) reads a response with it.
 
 /// Default maximum bytes in one SSE event, including its framing.
-pub const DEFAULT_MAX_EVENT_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
 
 /// Incremental parser with a byte limit per event. Discard it after a parsing error.
 pub(crate) struct SseParser {
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn splits_events_across_chunks() {
-        let mut parser = SseParser::new(DEFAULT_MAX_EVENT_BYTES);
+        let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
         assert!(parser.push(b"data: {\"a\":").unwrap().is_empty());
         assert_eq!(
             parser.push(b"1}\n\ndata: [DONE]\n\n").unwrap(),
@@ -96,14 +96,14 @@ mod tests {
     #[test]
     fn keeps_multibyte_characters_split_across_chunks() {
         let bytes = "data: 中文\n\n".as_bytes();
-        let mut parser = SseParser::new(DEFAULT_MAX_EVENT_BYTES);
+        let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
         assert!(parser.push(&bytes[..8]).unwrap().is_empty());
         assert_eq!(parser.push(&bytes[8..]).unwrap(), vec!["中文"]);
     }
 
     #[test]
     fn ignores_comments_and_handles_crlf_and_unterminated_tail() {
-        let mut parser = SseParser::new(DEFAULT_MAX_EVENT_BYTES);
+        let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
         assert_eq!(
             parser.push(b": keep-alive\r\ndata: x\r\n\r\ndata: y").unwrap(),
             vec!["x"]

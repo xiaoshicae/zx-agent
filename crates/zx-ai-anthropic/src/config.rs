@@ -9,7 +9,7 @@ use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use zx_ai::{ApiKey, Proxy};
-use zx_ai_http::DEFAULT_MAX_EVENT_BYTES;
+use zx_ai_http::DEFAULT_MAX_SSE_EVENT_BYTES;
 use zx_ai_http::settings::{check_base_url, check_headers, check_limits, check_provider_name};
 
 /// The API version a request names unless a header of the settings names another: the newest,
@@ -20,10 +20,10 @@ pub const DEFAULT_API_VERSION: &str = "2026-10-21";
 pub(crate) const VERSION_HEADER: &str = "anthropic-version";
 
 /// The header the Anthropic API takes the API key in.
-pub(crate) const KEY_HEADER: &str = "x-api-key";
+pub(crate) const X_API_KEY_HEADER: &str = "x-api-key";
 
 /// The header that carries the API key as a bearer token.
-const BEARER_HEADER: &str = "authorization";
+const AUTHORIZATION_HEADER: &str = "authorization";
 
 /// Default maximum raw SSE response bytes per model request, thinking included.
 pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -61,7 +61,8 @@ pub struct AnthropicConfig {
     pub headers: Vec<(String, String)>,
     /// Name recorded on assistant messages and with every request; not blank.
     pub provider_name: String,
-    /// Longest wait for response headers and between two stream chunks.
+    /// Longest wait for each step of a request: the key from its source, the response
+    /// headers, each stream chunk, and the body of an error response.
     pub idle_timeout: Duration,
     /// How requests reach the network: the environment's proxies by default.
     pub proxy: Proxy,
@@ -85,7 +86,7 @@ impl Default for AnthropicConfig {
             idle_timeout: Duration::from_secs(120),
             proxy: Proxy::default(),
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
-            max_sse_event_bytes: DEFAULT_MAX_EVENT_BYTES,
+            max_sse_event_bytes: DEFAULT_MAX_SSE_EVENT_BYTES,
             body: BodyOptions::default(),
         }
     }
@@ -222,8 +223,8 @@ impl ApiKeyHeader {
     /// The header's name.
     pub fn name(self) -> &'static str {
         match self {
-            Self::XApiKey => KEY_HEADER,
-            Self::Authorization => BEARER_HEADER,
+            Self::XApiKey => X_API_KEY_HEADER,
+            Self::Authorization => AUTHORIZATION_HEADER,
         }
     }
 }

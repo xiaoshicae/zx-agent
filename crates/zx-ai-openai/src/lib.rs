@@ -28,8 +28,8 @@ use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Request, StreamEvent};
 use zx_ai_http::CONNECT_TIMEOUT;
 use zx_ai_http::client::with_proxy;
 use zx_ai_http::failure::answers_json;
-use zx_ai_http::request::{api_key, send};
-use zx_ai_http::stream::Events;
+use zx_ai_http::request::{resolve_api_key, send};
+use zx_ai_http::stream::SseEvents;
 use zx_util::time::now_ms;
 
 use self::accumulate::Accumulator;
@@ -139,7 +139,7 @@ async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
     for (name, value) in &config.headers {
         request = request.header(name.as_str(), value.as_str());
     }
-    if let Some(key) = api_key(&config.api_key, config.idle_timeout).await? {
+    if let Some(key) = resolve_api_key(&config.api_key, config.idle_timeout).await? {
         request = request.bearer_auth(key);
     }
     send(request, config.idle_timeout).await
@@ -152,7 +152,7 @@ async fn read_stream(
     acc: &mut Accumulator,
     tx: &mut EventSender,
 ) -> Result<(), Failure> {
-    let mut events = Events::new(
+    let mut events = SseEvents::new(
         response,
         config.idle_timeout,
         config.max_response_bytes,
@@ -199,7 +199,7 @@ mod tests {
         let chunk = r#"{"error":{"message":"overloaded","code":"server_overloaded"}}"#;
         let Failure::Error {
             provider_error,
-            message,
+            error_message,
         } = handle_data(chunk, &mut acc, &mut tx).await.unwrap_err()
         else {
             panic!("expected a provider error");
@@ -214,6 +214,6 @@ mod tests {
                 retry_after_ms: None,
             }
         );
-        assert_eq!(message, "provider error: overloaded");
+        assert_eq!(error_message, "provider error: overloaded");
     }
 }

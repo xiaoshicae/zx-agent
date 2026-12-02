@@ -64,7 +64,7 @@ async fn response_budget_failure_is_not_retried() {
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
     assert_eq!(
         runner.provider_error(),
-        ProviderError::from(ProviderErrorKind::ResourceLimit)
+        ProviderError::from(ProviderErrorKind::ResponseTooLarge)
     );
     assert!(report.error.unwrap().contains("response exceeds the 64 byte limit"));
     assert_eq!(server.requests().len(), 1);
@@ -88,7 +88,7 @@ async fn sse_event_budget_is_enforced() {
     assert_eq!(report.outcome, RunOutcome::Failed);
     assert_eq!(
         runner.provider_error(),
-        ProviderError::from(ProviderErrorKind::ResourceLimit)
+        ProviderError::from(ProviderErrorKind::ResponseTooLarge)
     );
     assert!(report.error.unwrap().contains("SSE event exceeds the 32 byte limit"));
 }
@@ -610,7 +610,10 @@ async fn a_key_source_that_does_not_answer_fails_the_request_within_the_idle_tim
     let report = runner.run("go").await;
 
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
-    assert_eq!(runner.provider_error(), ProviderError::from(ProviderErrorKind::ApiKey));
+    assert_eq!(
+        runner.provider_error(),
+        ProviderError::from(ProviderErrorKind::ApiKeyUnusable)
+    );
     assert!(
         report
             .error
@@ -643,7 +646,10 @@ async fn a_failing_api_key_source_fails_the_request_without_sending_or_retrying(
     let report = runner.run("go").await;
 
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
-    assert_eq!(runner.provider_error(), ProviderError::from(ProviderErrorKind::ApiKey));
+    assert_eq!(
+        runner.provider_error(),
+        ProviderError::from(ProviderErrorKind::ApiKeyUnusable)
+    );
     assert!(
         report
             .error

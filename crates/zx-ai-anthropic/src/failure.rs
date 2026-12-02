@@ -77,7 +77,7 @@ pub(crate) async fn json_body_failure(response: reqwest::Response, config: &Anth
 }
 
 /// The failure that an error, of an `error` event of the stream or of a JSON body, reports,
-/// of the kind its type says ([`of_type`]).
+/// of the kind its type says ([`of_error`]).
 pub(crate) fn provider_failure(error: &Value) -> Failure {
     let code = error_type(error);
     let text = error
@@ -86,7 +86,7 @@ pub(crate) fn provider_failure(error: &Value) -> Failure {
         .map_or_else(|| error.to_string(), str::to_string);
     let text = excerpt(&text);
     let provider_error = ProviderError {
-        kind: of_type(code.as_deref(), &text),
+        kind: of_error(code.as_deref(), &text),
         status: None,
         code,
         retry_after_ms: None,
@@ -115,13 +115,13 @@ pub(crate) fn of_status(status: u16, code: Option<&str>, text: &str) -> Provider
         401..=403 => ProviderErrorKind::AccessDenied,
         413 => ProviderErrorKind::ContextOverflow,
         500..=599 => ProviderErrorKind::Unavailable,
-        _ => of_type(code, text),
+        _ => of_error(code, text),
     }
 }
 
 /// The kind an error type of the API says, and the wording of an invalid request that is too
 /// long for the model.
-pub(crate) fn of_type(code: Option<&str>, text: &str) -> ProviderErrorKind {
+pub(crate) fn of_error(code: Option<&str>, text: &str) -> ProviderErrorKind {
     match code {
         Some("rate_limit_error") => ProviderErrorKind::RateLimited,
         Some("overloaded_error" | "api_error") => ProviderErrorKind::Unavailable,
@@ -168,21 +168,21 @@ mod tests {
             ),
             ContextOverflow
         );
-        assert_eq!(of_type(Some("overloaded_error"), "Overloaded"), Unavailable);
-        assert_eq!(of_type(None, "something else"), Other);
+        assert_eq!(of_error(Some("overloaded_error"), "Overloaded"), Unavailable);
+        assert_eq!(of_error(None, "something else"), Other);
     }
 
     #[test]
     fn an_error_event_is_a_provider_failure_of_its_type() {
         let Failure::Error {
             provider_error,
-            message,
+            error_message,
         } = provider_failure(&json!({"type": "overloaded_error", "message": "Overloaded"}))
         else {
             panic!("expected an error");
         };
         assert_eq!(provider_error.kind, ProviderErrorKind::Unavailable);
         assert_eq!(provider_error.code.as_deref(), Some("overloaded_error"));
-        assert_eq!(message, "provider error: Overloaded");
+        assert_eq!(error_message, "provider error: Overloaded");
     }
 }

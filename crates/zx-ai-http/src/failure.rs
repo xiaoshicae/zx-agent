@@ -215,16 +215,16 @@ mod tests {
             .await
             .unwrap_err();
 
-        let Failure::Error { message, .. } = transport_failure("request failed", error) else {
+        let Failure::Error { error_message, .. } = transport_failure("request failed", error) else {
             panic!("a refused connection is a failed request");
         };
 
         assert!(
-            message.starts_with(&format!("request failed (http://127.0.0.1:{port}): ")),
-            "{message}"
+            error_message.starts_with(&format!("request failed (http://127.0.0.1:{port}): ")),
+            "{error_message}"
         );
         for secret in ["s3cret", "k3y", "pw", "/gateway"] {
-            assert!(!message.contains(secret), "{message}");
+            assert!(!error_message.contains(secret), "{error_message}");
         }
     }
 

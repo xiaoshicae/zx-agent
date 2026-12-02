@@ -127,7 +127,7 @@ async fn the_model_settings_without_a_command_line_option_are_read_from_config_t
     let server = MockServer::start(vec![Reply::text("ok")]).await;
     let home = AgentHome::new(&format!(
         "model = 'file-model'\nmaxTokens = 77\nreasoning = 'low'\n[provider]\nbaseUrl = '{}'\n\
-         headers = {{ X-Route = 'blue' }}\nrequestFields = {{ seed = 7 }}\nmaxRetries = 0\n",
+         headers = {{ X-Route = 'blue' }}\nextraFields = {{ seed = 7 }}\nmaxRetries = 0\n",
         server.base_url
     ));
     let dir = tempfile::tempdir().unwrap();
