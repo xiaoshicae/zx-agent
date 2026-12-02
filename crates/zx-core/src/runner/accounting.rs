@@ -14,15 +14,9 @@ use crate::text::amount;
 /// What a run has spent so far, over all its attempts, and its budgets.
 #[derive(Default)]
 pub(crate) struct RunAccounting {
-    /// Model requests the run may make, summary requests included; `None` is unlimited,
-    /// `Some(0)` makes no request.
-    max_model_requests: Option<u32>,
-    /// Tokens the run may use, input plus output as the provider reports them, summary
-    /// requests included; `None` is unlimited.
-    token_budget: Option<u64>,
-    /// What the run may spend, in the unit of the configured prices. With a budget,
-    /// requests whose models have no prices are refused. `None` is unlimited.
-    cost_budget: Option<f64>,
+    /// The bounds of the run. The accounting checks the request limit and the budgets; the
+    /// time limit is the run's timer's.
+    limits: RunLimits,
     /// Attempts started: the first, retries and recoveries from context overflow. The
     /// attempt in progress is the last one.
     pub(crate) attempts: u32,
@@ -42,10 +36,10 @@ pub(crate) struct RunAccounting {
     pub(crate) tool_usage: BTreeMap<String, Usage>,
     /// Tool calls that a policy or an approval denied.
     pub(crate) denied_calls: u32,
-    /// Automatic compactions before a request that left the context over its trigger, failed
-    /// or with nothing to summarize: after one, the run goes on with its context as it is and
-    /// does not compact before its later requests.
-    pub(crate) failed_compactions: u32,
+    /// Whether an automatic compaction before a request left the context over its trigger,
+    /// failed or with nothing to summarize: after one, the run goes on with its context as it
+    /// is and does not compact before its later requests.
+    pub(crate) automatic_compaction_failed: bool,
 }
 
 /// Refuse a request to `model` whose cost `cost_budget` could not count: with a budget, every
@@ -109,9 +103,7 @@ impl RunAccounting {
     /// Nothing spent yet, against the budgets of `limits`.
     pub(crate) fn new(limits: &RunLimits) -> Self {
         Self {
-            max_model_requests: limits.max_model_requests,
-            token_budget: limits.token_budget,
-            cost_budget: limits.cost_budget,
+            limits: limits.clone(),
             ..Self::default()
         }
     }
@@ -129,7 +121,8 @@ impl RunAccounting {
 
     /// Model requests the run may still make; `None` is unlimited.
     pub(crate) fn remaining_model_requests(&self) -> Option<u32> {
-        self.max_model_requests
+        self.limits
+            .max_model_requests
             .map(|limit| limit.saturating_sub(self.model_requests))
     }
 
@@ -137,20 +130,20 @@ impl RunAccounting {
     /// tokens, then cost. Checked before each request, so the last one may go over the token
     /// or the cost budget.
     pub(crate) fn exhausted(&self) -> Option<Exhausted> {
-        if let Some(max_model_requests) = self.max_model_requests
+        if let Some(max_model_requests) = self.limits.max_model_requests
             && self.model_requests >= max_model_requests
         {
             return Some(Exhausted::ModelRequests { max_model_requests });
         }
         let used = self.usage.input_and_output();
-        if let Some(token_budget) = self.token_budget
+        if let Some(token_budget) = self.limits.token_budget
             && used >= token_budget
         {
             return Some(Exhausted::Tokens { used, token_budget });
         }
         // Nothing priced yet is nothing spent.
         let spent = self.usage.total_cost.unwrap_or(0.0);
-        if let Some(cost_budget) = self.cost_budget
+        if let Some(cost_budget) = self.limits.cost_budget
             && spent >= cost_budget
         {
             return Some(Exhausted::Cost { spent, cost_budget });

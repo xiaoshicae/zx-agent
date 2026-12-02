@@ -5,8 +5,7 @@ use anyhow::{Context, Result, anyhow};
 use super::{Halt, StepLoop};
 use crate::ai::{Message, Role, UserMessage, UserMessageKind};
 use crate::events::{CustomMessageInfo, EventKind};
-use crate::guard::Stopped;
-use crate::hooks::{ContextEdit, HookFailure, out_of_bounds};
+use crate::hooks::{ContextEdit, out_of_bounds};
 use crate::input::{Input, Queue, QueueMode};
 use crate::runner::run_scope::PERSIST_FAILED;
 use crate::transcript::{CustomMessage, Entry};
@@ -42,7 +41,13 @@ impl StepLoop<'_> {
 
     /// Append a message from an extension (pi: a `custom` message): recorded as a
     /// `custom_message` entry, without input hooks, and seen by the model as a user message.
-    async fn record_custom_message(&mut self, message: CustomMessage, queue: Option<Queue>) -> Result<(), Halt> {
+    /// A message from a queue (`queued`: the queue, and the message as queued there) leaves
+    /// it once recorded.
+    async fn record_custom_message(
+        &mut self,
+        message: CustomMessage,
+        queued: Option<(Queue, Input)>,
+    ) -> Result<(), Halt> {
         self.emit(EventKind::MessageStart { role: Role::User }).await;
         let transcript = &mut *self.scope.transcript;
         let id = transcript
@@ -54,11 +59,8 @@ impl StepLoop<'_> {
             Some(Entry::CustomMessage(entry)) => entry.projected(),
             _ => return Err(Halt::Unrecorded(anyhow!("custom message {id} was not recorded"))),
         };
-        if let Some(queue) = queue {
-            self.scope
-                .config
-                .queues
-                .remove_front(queue, &Input::Custom(message.clone()));
+        if let Some((queue, original)) = queued {
+            self.scope.config.queues.remove_front(queue, &original);
         }
         self.emit(EventKind::MessageEnd {
             message: projected,
@@ -126,19 +128,19 @@ impl StepLoop<'_> {
     /// Pass user input through the input hooks, then record it, with `actor` when a person
     /// the host names sent it. The original text is kept for auditing: a rewrite or a
     /// rejection is recorded as an edit after it. A cancelled hook decided nothing, so
-    /// nothing is recorded. Input from `queue` leaves the queue only once recorded, so a
-    /// cancelled or dropped run leaves it for the next run.
+    /// nothing is recorded. Input from a queue (`queued`: the queue, and the input as queued
+    /// there) leaves it only once recorded, so a cancelled or dropped run leaves it for the
+    /// next run.
     ///
     /// From a prompt on, the hooks and the policies are told that the run answers `actor`.
     pub(super) async fn record_user_input(
         &mut self,
         message: Message,
         actor: Option<String>,
-        queue: Option<Queue>,
+        queued: Option<(Queue, Input)>,
     ) -> Result<(), Halt> {
         let Message::User(UserMessage {
             content,
-            images,
             kind: UserMessageKind::Prompt,
             ..
         }) = &message
@@ -154,19 +156,11 @@ impl StepLoop<'_> {
             .on_input(text.clone(), &self.scope.target.trace.hook_context())
             .await
         {
-            Err(error) if error.failure == HookFailure::Stopped(Stopped::Cancelled) => {
+            Err(error) if error.is_cancelled() => {
                 return Err(self.hook_failed(error).await);
             }
             transformed => transformed,
         };
-        let queued = queue.map(|queue| {
-            let original = Input::User {
-                text: text.clone(),
-                images: images.clone(),
-                actor: actor.clone(),
-            };
-            (queue, original)
-        });
         let id = self
             .scope
             .append_from(message, actor, queued)
@@ -188,12 +182,13 @@ impl StepLoop<'_> {
     /// Record a queued message of either kind: see [`StepLoop::record_user_input`] and
     /// [`StepLoop::record_custom_message`].
     pub(super) async fn record_input(&mut self, message: Input, queue: Option<Queue>) -> Result<(), Halt> {
+        let queued = queue.map(|queue| (queue, message.clone()));
         match message {
             Input::User { text, images, actor } => {
-                self.record_user_input(Message::user_with_images(text, images), actor, queue)
+                self.record_user_input(Message::user_with_images(text, images), actor, queued)
                     .await
             }
-            Input::Custom(message) => self.record_custom_message(message, queue).await,
+            Input::Custom(message) => self.record_custom_message(message, queued).await,
         }
     }
 

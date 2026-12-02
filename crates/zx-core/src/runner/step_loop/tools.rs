@@ -65,7 +65,7 @@ impl StepLoop<'_> {
         // Cancelled while the policies ran or the call waited for approval: the call does not
         // start, whatever their answer came to, and nobody denied it.
         if self.scope.is_cancelled() {
-            return Checked::NotStarted;
+            return Checked::Ended(CallEnd::not_started());
         }
         if let Err(text) = authorized {
             self.accounting.denied_calls = self.accounting.denied_calls.saturating_add(1);
@@ -84,7 +84,7 @@ impl StepLoop<'_> {
     /// asks no tool, no policy and no person about one.
     async fn check_next<'c>(&mut self, call: &'c ToolCall, seen: &mut HashSet<&'c str>) -> Checked<'c> {
         if self.scope.is_cancelled() {
-            return Checked::NotStarted;
+            return Checked::Ended(CallEnd::not_started());
         }
         if seen.insert(&call.id) {
             return self.check(call).await;
@@ -218,7 +218,8 @@ impl StepLoop<'_> {
     /// while one call waits for approval leaves no start for calls that never ran. Every call
     /// gets its result here, in a cancelled run too: the calls it did not reach are recorded
     /// as not started, so that only a run that died leaves calls for the next one to answer.
-    pub(super) async fn execute_tools(&mut self, calls: &[ToolCall]) -> Result<Batch, Halt> {
+    /// Returns whether every call asked to end the attempt; `calls` is not empty.
+    pub(super) async fn execute_tools(&mut self, calls: &[&ToolCall]) -> Result<bool, Halt> {
         let sequential = calls.iter().any(|call| {
             self.scope
                 .config
@@ -233,27 +234,27 @@ impl StepLoop<'_> {
         }
     }
 
-    async fn sequential(&mut self, calls: &[ToolCall]) -> Result<Batch, Halt> {
-        let mut batch = Batch::default();
+    async fn sequential(&mut self, calls: &[&ToolCall]) -> Result<bool, Halt> {
+        let mut all_terminate = true;
         let mut seen = HashSet::new();
-        for call in calls {
+        for &call in calls {
             self.tool_start(call).await;
             let checked = self.check_next(call, &mut seen).await;
             if let Checked::Ready(runnable) = &checked {
                 self.record_start(runnable).await?;
             }
             let outcome = self.execute_checked(call, checked).await;
-            batch.add(self.record_result(call, outcome).await?);
+            all_terminate &= self.record_result(call, outcome).await?;
         }
-        Ok(batch)
+        Ok(all_terminate)
     }
 
-    async fn parallel(&mut self, calls: &[ToolCall]) -> Result<Batch, Halt> {
+    async fn parallel(&mut self, calls: &[&ToolCall]) -> Result<bool, Halt> {
         // Phase 1: check every call in order. Approvals borrow the loop mutably, so all of
         // them are settled here, before any call runs.
         let mut slots = Vec::new();
         let mut seen = HashSet::new();
-        for call in calls {
+        for &call in calls {
             self.tool_start(call).await;
             let checked = self.check_next(call, &mut seen).await;
             slots.push((call, checked));
@@ -278,11 +279,11 @@ impl StepLoop<'_> {
         )
         .await;
         // Phase 3: record results in model call order, regardless of completion order.
-        let mut batch = Batch::default();
+        let mut all_terminate = true;
         for (call, outcome) in outcomes {
-            batch.add(self.record_result(call, outcome).await?);
+            all_terminate &= self.record_result(call, outcome).await?;
         }
-        Ok(batch)
+        Ok(all_terminate)
     }
 
     /// Record the start of a call with side effects; an error means it must not run.
@@ -308,8 +309,7 @@ impl StepLoop<'_> {
     /// that the run's cancellation kept from starting or interrupted goes past them.
     async fn execute_checked<'c>(&self, call: &'c ToolCall, checked: Checked<'c>) -> CallOutput {
         let (prepared, ended) = match checked {
-            Checked::Blocked(outcome) => (Cow::Borrowed(call), CallEnd::Output(outcome)),
-            Checked::NotStarted => (Cow::Borrowed(call), CallEnd::not_started()),
+            Checked::Ended(ended) => (Cow::Borrowed(call), ended),
             Checked::Ready(Runnable {
                 tool,
                 effects,
@@ -443,16 +443,16 @@ impl StepLoop<'_> {
     /// Answer every call of a response cut off at the output token limit without running it:
     /// its arguments may be cut off too. These calls never ran, so they cannot end the
     /// attempt, whatever an output hook sets on their results.
-    pub(super) async fn reject_truncated_tools(&mut self, calls: &[ToolCall]) -> Result<Batch, Halt> {
-        for call in calls {
+    pub(super) async fn reject_truncated_tools(&mut self, calls: &[&ToolCall]) -> Result<(), Halt> {
+        for &call in calls {
             self.tool_start(call).await;
-            let blocked = CallOutput::blocked(not_executed(
+            let blocked = Checked::blocked(not_executed(
                 "the answer reached the output token limit, so its arguments may be cut short. Call the tool again with complete arguments.",
             ));
-            let outcome = self.execute_checked(call, Checked::Blocked(blocked)).await;
+            let outcome = self.execute_checked(call, blocked).await;
             self.record_result(call, outcome).await?;
         }
-        Ok(Batch::default())
+        Ok(())
     }
 
     async fn tool_start(&self, call: &ToolCall) {
@@ -474,26 +474,6 @@ impl StepLoop<'_> {
             usage: outcome.output.usage.clone(),
         })
         .await;
-    }
-}
-
-/// Whether the recorded results of one response's calls end the attempt: only when every
-/// call asked to.
-#[derive(Default)]
-pub(super) struct Batch {
-    /// Whether every recorded call asked to end the attempt; `None` until one is recorded.
-    all_terminate: Option<bool>,
-}
-
-impl Batch {
-    /// Count a recorded result, and whether its tool asked to end the attempt.
-    fn add(&mut self, terminate: bool) {
-        self.all_terminate = Some(self.all_terminate.unwrap_or(true) && terminate);
-    }
-
-    /// Whether the results end the attempt: there was one, and every call asked to.
-    pub(super) fn terminates(&self) -> bool {
-        self.all_terminate == Some(true)
     }
 }
 
@@ -549,16 +529,15 @@ impl CallEnd {
 
 /// A call after its checks.
 enum Checked<'c> {
-    /// The call does not run; this is its result.
-    Blocked(CallOutput),
-    /// The call does not run: the run was cancelled before it could start.
-    NotStarted,
+    /// The call does not run: blocked by a check, or kept from starting by the run's
+    /// cancellation. This is how it ends.
+    Ended(CallEnd),
     Ready(Runnable<'c>),
 }
 
 impl Checked<'_> {
     fn blocked(text: impl Into<String>) -> Self {
-        Self::Blocked(CallOutput::blocked(text))
+        Self::Ended(CallEnd::Output(CallOutput::blocked(text)))
     }
 }
 

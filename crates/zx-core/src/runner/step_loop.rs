@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) use self::config::LoopConfig;
 use self::step::{AfterTools, NextInput, StepResponse};
-use crate::ai::{AssistantMessage, Message, StopReason, SystemMessage, SystemPrompt};
+use crate::ai::{AssistantMessage, Message, StopReason, SystemMessage, SystemPrompt, ToolCall};
 use crate::events::EventKind;
 use crate::hooks::HookError;
 use crate::input::{PendingInput, Queue};
@@ -49,8 +49,9 @@ pub(crate) enum Halt {
         /// The response's session entry.
         entry_id: String,
     },
-    /// A hook or context preparation failed. When the run was cancelled, the attempt was
-    /// aborted instead, and [`StepLoop::run`] returns `Ended` with that outcome.
+    /// A hook or context preparation failed, or a cost budget found no price for the model
+    /// a request asks. When the run was cancelled, the attempt was aborted instead, and
+    /// [`StepLoop::run`] returns `Ended` with that outcome.
     Failed(String),
     /// The session could not record a step, so the loop must not act on it.
     Unrecorded(anyhow::Error),
@@ -272,9 +273,9 @@ impl<'a> StepLoop<'a> {
             self.ensure_can_request()?;
             // Summary requests count against the budget but are reported as a compaction,
             // not as steps of their own.
-            let requests = self.scope.prepare_context(self.accounting).await?;
+            let compacted = self.scope.prepare_context(self.accounting).await?;
             self.ensure_can_request()?;
-            if requests == 0 {
+            if !compacted {
                 return Ok(step);
             }
             // Preparation is a request boundary too: take newly arrived steering and run the
@@ -286,7 +287,6 @@ impl<'a> StepLoop<'a> {
     /// Returns the response for the decision that follows.
     async fn handle_response(&mut self, step: u32, message: AssistantMessage) -> Result<StepResponse, Halt> {
         let stop = message.stop_reason;
-        let calls: Vec<_> = message.tool_calls().cloned().collect();
         // The event takes a copy of the response; this one stays for the decision or the failure.
         let entry_id = self
             .record_finished_message(Message::Assistant(message.clone()))
@@ -303,19 +303,17 @@ impl<'a> StepLoop<'a> {
             });
         }
 
-        let mut after_tools = AfterTools::NoCalls;
-        if !calls.is_empty() {
-            let batch = if stop == StopReason::Length {
-                self.reject_truncated_tools(&calls).await?
-            } else {
-                self.execute_tools(&calls).await?
-            };
-            after_tools = if batch.terminates() {
-                AfterTools::Terminated
-            } else {
-                AfterTools::Ran
-            };
-        }
+        let calls: Vec<&ToolCall> = message.tool_calls().collect();
+        let after_tools = if calls.is_empty() {
+            AfterTools::NoCalls
+        } else if stop == StopReason::Length {
+            self.reject_truncated_tools(&calls).await?;
+            AfterTools::Ran
+        } else if self.execute_tools(&calls).await? {
+            AfterTools::Terminated
+        } else {
+            AfterTools::Ran
+        };
         self.end_step().await;
         self.ensure_not_cancelled()?;
         Ok(StepResponse {

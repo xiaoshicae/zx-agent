@@ -78,9 +78,7 @@ impl PendingInput {
 
     /// The input, ending its hold.
     pub fn into_input(self) -> Input {
-        let Self { input, hold } = self;
-        drop(hold);
-        input
+        self.input
     }
 
     /// The input and its hold, which is the host's again: for a host that joins several

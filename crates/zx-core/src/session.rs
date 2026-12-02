@@ -213,12 +213,9 @@ impl Session {
 
     fn start(&self, start: Start) -> Result<Run, SessionError> {
         let (mut lease, link, receiver) = self.begin()?;
-        let id = link.id.clone();
-        Ok(Run::new(
-            id,
-            receiver,
-            async move { lease.runner().run(start, &link).await },
-        ))
+        Ok(Run::new(link.id.clone(), receiver, async move {
+            lease.runner().run(start, &link).await
+        }))
     }
 
     /// Summarize the old prefix of the conversation without executing a task or tools, as a
@@ -227,12 +224,9 @@ impl Session {
     /// dropped run keeps an incomplete compaction out of the context.
     pub fn compact(&self) -> Result<Run<compaction::Report>, SessionError> {
         let (mut lease, link, receiver) = self.begin()?;
-        let id = link.id.clone();
-        Ok(Run::new(
-            id,
-            receiver,
-            async move { lease.runner().compact(&link).await },
-        ))
+        Ok(Run::new(link.id.clone(), receiver, async move {
+            lease.runner().compact(&link).await
+        }))
     }
 
     /// Take the conversation for a run: its lease, what links the run to its reader, and
