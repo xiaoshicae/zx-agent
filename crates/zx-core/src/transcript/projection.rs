@@ -195,12 +195,12 @@ impl Transcript {
             return Self::raw_projection_from(&path);
         };
         let edits = edits_on(&path);
-        let kept_input = started.kept_input_entry_id.as_deref();
+        let kept_input_id = started.kept_input_entry_id.as_deref();
         // Inspect entry types before projecting: summarized tool bodies are never cloned.
         let mut projected: Vec<_> = path[..cut]
             .iter()
             .filter(|entry| {
-                Some(entry.id()) == kept_input
+                Some(entry.id()) == kept_input_id
                     || matches!(entry, Entry::Message(message) if matches!(message.message, Message::System(_)))
             })
             .filter_map(|entry| project(entry, &edits))

@@ -265,7 +265,7 @@ async fn a_listing_shows_what_a_session_recorded_since_it_was_last_listed() {
     session.append_message(Message::user("first")).await.unwrap();
     let listed = storage.list(&in_cwd("/w")).await.unwrap().sessions;
     assert_eq!(
-        (listed[0].messages, listed[0].first_prompt.as_deref()),
+        (listed[0].message_count, listed[0].first_prompt.as_deref()),
         (1, Some("first"))
     );
     // Listed again unchanged, it reads the same.
@@ -274,7 +274,7 @@ async fn a_listing_shows_what_a_session_recorded_since_it_was_last_listed() {
     session.append_message(Message::user("second")).await.unwrap();
 
     let again = storage.list(&in_cwd("/w")).await.unwrap().sessions;
-    assert_eq!(again[0].messages, 2);
+    assert_eq!(again[0].message_count, 2);
     assert!(again[0].last_activity_ms >= listed[0].last_activity_ms);
 }
 

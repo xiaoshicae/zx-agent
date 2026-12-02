@@ -42,7 +42,7 @@ impl StepLoop<'_> {
             takes_images,
         };
         let provider = config.provider.as_ref();
-        let request_entry = self
+        let request_entry_id = self
             .scope
             .transcript
             .record_request(
@@ -57,7 +57,7 @@ impl StepLoop<'_> {
         self.ensure_not_cancelled()?;
         self.emit(EventKind::RequestStart {
             kind: RequestKind::Task,
-            entry_id: request_entry,
+            entry_id: request_entry_id,
             model: request.model.clone(),
             attempt: self.accounting.attempts,
         })

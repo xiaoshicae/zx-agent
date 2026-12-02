@@ -74,46 +74,50 @@ impl StepLoop<'_> {
     }
 
     /// Record `edits`, the plan of the context hooks, made over a context whose messages are
-    /// the entries `targets`. An index names a message of that context as the plan's earlier
+    /// the entries `target_ids`. An index names a message of that context as the plan's earlier
     /// edits left it, which the session's projection may no longer show once an edit ends a
     /// summary: so the targets follow the plan, and a message it appends joins them once
     /// recorded. The chain applied the plan to a copy of the same context, so every index is
     /// in bounds.
-    pub(super) async fn record_plan(&mut self, mut targets: Vec<String>, edits: Vec<ContextEdit>) -> Result<(), Halt> {
+    pub(super) async fn record_plan(
+        &mut self,
+        mut target_ids: Vec<String>,
+        edits: Vec<ContextEdit>,
+    ) -> Result<(), Halt> {
         let missing = |index: usize| Halt::Failed(out_of_bounds(index));
         for edit in edits {
             match edit {
-                ContextEdit::Append { message } => targets.push(self.append(message).await?),
+                ContextEdit::Append { message } => target_ids.push(self.append(message).await?),
                 ContextEdit::ReplaceText { index, text } => {
-                    let target = targets.get(index).ok_or_else(|| missing(index))?;
-                    self.edit_entry(target, index, Some(text)).await?;
+                    let target_id = target_ids.get(index).ok_or_else(|| missing(index))?;
+                    self.edit_entry(target_id, index, Some(text)).await?;
                 }
                 ContextEdit::Omit { index } => {
-                    if index >= targets.len() {
+                    if index >= target_ids.len() {
                         return Err(missing(index));
                     }
-                    let target = targets.remove(index);
-                    self.edit_entry(&target, index, None).await?;
+                    let target_id = target_ids.remove(index);
+                    self.edit_entry(&target_id, index, None).await?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Record an edit of the entry `target`, at `index` of the context the edit was planned
+    /// Record an edit of the entry `target_id`, at `index` of the context the edit was planned
     /// over: its text replaced by `replacement`, or, with `None`, the message omitted.
-    async fn edit_entry(&mut self, target: &str, index: usize, replacement: Option<String>) -> Result<(), Halt> {
-        let entry_id = self
+    async fn edit_entry(&mut self, target_id: &str, index: usize, replacement: Option<String>) -> Result<(), Halt> {
+        let edit_id = self
             .scope
             .transcript
-            .append_context_edit(target, replacement.clone())
+            .append_context_edit(target_id, replacement.clone())
             .await
             .context("cannot persist context edit")
             .map_err(Halt::Unrecorded)?;
         self.emit(EventKind::ContextEdited {
             index,
             replacement,
-            entry_id,
+            entry_id: edit_id,
         })
         .await;
         Ok(())

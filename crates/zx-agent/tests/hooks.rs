@@ -177,7 +177,7 @@ async fn an_approval_nobody_answers_in_time_blocks_the_call_and_the_loop_goes_on
     config
         .policies
         .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
-    config.approvals = ApprovalMode::Wait(Duration::from_millis(1));
+    config.approval_mode = ApprovalMode::Wait(Duration::from_millis(1));
     let host = Arc::new(WaitingHost(Arc::default()));
     let (result, _) = run_approved(config, host, "go").await;
     assert_eq!(result.outcome, RunOutcome::Completed);
@@ -190,7 +190,7 @@ async fn an_approval_nobody_answers_in_time_blocks_the_call_and_the_loop_goes_on
 #[test]
 fn nobody_answers_approvals_unless_the_host_says_it_does() {
     let config = config(Arc::new(FauxProvider::new([])), vec![]);
-    assert_eq!(config.approvals, ApprovalMode::Deny);
+    assert_eq!(config.approval_mode, ApprovalMode::Deny);
 }
 
 #[tokio::test]
@@ -578,8 +578,8 @@ struct CustomContinue;
 
 #[async_trait]
 impl Hook for CustomContinue {
-    async fn finish_step(&self, step: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
-        Ok(if step.response.stop_reason == StopReason::Length {
+    async fn finish_step(&self, finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+        Ok(if finished.response.stop_reason == StopReason::Length {
             StepDecision::ContinueAnswer("接着回答".into())
         } else {
             StepDecision::Default
@@ -841,7 +841,7 @@ struct NextStep(StepDecision);
 
 #[async_trait]
 impl Hook for NextStep {
-    async fn finish_step(&self, _step: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+    async fn finish_step(&self, _finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
         Ok(self.0.clone())
     }
 }
@@ -884,7 +884,7 @@ impl Hook for StopAndQueue {
         Ok(())
     }
 
-    async fn finish_step(&self, _step: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+    async fn finish_step(&self, _finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
         Ok(StepDecision::Stop)
     }
 }
@@ -907,7 +907,7 @@ struct FinishFailure;
 
 #[async_trait]
 impl Hook for FinishFailure {
-    async fn finish_step(&self, _step: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+    async fn finish_step(&self, _finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
         Err("HTTP 503 from extension".into())
     }
 }
@@ -1195,7 +1195,7 @@ async fn a_resolved_approval_reports_how_long_it_waited() {
 
 #[tokio::test]
 async fn an_approval_ends_as_denied_without_anyone_to_ask_and_as_timed_out_without_an_answer() {
-    for (approvals, ended) in [
+    for (approval_mode, ended) in [
         (ApprovalMode::Deny, ApprovalResult::Denied),
         (ApprovalMode::Wait(Duration::from_millis(1)), ApprovalResult::TimedOut),
     ] {
@@ -1207,7 +1207,7 @@ async fn an_approval_ends_as_denied_without_anyone_to_ask_and_as_timed_out_witho
         config
             .policies
             .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
-        config.approvals = approvals;
+        config.approval_mode = approval_mode;
 
         let (_, events) = run_prompt(config, &mut Vec::new(), "go").await;
 
@@ -1341,7 +1341,7 @@ impl Hook for ContextProbe {
         Ok(output)
     }
 
-    async fn finish_step(&self, _step: &FinishedStep<'_>, ctx: &HookContext) -> HookResult<StepDecision> {
+    async fn finish_step(&self, _finished: &FinishedStep<'_>, ctx: &HookContext) -> HookResult<StepDecision> {
         self.record("finish_step", ctx);
         Ok(StepDecision::Default)
     }

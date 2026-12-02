@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use zx_agent::transcript::{SessionInfo, SessionList};
+use zx_agent::transcript::{ListedSession, SessionList};
 use zx_app::{SessionPlace, resolve_cwd};
 
 use crate::render::visible;
@@ -136,7 +136,7 @@ async fn resume_target(place: &SessionPlace, cwd: Option<&Path>, resume: Resume<
 
 /// The one session of `list` whose ID starts with `prefix`. Fails when none or several match,
 /// or when `prefix` is empty.
-fn session_with_id_prefix<'a>(list: &'a SessionList, prefix: &str) -> Result<&'a SessionInfo> {
+fn session_with_id_prefix<'a>(list: &'a SessionList, prefix: &str) -> Result<&'a ListedSession> {
     if prefix.is_empty() {
         bail!("an empty session ID matches every session");
     }
@@ -163,8 +163,8 @@ mod tests {
     use super::*;
     use crate::test_support;
 
-    fn session(id: &str, last_activity_ms: u64) -> SessionInfo {
-        SessionInfo {
+    fn session(id: &str, last_activity_ms: u64) -> ListedSession {
+        ListedSession {
             cwd: "/w".into(),
             last_activity_ms,
             ..test_support::session(id)

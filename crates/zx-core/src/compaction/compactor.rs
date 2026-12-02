@@ -63,13 +63,13 @@ struct Kept {
 }
 
 impl Kept {
-    /// What a summary that keeps `raw[cut..]`, and the input `raw[kept_input]` before it,
+    /// What a summary that keeps `raw[cut..]`, and the input `raw[kept_input_index]` before it,
     /// leaves in the context.
-    fn of(raw: &[ProjectedMessage], cut: usize, kept_input: Option<usize>) -> Self {
+    fn of(raw: &[ProjectedMessage], cut: usize, kept_input_index: Option<usize>) -> Self {
         let before = raw[..cut]
             .iter()
             .enumerate()
-            .filter(|(index, item)| matches!(item.message, Message::System(_)) || Some(*index) == kept_input)
+            .filter(|(index, item)| matches!(item.message, Message::System(_)) || Some(*index) == kept_input_index)
             .map(|(_, item)| item);
         Self {
             before_boundary: before.clone().count(),
@@ -92,9 +92,9 @@ impl Kept {
 
 /// What a summary would read and keep, chosen from the current projection.
 struct Candidate<'s> {
-    first_kept: String,
+    first_kept_entry_id: String,
     /// The latest input, when the boundary is after it: it is kept in the context as it is.
-    kept_input: Option<String>,
+    kept_input_entry_id: Option<String>,
     /// The records the summary reads, which its facts may cite.
     source_ids: Vec<String>,
     source: Source<'s>,
@@ -244,11 +244,11 @@ impl<'a> Compactor<'a> {
         // There is an input, so the tail keeps at least one message and `raw[cut]` exists.
         let cut = self.cut(&raw)?;
         // The input of work summarized in its middle is kept as it was sent.
-        let kept_input = (cut > last_user).then_some(last_user);
+        let kept_input_index = (cut > last_user).then_some(last_user);
         let source = &raw[..cut];
         // Nothing to summarize when all that is before the boundary is kept in the context.
         let summarized = |(index, item): (usize, &ProjectedMessage)| {
-            !matches!(item.message, Message::System(_)) && Some(index) != kept_input
+            !matches!(item.message, Message::System(_)) && Some(index) != kept_input_index
         };
         if !source.iter().enumerate().any(summarized) {
             return Ok(None);
@@ -266,14 +266,14 @@ impl<'a> Compactor<'a> {
             "original summary source exceeds {MAX_SOURCE_BYTES} bytes; start a new session"
         );
         let candidate = Candidate {
-            first_kept: raw[cut].entry_id.clone(),
-            kept_input: kept_input.map(|index| raw[index].entry_id.clone()),
+            first_kept_entry_id: raw[cut].entry_id.clone(),
+            kept_input_entry_id: kept_input_index.map(|index| raw[index].entry_id.clone()),
             source_ids: source.iter().map(|item| item.entry_id.clone()).collect(),
             source: match self.summarizer {
                 Some(summarizer) => Source::Records(summarizer, without_details(source).into_owned()),
                 None => Source::Text(input),
             },
-            kept: Kept::of(&raw, cut, kept_input),
+            kept: Kept::of(&raw, cut, kept_input_index),
         };
         if self.automatic() {
             // What a summary keeps is already over a trigger: no summary could help, so none
@@ -323,8 +323,8 @@ impl<'a> Compactor<'a> {
     /// summary. An error means the session could not record.
     async fn open<'s>(&mut self, candidate: Candidate<'s>, input_bytes: usize) -> Result<(OpenCompaction, Ask<'s>)> {
         let plan = CompactionPlan {
-            first_kept_entry_id: candidate.first_kept,
-            kept_input_entry_id: candidate.kept_input,
+            first_kept_entry_id: candidate.first_kept_entry_id,
+            kept_input_entry_id: candidate.kept_input_entry_id,
             // A copy: the start records the sources, and the summary is checked against them.
             source_entry_ids: candidate.source_ids.clone(),
             by: Self::summarized_by(&candidate.source),
@@ -337,8 +337,8 @@ impl<'a> Compactor<'a> {
             .context("cannot persist compaction start")?;
         let ask = match candidate.source {
             Source::Text(input) => {
-                let (request, request_entry) = self.record_request(&id, input).await?;
-                self.announce(input_bytes, Some(request_entry)).await;
+                let (request, request_entry_id) = self.record_request(&id, input).await?;
+                self.announce(input_bytes, Some(request_entry_id)).await;
                 Ask::Model(request)
             }
             Source::Records(summarizer, records) => {
@@ -363,14 +363,14 @@ impl<'a> Compactor<'a> {
     }
 
     /// Announce a recorded start, then its request when the kernel makes one.
-    async fn announce(&self, input_bytes: usize, request_entry: Option<String>) {
+    async fn announce(&self, input_bytes: usize, request_entry_id: Option<String>) {
         self.events
             .emit(EventKind::CompactionStart {
                 input_bytes,
                 automatic: self.automatic(),
             })
             .await;
-        if let Some(entry_id) = request_entry {
+        if let Some(entry_id) = request_entry_id {
             self.events
                 .emit(EventKind::RequestStart {
                     kind: RequestKind::Summary,
@@ -427,12 +427,12 @@ impl<'a> Compactor<'a> {
             user_timestamp,
         };
         let options = self.provider.provider_options();
-        let entry = self
+        let entry_id = self
             .transcript
             .record_request(&request, self.provider.name(), options, source)
             .await
             .context("cannot persist summary request checkpoint")?;
-        Ok((request, entry))
+        Ok((request, entry_id))
     }
 
     /// Send the summary request and collect its response, bounded in size and time.

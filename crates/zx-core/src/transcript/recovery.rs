@@ -133,15 +133,15 @@ impl Transcript {
             .collect()
     }
 
-    /// Whether a start of the call `call_id` of the answer `issuer` is recorded anywhere in
+    /// Whether a start of the call `call_id` of the answer `issuer_id` is recorded anywhere in
     /// the session, also on a branch the conversation left. A call ID that a later answer
     /// used again belongs to that answer, as it does for a start record.
-    fn started_off_branch(&self, issuer: &str, call_id: &str) -> bool {
+    fn started_off_branch(&self, issuer_id: &str, call_id: &str) -> bool {
         self.entries.iter().any(|entry| match entry {
             Entry::ToolCallStarted(start) if start.tool_call_id == call_id => self
                 .ancestors(start.parent_id.as_deref())
                 .find(|entry| issued_call(entry, call_id).is_some())
-                .is_some_and(|entry| entry.id() == issuer),
+                .is_some_and(|entry| entry.id() == issuer_id),
             _ => false,
         })
     }

@@ -11,7 +11,7 @@ use zx_agent::ai::Message;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
 use zx_agent::events::RunOutcome;
 use zx_agent::transcript::{
-    LoadedSession, LogRecord, SessionHeader, SessionInfo, SessionList, SessionLog, SessionQuery, SessionStorage,
+    ListedSession, LoadedSession, LogRecord, SessionHeader, SessionList, SessionLog, SessionQuery, SessionStorage,
     Transcript,
 };
 use zx_agent::{Agent, AgentConfig, SessionOptions};
@@ -96,7 +96,7 @@ impl SessionStorage for TableStorage {
         };
         let mut sessions = Vec::new();
         for id in matching {
-            sessions.push(SessionInfo::of(&Transcript::snapshot(self.read(&id).await?)?));
+            sessions.push(ListedSession::of(&Transcript::snapshot(self.read(&id).await?)?));
         }
         Ok(SessionList::new(query, sessions, Vec::new()))
     }
@@ -149,7 +149,7 @@ async fn an_agent_keeps_its_sessions_in_a_custom_storage_and_a_later_agent_conti
     assert_eq!(listed.sessions.len(), 1, "{listed:?}");
     let found = &listed.sessions[0];
     assert_eq!(
-        (found.id.as_str(), found.messages, found.first_prompt.as_deref()),
+        (found.id.as_str(), found.message_count, found.first_prompt.as_deref()),
         (id.as_str(), 2, Some("first"))
     );
     assert_eq!(found.labels, labels("acme"));

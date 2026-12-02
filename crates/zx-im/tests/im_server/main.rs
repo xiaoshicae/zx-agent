@@ -453,7 +453,7 @@ impl Sessions {
         if let Some(gate) = answer_gate {
             config.hooks.push("held_answer", Arc::new(HeldAnswer(gate)));
         }
-        config.approvals = ApprovalMode::Wait(approval_timeout);
+        config.approval_mode = ApprovalMode::Wait(approval_timeout);
         config.policies.push(
             "echo_approval",
             Arc::new(RulePolicy::new(vec![

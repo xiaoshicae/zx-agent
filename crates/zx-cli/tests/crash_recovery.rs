@@ -568,7 +568,7 @@ async fn cancelled_as_it_asks(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn To
         },
     ];
     config.policies.push("rules", Arc::new(RulePolicy::new(rules)));
-    config.approvals = ApprovalMode::Wait(Duration::from_secs(60));
+    config.approval_mode = ApprovalMode::Wait(Duration::from_secs(60));
     RunnerSetup::new(config)
         .build_with(|event, session| {
             if matches!(event.event, EventKind::ApprovalRequested { .. }) {

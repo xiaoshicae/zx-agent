@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use zx_agent::Session;
 use zx_agent::builtin::tools::BASH;
-use zx_agent::transcript::SessionInfo;
+use zx_agent::transcript::ListedSession;
 use zx_app::ConfiguredAgent;
 
 use super::output::{self, Output};
@@ -32,7 +32,7 @@ pub(super) struct About {
     pub(super) session: Option<PathBuf>,
     /// What a listing shows of the conversation the session file held already, when it held
     /// one.
-    pub(super) resumed: Option<SessionInfo>,
+    pub(super) resumed: Option<ListedSession>,
 }
 
 impl About {
@@ -51,7 +51,7 @@ impl About {
             cwd: session.cwd().to_path_buf(),
             session: file,
             resumed: session.with_transcript(|transcript| {
-                (!transcript.entries().is_empty()).then(|| SessionInfo::of(transcript))
+                (!transcript.entries().is_empty()).then(|| ListedSession::of(transcript))
             })?,
         })
     }
@@ -83,7 +83,7 @@ fn resumed_line(about: &About) -> Option<String> {
         .unwrap_or_default();
     Some(format!(
         "[chat] resumed {} message(s) from the session file{when}",
-        resumed.messages
+        resumed.message_count
     ))
 }
 

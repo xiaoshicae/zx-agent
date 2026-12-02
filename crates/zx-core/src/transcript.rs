@@ -59,7 +59,7 @@ pub use self::projection::ProjectedMessage;
 pub(crate) use self::projection::{image_count, replace_text, without_details, without_image_data};
 pub use self::recovery::{InterruptedToolCall, StartRecord, ToolCallStartedEntry};
 pub use self::request::{RequestConfig, RequestConfigEntry, RequestSource, RequestStartedEntry};
-pub use self::storage::{SessionInfo, SessionList, SessionQuery, SessionStorage, Unreadable};
+pub use self::storage::{ListedSession, SessionList, SessionQuery, SessionStorage, Unreadable};
 #[cfg(test)]
 pub(crate) use self::test_support::{FailingWriter, WriterLog};
 use crate::ai::{Message, UserMessageKind};

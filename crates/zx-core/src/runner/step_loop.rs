@@ -28,7 +28,7 @@ use crate::events::EventKind;
 use crate::hooks::HookError;
 use crate::input::{PendingInput, Queue};
 use crate::policy::ApprovalGate;
-use crate::runner::final_answer::cut_off;
+use crate::runner::final_answer::is_truncated;
 use crate::runner::run_scope::RunScope;
 use crate::runner::{Ending, EventTarget, RunAccounting, RunOutcome};
 use crate::time::now_ms;
@@ -66,11 +66,11 @@ impl Halt {
         }
     }
 
-    /// The outcome of the attempt, as its `attempt_end` event reports it; `cut_off` says
+    /// The outcome of the attempt, as its `attempt_end` event reports it; `truncated` says
     /// whether the run's last answer was cut off at the output token limit.
-    fn outcome(&self, cut_off: bool) -> RunOutcome {
+    fn outcome(&self, truncated: bool) -> RunOutcome {
         match self {
-            Self::Ended(ending) => ending.outcome(cut_off),
+            Self::Ended(ending) => ending.outcome(truncated),
             Self::ProviderFailed { .. } | Self::Failed(_) | Self::Unrecorded(_) => RunOutcome::Failed,
         }
     }
@@ -109,7 +109,7 @@ pub(crate) enum FirstInput {
 }
 
 impl<'a> StepLoop<'a> {
-    /// The loop for the attempt in progress of the run whose scope is `run`, spending against
+    /// The loop for the attempt in progress of the run whose scope is `scope`, spending against
     /// `accounting`; the run's cancellation is its trace's. Calls wait for approval at
     /// `approvals`, which keeps the session's grants.
     pub(super) fn new(scope: RunScope<'a>, approvals: &'a ApprovalGate, accounting: &'a mut RunAccounting) -> Self {
@@ -132,9 +132,9 @@ impl<'a> StepLoop<'a> {
 
         // A step that stopped before its request finished still ends, so step events pair up.
         self.end_step().await;
-        let cut_off = cut_off(&self.scope.transcript.messages_since(self.scope.run_start));
+        let truncated = is_truncated(&self.scope.transcript.messages_since(self.scope.run_start));
         self.emit(EventKind::AttemptEnd {
-            outcome: halt.outcome(cut_off),
+            outcome: halt.outcome(truncated),
         })
         .await;
         halt
@@ -251,7 +251,7 @@ impl<'a> StepLoop<'a> {
                 NextInput::Requested(message) => self.record_user_input(*message, None, None).await?,
             }
             self.ensure_can_request()?;
-            let (targets, messages): (Vec<String>, Vec<Message>) = self
+            let (target_ids, messages): (Vec<String>, Vec<Message>) = self
                 .scope
                 .transcript
                 .projection()
@@ -268,7 +268,7 @@ impl<'a> StepLoop<'a> {
                 Ok(edits) => edits,
                 Err(error) => return Err(self.hook_failed(error).await),
             };
-            self.record_plan(targets, edits).await?;
+            self.record_plan(target_ids, edits).await?;
             self.ensure_can_request()?;
             // Summary requests count against the budget but are reported as a compaction,
             // not as steps of their own.

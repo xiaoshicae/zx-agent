@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use zx_agent::transcript::{SessionInfo, SessionQuery};
+use zx_agent::transcript::{ListedSession, SessionQuery};
 use zx_app::{SessionPlace, resolve_cwd};
 
 /// The file `path`, opened: where it keeps its session ([`SessionPlace::file`]), and the ID
@@ -24,7 +24,7 @@ pub(crate) async fn open(path: &Path, cwd: Option<&Path>) -> Result<(SessionPlac
 
 /// The session `place`, a file, holds; `None` for a file that does not exist yet. A file that
 /// cannot be read as a session is an error.
-async fn held_session(place: &SessionPlace) -> Result<Option<SessionInfo>> {
+async fn held_session(place: &SessionPlace) -> Result<Option<ListedSession>> {
     let list = place.storage().list(&SessionQuery::default()).await?;
     if let Some(unreadable) = list.unreadable.first() {
         bail!("{}", unreadable.error);
@@ -77,7 +77,7 @@ mod tests {
 
         let held = held_session(&place).await.unwrap().unwrap();
         assert_eq!(
-            (held.id.as_str(), held.cwd.as_str(), held.messages),
+            (held.id.as_str(), held.cwd.as_str(), held.message_count),
             (header.id.as_str(), "/w", 1)
         );
         assert_eq!(open(&path, None).await.unwrap().1, Some(header.id));

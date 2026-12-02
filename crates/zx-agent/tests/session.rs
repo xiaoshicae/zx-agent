@@ -619,7 +619,7 @@ async fn asking_session(provider: Arc<FauxProvider>, timeout: Duration) -> (Driv
     let tool = Arc::new(zx_testing::EchoTool::new("echo"));
     let mut config = config(provider, vec![tool.clone()]);
     config.policies.push("ask", Arc::new(Ask));
-    config.approvals = ApprovalMode::Wait(timeout);
+    config.approval_mode = ApprovalMode::Wait(timeout);
     let (runner, _) = RunnerSetup::new(config).build().await;
     (runner, tool)
 }
@@ -721,7 +721,7 @@ async fn without_a_person_to_ask_a_request_takes_no_answer() {
     let hold = Arc::new(HoldTheRequest(Notify::new()));
     let mut config = config(provider, vec![tool.clone()]);
     config.policies.push("ask", Arc::new(Ask));
-    config.approvals = ApprovalMode::Deny;
+    config.approval_mode = ApprovalMode::Deny;
     config.hooks.push("hold", hold.clone());
     let (session, _) = RunnerSetup::new(config).build().await;
 

@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use self::accounting::{Exhausted, RunAccounting};
-use self::final_answer::{cut_off, final_answer};
+use self::final_answer::{final_answer, is_truncated};
 use self::run_scope::PERSIST_FAILED;
 use self::run_scope::{CompactionPause, RunScope, RunStop};
 pub(crate) use self::step_loop::{FirstInput, Halt, LoopConfig, StepLoop};
@@ -175,11 +175,11 @@ impl Runner {
         &mut self.transcript
     }
 
-    /// Run from `begin` to completion, as the run `link` names: a prompt, or the session as
+    /// Run from `start` to completion, as the run `link` names: a prompt, or the session as
     /// it is ([`Session::continue_run`](crate::session::Session::continue_run) says what is
     /// then answered). Never panics on provider or tool failures; the report says how the
     /// run ended.
-    pub(crate) async fn run(&mut self, begin: Start, link: &RunLink) -> RunReport {
+    pub(crate) async fn run(&mut self, start: Start, link: &RunLink) -> RunReport {
         let run_cancel = link.cancel.child_token();
         // Dropping this future must cancel background providers even when the session
         // keeps the run's token alive.
@@ -219,7 +219,7 @@ impl Runner {
             overflow_recovered: false,
             timer,
         };
-        running.run(begin).await
+        running.run(start).await
     }
 }
 
@@ -236,9 +236,9 @@ struct Running<'a> {
 }
 
 impl Running<'_> {
-    /// Open the run from `begin`, run its attempts, and report how it ended.
-    async fn run(mut self, begin: Start) -> RunReport {
-        let stop = match self.scope.open(begin).await {
+    /// Open the run from `start`, run its attempts, and report how it ended.
+    async fn run(mut self, start: Start) -> RunReport {
+        let stop = match self.scope.open(start).await {
             Ok(first) => self.attempts(first).await,
             Err(error) => RunStop::Failed(error),
         };
@@ -251,7 +251,7 @@ impl Running<'_> {
     async fn attempts(&mut self, mut first: FirstInput) -> RunStop {
         loop {
             let steps_before = self.accounting.task_steps;
-            let (failed, entry_id) = match self
+            let (failed, failed_id) = match self
                 .attempt(std::mem::replace(&mut first, FirstInput::Conversation))
                 .await
             {
@@ -262,8 +262,8 @@ impl Running<'_> {
                 Halt::Unrecorded(error) => break RunStop::Failed(format!("{error:#}")),
                 Halt::ProviderFailed { message, entry_id } => (message, entry_id),
             };
-            let task_steps = self.accounting.task_steps - steps_before;
-            if let Err(stop) = self.after_failure(&failed, &entry_id, task_steps).await {
+            let attempt_steps = self.accounting.task_steps - steps_before;
+            if let Err(stop) = self.after_failure(&failed, &failed_id, attempt_steps).await {
                 break stop;
             }
         }
@@ -293,7 +293,7 @@ impl Running<'_> {
         };
         let transcript = &self.scope.transcript;
         let added = transcript.messages_since(self.scope.run_start);
-        let (outcome, error) = self.conclude(stop, cut_off(&added));
+        let (outcome, error) = self.conclude(stop, is_truncated(&added));
         let accounting = &self.accounting;
         let report = RunReport {
             outcome,
@@ -315,18 +315,18 @@ impl Running<'_> {
         report
     }
 
-    /// How the run ended, as the report states it; `cut_off` says whether its last answer
+    /// How the run ended, as the report states it; `truncated` says whether its last answer
     /// was cut off at the output token limit.
-    fn conclude(&self, stop: RunStop, cut_off: bool) -> (RunOutcome, Option<String>) {
-        const CUT_OFF: &str = "the answer was cut off at the output token limit";
+    fn conclude(&self, stop: RunStop, truncated: bool) -> (RunOutcome, Option<String>) {
+        const TRUNCATED: &str = "the answer was cut off at the output token limit";
         let ending = match stop {
             RunStop::Failed(error) => return (RunOutcome::Failed, Some(error)),
             RunStop::Ended(ending) => ending,
         };
         let error = match ending {
             Ending::Completed => None,
-            Ending::Truncated => Some(CUT_OFF.to_string()),
-            Ending::BudgetExhausted(exhausted) if cut_off => Some(format!("{exhausted}; {CUT_OFF}")),
+            Ending::Truncated => Some(TRUNCATED.to_string()),
+            Ending::BudgetExhausted(exhausted) if truncated => Some(format!("{exhausted}; {TRUNCATED}")),
             Ending::BudgetExhausted(exhausted) => Some(exhausted.to_string()),
             // The time limit cancels the attempt, and only the timer tells that cancellation
             // from the caller's.
@@ -340,7 +340,7 @@ impl Running<'_> {
                 None => Some("run was cancelled".to_string()),
             },
         };
-        (ending.outcome(cut_off), error)
+        (ending.outcome(truncated), error)
     }
 }
 
@@ -358,15 +358,15 @@ pub(crate) enum Ending {
 }
 
 impl Ending {
-    /// The outcome as events and reports name it; `cut_off` says whether the run's last
+    /// The outcome as events and reports name it; `truncated` says whether the run's last
     /// answer was cut off at the output token limit.
-    pub(crate) fn outcome(self, cut_off: bool) -> RunOutcome {
+    pub(crate) fn outcome(self, truncated: bool) -> RunOutcome {
         match self {
             Self::Completed => RunOutcome::Completed,
             Self::Truncated => RunOutcome::Truncated,
             Self::BudgetExhausted(exhausted) => RunOutcome::BudgetExhausted {
                 budget: exhausted.budget(),
-                truncated: cut_off,
+                truncated,
             },
             Self::Cancelled => RunOutcome::Cancelled,
         }

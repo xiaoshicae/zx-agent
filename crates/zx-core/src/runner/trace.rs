@@ -29,24 +29,24 @@ pub(crate) struct RunTrace {
 
 /// What the hooks and the policies of a run are told: the same run, as each kind sees it.
 struct Told {
-    hooks: Arc<HookContext>,
-    policies: Arc<PolicyContext>,
+    hook_context: Arc<HookContext>,
+    policy_context: Arc<PolicyContext>,
 }
 
 impl Told {
-    /// What `hooks` tells the hooks, and the same for the policies.
-    fn of(hooks: HookContext) -> Self {
-        let policies = PolicyContext {
-            session_id: hooks.session_id.clone(),
-            run_id: hooks.run_id.clone(),
-            cwd: hooks.cwd.clone(),
-            labels: hooks.labels.clone(),
-            actor: hooks.actor.clone(),
-            cancel: CancelSignal::new(hooks.cancel.token().clone()),
+    /// What `hook_context` tells the hooks, and the same for the policies.
+    fn of(hook_context: HookContext) -> Self {
+        let policy_context = PolicyContext {
+            session_id: hook_context.session_id.clone(),
+            run_id: hook_context.run_id.clone(),
+            cwd: hook_context.cwd.clone(),
+            labels: hook_context.labels.clone(),
+            actor: hook_context.actor.clone(),
+            cancel: CancelSignal::new(hook_context.cancel.token().clone()),
         };
         Self {
-            hooks: Arc::new(hooks),
-            policies: Arc::new(policies),
+            hook_context: Arc::new(hook_context),
+            policy_context: Arc::new(policy_context),
         }
     }
 }
@@ -67,26 +67,26 @@ impl RunTrace {
 
     /// What every hook of this run is told, as of now.
     pub(crate) fn hook_context(&self) -> Arc<HookContext> {
-        Arc::clone(&lock(&self.told).hooks)
+        Arc::clone(&lock(&self.told).hook_context)
     }
 
     /// What every policy of this run is told: the same run as the hooks'.
     pub(crate) fn policy_context(&self) -> Arc<PolicyContext> {
-        Arc::clone(&lock(&self.told).policies)
+        Arc::clone(&lock(&self.told).policy_context)
     }
 
     /// The run takes an input that `actor` sent: its hooks and policies are told so from here
     /// on.
     pub(crate) fn set_actor(&self, actor: Option<&str>) {
         let mut told = lock(&self.told);
-        if told.hooks.actor.as_deref() == actor {
+        if told.hook_context.actor.as_deref() == actor {
             return;
         }
-        let hooks = HookContext {
+        let hook_context = HookContext {
             actor: actor.map(String::from),
-            ..HookContext::clone(&told.hooks)
+            ..HookContext::clone(&told.hook_context)
         };
-        *told = Told::of(hooks);
+        *told = Told::of(hook_context);
     }
 
     /// The run's cancellation.
@@ -151,10 +151,10 @@ impl EventTarget<'_> {
 
     /// Report a hook failure as a `hook_failed` event, which the hooks observe like any
     /// other; nothing is reported for a hook that the run's cancellation stopped
-    /// ([`HookError::cancelled`]). Returns its description.
+    /// ([`HookError::is_cancelled`]). Returns its description.
     pub(crate) async fn report_failure(self, error: HookError) -> String {
         let text = error.to_string();
-        if error.cancelled() {
+        if error.is_cancelled() {
             return text;
         }
         let report = EventKind::HookFailed {

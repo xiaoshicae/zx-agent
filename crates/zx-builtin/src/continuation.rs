@@ -38,12 +38,12 @@ impl ContinueOnLength {
 
 #[async_trait]
 impl Hook for ContinueOnLength {
-    async fn finish_step(&self, step: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+    async fn finish_step(&self, finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
         // Whether a budget leaves room for the continuation is the run's to decide: one that
         // does not ends the run as out of budget, saying that the answer was cut off.
-        if step.disposition == StepDisposition::Stop
-            && step.response.stop_reason == StopReason::Length
-            && step.answer_continuations < self.max_continuations
+        if finished.disposition == StepDisposition::Stop
+            && finished.response.stop_reason == StopReason::Length
+            && finished.answer_continuations < self.max_continuations
         {
             Ok(StepDecision::ContinueAnswer(self.prompt.clone()))
         } else {

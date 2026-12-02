@@ -47,7 +47,7 @@ pub struct AgentConfig {
     /// every call.
     pub policies: PolicyChain,
     /// Who answers when a policy asks about a call; nobody by default, which denies it.
-    pub approvals: ApprovalMode,
+    pub approval_mode: ApprovalMode,
     /// What is known about models, by ID: the prices give each response a cost, and the
     /// context window of the model a session asks is what a
     /// [`TokenTrigger::BelowWindow`](compaction::TokenTrigger::BelowWindow) trigger of
@@ -82,7 +82,7 @@ impl AgentConfig {
             reasoning: None,
             hooks: HookChain::new(),
             policies: PolicyChain::new(),
-            approvals: ApprovalMode::Deny,
+            approval_mode: ApprovalMode::Deny,
             models: HashMap::new(),
             limits: RunLimits::default(),
             retry: RetryPolicy::default(),
@@ -210,7 +210,7 @@ impl Agent {
         anyhow::ensure!(!config.model.trim().is_empty(), SessionError::InvalidModel);
         anyhow::ensure!(!config.provider.name().trim().is_empty(), SessionError::InvalidProvider);
         anyhow::ensure!(config.max_tokens != Some(0), "max_tokens must be greater than zero");
-        if let ApprovalMode::Wait(wait) = config.approvals {
+        if let ApprovalMode::Wait(wait) = config.approval_mode {
             // Every request would time out before a host could answer it.
             anyhow::ensure!(!wait.is_zero(), "the wait for an approval must be longer than zero");
         }
@@ -371,7 +371,7 @@ impl Agent {
             reasoning: config.reasoning,
             hooks,
             policies: config.policies.clone(),
-            approvals: config.approvals,
+            approval_mode: config.approval_mode,
             models: config.models.clone(),
             summarizer: config.summarizer.clone(),
             ..LoopConfig::new(config.provider.clone(), config.model.clone())

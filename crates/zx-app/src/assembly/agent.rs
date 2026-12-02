@@ -135,7 +135,7 @@ impl ConfiguredAgent {
         let approvals_section = asked.section(approvals, &auto_approve_commands);
         let isolates_commands = executor_factory.isolates();
         let notices = asked.notices(approvals, &permissions, executor_factory.as_ref());
-        let (policies, approvals) = policies(app, &permissions, &asked, approvals);
+        let (policies, approval_mode) = policies(app, &permissions, &asked, approvals);
         let hooks = hooks(app, continue_on_length, &credentials);
         let skills = skills_tool(skills, &enabled);
         let role = AgentConfig {
@@ -145,7 +145,7 @@ impl ConfiguredAgent {
             reasoning: config.reasoning,
             hooks,
             policies,
-            approvals,
+            approval_mode,
             models,
             limits,
             retry: config.provider.retry.clone(),
