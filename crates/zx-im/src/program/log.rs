@@ -115,7 +115,7 @@ impl ServerSink for Log {
                 "thread": thread(&record.key),
                 "toolCallId": record.tool_call_id,
                 "tool": record.tool,
-                "approval": record.approval.as_ref().map(|id| id.0.as_str()),
+                "approvalId": record.approval_id.as_ref().map(|id| id.0.as_str()),
                 "user": record.user.as_ref().map(|user| user.0.as_str()),
                 "result": record.result,
                 "endedMs": record.ended_ms,

@@ -53,7 +53,7 @@ pub(super) struct Shared {
     pub(super) long_answer_chars: NonZeroUsize,
     /// Run slots of all conversations. Tokio's semaphore is fair: it hands permits out in
     /// the order they were requested.
-    pub(super) permits: Arc<Semaphore>,
+    pub(super) run_slots: Arc<Semaphore>,
     /// What the work of all chats may use in a day, what the work of the day used, and where
     /// that is kept beyond the process, if anywhere.
     daily: DailyLimit,
@@ -94,7 +94,7 @@ impl Shared {
             idle,
             long_answer_chars,
             daily,
-            usage,
+            usage_store,
             replies,
             statuses,
             // The channels' and the receipts', through the router.
@@ -109,10 +109,10 @@ impl Shared {
             replies,
             idle,
             long_answer_chars,
-            permits: Arc::new(Semaphore::new(max_running.get())),
+            run_slots: Arc::new(Semaphore::new(max_running.get())),
             daily,
             used: Mutex::default(),
-            usage_store: usage,
+            usage_store,
             max_conversations,
             max_pending_messages,
             max_pending_bytes,

@@ -77,9 +77,9 @@ pub(super) fn complete_handled(
 ) -> (Receipts, JoinHandle<()>) {
     let (handled, mut keys) = mpsc::unbounded_channel::<MessageKey>();
     let task = tokio::spawn(async move {
-        while let Some(key) = keys.recv().await {
-            let act = format!("complete message {} in the backlog", key.message);
-            if let Err(error) = timed(&act, backlog.complete(&key)).await {
+        while let Some(message_key) = keys.recv().await {
+            let act = format!("complete message {} in the backlog", message_key.message);
+            if let Err(error) = timed(&act, backlog.complete(&message_key)).await {
                 sink.emit(&ServerEvent::Failed { key: None, error });
             }
         }

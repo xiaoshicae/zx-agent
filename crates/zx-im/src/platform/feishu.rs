@@ -101,8 +101,8 @@ impl FeishuConfig {
     }
 }
 
-/// The `[feishu]` section of im.toml: which variables hold the app's credentials, and where
-/// its APIs are.
+/// The `[feishu]` section of im.toml, its placeholders expanded: the app's credentials, and
+/// where its APIs are.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FeishuSection {

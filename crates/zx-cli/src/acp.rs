@@ -225,8 +225,8 @@ impl Host {
                     }
                 });
             }
-            Some(Command::Usage(usage)) => {
-                return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, usage));
+            Some(Command::Invalid(hint)) => {
+                return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, hint));
             }
             Some(Command::Compact) => session.compact().map(Running::Compaction),
             None => session.send(prompt.into_input()).map(Running::Task),

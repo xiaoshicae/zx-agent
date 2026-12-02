@@ -69,7 +69,7 @@ async fn the_day_counts_on_from_what_the_usage_store_kept_and_the_work_is_added_
         ..Setup::default()
     };
     setup.config.daily = tokens(2 * ONE_ANSWER);
-    setup.config.usage = Some(store.clone());
+    setup.config.usage_store = Some(store.clone());
     let mut h = start(setup);
     h.say("m1", None, "hello").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -87,7 +87,7 @@ async fn the_day_counts_on_from_what_the_usage_store_kept_and_the_work_is_added_
 #[tokio::test]
 async fn a_usage_store_that_cannot_say_what_the_day_used_stops_the_start() {
     let mut setup = Setup::default();
-    setup.config.usage = Some(Arc::new(UnreachableUsage));
+    setup.config.usage_store = Some(Arc::new(UnreachableUsage));
     let h = start(setup);
     let Err(ImError::Config(error)) = h.stop().await else {
         panic!("the start fails as a configuration problem");

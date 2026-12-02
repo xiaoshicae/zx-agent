@@ -98,14 +98,14 @@ impl Worker {
                 tool_call_id,
                 tool,
                 result,
-                at_ms,
+                ended_ms,
             } => {
                 let card = self
                     .cards
                     .iter()
                     .position(|card| Some(&card.id) == id.as_ref())
                     .map(|index| self.cards.swap_remove(index));
-                let (approval, user) = match card {
+                let (approval_id, user) = match card {
                     Some(card) => {
                         let user = match card.state {
                             CardState::DecidedBy(user) => Some(user),
@@ -128,10 +128,10 @@ impl Worker {
                     key: self.out.key.clone(),
                     tool_call_id,
                     tool,
-                    approval,
+                    approval_id,
                     user,
                     result,
-                    ended_ms: at_ms,
+                    ended_ms,
                 }));
             }
         }

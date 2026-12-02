@@ -90,7 +90,7 @@ impl Worker {
                     self.out.post(self.out.replies().nothing_to_compact.clone()).await;
                     return;
                 }
-                match Arc::clone(&self.out.shared.permits).try_acquire_owned() {
+                match Arc::clone(&self.out.shared.run_slots).try_acquire_owned() {
                     Ok(slot) => Ok((open, slot)),
                     Err(_) => Err(Phase::idle(open)),
                 }

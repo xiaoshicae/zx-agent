@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio_postgres::Row;
 
-use super::{Database, Failure, now};
+use super::{Database, Failure, now_ms};
 use crate::backlog::HANDLED_FOR;
 use crate::{Backlog, ConversationId, Kept, MessageId, MessageKey};
 
@@ -23,12 +23,12 @@ impl PostgresBacklog {
     /// Remove the rows of messages handled longer ago than [`HANDLED_FOR`].
     async fn prune(&self) -> Result<(), String> {
         // Beyond i64 milliseconds, 24 hours is a rounding error.
-        let window = i64::try_from(HANDLED_FOR.as_millis()).unwrap_or(i64::MAX);
-        let before = now().saturating_sub(window);
+        let window_ms = i64::try_from(HANDLED_FOR.as_millis()).unwrap_or(i64::MAX);
+        let before_ms = now_ms().saturating_sub(window_ms);
         self.database
             .write(
                 "DELETE FROM zx_im_backlog WHERE completed_ms < $1 AND zx_im_fence($2)",
-                &[&before],
+                &[&before_ms],
             )
             .await
             .map(drop)
@@ -54,14 +54,14 @@ impl Backlog for PostgresBacklog {
 
     /// Known as handled also when it was not kept, as [`keep`](Backlog::keep) requires.
     async fn complete(&self, key: &MessageKey) -> Result<(), String> {
-        let now = now();
+        let now_ms = now_ms();
         self.database
             .write(
                 "INSERT INTO zx_im_backlog (platform, conversation, message, record, completed_ms) \
                  SELECT $1::text, $2::text, $3::text, '', $4::bigint WHERE zx_im_fence($5) \
                  ON CONFLICT (platform, conversation, message) \
                  DO UPDATE SET record = '', completed_ms = EXCLUDED.completed_ms",
-                &[&key.platform, &key.conversation.0, &key.message.0, &now],
+                &[&key.platform, &key.conversation.0, &key.message.0, &now_ms],
             )
             .await
             .map_err(|failure| format!("cannot complete message {}: {failure}", key.message))?;
@@ -133,7 +133,7 @@ mod tests {
         };
         let backlog = PostgresBacklog::new(Arc::clone(&database));
         backlog.complete(&key("old")).await.unwrap();
-        let long_ago = now() - i64::try_from(HANDLED_FOR.as_millis()).unwrap() - 1;
+        let long_ago = now_ms() - i64::try_from(HANDLED_FOR.as_millis()).unwrap() - 1;
         database
             .execute("UPDATE zx_im_backlog SET completed_ms = $1", &[&long_ago])
             .await

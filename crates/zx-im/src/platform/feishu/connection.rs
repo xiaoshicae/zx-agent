@@ -45,7 +45,7 @@ const ACK_PAYLOAD: &[u8] = br#"{"code":200,"headers":null,"data":null}"#;
 /// Settings the server sends with the address and in pongs.
 #[derive(Clone, Copy)]
 pub(super) struct ClientConfig {
-    pub(super) ping: Duration,
+    pub(super) ping_interval: Duration,
     /// Wait between reconnection attempts; until the server sets it, a backoff is used.
     pub(super) reconnect: Option<Duration>,
     /// Random delay before the first reconnection, at most this long.
@@ -55,7 +55,7 @@ pub(super) struct ClientConfig {
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
-            ping: DEFAULT_PING_INTERVAL,
+            ping_interval: DEFAULT_PING_INTERVAL,
             reconnect: None,
             nonce: Duration::ZERO,
         }
@@ -72,8 +72,8 @@ impl ClientConfig {
                 .filter(|secs| *secs > 0)
                 .map(|secs| Duration::from_secs(secs).min(MAX_INTERVAL))
         };
-        if let Some(ping) = seconds("PingInterval") {
-            self.ping = ping;
+        if let Some(interval) = seconds("PingInterval") {
+            self.ping_interval = interval;
         }
         if let Some(reconnect) = seconds("ReconnectInterval") {
             self.reconnect = Some(reconnect);
@@ -101,12 +101,12 @@ pub(super) struct Link {
 }
 
 impl Link {
-    fn new(socket: Socket, service: i32, ping: Duration) -> Self {
+    fn new(socket: Socket, service: i32, ping_interval: Duration) -> Self {
         Self {
             socket,
             service,
             fragments: Fragments::default(),
-            keepalive: Keepalive::new(ping),
+            keepalive: Keepalive::new(ping_interval),
         }
     }
 }
@@ -157,16 +157,16 @@ impl FeishuChannel {
             return Ok(later("no address in the answer"));
         };
         config.update(&answer["data"]["ClientConfig"]);
-        self.open_socket(address, config.ping).await
+        self.open_socket(address, config.ping_interval).await
     }
 
-    /// Open the WebSocket at `address`, to be pinged every `ping`. A refused handshake is a
+    /// Open the WebSocket at `address`, to be pinged every `ping_interval`. A refused handshake is a
     /// configuration error when the platform says the app may not connect, or has too many
     /// connections.
-    async fn open_socket(&self, address: &str, ping: Duration) -> Result<Connection<Link>, ImError> {
+    async fn open_socket(&self, address: &str, ping_interval: Duration) -> Result<Connection<Link>, ImError> {
         let service = service_id(address);
         match tokio::time::timeout(self.config.request_timeout, open_socket(address, &self.config.proxy)).await {
-            Ok(Ok((socket, _))) => Ok(Connection::Open(Box::new(Link::new(socket, service, ping)))),
+            Ok(Ok((socket, _))) => Ok(Connection::Open(Box::new(Link::new(socket, service, ping_interval)))),
             Ok(Err(tungstenite::Error::Http(response))) => {
                 let status = response.status();
                 // A code that is not text is as good as none.
@@ -224,7 +224,7 @@ impl FeishuChannel {
                 Received::Settings(settings) => {
                     config.update(&settings);
                     // A new interval counts from the last ping, not after the old one.
-                    link.keepalive.set_interval(config.ping);
+                    link.keepalive.set_interval(config.ping_interval);
                 }
                 Received::Event(frame) => {
                     if let Err(ended) = self.deliver(&mut link, frame, inlet).await {
@@ -456,10 +456,10 @@ mod tests {
     fn missing_or_zero_settings_keep_the_current_ones() {
         let mut config = ClientConfig::default();
         config.update(&json!({"PingInterval": 0, "ReconnectInterval": 7}));
-        assert_eq!(config.ping, DEFAULT_PING_INTERVAL);
+        assert_eq!(config.ping_interval, DEFAULT_PING_INTERVAL);
         assert_eq!(config.reconnect, Some(Duration::from_secs(7)));
         config.update(&json!({"PingInterval": 1_000_000}));
-        assert_eq!(config.ping, MAX_INTERVAL);
+        assert_eq!(config.ping_interval, MAX_INTERVAL);
     }
 
     #[test]

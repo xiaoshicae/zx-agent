@@ -34,7 +34,7 @@ pub(super) enum ApprovalUpdate {
         result: ApprovalResult,
         /// When the run reported it, in milliseconds since the Unix epoch: when the approval
         /// ended, which is before its card closes.
-        at_ms: u64,
+        ended_ms: u64,
     },
 }
 
@@ -66,7 +66,7 @@ pub(super) fn approval_update(event: &Event) -> Option<ApprovalUpdate> {
             tool_call_id: tool_call_id.clone(),
             tool: tool_name.clone(),
             result: *approval,
-            at_ms: event.at_ms,
+            ended_ms: event.at_ms,
         }),
         // Nothing about approvals: a new event about them is to be told apart above.
         EventKind::RunStart { .. }

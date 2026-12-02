@@ -176,7 +176,7 @@ pub struct ApprovalRecord {
     pub tool_call_id: String,
     pub tool: String,
     /// The card; `None` when none was posted, for example because posting failed.
-    pub approval: Option<ApprovalId>,
+    pub approval_id: Option<ApprovalId>,
     /// Who clicked; `None` when nobody decided: timeout, cancellation or a failure.
     pub user: Option<UserId>,
     pub result: ApprovalResult,
@@ -225,12 +225,12 @@ pub struct ServerConfig {
     /// What the work of all chats may use in a day. Once it is used up, a message or `/compact`
     /// that would start work gets [`Replies::daily_limit`], and a trigger is reported instead
     /// of opening a thread. The day's usage is counted in memory, and kept in
-    /// [`usage`](Self::usage) when there is one.
+    /// [`usage_store`](Self::usage_store) when there is one.
     pub daily: DailyLimit,
     /// Keeps what the work of each day used, so that a restart counts the day on, and so does
     /// the replica that takes over ([`UsageStore`]); read as the server starts. `None`, the
     /// default, counts in memory only: a restart starts the day over.
-    pub usage: Option<Arc<dyn UsageStore>>,
+    pub usage_store: Option<Arc<dyn UsageStore>>,
     pub replies: Replies,
     /// Keeps the status of each run while it runs, so that a crash or a kill does not leave
     /// threads saying that the work goes on.
@@ -259,7 +259,7 @@ impl Default for ServerConfig {
             idle: DEFAULT_IDLE,
             long_answer_chars: DEFAULT_LONG_ANSWER_CHARS,
             daily: DailyLimit::default(),
-            usage: None,
+            usage_store: None,
             replies: Replies::default(),
             statuses: None,
             backlog: Arc::new(MemoryBacklog::default()),
@@ -319,7 +319,7 @@ pub struct ChatConfig {
 ///   [`ChatConfig::daily`]), no work starts there: a message or `/compact` gets
 ///   [`Replies::daily_limit`], and a trigger is reported. Work in progress finishes.
 /// - Each call to a channel but [`ImChannel::run`], and each call to
-///   [`ServerConfig::statuses`], to [`ServerConfig::usage`] and to the
+///   [`ServerConfig::statuses`], to [`ServerConfig::usage_store`] and to the
 ///   [`ServerConfig::backlog`] but [`Backlog::keep`], may take 30 seconds; one that takes
 ///   longer counts as failed. A call of a built-in platform waits out rate limits for less,
 ///   20 seconds in all, so that a call the platform limits fails as rate limited, not as slow.

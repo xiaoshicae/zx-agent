@@ -39,7 +39,7 @@ pub(super) struct Stores {
     pub(super) backlog: Arc<dyn Backlog>,
     /// What each day used; `None` in a directory, where a restart counts the day from
     /// nothing.
-    pub(super) usage: Option<Arc<dyn UsageStore>>,
+    pub(super) usage_store: Option<Arc<dyn UsageStore>>,
     /// Where they are, as the startup line says: the directory, or Postgres, without its
     /// connection string, which can hold a password.
     pub(super) shown: String,
@@ -106,7 +106,7 @@ fn in_directory(dir: &Path) -> Result<Stores> {
         place: SessionPlace::directory(dir),
         statuses: Arc::new(statuses),
         backlog: Arc::new(backlog),
-        usage: None,
+        usage_store: None,
         shown: dir.display().to_string(),
         leadership: Leadership {
             #[cfg(feature = "postgres")]
@@ -124,7 +124,7 @@ async fn in_postgres(url: &str) -> Result<Stores> {
         place: SessionPlace::from_storage(Arc::new(PostgresSessions::new(Arc::clone(&database)))),
         statuses: Arc::new(PostgresStatuses::new(Arc::clone(&database))),
         backlog: Arc::new(PostgresBacklog::new(Arc::clone(&database))),
-        usage: Some(Arc::new(PostgresUsage::new(Arc::clone(&database)))),
+        usage_store: Some(Arc::new(PostgresUsage::new(Arc::clone(&database)))),
         shown: "Postgres".into(),
         leadership: Leadership {
             database: Some(database),
@@ -159,7 +159,7 @@ mod tests {
         let sessions = dir.path().join("sessions");
         let stores = open(&SessionsIn::Dir(sessions.clone())).await.unwrap();
         assert_eq!(stores.shown, sessions.display().to_string());
-        assert!(stores.usage.is_none());
+        assert!(stores.usage_store.is_none());
         for path in [&sessions, &sessions.join(RUNNING_DIR), &sessions.join(BACKLOG_DIR)] {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700, "{}", path.display());

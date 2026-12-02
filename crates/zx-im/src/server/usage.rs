@@ -92,10 +92,10 @@ impl ChatUsage {
     }
 }
 
-/// Keeps what the work of each day used ([`ServerConfig::usage`]), so that a restart, or the
+/// Keeps what the work of each day used ([`ServerConfig::usage_store`]), so that a restart, or the
 /// replica that takes over, counts the day on.
 ///
-/// [`ServerConfig::usage`]: super::ServerConfig::usage
+/// [`ServerConfig::usage_store`]: super::ServerConfig::usage_store
 #[async_trait]
 pub trait UsageStore: Send + Sync {
     /// What the work of `day`, in days since 1970-01-01 UTC, used so far: each chat's.

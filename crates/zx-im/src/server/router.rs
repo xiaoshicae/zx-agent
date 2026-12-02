@@ -83,7 +83,7 @@ async fn receive(
 }
 
 struct WorkerHandle {
-    inbox: mpsc::Sender<WorkerInput>,
+    sender: mpsc::Sender<WorkerInput>,
     budget: Arc<InputBudget>,
     /// Input passed to the worker so far, compared with [`Retire::received`].
     forwarded: u64,
@@ -103,7 +103,7 @@ impl WorkerHandle {
                 }
             }
         }
-        match self.inbox.try_send(input) {
+        match self.sender.try_send(input) {
             Ok(()) => {
                 self.forwarded += 1;
                 Forward::Sent
@@ -279,7 +279,7 @@ impl Router {
         // A failed worker closes its inbox without the retire handshake. Do not retain
         // its handle, or remove a replacement worker whose inbox is still open.
         if let Some(key) = &key
-            && self.workers.get(key).is_some_and(|worker| worker.inbox.is_closed())
+            && self.workers.get(key).is_some_and(|worker| worker.sender.is_closed())
         {
             self.workers.remove(key);
         }
@@ -372,7 +372,7 @@ impl Router {
         if self.tasks.len() >= self.shared.max_conversations.get() {
             return self.over_capacity(channel, &key, addressee, Limit::Conversations);
         }
-        let (inbox, receiver) = mpsc::channel(INBOX_CAPACITY);
+        let (sender, inbox) = mpsc::channel(INBOX_CAPACITY);
         let budget = Arc::new(InputBudget::new(
             self.shared.max_pending_messages,
             self.shared.max_pending_bytes,
@@ -381,14 +381,14 @@ impl Router {
             key: key.clone(),
             channel,
             shared: Arc::clone(&self.shared),
-            inbox: receiver,
+            inbox,
             budget: Arc::clone(&budget),
             retire_to: self.retire_to.clone(),
             stop: self.stop.clone(),
         }));
         self.conversations.insert(task.id(), key.clone());
         let mut worker = WorkerHandle {
-            inbox,
+            sender,
             budget,
             forwarded: 0,
         };
