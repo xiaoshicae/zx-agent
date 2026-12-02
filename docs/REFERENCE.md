@@ -119,9 +119,9 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 
 ### 名单与重读
 
-只在名单（`access.conversations`）里的聊天回答；名单外要机器人回答的消息回复 `replies.unauthorized`，并记 `unauthorized` 日志，名单要写的 ID 可以从这里取（见[取得 ID](IM_SETUP.md#取得-id)）。会话只保存机器人参与的对话中的消息，其余在路由处丢弃；线程中任何人的话都会进入模型的上下文。
+只在名单（`access.chats`）里的聊天回答；名单外要机器人回答的消息回复 `replies.unauthorized`，并记 `unauthorized` 日志，名单要写的 ID 可以从这里取（见[取得 ID](IM_SETUP.md#取得-id)）。会话只保存机器人参与的对话中的消息，其余在路由处丢弃；线程中任何人的话都会进入模型的上下文。
 
-收到 SIGHUP 时重读 `im.toml`（只在 Unix 上）：服务自己的段按启动时的规则检查，通过后 `conversations` 与 `approvers` 立即生效，记 `reloaded`；读不了或检查不过时保留原名单，记 `failed`。其他段（含 `[[chats]]` 与 `[[schedules]]`）的改动重启后才生效，但一起检查，所以移出一个聊天时要把指向它的 `[[chats]]` 与 `[[schedules]]` 项一起删掉。
+收到 SIGHUP 时重读 `im.toml`（只在 Unix 上）：服务自己的段按启动时的规则检查，通过后 `chats` 与 `approvers` 立即生效，记 `reloaded`；读不了或检查不过时保留原名单，记 `failed`。其他段（含 `[[chats]]` 与 `[[schedules]]`）的改动重启后才生效，但一起检查，所以移出一个聊天时要把指向它的 `[[chats]]` 与 `[[schedules]]` 项一起删掉。
 
 重读时逐个聊天比较文件给它的 `[[chats]]` 项与生效中的那一项（按内容比较，`approvers` 换了顺序也算不同）：重读前不在名单里、两项不同的聊天不进名单，重启后才服务；已在名单里的聊天仍用生效中的设置。两种情况都记一条 `deferred`，重启前每次重读都记。
 
@@ -135,7 +135,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 
 - 只需出网。平台要求限流等待时按它说的秒数等待后重试：一次调用至多重试 3 次、合计至多等 20 秒，要求更久时这次调用立即失败。经 HTTP 代理出网写 `config.toml` 的 [`[proxy]`](CONFIGURATION.md#代理)。WebSocket 长连接只信任编译进程序的根证书：在解开 TLS 的出口代理（私有 CA）后面，REST 调用能通而长连接的握手可能失败。
 - 平台凭据与 `postgresUrl` 的保护见 [SECURITY.md](SECURITY.md#密钥)。
-- 会话头部带标签 `im.platform`、`im.conversation` 与 `im.thread`（私聊为空）。启动时读会话头部，记下每个对话最近的会话，续接时打开它；存储里已没有这个会话时记一条 `failed`，像首次一样新建。
+- 会话头部带标签 `im.platform`、`im.chat` 与 `im.thread`（私聊为空）。启动时读会话头部，记下每个对话最近的会话，续接时打开它；存储里已没有这个会话时记一条 `failed`，像首次一样新建。
 - stdout 每行一个 JSON 日志：`approval`（谁批准或拒绝了哪个调用）、`released`（空闲的对话释放了会话）、`unauthorized`（名单外的聊天：平台、聊天、线程与发送人）、`triggered`（触发开出了线程）、`reloaded`、`deferred`、`run`（一次运行结束：对话、`work`、`outcome`、模型请求数、token 用量、`cost` 与耗时）与 `failed`。平台的连接重试、中途断开、静默后重连与读不了的帧，也是带 `platform` 的 `failed`。对话内容在会话文件中。
 - 退出：SIGINT 或 SIGTERM 时取消进行中的任务，状态改为 `stopped` 的文案；还没写入会话的消息不回复，留在 backlog 里等下次启动。收尾期间再收到信号时进程立即被它结束。退出码：正常为 0，配置错误与被拒的凭据为 2，平台连接意外结束或失去主的身份为 1；错误写到 stderr，以 `zx-im:` 开头。
 
@@ -266,4 +266,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.54 · 2026年11月
+REFERENCE.md · v0.55 · 2026年12月
