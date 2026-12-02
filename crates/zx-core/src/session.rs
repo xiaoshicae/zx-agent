@@ -19,13 +19,12 @@ use tokio_util::sync::CancellationToken;
 
 use self::run::EVENT_BUFFER;
 pub use self::run::Run;
-use crate::ai::retry::RetryPolicy;
 use crate::ai::{Provider, Reasoning};
 use crate::compaction;
 use crate::events::Event;
 use crate::input::{InputQueues, PendingInput};
 use crate::policy::{ApprovalDecision, ApprovalGate};
-use crate::runner::{LoopConfig, RunLimits, RunLink, Runner, Start};
+use crate::runner::{LoopConfig, RunLink, Runner, Start};
 use crate::sync::lock;
 use crate::tools::ActiveTools;
 use crate::transcript::{CustomMessage, CustomType, SessionName, Transcript};
@@ -154,16 +153,9 @@ struct Shared {
 }
 
 impl Session {
-    /// A conversation recorded in `transcript`, running with `config` and the `compaction`
-    /// settings that the agent checked when it was made.
-    pub(crate) fn new(
-        config: LoopConfig,
-        retry: RetryPolicy,
-        limits: RunLimits,
-        compaction: compaction::Config,
-        transcript: Transcript,
-    ) -> Self {
-        let runner = Runner::new(config, retry, limits, transcript).with_compaction(compaction);
+    /// A conversation recorded in `transcript`, running with `config`.
+    pub(crate) fn new(config: LoopConfig, transcript: Transcript) -> Self {
+        let runner = Runner::new(config, transcript);
         let config = runner.config();
         Self {
             shared: Arc::new(Shared {

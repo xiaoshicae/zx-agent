@@ -27,7 +27,7 @@ impl StepLoop<'_> {
             Ok(settings) => settings,
             Err(error) => return Err(self.hook_failed(error).await),
         };
-        check_priced(&config.models, &settings.model, self.scope.cost_budget).map_err(Halt::Failed)?;
+        check_priced(&config.models, &settings.model, config.limits.cost_budget).map_err(Halt::Failed)?;
         let takes_images = config.models.get(&settings.model).is_some_and(|meta| meta.takes_images);
         let request = Request {
             model: settings.model,
