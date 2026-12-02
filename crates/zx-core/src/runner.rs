@@ -70,12 +70,12 @@ pub struct RunLimits {
     pub cost_budget: Option<f64>,
 }
 
-/// What links a run to its reader: the run's ID, the token that cancels it, and where the
-/// reader takes its events from.
+/// What links a run to its reader: the run's ID, the token that cancels it, and the sender
+/// of the events the reader takes.
 pub(crate) struct RunLink {
     pub(crate) id: String,
     pub(crate) cancel: CancellationToken,
-    pub(crate) events: mpsc::Sender<Event>,
+    pub(crate) sender: mpsc::Sender<Event>,
 }
 
 /// Runs prompts against one session, adding retries, limits, and persistence to the loop.
@@ -123,7 +123,7 @@ impl Runner {
         let _cancel_on_drop = child.drop_guard_ref();
         let trace = self.config.trace(&self.transcript, link.id.clone(), child.clone());
         let target = EventTarget {
-            events: &link.events,
+            sender: &link.sender,
             trace: &trace,
             hooks: &self.config.hooks,
         };
@@ -196,7 +196,7 @@ impl Runner {
         } = self;
         let trace = config.trace(transcript, link.id.clone(), run_cancel.clone());
         let target = EventTarget {
-            events: &link.events,
+            sender: &link.sender,
             trace: &trace,
             hooks: &config.hooks,
         };

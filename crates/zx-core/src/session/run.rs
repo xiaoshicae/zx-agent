@@ -42,7 +42,7 @@ pub(crate) const EVENT_BUFFER: usize = 64;
 #[must_use = "a run makes no progress until it is read or waited for"]
 pub struct Run<T = RunReport> {
     id: String,
-    events: mpsc::Receiver<Event>,
+    receiver: mpsc::Receiver<Event>,
     progress: Progress<T>,
 }
 
@@ -58,16 +58,16 @@ enum Progress<T> {
 impl<T> Unpin for Run<T> {}
 
 impl<T> Run<T> {
-    /// The run `id` whose events arrive at `events` while `work` runs. `work` holds the only
+    /// The run `id` whose events arrive at `receiver` while `work` runs. `work` holds the only
     /// sender, so the events end when it does.
     pub(crate) fn new(
         id: String,
-        events: mpsc::Receiver<Event>,
+        receiver: mpsc::Receiver<Event>,
         work: impl Future<Output = T> + Send + 'static,
     ) -> Self {
         Self {
             id,
-            events,
+            receiver,
             progress: Progress::Running(Box::pin(work)),
         }
     }
@@ -104,7 +104,7 @@ impl<T> Stream for Run<T> {
         loop {
             // What the run has emitted comes first: the run waits for its reader, and the
             // events end once the run has, when its sender is gone.
-            if let Poll::Ready(next) = run.events.poll_recv(cx) {
+            if let Poll::Ready(next) = run.receiver.poll_recv(cx) {
                 return Poll::Ready(next);
             }
             let Progress::Running(work) = &mut run.progress else {
@@ -115,7 +115,7 @@ impl<T> Stream for Run<T> {
                 // reads to their end.
                 Poll::Ready(result) => run.progress = Progress::Ended(result),
                 // The run may have emitted events before it had to wait.
-                Poll::Pending => return run.events.poll_recv(cx),
+                Poll::Pending => return run.receiver.poll_recv(cx),
             }
         }
     }

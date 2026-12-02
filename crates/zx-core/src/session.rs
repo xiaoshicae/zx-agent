@@ -220,11 +220,11 @@ impl Session {
     }
 
     fn start(&self, from: Start) -> Result<Run, SessionError> {
-        let (mut lease, link, events) = self.begin()?;
+        let (mut lease, link, receiver) = self.begin()?;
         let id = link.id.clone();
         Ok(Run::new(
             id,
-            events,
+            receiver,
             async move { lease.runner().run(from, &link).await },
         ))
     }
@@ -234,23 +234,27 @@ impl Session {
     /// overlap returns Busy; no eligible old prefix gives a no-op report. A cancelled or
     /// dropped run keeps an incomplete compaction out of the context.
     pub fn compact(&self) -> Result<Run<compaction::Report>, SessionError> {
-        let (mut lease, link, events) = self.begin()?;
+        let (mut lease, link, receiver) = self.begin()?;
         let id = link.id.clone();
-        Ok(Run::new(id, events, async move { lease.runner().compact(&link).await }))
+        Ok(Run::new(
+            id,
+            receiver,
+            async move { lease.runner().compact(&link).await },
+        ))
     }
 
     /// Take the conversation for a run: its lease, what links the run to its reader, and
-    /// the reader's end of its events.
+    /// the receiver of its events, for the reader.
     fn begin(&self) -> Result<(Lease, RunLink, mpsc::Receiver<Event>), SessionError> {
         let cancel = CancellationToken::new();
         let lease = self.lease(Some(cancel.clone()))?;
-        let (events, reader) = mpsc::channel(EVENT_BUFFER);
+        let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
         let link = RunLink {
             id: uuid::Uuid::new_v4().to_string(),
             cancel,
-            events,
+            sender,
         };
-        Ok((lease, link, reader))
+        Ok((lease, link, receiver))
     }
 
     /// The conversation's queues: to steer or follow up with the person's input or a message

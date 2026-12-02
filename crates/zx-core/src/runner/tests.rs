@@ -35,18 +35,18 @@ fn runner(config: LoopConfig, transcript: Transcript) -> Runner {
 /// Run `prompt` on `runner` to its end, cancelled by `cancel`, with a reader that drops
 /// the events.
 async fn run(runner: &mut Runner, prompt: &str, cancel: &CancellationToken) -> RunReport {
-    let (events, mut reader) = mpsc::channel(1);
+    let (sender, mut receiver) = mpsc::channel(1);
     let link = RunLink {
         id: "run".into(),
         cancel: cancel.clone(),
-        events,
+        sender,
     };
     let running = runner.run(Start::Message(prompt.into()), &link);
     tokio::pin!(running);
     loop {
         tokio::select! {
             report = &mut running => return report,
-            Some(_) = reader.recv() => {}
+            Some(_) = receiver.recv() => {}
         }
     }
 }
