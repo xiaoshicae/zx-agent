@@ -21,7 +21,7 @@ pub(super) fn ending_of(ended: Result<Finished, String>, replies: &Replies) -> E
     match ended {
         Ok(Finished::Run(report)) => render(&report, replies),
         Ok(Finished::Compaction(report)) => Ending::Notice(render_compaction(&report, replies)),
-        Err(error) => Ending::Notice(format!("{}{error}", replies.failed)),
+        Err(error) => Ending::Notice(failure(Some(&error), replies)),
     }
 }
 

@@ -67,22 +67,18 @@ fn body_pairs_tool_calls_with_results() {
             usage: None,
         })
     };
+    // `b` lost its result (cancelled run); `z` has no call.
+    let messages = vec![
+        system(&[("preamble", Some("sys"))]),
+        Message::user("go"),
+        Message::Assistant(assistant),
+        result("a"),
+        result("z"),
+        Message::user("next"),
+    ];
     let request = Request {
-        model: "m".into(),
-        // `b` lost its result (cancelled run); `z` has no call.
-        messages: vec![
-            system(&[("preamble", Some("sys"))]),
-            Message::user("go"),
-            Message::Assistant(assistant),
-            result("a"),
-            result("z"),
-            Message::user("next"),
-        ],
-        tools: vec![],
         max_tokens: Some(100),
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
+        ..Request::new("m", messages)
     };
     let body = body_of(&request, &options(SystemUpdates::default()));
     let roles: Vec<&str> = body["messages"]
@@ -111,9 +107,9 @@ fn tool_result_details_stay_out_of_the_body() {
             arguments_error: None,
         })],
     );
-    let request = Request {
-        model: "m".into(),
-        messages: vec![
+    let request = Request::new(
+        "m",
+        vec![
             Message::user("go"),
             Message::Assistant(assistant),
             Message::ToolResult(ToolResultMessage {
@@ -136,12 +132,7 @@ fn tool_result_details_stay_out_of_the_body() {
                 }),
             }),
         ],
-        tools: vec![],
-        max_tokens: None,
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
-    };
+    );
     let body = body_of(&request, &options(SystemUpdates::default()));
     assert_eq!(
         body["messages"][2],
@@ -165,16 +156,7 @@ fn system(changes: &[(&str, Option<&str>)]) -> Message {
 
 /// `(role, content)` of every message the request sends.
 fn sent(messages: Vec<Message>, system_updates: SystemUpdates) -> Vec<(String, String)> {
-    let request = Request {
-        model: "m".into(),
-        messages,
-        tools: vec![],
-        max_tokens: None,
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
-    };
-    let body = body_of(&request, &options(system_updates));
+    let body = body_of(&Request::new("m", messages), &options(system_updates));
     body["messages"]
         .as_array()
         .unwrap()
@@ -248,16 +230,7 @@ fn text(text: &str) -> ContentBlock {
 
 /// The assistant entries of a request to provider `p`, model `m`.
 fn assistant_entries(messages: Vec<Message>) -> Vec<Value> {
-    let request = Request {
-        model: "m".into(),
-        messages,
-        tools: vec![],
-        max_tokens: None,
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
-    };
-    let body = body_of(&request, &options(SystemUpdates::default()));
+    let body = body_of(&Request::new("m", messages), &options(SystemUpdates::default()));
     body["messages"]
         .as_array()
         .unwrap()
@@ -287,20 +260,15 @@ fn drops_reasoning_from_other_models() {
 
 /// A history in which only the first answer carries reasoning.
 fn partly_reasoned() -> Request {
-    Request {
-        model: "m".into(),
-        messages: vec![
+    Request::new(
+        "m",
+        vec![
             Message::user("a"),
             reply("m", vec![thinking("plan"), text("one")]),
             Message::user("b"),
             reply("m", vec![text("two")]),
         ],
-        tools: vec![],
-        max_tokens: None,
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
-    }
+    )
 }
 
 fn second_answer(body: &Value) -> &Value {
@@ -340,23 +308,20 @@ fn replay_leaves_missing_reasoning_alone_unless_the_options_ask() {
 }
 
 fn replayable_request() -> Request {
+    let messages = vec![
+        system(&[("preamble", Some("Be brief."))]),
+        Message::user("first"),
+        system(&[("environment", Some("changed"))]),
+        Message::user("second"),
+    ];
     Request {
-        model: "m".into(),
-        messages: vec![
-            system(&[("preamble", Some("Be brief."))]),
-            Message::user("first"),
-            system(&[("environment", Some("changed"))]),
-            Message::user("second"),
-        ],
         tools: vec![ToolDef {
             name: "bash".into(),
             description: "Run a command".into(),
             parameters: json!({"type": "object"}),
         }],
         max_tokens: Some(64),
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
+        ..Request::new("m", messages)
     }
 }
 
@@ -730,13 +695,8 @@ fn png_part() -> Value {
 /// A request of `messages` to a model that takes images when `takes_images` says so.
 fn image_request(messages: Vec<Message>, takes_images: bool) -> Request {
     Request {
-        model: "m".into(),
-        messages,
-        tools: Vec::new(),
-        max_tokens: None,
-        reasoning: None,
-        cache_key: None,
         takes_images,
+        ..Request::new("m", messages)
     }
 }
 

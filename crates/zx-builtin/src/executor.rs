@@ -124,7 +124,7 @@ pub trait Executor: Send + Sync {
     /// file empty or cut short. [`LocalExecutor`] and [`ContainerExecutor`] finish it on a
     /// thread or task of its own. So callers that must respond to cancellation check their
     /// token before calling, and a caller that is dropped cannot tell when the write ends.
-    async fn write_file(&self, path: &Path, contents: &[u8]) -> Result<(), String>;
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String>;
 }
 
 /// The shell both built-in executors run commands with: the bash tool is named after it, and

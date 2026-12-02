@@ -416,7 +416,7 @@ pub const BYTES_PER_TOKEN: usize = 4;
 /// tokens.
 pub fn context_tokens(transcript: &Transcript) -> Result<u64> {
     let (measured, rest) = transcript.measured_context();
-    let known = measured.map_or(0, |usage| usage.input.saturating_add(usage.output));
+    let known = measured.map_or(0, |usage| usage.input_and_output());
     Ok(known.saturating_add(estimated_tokens(context_bytes(&rest)?)))
 }
 

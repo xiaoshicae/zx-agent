@@ -1,16 +1,14 @@
-//! How a provider reports a failed request: the kind of failure, from which the kernel
-//! decides what to do next, and what the server said.
+//! How a provider reports a failed request: the kind of failure and what the server said.
 
 use serde::{Deserialize, Serialize};
 
-/// Why a model request failed, as its provider reports it: the kind of failure, from which
-/// alone the kernel decides what to do next, and what the server said, kept for the record.
-/// The text for people is the message's `error_message`. Absent fields are left out of the
-/// JSON.
+/// Why a model request failed, as its provider reports it: the kind of failure, and what the
+/// server said, kept for the record. The text for people is the message's `error_message`.
+/// Absent fields are left out of the JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderError {
-    /// What kind of failure it was: what the kernel decides from.
+    /// What kind of failure it was.
     pub kind: ProviderErrorKind,
     /// The HTTP status of the response, when the server answered with an error status.
     #[serde(default, skip_serializing_if = "Option::is_none")]

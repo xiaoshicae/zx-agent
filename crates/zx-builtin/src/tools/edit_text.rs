@@ -11,7 +11,7 @@ use crate::text::prefix_noted;
 /// One replacement the model asked for.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct Edit {
+pub(super) struct Edit {
     pub old_text: String,
     pub new_text: String,
 }
@@ -32,7 +32,7 @@ const MAX_DIFF_EDITS: usize = 500;
 const MAX_PATCH_BYTES: usize = MAX_DETAILS_BYTES - 4 * 1024;
 
 /// `text` without a leading byte order mark, and the mark if there was one.
-pub(crate) fn split_bom(text: &str) -> (&str, &str) {
+pub(super) fn split_bom(text: &str) -> (&str, &str) {
     match text.strip_prefix(BOM) {
         Some(rest) => (&text[..BOM.len_utf8()], rest),
         None => ("", text),
@@ -41,7 +41,7 @@ pub(crate) fn split_bom(text: &str) -> (&str, &str) {
 
 /// `text` with every `\r\n` as `\n`. A lone `\r` is no line ending and stays, so that the
 /// lines of the result are those of `text`, one for one.
-pub(crate) fn lf_endings(text: &str) -> String {
+fn lf_endings(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
@@ -101,7 +101,7 @@ pub(super) const NO_EDITS: &str = "edits must contain at least one replacement";
 /// tolerant form, all are matched in that form; the lines a replacement touches are then
 /// written from the tolerant form and every other line keeps its original bytes. Errors
 /// tell the model how to fix the call.
-pub(crate) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<String, String> {
+pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<String, String> {
     if edits.is_empty() {
         return Err(NO_EDITS.into());
     }
@@ -394,7 +394,7 @@ fn backtrack<'a>(
 /// Add the change from `old` to `new` of the file `path` to a result's `details`: the patch,
 /// with the lines as the model reads them (`\n` endings) and within [`MAX_PATCH_BYTES`], and
 /// the first changed line as `firstChangedLine`. Nothing when nothing changed.
-pub(crate) fn add_patch(details: &mut Map<String, Value>, path: &str, old: &str, new: &str) {
+pub(super) fn add_patch(details: &mut Map<String, Value>, path: &str, old: &str, new: &str) {
     if let Some((patch, first_changed_line)) = unified_patch(path, &lf_endings(old), &lf_endings(new)) {
         details.insert(PATCH_DETAIL.into(), json!(bounded_patch(&patch)));
         details.insert("firstChangedLine".into(), json!(first_changed_line));
@@ -410,7 +410,7 @@ fn bounded_patch(patch: &str) -> String {
 
 /// A unified patch from `old` to `new` with [`CONTEXT_LINES`] lines of context, headed by
 /// `path`, and the first changed line of `new` (1-based). `None` when nothing changed.
-pub(crate) fn unified_patch(path: &str, old: &str, new: &str) -> Option<(String, usize)> {
+fn unified_patch(path: &str, old: &str, new: &str) -> Option<(String, usize)> {
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
     let ops = line_diff(&old_lines, &new_lines);

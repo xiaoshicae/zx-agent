@@ -9,8 +9,8 @@ use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use zx_ai::{ApiKey, Proxy};
-use zx_ai_http::DEFAULT_MAX_SSE_EVENT_BYTES;
 use zx_ai_http::settings::{check_base_url, check_headers, check_limits, check_provider_name};
+use zx_ai_http::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_SSE_EVENT_BYTES};
 
 /// The API version a request names unless a header of the settings names another: the newest,
 /// whose changes from the one before touch nothing this provider sends.
@@ -25,12 +25,9 @@ pub(crate) const X_API_KEY_HEADER: &str = "x-api-key";
 /// The header that carries the API key as a bearer token.
 const AUTHORIZATION_HEADER: &str = "authorization";
 
-/// Default maximum raw SSE response bytes per model request, thinking included.
-pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-
 /// Request body fields that the provider sets itself, so that [`BodyOptions::extra_fields`]
 /// cannot replace them.
-pub(crate) const RESERVED_FIELDS: [&str; 6] = ["model", "messages", "system", "tools", "max_tokens", "stream"];
+const RESERVED_FIELDS: [&str; 6] = ["model", "messages", "system", "tools", "max_tokens", "stream"];
 
 /// What a request's reasoning level decides in the body, as an object and a key in it
 /// ([`BodyOptions::extra_fields`]). The other settings of `thinking` and `output_config` go

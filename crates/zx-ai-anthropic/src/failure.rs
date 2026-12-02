@@ -9,7 +9,9 @@ use std::time::SystemTime;
 use serde_json::Value;
 use zx_ai::provider::Failure;
 use zx_ai::{ProviderError, ProviderErrorKind};
-use zx_ai_http::failure::{diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message};
+use zx_ai_http::failure::{
+    diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message, unstreamed_failure,
+};
 
 use crate::config::AnthropicConfig;
 
@@ -34,7 +36,7 @@ pub(crate) async fn http_failure(response: reqwest::Response, config: &Anthropic
     let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
     let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
-    let error = body.as_ref().and_then(|body| body.get("error"));
+    let error = body.as_ref().and_then(error_object);
     let code = error.and_then(error_type);
     let text = error
         .and_then(|error| error.get("message"))
@@ -60,20 +62,15 @@ pub(crate) async fn http_failure(response: reqwest::Response, config: &Anthropic
 pub(crate) async fn json_body_failure(response: reqwest::Response, config: &AnthropicConfig) -> Failure {
     let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
-    if let Some(error) = body
-        .as_ref()
-        .and_then(|body| body.get("error"))
-        .filter(|error| error.is_object())
-    {
+    if let Some(error) = body.as_ref().and_then(error_object) {
         return provider_failure(error);
     }
-    Failure::error(
-        ProviderErrorKind::Protocol,
-        format!(
-            "the server answered with JSON instead of an event stream; it may not support streaming: {}",
-            excerpt(&String::from_utf8_lossy(&bytes))
-        ),
-    )
+    unstreamed_failure(&bytes)
+}
+
+/// The error object of a body, when it has one.
+fn error_object(body: &Value) -> Option<&Value> {
+    body.get("error").filter(|error| error.is_object())
 }
 
 /// The failure that an error, of an `error` event of the stream or of a JSON body, reports,
@@ -85,13 +82,8 @@ pub(crate) fn provider_failure(error: &Value) -> Failure {
         .and_then(Value::as_str)
         .map_or_else(|| error.to_string(), str::to_string);
     let text = excerpt(&text);
-    let provider_error = ProviderError {
-        kind: of_error(code.as_deref(), &text),
-        status: None,
-        code,
-        retry_after_ms: None,
-    };
-    Failure::error(provider_error, error_object_message(&text))
+    let kind = of_error(code.as_deref(), &text);
+    Failure::error(ProviderError { code, ..kind.into() }, error_object_message(&text))
 }
 
 fn error_type(error: &Value) -> Option<String> {
@@ -108,7 +100,7 @@ fn reached_spend_cap(error: Option<&Value>) -> bool {
 
 /// The kind of failure a response's status says, with its error type and wording where the
 /// status alone does not: 529, the API's overload, is one of the 5xx statuses.
-pub(crate) fn of_status(status: u16, code: Option<&str>, text: &str) -> ProviderErrorKind {
+fn of_status(status: u16, code: Option<&str>, text: &str) -> ProviderErrorKind {
     match status {
         429 => ProviderErrorKind::RateLimited,
         408 => ProviderErrorKind::Timeout,
@@ -121,7 +113,7 @@ pub(crate) fn of_status(status: u16, code: Option<&str>, text: &str) -> Provider
 
 /// The kind an error type of the API says, and the wording of an invalid request that is too
 /// long for the model.
-pub(crate) fn of_error(code: Option<&str>, text: &str) -> ProviderErrorKind {
+fn of_error(code: Option<&str>, text: &str) -> ProviderErrorKind {
     match code {
         Some("rate_limit_error") => ProviderErrorKind::RateLimited,
         Some("overloaded_error" | "api_error") => ProviderErrorKind::Unavailable,

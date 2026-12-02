@@ -38,16 +38,17 @@ impl Executor for HeldFile {
         Ok(bytes)
     }
 
-    async fn write_file(&self, path: &Path, contents: &[u8]) -> Result<(), String> {
-        let (path, contents) = (path.to_path_buf(), contents.to_vec());
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String> {
+        let path = path.to_path_buf();
         let (started, finished, release) = (self.started.clone(), self.finished.clone(), self.release.clone());
         tokio::spawn(async move {
-            if contents == b"old" {
+            let old = contents == b"old";
+            if old {
                 started.notify_one();
                 release.cancelled().await;
             }
-            let result = LocalExecutor::default().write_file(&path, &contents).await;
-            if contents == b"old" {
+            let result = LocalExecutor::default().write_file(&path, contents).await;
+            if old {
                 finished.notify_one();
             }
             result

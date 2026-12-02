@@ -7,8 +7,6 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio_util::sync::CancellationToken;
-
 use super::{
     ContextEdit, DEFAULT_HOOK_TIMEOUT, FinishedStep, Hook, HookContext, HookError, HookFailure, HookPhase, HookResult,
     HookStage, RequestPlan, RequestSettings, StepDecision,
@@ -17,44 +15,6 @@ use crate::ai::{Message, ToolCall};
 use crate::events::Event;
 use crate::guard::{Priority, Stopped, bounded};
 use crate::tools::ToolOutput;
-
-/// One guarded call of a registered hook. A failure names the call by `name` and `phase`.
-struct HookCall<'a> {
-    name: &'a str,
-    phase: HookPhase,
-    timeout: Duration,
-}
-
-impl HookCall<'_> {
-    fn error(&self, failure: HookFailure) -> HookError {
-        HookError {
-            hook: self.name.to_string(),
-            phase: self.phase,
-            failure,
-        }
-    }
-
-    /// Wait for `future`, bounded by the timeout and by `cancel`; a rejection, a panic, a
-    /// timeout and a cancellation each become a failure of their own kind.
-    async fn run<T>(
-        &self,
-        future: impl Future<Output = HookResult<T>>,
-        cancel: &CancellationToken,
-    ) -> Result<T, HookError> {
-        // Ready observers still see the final event after cancellation. Pending
-        // observers stop immediately; operational hooks give cancellation priority.
-        let priority = if self.phase == HookPhase::OnEvent {
-            Priority::Completion
-        } else {
-            Priority::Cancellation
-        };
-        match bounded(future, self.timeout, cancel, priority).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(reason)) => Err(self.error(HookFailure::Rejected(reason))),
-            Err(stopped) => Err(self.error(HookFailure::Stopped(stopped))),
-        }
-    }
-}
 
 #[derive(Clone)]
 struct Registered {
@@ -67,28 +27,36 @@ struct Registered {
 }
 
 impl Registered {
-    fn call(&self, phase: HookPhase) -> HookCall<'_> {
-        HookCall {
-            name: &self.name,
-            phase,
-            timeout: self.timeout,
-        }
-    }
-
     /// Run one callback of this hook in `phase`, bounded by the hook's timeout and the
-    /// run's cancellation.
+    /// run's cancellation; a rejection, a panic, a timeout and a cancellation each become a
+    /// failure of their own kind.
     async fn run<T>(
         &self,
         phase: HookPhase,
         future: impl Future<Output = HookResult<T>>,
         ctx: &HookContext,
     ) -> Result<T, HookError> {
-        self.call(phase).run(future, ctx.cancel.token()).await
+        // Ready observers still see the final event after cancellation. Pending
+        // observers stop immediately; operational hooks give cancellation priority.
+        let priority = if phase == HookPhase::OnEvent {
+            Priority::Completion
+        } else {
+            Priority::Cancellation
+        };
+        match bounded(future, self.timeout, ctx.cancel.token(), priority).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(reason)) => Err(self.error(phase, HookFailure::Rejected(reason))),
+            Err(stopped) => Err(self.error(phase, HookFailure::Stopped(stopped))),
+        }
     }
 
     /// The error of this hook failing in `phase`.
     fn error(&self, phase: HookPhase, failure: HookFailure) -> HookError {
-        self.call(phase).error(failure)
+        HookError {
+            hook: self.name.clone(),
+            phase,
+            failure,
+        }
     }
 }
 
@@ -296,6 +264,7 @@ mod tests {
 
     use async_trait::async_trait;
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::ai::{AssistantMessage, StopReason, UserMessage};
@@ -399,18 +368,27 @@ mod tests {
         assert_eq!(chain.finish_step(&step, &context()).await.unwrap(), StepDecision::Stop);
     }
 
-    fn guard() -> HookCall<'static> {
-        HookCall {
-            name: "test",
-            phase: HookPhase::AfterTool,
-            timeout: Duration::ZERO,
+    struct Noop;
+    impl Hook for Noop {}
+
+    /// A hook that does nothing, registered as "test" with `timeout`.
+    fn registered(timeout: Duration) -> Registered {
+        Registered {
+            name: "test".into(),
+            stage: HookStage::Default,
+            hook: Arc::new(Noop),
+            timeout,
         }
     }
 
     #[tokio::test]
     async fn callback_errors_preserve_the_hook_and_phase() {
-        let error = guard()
-            .run(async { Err::<(), _>("rejected".into()) }, &CancellationToken::new())
+        let error = registered(Duration::ZERO)
+            .run(
+                HookPhase::AfterTool,
+                async { Err::<(), _>("rejected".into()) },
+                &context(),
+            )
             .await
             .unwrap_err();
         assert_eq!(
@@ -425,8 +403,8 @@ mod tests {
 
     #[tokio::test]
     async fn callback_panics_are_caught() {
-        let error = guard()
-            .run::<()>(async { panic!("callback bug") }, &CancellationToken::new())
+        let error = registered(Duration::ZERO)
+            .run::<()>(HookPhase::AfterTool, async { panic!("callback bug") }, &context())
             .await
             .unwrap_err();
         assert_eq!(error.failure, HookFailure::Stopped(Stopped::Panicked));
@@ -434,8 +412,8 @@ mod tests {
 
     #[tokio::test]
     async fn pending_callbacks_are_bounded_by_their_timeout() {
-        let error = guard()
-            .run::<()>(std::future::pending(), &CancellationToken::new())
+        let error = registered(Duration::ZERO)
+            .run::<()>(HookPhase::AfterTool, std::future::pending(), &context())
             .await
             .unwrap_err();
         assert_eq!(error.failure, HookFailure::Stopped(Stopped::TimedOut(Duration::ZERO)));
@@ -445,11 +423,11 @@ mod tests {
     async fn cancellation_interrupts_callbacks_before_their_timeout() {
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let guard = HookCall {
-            timeout: Duration::from_secs(60),
-            ..guard()
-        };
-        let error = guard.run::<()>(std::future::pending(), &cancel).await.unwrap_err();
+        let ctx = HookContext::new("session".into(), PathBuf::from("."), cancel);
+        let error = registered(Duration::from_secs(60))
+            .run::<()>(HookPhase::AfterTool, std::future::pending(), &ctx)
+            .await
+            .unwrap_err();
         assert_eq!(error.failure, HookFailure::Stopped(Stopped::Cancelled));
     }
 }

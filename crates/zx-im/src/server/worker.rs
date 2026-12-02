@@ -525,13 +525,7 @@ impl Worker {
                 // The run had ended on its own before the cancel reached it, so its answer
                 // does not say what the cancel did.
                 if !cancelled {
-                    let replies = self.out.replies();
-                    let reply = if leftover.is_empty() {
-                        replies.nothing_to_cancel.clone()
-                    } else {
-                        replies.cancelled.clone()
-                    };
-                    self.out.post(reply).await;
+                    self.out.answer_cancel(leftover.len()).await;
                 }
                 // Dropping them returns their share of the budget.
                 (open, Vec::new())
@@ -568,17 +562,17 @@ impl Worker {
         }
     }
 
-    /// Leave Waiting for Idle, keeping the session: what was asked and waited, or `None`
-    /// when the conversation was not waiting.
-    fn stop_waiting(&mut self) -> Option<Vec<Asked>> {
+    /// Leave Waiting for Idle, keeping the session: what was asked and waited, none when the
+    /// conversation was not waiting.
+    fn stop_waiting(&mut self) -> Vec<Asked> {
         match self.phase.take() {
             Phase::Waiting(waiting) => {
                 self.phase = Phase::idle(waiting.open);
-                Some(waiting.asked)
+                waiting.asked
             }
             other => {
                 self.phase = other;
-                None
+                Vec::new()
             }
         }
     }

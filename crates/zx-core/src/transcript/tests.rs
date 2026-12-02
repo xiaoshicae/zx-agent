@@ -209,15 +209,7 @@ async fn records_carry_the_serialized_type_of_every_entry_kind() {
         .append_compaction(&started, summary, Usage::default())
         .await
         .unwrap();
-    let request = crate::ai::Request {
-        cache_key: None,
-        takes_images: false,
-        model: "m".into(),
-        messages: transcript.messages(),
-        tools: vec![],
-        max_tokens: None,
-        reasoning: None,
-    };
+    let request = crate::ai::Request::new("m", transcript.messages());
     transcript
         .record_request(&request, "p", serde_json::json!({}), RequestSource::Task)
         .await

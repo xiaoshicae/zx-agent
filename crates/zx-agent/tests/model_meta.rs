@@ -116,7 +116,7 @@ impl Provider for RenamingProvider {
                     }
                     passed @ (StreamEvent::Start | StreamEvent::Delta(_)) => passed,
                 };
-                if !send_event(&mut tx, event).await {
+                if send_event(&mut tx, event).await.is_err() {
                     break;
                 }
             }

@@ -13,19 +13,12 @@ use super::term::Tone;
 use super::{APPROVAL_MENU, QUIT_INTERRUPT_WINDOW};
 use crate::render::{local_time, visible};
 
-/// Which bash commands ask before they run.
-pub(super) enum CommandApproval {
-    /// All but those of these auto-approved prefixes.
-    AllBut(Vec<String>),
-    /// None: every call is approved, by the agent or by `--dangerously-skip-approvals`.
-    Skipped,
-}
-
 /// What a conversation runs on, shown at startup and by `/status`.
 pub(super) struct About {
     pub(super) agent: String,
     pub(super) tools: Vec<String>,
-    pub(super) commands: CommandApproval,
+    /// [`ConfiguredAgent::auto_approve_commands`]: `None` when no bash command asks.
+    pub(super) auto_approve_commands: Option<Vec<String>>,
     /// Whether commands run apart from this machine, in a sandbox such as the container.
     pub(super) isolated: bool,
     pub(super) cwd: PathBuf,
@@ -42,11 +35,7 @@ impl About {
         Ok(Self {
             agent: agent.name().to_string(),
             tools: session.tool_names().to_vec(),
-            commands: if agent.asks_before_commands() {
-                CommandApproval::AllBut(agent.auto_approve_commands().to_vec())
-            } else {
-                CommandApproval::Skipped
-            },
+            auto_approve_commands: agent.auto_approve_commands().map(<[String]>::to_vec),
             isolated: agent.isolates_commands(),
             cwd: session.cwd().to_path_buf(),
             file,
@@ -109,10 +98,10 @@ fn commands_part(about: &About) -> String {
     if !about.tools.iter().any(|tool| tool == BASH) {
         return String::new();
     }
-    let asks = match &about.commands {
-        CommandApproval::AllBut(prefixes) if prefixes.is_empty() => "every bash command asks first".to_string(),
-        CommandApproval::AllBut(prefixes) => format!("bash asks first, except {}", visible(&prefixes.join(", "))),
-        CommandApproval::Skipped => "bash runs without asking".to_string(),
+    let asks = match &about.auto_approve_commands {
+        Some(prefixes) if prefixes.is_empty() => "every bash command asks first".to_string(),
+        Some(prefixes) => format!("bash asks first, except {}", visible(&prefixes.join(", "))),
+        None => "bash runs without asking".to_string(),
     };
     let place = if about.isolated {
         "commands run isolated from this machine"
@@ -168,11 +157,11 @@ pub(super) fn help(output: &Output) {
 mod tests {
     use super::*;
 
-    fn about(tools: &[&str], commands: CommandApproval, isolated: bool) -> About {
+    fn about(tools: &[&str], auto_approve_commands: Option<Vec<String>>, isolated: bool) -> About {
         About {
             agent: "assistant".into(),
             tools: tools.iter().map(ToString::to_string).collect(),
-            commands,
+            auto_approve_commands,
             isolated,
             cwd: PathBuf::from("/work"),
             file: None,
@@ -182,19 +171,16 @@ mod tests {
 
     #[test]
     fn the_banner_says_which_commands_ask_and_where_they_run() {
-        let asking = CommandApproval::AllBut(vec!["grep".into(), "head".into()]);
+        let asking = Some(vec!["grep".into(), "head".into()]);
         assert_eq!(
             commands_part(&about(&["bash"], asking, false)),
             " · bash asks first, except grep, head · commands run with this process's permissions"
         );
         assert_eq!(
-            commands_part(&about(&["read_file", "bash"], CommandApproval::Skipped, true)),
+            commands_part(&about(&["read_file", "bash"], None, true)),
             " · bash runs without asking · commands run isolated from this machine"
         );
         // Without bash, no command runs.
-        assert_eq!(
-            commands_part(&about(&["read_file"], CommandApproval::AllBut(Vec::new()), false)),
-            ""
-        );
+        assert_eq!(commands_part(&about(&["read_file"], Some(Vec::new()), false)), "");
     }
 }

@@ -375,7 +375,7 @@ async fn tty_compaction_rejects_overlaps_and_runs_one_queued_input_after_complet
         .await
         .unwrap();
     terminal.flush().await.unwrap();
-    read_error_until(&mut errors, "session is busy").await;
+    read_error_until(&mut errors, "before /compact").await;
     read_error_until(&mut errors, "before changing models").await;
     read_error_until(&mut errors, "input queued after compaction").await;
     release.notify_one();

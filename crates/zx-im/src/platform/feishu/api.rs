@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use reqwest::header::CONTENT_TYPE;
-use reqwest::{Method, RequestBuilder, StatusCode, Url};
+use reqwest::{Method, RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use zx_util::random::random_u64;
@@ -90,10 +90,21 @@ impl FeishuChannel {
         Ok(token.to_string())
     }
 
-    /// The file a resource API answers `path` with, at most `max_bytes`. An answer in JSON,
-    /// or one with a status other than success, is a refusal, its code included.
-    pub(super) async fn resource(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ImError> {
-        let url = self.api_base.at(path);
+    /// The file a resource API answers `path` with, `args` in its query, at most `max_bytes`.
+    /// An answer in JSON, or one with a status other than success, is a refusal, its code
+    /// included.
+    pub(super) async fn resource(
+        &self,
+        path: &str,
+        args: &[(&str, &str)],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ImError> {
+        let url = self.api_base.at(path, args);
+        // Named with its query, which says what kind of resource is asked for.
+        let what = match url.query() {
+            Some(query) => format!("feishu {path}?{query}"),
+            None => format!("feishu {path}"),
+        };
         let token = self.token().await?;
         let response = self
             .http
@@ -101,7 +112,7 @@ impl FeishuChannel {
             .bearer_auth(&token)
             .send()
             .await
-            .map_err(|error| ImError::Transport(format!("feishu {path}: {error}")))?;
+            .map_err(|error| ImError::Transport(format!("{what}: {error}")))?;
         let status = response.status();
         if !status.is_success() || content_type_is(&response, "application/json") {
             // A body that is not JSON leaves no code; the status then explains the failure.
@@ -112,12 +123,12 @@ impl FeishuChannel {
                 .and_then(|answer| answer["msg"].as_str())
                 .unwrap_or("no message");
             return Err(ImError::Transport(format!(
-                "feishu {path}: HTTP {status}, code {code}: {detail}"
+                "{what}: HTTP {status}, code {code}: {detail}"
             )));
         }
         body_within(response, max_bytes)
             .await
-            .map_err(|error| ImError::Transport(format!("feishu {path}: {error}")))
+            .map_err(|error| ImError::Transport(format!("{what}: {error}")))
     }
 
     /// Call an open API method, with `args` added to the query and a JSON `body` if any. A
@@ -129,7 +140,7 @@ impl FeishuChannel {
         args: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Value, CallError> {
-        let url = self.url(path, args);
+        let url = self.api_base.at(path, args);
         self.answer(path, |token| {
             let request = self.http.request(method.clone(), url.clone()).bearer_auth(token);
             match body {
@@ -145,7 +156,7 @@ impl FeishuChannel {
     /// for any file.
     pub(super) async fn upload(&self, file: &Attachment) -> Result<String, ImError> {
         const PATH: &str = "/open-apis/im/v1/files";
-        let url = self.url(PATH, &[]);
+        let url = self.api_base.at(PATH, &[]);
         let fields = [("file_type", "stream"), ("file_name", file.name.as_str())];
         let form = Multipart::new(&fields, &file.name, &file.bytes);
         let answer = self
@@ -161,15 +172,6 @@ impl FeishuChannel {
             .as_str()
             .map(String::from)
             .ok_or_else(|| ImError::Transport(format!("feishu {PATH}: no file_key in the answer")))
-    }
-
-    /// The address of the open API `path`, with `args` in its query.
-    fn url(&self, path: &str, args: &[(&str, &str)]) -> Url {
-        let mut url = self.api_base.at(path);
-        if !args.is_empty() {
-            url.query_pairs_mut().extend_pairs(args);
-        }
-        url
     }
 
     /// The answer to the request that `request` makes with the tenant token to `path`. A

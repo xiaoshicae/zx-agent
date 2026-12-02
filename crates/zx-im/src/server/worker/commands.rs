@@ -42,14 +42,8 @@ impl Worker {
             }
             return;
         }
-        let asked = self.stop_waiting().unwrap_or_default();
-        let replies = self.out.replies();
-        let text = if asked.is_empty() {
-            replies.nothing_to_cancel.clone()
-        } else {
-            replies.cancelled.clone()
-        };
-        self.out.post(text).await;
+        let asked = self.stop_waiting();
+        self.out.answer_cancel(asked.len()).await;
         // Waiting only to record what was heard is not something to cancel: that waits again.
         self.record_heard().await;
     }

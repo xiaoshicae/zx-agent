@@ -1,10 +1,10 @@
 //! The JSON body of a Messages request, and the conversion options recorded with each request
 //! (pi: anthropic-messages.ts).
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use zx_ai::provider::{
-    EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, api_identifier, with_note,
+    EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, api_identifier, record_options,
+    recorded_options, with_note,
 };
 use zx_ai::{
     AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, ToolDef, ToolResultMessage,
@@ -30,32 +30,9 @@ pub(crate) const REDACTED: &str = "redacted:";
 /// result: they follow the results of the turn instead (pi: `ERROR_TOOL_IMAGE_PLACEHOLDER`).
 const IMAGES_AFTER_RESULTS: &str = "(image attached after the tool results)";
 
-/// What is recorded with each request: which conversion turned the transcript into a body,
-/// then its options, side by side in one object.
-#[derive(Serialize)]
-struct Record<'a> {
-    format: &'a str,
-    version: u32,
-    #[serde(flatten)]
-    options: &'a BodyOptions,
-}
-
 /// `options` as recorded with each request.
 pub(crate) fn provider_options(options: &BodyOptions) -> Value {
-    let record = Record {
-        format: FORMAT,
-        version: VERSION,
-        options,
-    };
-    serde_json::to_value(record).expect("strings and a JSON map serialize")
-}
-
-/// The conversion a record names. Read apart from the options, which refuse a field they do
-/// not know: serde cannot do that for a flattened value.
-#[derive(Deserialize)]
-struct Conversion {
-    format: String,
-    version: u32,
+    record_options(FORMAT, VERSION, options).expect("strings and a JSON map serialize")
 }
 
 /// Rebuild the JSON body of a Messages request from a recorded request and the provider
@@ -64,21 +41,7 @@ struct Conversion {
 /// any version but this one and an option it does not know, rather than apply a different
 /// conversion.
 pub fn replay_body(request: &Request, provider: &str, provider_options: &Value) -> anyhow::Result<Value> {
-    let Conversion { format, version } = Conversion::deserialize(provider_options)?;
-    anyhow::ensure!(
-        format == FORMAT,
-        "request conversion format {format:?} is not supported; only {FORMAT:?} can be replayed"
-    );
-    anyhow::ensure!(
-        version == VERSION,
-        "request conversion version {version} is not supported; only version {VERSION} can be replayed"
-    );
-    let mut options = provider_options.clone();
-    if let Some(recorded) = options.as_object_mut() {
-        recorded.remove("format");
-        recorded.remove("version");
-    }
-    let options: BodyOptions = serde_json::from_value(options)?;
+    let options: BodyOptions = recorded_options(FORMAT, VERSION, provider_options).map_err(anyhow::Error::msg)?;
     options.check()?;
     Ok(build_body(request, &options, provider))
 }

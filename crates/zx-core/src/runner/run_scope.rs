@@ -359,8 +359,8 @@ impl<'a> RunScope<'a> {
 
     /// Prepare the context before a task request: compact first when automatic compaction
     /// is on and the context passes a trigger; what that records is in the projection
-    /// afterwards. Returns how many model requests changed the context: none when there was
-    /// nothing to do or the summary failed. Every summary request and its usage are counted
+    /// afterwards. Returns whether a summary changed the context: not when there was nothing
+    /// to do or the summary failed. Every summary request and its usage are counted
     /// into `accounting`, failed ones included, so that they count against the run's budget
     /// whatever the result.
     ///
@@ -374,23 +374,22 @@ impl<'a> RunScope<'a> {
     /// An error stops the loop: the context cannot be measured or the compaction was
     /// cancelled ([`Halt::Failed`]), or the session could not record it
     /// ([`Halt::Unrecorded`]).
-    pub(super) async fn prepare_context(&mut self, accounting: &mut RunAccounting) -> Result<u32, Halt> {
+    pub(super) async fn prepare_context(&mut self, accounting: &mut RunAccounting) -> Result<bool, Halt> {
         if !self.compacts_automatically() {
-            return Ok(0);
+            return Ok(false);
         }
         let triggers = self.pause.resume_above().unwrap_or_else(|| self.triggers());
         let over_trigger = self
             .passes(triggers)
             .map_err(|error| Halt::Failed(format!("cannot measure context: {error:#}")))?;
-        if !over_trigger || accounting.failed_compactions > 0 {
-            return Ok(0);
+        if !over_trigger || accounting.automatic_compaction_failed {
+            return Ok(false);
         }
-        let compacted = self.compact_for_run(accounting).await;
-        match compacted.end {
-            End::Completed { .. } => Ok(compacted.reply.requests()),
+        match self.compact_for_run(accounting).await.end {
+            End::Completed { .. } => Ok(true),
             End::Failed(_) | End::Noop => {
-                accounting.failed_compactions = accounting.failed_compactions.saturating_add(1);
-                Ok(0)
+                accounting.automatic_compaction_failed = true;
+                Ok(false)
             }
             End::Unrecorded(error) => Err(Halt::Unrecorded(error)),
             End::Cancelled(error) => Err(Halt::Failed(error)),

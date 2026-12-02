@@ -172,9 +172,11 @@ impl ServerConfig {
             }
             names.push(name);
         }
+        let mut urls = [self.url.clone(), url.as_str().to_string()];
+        urls.sort_by_key(|url| std::cmp::Reverse(url.len()));
         Ok(Checked {
             address: Address {
-                urls: [self.url.clone(), url.as_str().to_string()],
+                urls,
                 origin: url.origin().ascii_serialization(),
             },
             headers,
@@ -220,7 +222,8 @@ struct Checked {
 /// hold a credential, and the HTTP client's errors write the whole URL.
 #[derive(Clone)]
 struct Address {
-    /// The URL as configured, and as the HTTP client parsed and writes it.
+    /// The URL as configured, and as the HTTP client parsed and writes it: the longer first,
+    /// so that hiding the other cannot leave a part of it behind.
     urls: [String; 2],
     /// The scheme, host and port of the URL.
     origin: String,
@@ -229,10 +232,8 @@ struct Address {
 impl Address {
     /// `text` with the server's URL written as its origin.
     fn hide(&self, text: &str) -> String {
-        // The longer form first, so that the other cannot leave a part of it behind.
-        let mut urls: Vec<&String> = self.urls.iter().collect();
-        urls.sort_by_key(|url| std::cmp::Reverse(url.len()));
-        urls.into_iter()
+        self.urls
+            .iter()
             .fold(text.to_string(), |text, url| text.replace(url.as_str(), &self.origin))
     }
 }
@@ -244,8 +245,6 @@ pub struct Server {
     origin: String,
     protocol_version: String,
     tools: Vec<Arc<dyn Tool>>,
-    /// The names the model calls the tools by, in configuration order.
-    names: Vec<String>,
 }
 
 impl Server {
@@ -314,7 +313,6 @@ impl Server {
             origin: checked.address.origin,
             protocol_version,
             tools,
-            names: checked.names,
         })
     }
 
@@ -327,11 +325,6 @@ impl Server {
     /// The protocol version settled with the server, such as `2026-07-28`.
     pub fn protocol_version(&self) -> &str {
         &self.protocol_version
-    }
-
-    /// The names the model calls the tools by, in configuration order.
-    pub fn tool_names(&self) -> &[String] {
-        &self.names
     }
 
     /// The configured tools, in configuration order, as an agent offers them. They share the
@@ -615,31 +608,48 @@ async fn give_up(peer: &Peer<RoleClient>, request_id: RequestId) {
     let _ = tokio::time::timeout(GIVE_UP_TIMEOUT, notice).await;
 }
 
-/// The tool output of a result: its text, bounded, its images fitted to the model APIs'
-/// limits, and whether the server reported an error. An image that cannot be fitted is a
-/// line of the text that says why.
+/// The tool output of a result: text blocks as they are, a line for content the model cannot
+/// read, and the structured result when there is no other content, bounded; the images fitted
+/// to the model APIs' limits beside the text; and whether the server reported an error. An
+/// image that cannot be fitted is a line of the text that says why.
 async fn output_of(result: &CallToolResult) -> ToolOutput {
     let mut images = Vec::new();
-    let mut refusals = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     for block in &result.content {
-        if let ContentBlock::Image(image) = block {
-            match images::fit_base64(&image.data).await {
+        parts.push(match block {
+            ContentBlock::Text(text) => text.text.clone(),
+            ContentBlock::Image(image) => match images::fit_base64(&image.data).await {
                 Ok(fitted) => {
                     images.push(fitted.image);
-                    refusals.push(None);
+                    continue;
                 }
-                Err(reason) => refusals.push(Some(reason)),
-            }
-        }
+                Err(reason) => format!("[image {} omitted: {reason}]", image.mime_type),
+            },
+            ContentBlock::Audio(audio) => format!("[audio {} omitted]", audio.mime_type),
+            ContentBlock::ResourceLink(link) => format!("[resource {} ({})]", link.uri, link.name),
+            ContentBlock::Resource(embedded) => match &embedded.resource {
+                ResourceContents::TextResourceContents { uri, text, .. } => format!("[resource {uri}]\n{text}"),
+                ResourceContents::BlobResourceContents { uri, mime_type, .. } => format!(
+                    "[resource {uri}: binary {} omitted]",
+                    mime_type.as_deref().unwrap_or("data")
+                ),
+                // `ResourceContents` is non-exhaustive.
+                _ => "[resource of an unknown kind omitted]".to_string(),
+            },
+            // `ContentBlock` is non-exhaustive.
+            _ => "[content of an unknown kind omitted]".to_string(),
+        });
     }
-    let text = render(result, &refusals);
+    if parts.is_empty()
+        && let Some(structured) = &result.structured_content
+    {
+        parts.push(structured.to_string());
+    }
+    if parts.is_empty() && images.is_empty() {
+        parts.push("(no content)".to_string());
+    }
     ToolOutput {
-        // A result of images alone has no text to bound.
-        content: if text.is_empty() {
-            text
-        } else {
-            truncate_head_noted(&text, "result")
-        },
+        content: truncate_head_noted(&parts.join("\n"), "result"),
         images,
         // Absent means false.
         is_error: result.is_error == Some(true),
@@ -689,53 +699,6 @@ impl Tool for McpTool {
             )
         })
     }
-}
-
-/// The text the model gets: text blocks as they are, a line for content it cannot read, and
-/// the structured result when there is no other content. Images go beside the text, except
-/// those whose fitting failed: `refusals` holds, image by image, why or `None`.
-fn render(result: &CallToolResult, refusals: &[Option<String>]) -> String {
-    let mut refusals = refusals.iter();
-    let mut parts: Vec<String> = Vec::new();
-    for block in &result.content {
-        parts.push(match block {
-            ContentBlock::Text(text) => text.text.clone(),
-            ContentBlock::Image(image) => match refusals.next() {
-                Some(Some(reason)) => format!("[image {} omitted: {reason}]", image.mime_type),
-                _ => continue,
-            },
-            ContentBlock::Audio(audio) => format!("[audio {} omitted]", audio.mime_type),
-            ContentBlock::ResourceLink(link) => format!("[resource {} ({})]", link.uri, link.name),
-            ContentBlock::Resource(embedded) => match &embedded.resource {
-                ResourceContents::TextResourceContents { uri, text, .. } => format!("[resource {uri}]\n{text}"),
-                ResourceContents::BlobResourceContents { uri, mime_type, .. } => format!(
-                    "[resource {uri}: binary {} omitted]",
-                    mime_type.as_deref().unwrap_or("data")
-                ),
-                // `ResourceContents` is non-exhaustive.
-                _ => "[resource of an unknown kind omitted]".to_string(),
-            },
-            // `ContentBlock` is non-exhaustive.
-            _ => "[content of an unknown kind omitted]".to_string(),
-        });
-    }
-    if parts.is_empty()
-        && let Some(structured) = &result.structured_content
-    {
-        parts.push(structured.to_string());
-    }
-    if parts.is_empty() && !has_images(result) {
-        return "(no content)".to_string();
-    }
-    parts.join("\n")
-}
-
-/// Whether `result` holds an image.
-fn has_images(result: &CallToolResult) -> bool {
-    result
-        .content
-        .iter()
-        .any(|block| matches!(block, ContentBlock::Image(_)))
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::edit_text::{add_patch, split_bom};
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
-use super::{DEFAULT_MAX_FILE_BYTES, check_path, looks_binary, parse_args, path_text, resolve, unless_cancelled};
+use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_cancelled};
 use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 
@@ -43,7 +43,7 @@ impl Args {
     /// The arguments of a call, checked.
     fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
-        check_path(&args.path)?;
+        path_text(&args.path)?;
         Ok(args)
     }
 }
@@ -85,7 +85,7 @@ impl Tool for WriteFileTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let args = Args::parse(&args)?;
         let shown = path_text(&args.path)?;
-        let path = resolve(&ctx.cwd, &args.path)?;
+        let path = ctx.cwd.join(shown);
         let turn = unless_cancelled(ctx, self.queue.turn(&path))
             .await
             .ok_or(CHANGE_CANCELLED)?;
@@ -99,14 +99,7 @@ impl Tool for WriteFileTool {
         if let Some(old) = &replaced {
             add_patch(&mut details, shown, split_bom(old).1, split_bom(&args.content).1);
         }
-        write_locked(
-            ctx,
-            self.executor.clone(),
-            path.clone(),
-            args.content.into_bytes(),
-            turn,
-        )
-        .await?;
+        write_locked(ctx, self.executor.clone(), path, args.content.into_bytes(), turn).await?;
         Ok(ToolOutput::ok(format!("Wrote {bytes} bytes to {shown}.")).with_details(Value::Object(details)))
     }
 }

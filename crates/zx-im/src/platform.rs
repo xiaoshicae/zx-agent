@@ -163,16 +163,14 @@ impl ApiBase {
         Ok(Self(url))
     }
 
-    /// The address of `path` under the base; `path` starts with a slash and may end with a
-    /// query.
-    fn at(&self, path: &str) -> Url {
-        let (path, query) = match path.split_once('?') {
-            Some((path, query)) => (path, Some(query)),
-            None => (path, None),
-        };
+    /// The address of `path` under the base, with `args`, if any, as its query; `path` starts
+    /// with a slash.
+    fn at(&self, path: &str, args: &[(&str, &str)]) -> Url {
         let mut url = self.0.clone();
         url.set_path(&format!("{}{path}", self.0.path().trim_end_matches('/')));
-        url.set_query(query);
+        if !args.is_empty() {
+            url.query_pairs_mut().extend_pairs(args);
+        }
         url
     }
 
@@ -517,19 +515,23 @@ async fn pause(wait: Duration, cancel: &CancellationToken) -> bool {
     }
 }
 
+/// Longest interval accepted for pings, and from a server for reconnecting, so that a bad
+/// value can neither stop pings, hide a dead connection for hours, nor put off reconnecting
+/// for days.
+const MAX_INTERVAL: Duration = Duration::from_secs(3600);
+
 /// When to ping a connection next, and when its silence means it is dead: a frame is
 /// expected within twice the ping interval, plus a margin, of the last one.
 struct Keepalive {
     interval: Duration,
     last_ping: Instant,
+    /// When to ping next.
     next_ping: Instant,
+    /// When the connection counts as dead, unless a frame arrives first.
     deadline: Instant,
 }
 
 impl Keepalive {
-    /// Longest ping interval, so that a bad value from a server cannot stop pings or hide a
-    /// dead connection for hours.
-    const MAX_INTERVAL: Duration = Duration::from_secs(3600);
     /// Added to twice the ping interval: an answer may be a few seconds late. At most the
     /// interval itself, so that a short interval, as tests use, does not wait seconds for a
     /// dead connection.
@@ -537,7 +539,7 @@ impl Keepalive {
 
     /// Ping every `interval`, the first at once; the connection counts as alive now.
     fn new(interval: Duration) -> Self {
-        let interval = interval.min(Self::MAX_INTERVAL);
+        let interval = interval.min(MAX_INTERVAL);
         let now = Instant::now();
         Self {
             interval,
@@ -545,16 +547,6 @@ impl Keepalive {
             next_ping: now,
             deadline: now + Self::silence_for(interval),
         }
-    }
-
-    /// When to ping next.
-    fn next_ping(&self) -> Instant {
-        self.next_ping
-    }
-
-    /// When the connection counts as dead, unless a frame arrives first.
-    fn deadline(&self) -> Instant {
-        self.deadline
     }
 
     /// How long a silence counts as a dead connection.
@@ -577,7 +569,7 @@ impl Keepalive {
     /// server changes the interval while connected needs it: Feishu's.
     #[cfg(any(feature = "feishu", test))]
     fn set_interval(&mut self, interval: Duration) {
-        self.interval = interval.min(Self::MAX_INTERVAL);
+        self.interval = interval.min(MAX_INTERVAL);
         self.next_ping = self.last_ping + self.interval;
     }
 
@@ -609,51 +601,40 @@ enum Ended {
     Silent(Duration),
 }
 
-/// What came next over a connection ([`next_message`]).
-enum Next {
-    /// `cancel` was triggered; the connection was closed.
-    Cancelled,
-    /// The connection failed or ended without a close frame, or a ping could not be sent:
-    /// why.
-    Lost(String),
-    /// Nothing came for this long, not even answers to the pings: the connection counts as
-    /// dead.
-    Silent(Duration),
-    /// A message: data, a control frame, or the platform's close.
-    Message(Message),
-}
-
-/// The next message over `socket`, which `keepalive` keeps: `ping` goes out whenever it says
-/// so, and its deadline passing in silence gives the connection up. Any message counts as
-/// life. When `cancel` is triggered, the socket is closed.
+/// The next message over `socket`, which `keepalive` keeps: data, a control frame, or the
+/// platform's close. `ping` goes out whenever `keepalive` says so, and its deadline passing in
+/// silence gives the connection up. Any message counts as life. When `cancel` is triggered,
+/// the socket is closed.
 ///
-/// `ping` is cloned for each ping; its payload is shared, not copied.
+/// `Err` says how the connection ended: cancelled; lost when it failed or ended without a
+/// close frame, or a ping could not be sent; silent when nothing came, not even answers to
+/// the pings. `ping` is cloned for each ping; its payload is shared, not copied.
 async fn next_message(
     socket: &mut Socket,
     keepalive: &mut Keepalive,
     ping: &Message,
     cancel: &CancellationToken,
-) -> Next {
+) -> Result<Message, Ended> {
     loop {
         tokio::select! {
             () = cancel.cancelled() => {
                 // The server is stopping; a failed close changes nothing.
                 socket.close(None).await.ok();
-                return Next::Cancelled;
+                return Err(Ended::Cancelled);
             }
-            () = tokio::time::sleep_until(keepalive.next_ping()) => {
+            () = tokio::time::sleep_until(keepalive.next_ping) => {
                 if let Err(error) = socket.send(ping.clone()).await {
-                    return Next::Lost(format!("cannot send a ping: {error}"));
+                    return Err(Ended::Lost(format!("cannot send a ping: {error}")));
                 }
                 keepalive.pinged();
             }
-            () = tokio::time::sleep_until(keepalive.deadline()) => return Next::Silent(keepalive.silence()),
+            () = tokio::time::sleep_until(keepalive.deadline) => return Err(Ended::Silent(keepalive.silence())),
             message = socket.next() => {
                 keepalive.alive();
                 return match message {
-                    Some(Ok(message)) => Next::Message(message),
-                    Some(Err(error)) => Next::Lost(format!("cannot read: {error}")),
-                    None => Next::Lost("it ended without a close frame".into()),
+                    Some(Ok(message)) => Ok(message),
+                    Some(Err(error)) => Err(Ended::Lost(format!("cannot read: {error}"))),
+                    None => Err(Ended::Lost("it ended without a close frame".into())),
                 };
             }
         }
@@ -723,21 +704,27 @@ mod tests {
 
     #[test]
     fn the_path_of_a_call_follows_the_path_of_the_base() {
-        let at = |base: &str, path: &str| ApiBase::of("api_base", base).unwrap().at(path).to_string();
+        let at = |base: &str, path: &str, args: &[(&str, &str)]| {
+            ApiBase::of("api_base", base).unwrap().at(path, args).to_string()
+        };
         assert_eq!(
-            at("https://example.com/api", "/auth.test"),
+            at("https://example.com/api", "/auth.test", &[]),
             "https://example.com/api/auth.test"
         );
         assert_eq!(
-            at("https://example.com/api/", "/auth.test"),
+            at("https://example.com/api/", "/auth.test", &[]),
             "https://example.com/api/auth.test"
         );
         assert_eq!(
-            at("http://127.0.0.1:8080", "/open/v1/files"),
+            at("http://127.0.0.1:8080", "/open/v1/files", &[]),
             "http://127.0.0.1:8080/open/v1/files"
         );
         assert_eq!(
-            at("http://127.0.0.1:8080/", "/open/v1/resources/img_1?type=image"),
+            at(
+                "http://127.0.0.1:8080/",
+                "/open/v1/resources/img_1",
+                &[("type", "image")]
+            ),
             "http://127.0.0.1:8080/open/v1/resources/img_1?type=image"
         );
     }
@@ -842,8 +829,8 @@ mod tests {
     fn a_keepalive_pings_at_once() {
         let before = Instant::now();
         let keepalive = Keepalive::new(Duration::from_secs(10));
-        assert!(keepalive.next_ping() <= Instant::now());
-        assert!(keepalive.deadline() >= before + Duration::from_secs(25));
+        assert!(keepalive.next_ping <= Instant::now());
+        assert!(keepalive.deadline >= before + Duration::from_secs(25));
     }
 
     #[test]
@@ -852,10 +839,10 @@ mod tests {
         let mut keepalive = Keepalive::new(Duration::from_secs(10));
         keepalive.pinged();
         let pinged = Instant::now();
-        assert!(keepalive.next_ping() >= before + Duration::from_secs(10));
-        assert!(keepalive.next_ping() <= pinged + Duration::from_secs(10));
+        assert!(keepalive.next_ping >= before + Duration::from_secs(10));
+        assert!(keepalive.next_ping <= pinged + Duration::from_secs(10));
         keepalive.set_interval(Duration::from_secs(3));
-        assert!(keepalive.next_ping() <= pinged + Duration::from_secs(3));
+        assert!(keepalive.next_ping <= pinged + Duration::from_secs(3));
     }
 
     #[test]
@@ -867,7 +854,7 @@ mod tests {
     fn a_ping_interval_is_capped() {
         assert_eq!(
             Keepalive::new(Duration::MAX).silence(),
-            Keepalive::MAX_INTERVAL * 2 + Keepalive::MARGIN
+            MAX_INTERVAL * 2 + Keepalive::MARGIN
         );
     }
 

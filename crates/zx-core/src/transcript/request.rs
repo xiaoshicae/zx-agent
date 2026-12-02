@@ -233,15 +233,7 @@ mod tests {
 
     /// A request for `model` and nothing else.
     fn request_for(model: &str) -> Request {
-        Request {
-            model: model.into(),
-            messages: vec![],
-            tools: vec![],
-            max_tokens: None,
-            reasoning: None,
-            cache_key: None,
-            takes_images: false,
-        }
+        Request::new(model, vec![])
     }
 
     /// The IDs of the request configurations `transcript` recorded, oldest first.

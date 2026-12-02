@@ -242,10 +242,8 @@ impl OutputStore {
         }
     }
 
-    /// Remove the stored results older than [`OutputStoreConfig::max_age`]. Nothing when the
-    /// settings keep them, or when the directory is reached through a link below the working
-    /// directory, as for reading and storing; a file that cannot be removed waits for the next
-    /// session.
+    /// Remove the stored results older than [`OutputStoreConfig::max_age`], in a directory
+    /// that may be used (see the module documentation).
     async fn remove_expired(&self) {
         let Some(max_age) = self.config.max_age else {
             return;
@@ -369,9 +367,9 @@ fn is_output_file_name(name: &OsStr) -> bool {
 /// The hook that stores a long tool result as a file and leaves its first page in its
 /// place, as [`ReadOutputTool`] would return it: with a footer that says how to read on.
 ///
-/// Exempt the tools that page their own output, so that a page is not stored again. It runs
-/// after secret filtering by its stage, and the hook chain bounds and cancels its I/O. Before
-/// the first result it stores, it removes the expired ones ([`OutputStoreConfig::max_age`]).
+/// Exempt the tools that page their own output, so that a page is not stored again. The hook
+/// chain bounds and cancels its I/O; when it runs and what it removes are in the
+/// [module documentation](crate::output_store).
 pub struct SpillOutputs {
     store: OutputStore,
     exempt_tools: Vec<String>,
@@ -396,7 +394,6 @@ impl SpillOutputs {
 
 #[async_trait]
 impl Hook for SpillOutputs {
-    /// After redaction, so that saved output contains no known secret.
     fn stage(&self) -> HookStage {
         HookStage::Storage
     }
@@ -424,8 +421,7 @@ impl Hook for SpillOutputs {
                 // The first page, not only a reference: the model sees how the result starts
                 // without another request, and reads on only when it needs the rest.
                 Ok(id) => output.content = self.store.pager(&id).page(&output.content, 0)?,
-                // This hook runs after redaction, so the bounded result is already what the
-                // session would record without spilling; hiding it would only lose evidence.
+                // Inline, as the module documentation says.
                 Err(reason) => output
                     .content
                     .push_str(&format!("\n[not stored: {reason}; the result is shown inline]")),

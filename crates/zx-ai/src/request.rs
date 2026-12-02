@@ -49,6 +49,22 @@ pub struct Request {
     pub takes_images: bool,
 }
 
+impl Request {
+    /// A request to `model` of `messages` that declares no tools, leaves the output limit,
+    /// the reasoning and the prompt cache to the provider and the server, and sends no images.
+    pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
+        Self {
+            model: model.into(),
+            messages,
+            tools: Vec::new(),
+            max_tokens: None,
+            reasoning: None,
+            cache_key: None,
+            takes_images: false,
+        }
+    }
+}
+
 /// How hard a reasoning model thinks before it answers (pi: `ThinkingLevel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

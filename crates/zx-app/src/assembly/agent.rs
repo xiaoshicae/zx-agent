@@ -74,9 +74,8 @@ pub struct ConfiguredAgent {
     agent: Agent,
     provider: Arc<dyn Provider>,
     name: String,
-    auto_approve_commands: Vec<String>,
-    /// [`asks_before_commands`](Self::asks_before_commands).
-    commands_ask: bool,
+    /// [`auto_approve_commands`](Self::auto_approve_commands).
+    auto_approve_commands: Option<Vec<String>>,
     /// [`isolates_commands`](Self::isolates_commands).
     isolates_commands: bool,
     /// [`notices`](Self::notices).
@@ -90,11 +89,7 @@ impl ConfiguredAgent {
     /// The agent `name` of `app` that asks `model` and keeps its sessions in `place`, sharing
     /// what `app` read and connected. Startup reads; no session exists yet.
     ///
-    /// Configuration errors are reported here: an agent that cannot be found, an agent file or
-    /// a tool setting that cannot be used, a cost budget without prices, invalid provider
-    /// settings, a provider or an executor that no factory is registered for, approving every
-    /// call where commands run on this machine, skipping approvals there as root, and a part
-    /// of the host's whose name another part goes by.
+    /// Fails as [`Application::build`] does.
     pub(super) fn build(
         app: &Application,
         name: &str,
@@ -129,7 +124,7 @@ impl ConfiguredAgent {
         let offered = Offered {
             enabled: &enabled,
             session: &host.session,
-            mcp: &app.mcp.tools,
+            mcp: &app.mcp_tools,
         };
         let asked = Asked::new(app.overrides.asking, &permissions, &offered);
         let approvals_section = asked.section(approvals, &auto_approve_commands);
@@ -171,8 +166,10 @@ impl ConfiguredAgent {
             agent: Agent::new(role)?,
             provider,
             name,
-            auto_approve_commands,
-            commands_ask: !matches!(asked, Asked::Nothing),
+            auto_approve_commands: match asked {
+                Asked::Nothing => None,
+                Asked::Tools { .. } => Some(auto_approve_commands),
+            },
             isolates_commands,
             notices,
             place: place.clone(),
@@ -195,16 +192,12 @@ impl ConfiguredAgent {
         &self.provider
     }
 
-    /// The agent's auto-approved command prefixes, for a host to display.
-    pub fn auto_approve_commands(&self) -> &[String] {
-        &self.auto_approve_commands
-    }
-
-    /// Whether bash commands ask a person who answers approvals, but the
-    /// [auto-approved](Self::auto_approve_commands) ones: not when every call is approved, by
-    /// the agent or by the host ([`Asking::Never`]). For a host to display.
-    pub fn asks_before_commands(&self) -> bool {
-        self.commands_ask
+    /// The agent's auto-approved command prefixes, whose bash commands run without asking
+    /// while every other one asks a person who answers approvals; `None` when no command
+    /// asks, as every call is approved, by the agent or by the host ([`Asking::Never`]). For a
+    /// host to display.
+    pub fn auto_approve_commands(&self) -> Option<&[String]> {
+        self.auto_approve_commands.as_deref()
     }
 
     /// Whether the executor runs commands apart from this machine, in a sandbox such as the
@@ -269,7 +262,7 @@ fn shared_tools(app: &Application, enabled: &[String]) -> Vec<Arc<dyn Tool>> {
     app.tools
         .iter()
         .filter(|tool| enabled.iter().any(|name| name == tool.name()))
-        .chain(&app.mcp.tools)
+        .chain(&app.mcp_tools)
         .cloned()
         .collect()
 }
@@ -476,7 +469,7 @@ fn policies(
         .auto_approve(auto_approve);
         policies.push(BASH_APPROVAL, Arc::new(bash));
     }
-    (policies, ApprovalMode::Wait(app.settings.approval_timeout))
+    (policies, ApprovalMode::Wait(app.settings.config.approval_timeout()))
 }
 
 /// The hooks every session of the agent shares: continuation of up to `max_continuations`

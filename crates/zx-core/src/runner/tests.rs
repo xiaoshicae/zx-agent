@@ -27,11 +27,6 @@ fn config(provider: &Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> LoopConfig
     }
 }
 
-/// A runner without retries or limits.
-fn runner(config: LoopConfig, transcript: Transcript) -> Runner {
-    Runner::new(config, transcript)
-}
-
 /// Run `prompt` on `runner` to its end, cancelled by `cancel`, with a reader that drops
 /// the events.
 async fn run(runner: &mut Runner, prompt: &str, cancel: &CancellationToken) -> RunReport {
@@ -113,7 +108,7 @@ async fn compaction_write_failures_fail_the_run_before_any_further_model_request
             FauxStep::text(summary),
             FauxStep::text("must not execute"),
         ]));
-        let mut runner = runner(
+        let mut runner = Runner::new(
             LoopConfig {
                 compaction: compaction::Config {
                     trigger_bytes: Some(1024),
@@ -153,7 +148,7 @@ async fn a_cancelled_summary_whose_failure_cannot_be_recorded_ends_the_run_as_an
         cancel_on_request.cancel();
         FauxStep::Hang
     })]));
-    let mut runner = runner(
+    let mut runner = Runner::new(
         LoopConfig {
             compaction: compaction::Config {
                 trigger_bytes: Some(1024),
@@ -175,7 +170,7 @@ async fn a_cancelled_summary_whose_failure_cannot_be_recorded_ends_the_run_as_an
 async fn a_session_write_failure_fails_the_run() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("never sent")]));
     let transcript = Transcript::with_writer(SessionHeader::new(Path::new(".")), Box::new(FailingWriter));
-    let mut runner = runner(config(&provider, vec![]), transcript);
+    let mut runner = Runner::new(config(&provider, vec![]), transcript);
 
     let report = run(&mut runner, "go", &CancellationToken::new()).await;
 
@@ -193,7 +188,7 @@ async fn a_request_checkpoint_write_failure_prevents_the_request() {
     for rejected in ["request_config", "request_started"] {
         let provider = Arc::new(FauxProvider::new([FauxStep::text("never sent")]));
         let transcript = Transcript::with_writer(SessionHeader::new(Path::new(".")), RejectWrites::entry(rejected));
-        let mut runner = runner(config(&provider, vec![]), transcript);
+        let mut runner = Runner::new(config(&provider, vec![]), transcript);
 
         let report = run(&mut runner, "go", &CancellationToken::new()).await;
 
@@ -246,7 +241,7 @@ async fn a_start_record_write_failure_prevents_the_call() {
         SessionHeader::new(Path::new(".")),
         RejectWrites::entry("tool_call_started"),
     );
-    let mut runner = runner(config(&provider, vec![tool.clone()]), transcript);
+    let mut runner = Runner::new(config(&provider, vec![tool.clone()]), transcript);
 
     let report = run(&mut runner, "go", &CancellationToken::new()).await;
 
@@ -280,7 +275,7 @@ async fn a_recovery_write_failure_fails_the_run_before_any_request() {
     transcript.append_tool_call_started("c1", "counted").await.unwrap();
     let tool = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
     let provider = Arc::new(FauxProvider::new([FauxStep::text("never sent")]));
-    let mut runner = runner(config(&provider, vec![tool.clone()]), transcript);
+    let mut runner = Runner::new(config(&provider, vec![tool.clone()]), transcript);
 
     let report = run(&mut runner, "continue", &CancellationToken::new()).await;
 
@@ -307,7 +302,7 @@ async fn a_context_edit_write_failure_prevents_the_request() {
         SessionHeader::new(Path::new(".")),
         RejectWrites::containing("context_edit", "edit"),
     );
-    let mut runner = runner(config, transcript);
+    let mut runner = Runner::new(config, transcript);
     let report = run(&mut runner, "original", &CancellationToken::new()).await;
     assert_eq!(report.outcome, RunOutcome::Failed);
     assert!(report.error.unwrap().contains("disk full on edit"));
@@ -341,7 +336,7 @@ async fn a_failed_run_whose_last_entry_cannot_be_recorded_reports_both_failures(
     let mut config = config(&provider, vec![]);
     config.hooks.push("note", Arc::new(NoteAtTheEnd));
     let transcript = Transcript::with_writer(SessionHeader::new(Path::new(".")), RejectWrites::entry("custom"));
-    let mut runner = runner(config, transcript);
+    let mut runner = Runner::new(config, transcript);
 
     let report = run(&mut runner, "go", &CancellationToken::new()).await;
 

@@ -57,12 +57,7 @@ impl Credentials {
 /// and for a variable without a value; the error names the key, with the indexes.
 pub fn expand_table(table: &mut toml::Table, holds: &dyn Fn(&[&str]) -> Holds) -> Result<Credentials> {
     let mut found = Credentials::default();
-    let mut path = Vec::new();
-    for (key, value) in table.iter_mut() {
-        path.push(Step::Key(key.clone()));
-        expand_value(value, &mut path, holds, &mut found)?;
-        path.pop();
-    }
+    expand_entries(table, &mut Vec::new(), holds, &mut found)?;
     Ok(found)
 }
 
@@ -70,6 +65,22 @@ pub fn expand_table(table: &mut toml::Table, holds: &dyn Fn(&[&str]) -> Holds) -
 enum Step {
     Key(String),
     Index(usize),
+}
+
+/// The placeholders of the values of `table`, at `path`, replaced, and their credentials added
+/// to `found`.
+fn expand_entries(
+    table: &mut toml::Table,
+    path: &mut Vec<Step>,
+    holds: &dyn Fn(&[&str]) -> Holds,
+    found: &mut Credentials,
+) -> Result<()> {
+    for (key, value) in table.iter_mut() {
+        path.push(Step::Key(key.clone()));
+        expand_value(value, path, holds, found)?;
+        path.pop();
+    }
+    Ok(())
 }
 
 /// The placeholders of `value`, at `path`, replaced, and its credentials added to `found`.
@@ -89,14 +100,7 @@ fn expand_value(
             }
             Ok(())
         }
-        toml::Value::Table(table) => {
-            for (key, item) in table.iter_mut() {
-                path.push(Step::Key(key.clone()));
-                expand_value(item, path, holds, found)?;
-                path.pop();
-            }
-            Ok(())
-        }
+        toml::Value::Table(table) => expand_entries(table, path, holds, found),
         // They name no variable.
         toml::Value::Integer(_) | toml::Value::Float(_) | toml::Value::Boolean(_) | toml::Value::Datetime(_) => Ok(()),
     }

@@ -39,7 +39,7 @@ use self::storage::{Keeping, Storage, opening};
 use self::term::Tone;
 use self::turn::{Operation, TurnIo, drive_turn};
 use crate::application::{connect, open_or_create};
-use crate::cli::{self, ChatArgs};
+use crate::cli::ChatArgs;
 use crate::process::{EXIT_CANCELLED, EXIT_COMPLETED, EXIT_ERROR, with_telemetry};
 use crate::render::visible;
 
@@ -101,9 +101,7 @@ pub(crate) async fn run(args: ChatArgs) -> Result<u8> {
 
 async fn converse(args: ChatArgs, traces: Option<TraceHook>) -> Result<u8> {
     let ChatArgs {
-        base,
-        budget,
-        approvals,
+        agent,
         output: output_mode,
         deltas,
         color,
@@ -111,9 +109,7 @@ async fn converse(args: ChatArgs, traces: Option<TraceHook>) -> Result<u8> {
         no_session,
         resume,
     } = args;
-    let app = connect(cli::overrides(base, &budget, &approvals))
-        .await?
-        .set_traces(traces);
+    let app = connect(agent.overrides()).await?.set_traces(traces);
     let mode = if std::io::stdin().is_terminal() {
         InputMode::Terminal
     } else {

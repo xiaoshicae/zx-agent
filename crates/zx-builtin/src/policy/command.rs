@@ -121,10 +121,7 @@ impl CommandPolicy {
     /// A policy with the default denied patterns, denied programs and programs whose arguments are data.
     pub fn new() -> Self {
         Self {
-            denied_patterns: DEFAULT_DENIED_PATTERNS
-                .iter()
-                .map(|pattern| normalize(pattern))
-                .collect(),
+            denied_patterns: non_empty(DEFAULT_DENIED_PATTERNS, normalize),
             denied_programs: non_empty(DEFAULT_DENIED_PROGRAMS, program_name),
             data_argument_programs: non_empty(DEFAULT_DATA_ARGUMENT_PROGRAMS, program_name),
         }

@@ -58,29 +58,45 @@ pub(super) fn failed(error: &str) {
     print_line(&line.to_string());
 }
 
-/// The thread of `key` in a log line: `null` for a direct chat.
-fn thread(key: &SessionKey) -> Value {
-    json!(key.thread.as_ref().map(|thread| thread.0.as_str()))
+/// Where the conversation `key` is, as a log line says it: `platform`, `chat`, and `thread`,
+/// `null` for a direct chat.
+fn place(key: &SessionKey) -> Map<String, Value> {
+    let mut place = Map::new();
+    place.insert("platform".into(), json!(key.platform));
+    place.insert("chat".into(), json!(key.chat.0));
+    place.insert(
+        "thread".into(),
+        json!(key.thread.as_ref().map(|thread| thread.0.as_str())),
+    );
+    place
+}
+
+/// The line of type `kind` about the conversation `key`: where it is ([`place`]), then the
+/// object `fields`.
+fn line(kind: &str, key: &SessionKey, fields: Value) -> Value {
+    let mut line = Map::new();
+    line.insert("type".into(), json!(kind));
+    line.extend(place(key));
+    if let Value::Object(fields) = fields {
+        line.extend(fields);
+    }
+    Value::Object(line)
 }
 
 /// The `run` line of `record`: where it ran, how it ended, and what it used.
 fn run_line(record: &RunRecord) -> Value {
     let usage = &record.usage;
-    let mut line = Map::new();
-    line.insert("type".into(), json!("run"));
-    line.insert("platform".into(), json!(record.key.platform));
-    line.insert("chat".into(), json!(record.key.chat.0));
-    line.insert("thread".into(), thread(&record.key));
-    insert_end(&mut line, record.end);
-    line.insert("modelRequests".into(), json!(record.model_requests));
-    line.insert("inputTokens".into(), json!(usage.input));
-    line.insert("outputTokens".into(), json!(usage.output));
-    line.insert("cacheReadTokens".into(), json!(usage.cache_read));
-    line.insert("cacheWriteTokens".into(), json!(usage.cache_write));
-    line.insert("cost".into(), json!(usage.total_cost));
-    line.insert("durationMs".into(), json!(record.duration_ms));
-    line.insert("timeMs".into(), json!(now_ms()));
-    Value::Object(line)
+    let mut fields = Map::new();
+    insert_end(&mut fields, record.end);
+    fields.insert("modelRequests".into(), json!(record.model_requests));
+    fields.insert("inputTokens".into(), json!(usage.input));
+    fields.insert("outputTokens".into(), json!(usage.output));
+    fields.insert("cacheReadTokens".into(), json!(usage.cache_read));
+    fields.insert("cacheWriteTokens".into(), json!(usage.cache_write));
+    fields.insert("cost".into(), json!(usage.total_cost));
+    fields.insert("durationMs".into(), json!(record.duration_ms));
+    fields.insert("timeMs".into(), json!(now_ms()));
+    line("run", &record.key, Value::Object(fields))
 }
 
 /// Put into `line` what a run was and how it `end`ed: `work` (`prompt` or `compaction`),
@@ -108,47 +124,30 @@ pub(super) struct Log;
 impl ServerSink for Log {
     fn emit(&self, event: &ServerEvent) {
         let line = match event {
-            ServerEvent::Approval(record) => json!({
-                "type": "approval",
-                "platform": record.key.platform,
-                "chat": record.key.chat.0,
-                "thread": thread(&record.key),
-                "toolCallId": record.tool_call_id,
-                "tool": record.tool,
-                "approvalId": record.approval_id.as_ref().map(|id| id.0.as_str()),
-                "user": record.user.as_ref().map(|user| user.0.as_str()),
-                "result": record.result,
-                "endedMs": record.ended_ms,
-            }),
-            ServerEvent::Released { key } => json!({
-                "type": "released",
-                "platform": key.platform,
-                "chat": key.chat.0,
-                "thread": thread(key),
-                "timeMs": now_ms(),
-            }),
-            ServerEvent::Unauthorized { key, user } => json!({
-                "type": "unauthorized",
-                "platform": key.platform,
-                "chat": key.chat.0,
-                "thread": thread(key),
-                "user": user.0,
-                "timeMs": now_ms(),
-            }),
-            ServerEvent::Triggered { key, source } => json!({
-                "type": "triggered",
-                "platform": key.platform,
-                "chat": key.chat.0,
-                "thread": thread(key),
-                "source": source,
-                "timeMs": now_ms(),
-            }),
+            ServerEvent::Approval(record) => line(
+                "approval",
+                &record.key,
+                json!({
+                    "toolCallId": record.tool_call_id,
+                    "tool": record.tool,
+                    "approvalId": record.approval_id.as_ref().map(|id| id.0.as_str()),
+                    "user": record.user.as_ref().map(|user| user.0.as_str()),
+                    "result": record.result,
+                    "endedMs": record.ended_ms,
+                }),
+            ),
+            ServerEvent::Released { key } => line("released", key, json!({"timeMs": now_ms()})),
+            ServerEvent::Unauthorized { key, user } => {
+                line("unauthorized", key, json!({"user": user.0, "timeMs": now_ms()}))
+            }
+            ServerEvent::Triggered { key, source } => {
+                line("triggered", key, json!({"source": source, "timeMs": now_ms()}))
+            }
+            // The conversation, when there is one, comes after the error.
             ServerEvent::Failed { key, error } => {
                 let mut line = json!({"type": "failed", "error": error, "timeMs": now_ms()});
                 if let (Some(key), Value::Object(fields)) = (key, &mut line) {
-                    fields.insert("platform".into(), json!(key.platform));
-                    fields.insert("chat".into(), json!(key.chat.0));
-                    fields.insert("thread".into(), thread(key));
+                    fields.extend(place(key));
                 }
                 line
             }

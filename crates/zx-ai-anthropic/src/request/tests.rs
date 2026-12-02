@@ -45,15 +45,7 @@ fn result(id: &str, content: &str) -> Message {
 }
 
 fn request(messages: Vec<Message>) -> Request {
-    Request {
-        model: "m".into(),
-        messages,
-        tools: vec![],
-        max_tokens: None,
-        reasoning: None,
-        cache_key: None,
-        takes_images: false,
-    }
+    Request::new("m", messages)
 }
 
 /// The body of `request` to the provider `p`, written as `updates` says.

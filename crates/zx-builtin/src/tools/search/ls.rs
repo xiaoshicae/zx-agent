@@ -49,7 +49,7 @@ impl Args {
 
     /// The shell script: the directory's entries, sorted, at most `limit + 1` of them.
     fn script(&self, limit: usize) -> String {
-        let path = quote(&search_path(self.path.as_deref()));
+        let path = quote(search_path(self.path.as_deref()));
         // -A: dotfiles without . and ..; -p: '/' after directories; -1: one per line.
         format!("LC_ALL=C ls -1Ap -- {path} | {}", first_lines(limit))
     }

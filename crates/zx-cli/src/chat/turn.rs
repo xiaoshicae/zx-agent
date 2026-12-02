@@ -367,30 +367,23 @@ async fn busy(session: &Session, io: &TurnIo<'_>, state: &mut TurnState, command
             }
         },
         Command::Quit | Command::New => unreachable!("quit and new end the operation above"),
-        Command::Model(_) => output.line(
-            Tone::Warn,
-            "[chat] wait for the current task or cancel it before changing models",
-        ),
-        Command::Reasoning(_) => output.line(
-            Tone::Warn,
-            "[chat] wait for the current task or cancel it before changing the reasoning level",
-        ),
-        Command::Continue => output.line(
-            Tone::Warn,
-            "[chat] session is busy; wait for the current operation or cancel it before /continue",
-        ),
-        Command::Status => output.line(
-            Tone::Warn,
-            "[chat] wait for the current task or cancel it before /status",
-        ),
+        Command::Model(_) => refuse_while_busy(output, "changing models"),
+        Command::Reasoning(_) => refuse_while_busy(output, "changing the reasoning level"),
+        Command::Continue => refuse_while_busy(output, "/continue"),
+        Command::Status => refuse_while_busy(output, "/status"),
         Command::Help => help(output),
-        Command::Compact => output.line(
-            Tone::Warn,
-            "[chat] session is busy; wait for the current operation or cancel it before /compact",
-        ),
+        Command::Compact => refuse_while_busy(output, "/compact"),
         Command::Invalid(message) => output.line(Tone::Warn, &format!("[chat] {}", visible(&message))),
         Command::Empty => {}
     }
+}
+
+/// Refuse `what`, a command that waits for the operation to end.
+fn refuse_while_busy(output: &Output, what: &str) {
+    output.line(
+        Tone::Warn,
+        &format!("[chat] wait for the current task or cancel it before {what}"),
+    );
 }
 
 /// Cancel the operation, read it to its end and report how far it got.

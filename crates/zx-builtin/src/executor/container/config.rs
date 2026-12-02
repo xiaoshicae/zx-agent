@@ -12,7 +12,7 @@ use serde::Deserialize;
 use crate::executor::environment::{OPENED_LABEL, OS_LABEL, WORKING_DIRECTORY_LABEL, current_time, pretty_name};
 
 /// The user commands run as when the agent itself runs as root, or off Unix: nobody.
-pub(super) const NOBODY: &str = "65534:65534";
+const NOBODY: &str = "65534:65534";
 /// The prefix of the line of the start-up probe's output that holds `uname -m`.
 pub(super) const ARCH_FIELD: &str = "arch=";
 /// The prefix of the line of the start-up probe's output that holds `uname -r`.
@@ -236,11 +236,11 @@ impl fmt::Display for Network {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Platform {
     /// Contents of `/etc/os-release`; empty when the image has none.
-    pub(super) os_release: String,
+    os_release: String,
     /// `uname -r`: the kernel the container shares with its host.
-    pub(super) kernel: String,
+    kernel: String,
     /// `uname -m`.
-    pub(super) arch: String,
+    arch: String,
 }
 
 /// The agent's own `uid:gid`, so that files written in the workspace belong to its user; nobody

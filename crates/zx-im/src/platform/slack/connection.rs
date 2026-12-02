@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::SlackChannel;
 use super::events::{Me, decisions, message};
-use crate::platform::{Connection, Ended, Keepalive, Next, Socket, keep, next_message, open_socket, report};
+use crate::platform::{Connection, Ended, Keepalive, Socket, keep, next_message, open_socket, report};
 use crate::{ImError, Inbound, Inlet};
 
 impl SlackChannel {
@@ -54,14 +54,12 @@ impl SlackChannel {
         let ping = Message::Ping(Bytes::new());
         loop {
             let text = match next_message(&mut socket, &mut keepalive, &ping, cancel).await {
-                Next::Message(Message::Text(text)) => text,
+                Ok(Message::Text(text)) => text,
                 // tungstenite answers pings itself, and the pongs answer ours; Slack sends no
                 // binary frames.
-                Next::Message(Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_)) => continue,
-                Next::Message(Message::Close(_)) => return Ended::Closed,
-                Next::Lost(why) => return Ended::Lost(why),
-                Next::Silent(silence) => return Ended::Silent(silence),
-                Next::Cancelled => return Ended::Cancelled,
+                Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_)) => continue,
+                Ok(Message::Close(_)) => return Ended::Closed,
+                Err(ended) => return ended,
             };
             let Some(frame) = self.frame_of(&text) else {
                 continue;

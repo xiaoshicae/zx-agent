@@ -284,7 +284,7 @@ impl<'a> Compactor<'a> {
                 "kept system messages and latest input already exceed trigger_bytes; raise it or start a new session"
             );
             ensure!(
-                self.below_token_trigger(estimated_tokens(kept)),
+                self.token_trigger().is_none_or(|limit| estimated_tokens(kept) < limit),
                 "kept system messages and latest input already exceed trigger_tokens; raise it or start a new session"
             );
         }
@@ -294,16 +294,6 @@ impl<'a> Compactor<'a> {
     /// The token trigger for the model that is asked, if one applies to it.
     fn token_trigger(&self) -> Option<u64> {
         self.compaction.trigger_tokens_for(self.models, self.model)
-    }
-
-    /// Whether `tokens` lie below the token trigger, or no token trigger applies.
-    fn below_token_trigger(&self, tokens: u64) -> bool {
-        self.token_trigger().is_none_or(|limit| tokens < limit)
-    }
-
-    /// Whether `tokens` pass the token trigger, as a request's trigger check counts it.
-    fn above_token_trigger(&self, tokens: u64) -> bool {
-        self.token_trigger().is_some_and(|limit| tokens > limit)
     }
 
     /// Who makes the summary of `source`, as the start records it. Of a request it records
@@ -411,15 +401,11 @@ impl<'a> Compactor<'a> {
     async fn record_request(&mut self, compaction_id: &str, input: String) -> Result<(Request, String)> {
         let system_timestamp = now_ms();
         let user_timestamp = now_ms();
+        // No images: the records reach the summary as text, their images as their media types.
+        let messages = summary_messages(SUMMARY_INSTRUCTIONS, input, system_timestamp, user_timestamp);
         let request = Request {
-            model: self.model.to_string(),
-            messages: summary_messages(SUMMARY_INSTRUCTIONS, input, system_timestamp, user_timestamp),
-            tools: Vec::new(),
             max_tokens: Some(self.compaction.max_summary_tokens),
-            reasoning: None,
-            cache_key: None,
-            // The records reach the summary as text, their images as their media types.
-            takes_images: false,
+            ..Request::new(self.model, messages)
         };
         let source = RequestSource::Summary {
             compaction_id: compaction_id.into(),
@@ -529,7 +515,10 @@ impl<'a> Compactor<'a> {
         // With no answer to measure it yet, the new context's tokens are estimated from its
         // bytes, as the next request's trigger check estimates them.
         ensure!(
-            !self.automatic() || !self.above_token_trigger(estimated_tokens(output_bytes)),
+            !self.automatic()
+                || self
+                    .token_trigger()
+                    .is_none_or(|limit| estimated_tokens(output_bytes) <= limit),
             "kept context still exceeds trigger_tokens; reduce the kept input or raise the trigger"
         );
         if self.cancel.is_cancelled() {

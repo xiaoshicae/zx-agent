@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use zx_ai::provider::Answer;
 use zx_ai::{AssistantMessage, ContentBlock, Delta, ProviderError, StopReason, ToolCall, Usage};
+use zx_util::time::now_ms;
 
 use crate::failure::kind;
 
@@ -44,11 +45,12 @@ pub(crate) struct Accumulator {
 }
 
 impl Accumulator {
-    pub(crate) fn new(provider: &str, model: &str, timestamp: u64) -> Self {
+    /// The answer of `model` through `provider` to a request that starts now.
+    pub(crate) fn new(provider: &str, model: &str) -> Self {
         Self {
             provider: provider.to_string(),
             model: model.to_string(),
-            timestamp,
+            timestamp: now_ms(),
             blocks: Vec::new(),
             tool_positions: HashMap::new(),
             usage: Usage::default(),
@@ -248,28 +250,6 @@ impl Accumulator {
             })
             .collect()
     }
-
-    fn message(
-        &self,
-        stop_reason: StopReason,
-        error_message: Option<String>,
-        provider_error: Option<ProviderError>,
-    ) -> AssistantMessage {
-        AssistantMessage {
-            content: self.content(),
-            provider: self.provider.clone(),
-            model: self.model.clone(),
-            usage: self.usage.clone(),
-            stop_reason,
-            error_message,
-            provider_error,
-            timestamp: self.timestamp,
-            duration_ms: None,
-            response_id: self.response_id.clone(),
-            response_model: self.response_model.clone(),
-            input_transformations: Vec::new(),
-        }
-    }
 }
 
 impl Answer for Accumulator {
@@ -298,21 +278,31 @@ impl Answer for Accumulator {
             ),
         };
         let provider_error = error.is_some().then(|| ProviderError {
-            kind: kind::of_finish_reason(reason),
-            status: None,
             code: Some(reason.to_string()),
-            retry_after_ms: None,
+            ..kind::of_finish_reason(reason).into()
         });
-        Ok(self.message(stop_reason, error, provider_error))
+        Ok(AssistantMessage {
+            error_message: error,
+            provider_error,
+            ..self.message(stop_reason)
+        })
     }
 
-    fn failure(
-        &self,
-        stop_reason: StopReason,
-        error_message: impl Into<String>,
-        provider_error: Option<ProviderError>,
-    ) -> AssistantMessage {
-        self.message(stop_reason, Some(error_message.into()), provider_error)
+    fn message(&self, stop_reason: StopReason) -> AssistantMessage {
+        AssistantMessage {
+            content: self.content(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            usage: self.usage.clone(),
+            stop_reason,
+            error_message: None,
+            provider_error: None,
+            timestamp: self.timestamp,
+            duration_ms: None,
+            response_id: self.response_id.clone(),
+            response_model: self.response_model.clone(),
+            input_transformations: Vec::new(),
+        }
     }
 }
 
@@ -328,7 +318,7 @@ mod tests {
 
     #[test]
     fn accumulates_text_tool_calls_and_usage() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         let deltas = apply_all(
             &mut acc,
             &[
@@ -362,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_count_left_out_of_a_later_usage_object_keeps_its_value() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         apply_all(
             &mut acc,
             &[
@@ -384,7 +374,7 @@ mod tests {
 
     /// An answer whose tool call broke off in its arguments, before a finish reason came.
     fn cut_off_call() -> Accumulator {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         acc.apply(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"bash","arguments":"{\"command\":"}}]}}]}));
         acc
     }
@@ -396,13 +386,13 @@ mod tests {
 
     #[test]
     fn a_call_whose_arguments_broke_off_carries_an_arguments_error() {
-        let failed = cut_off_call().failure(StopReason::Error, "cut off", None);
+        let failed = cut_off_call().message(StopReason::Error);
         assert!(failed.tool_calls().next().unwrap().arguments_error.is_some());
     }
 
     #[test]
     fn interleaved_argument_deltas_identify_their_tool_call() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         let deltas = apply_all(
             &mut acc,
             &[
@@ -435,7 +425,7 @@ mod tests {
 
     #[test]
     fn stop_with_tool_calls_is_tool_use() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         acc.apply(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"x","arguments":"{}"}}]},"finish_reason":"stop"}]}));
         assert_eq!(acc.finish().unwrap().stop_reason, StopReason::ToolUse);
     }
@@ -443,7 +433,7 @@ mod tests {
     #[test]
     fn only_known_finish_reasons_succeed() {
         let finish = |reason: &str| {
-            let mut acc = Accumulator::new("p", "m", 1);
+            let mut acc = Accumulator::new("p", "m");
             acc.apply(&json!({"choices":[{"delta":{"content":"x"},"finish_reason":reason}]}));
             acc.finish().unwrap()
         };
@@ -467,7 +457,7 @@ mod tests {
     #[test]
     fn an_unknown_finish_reason_is_not_retried_whatever_its_name() {
         for reason in ["timeout", "server_error", "rate_limit_exceeded", "network_error"] {
-            let mut acc = Accumulator::new("p", "m", 1);
+            let mut acc = Accumulator::new("p", "m");
             acc.apply(&json!({"choices":[{"delta":{"content":"x"},"finish_reason":reason}]}));
             let message = acc.finish().unwrap();
 
@@ -478,7 +468,7 @@ mod tests {
 
     #[test]
     fn content_filter_ends_with_an_error() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         apply_all(
             &mut acc,
             &[json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"content_filter"}]})],
@@ -491,7 +481,7 @@ mod tests {
 
     #[test]
     fn tool_calls_without_an_id_are_named_by_index() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         apply_all(
             &mut acc,
             &[
@@ -504,7 +494,7 @@ mod tests {
 
     /// The calls of the answer that `chunks` stream, as `(id, name, arguments)`.
     fn streamed_calls(chunks: &[Value]) -> Vec<(String, String, Value)> {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         apply_all(&mut acc, chunks);
         acc.apply(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}));
         let message = acc.finish().unwrap();
@@ -562,7 +552,7 @@ mod tests {
 
     #[test]
     fn records_reasoning_from_the_reasoning_field() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         apply_all(
             &mut acc,
             &[json!({"choices":[{"delta":{"reasoning":"think"},"finish_reason":"stop"}]})],
@@ -576,7 +566,7 @@ mod tests {
 
     #[test]
     fn reads_cache_hits_from_prompt_cache_hit_tokens() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         acc.apply(
             &json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"prompt_cache_hit_tokens":6}}),
         );
@@ -585,14 +575,14 @@ mod tests {
 
     #[test]
     fn a_missing_total_is_computed_without_overflowing() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         acc.apply(&json!({"choices":[],"usage":{"prompt_tokens":u64::MAX,"completion_tokens":1}}));
         assert_eq!(acc.usage.total_tokens, u64::MAX);
     }
 
     #[test]
     fn records_the_field_reasoning_arrived_in() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         apply_all(
             &mut acc,
             &[
@@ -610,7 +600,7 @@ mod tests {
 
     #[test]
     fn usage_counts_cache_writes_and_reasoning_tokens() {
-        let mut acc = Accumulator::new("p", "m", 0);
+        let mut acc = Accumulator::new("p", "m");
         acc.apply(&json!({"choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}]}));
         acc.apply(&json!({"choices": [], "usage": {
             "prompt_tokens": 20, "completion_tokens": 7, "total_tokens": 27,
@@ -624,7 +614,7 @@ mod tests {
 
     #[test]
     fn the_response_id_and_a_differing_model_name_are_kept() {
-        let mut acc = Accumulator::new("p", "gpt-x", 0);
+        let mut acc = Accumulator::new("p", "gpt-x");
         acc.apply(&json!({"id": "chatcmpl-1", "model": "gpt-x-2026-01-01", "choices": [{"index": 0, "delta": {"content": "a"}}]}));
         acc.apply(&json!({"id": "chatcmpl-2", "model": "other", "choices": [{"index": 0, "delta": {"content": "b"}, "finish_reason": "stop"}]}));
         let message = acc.finish().unwrap();
@@ -635,11 +625,11 @@ mod tests {
         );
         assert_eq!(message.response_model.as_deref(), Some("gpt-x-2026-01-01"));
 
-        let mut same = Accumulator::new("p", "gpt-x", 0);
+        let mut same = Accumulator::new("p", "gpt-x");
         same.apply(&json!({"id": "", "model": "gpt-x", "choices": [{"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]}));
         let message = same.finish().unwrap();
         assert_eq!((message.response_id, message.response_model), (None, None));
-        let failed = Accumulator::new("p", "gpt-x", 0).failure(StopReason::Error, "boom", None);
+        let failed = Accumulator::new("p", "gpt-x").message(StopReason::Error);
         assert_eq!(failed.response_id, None);
     }
 }

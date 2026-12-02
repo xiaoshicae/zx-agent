@@ -57,7 +57,7 @@ impl Running<'_> {
                 retry.max_delay
             )));
         }
-        self.scope.schedule_retry(&mut self.accounting, failed, failed_id).await
+        self.scope.schedule_retry(failed, failed_id, &mut self.accounting).await
     }
 }
 
@@ -122,9 +122,9 @@ impl RunScope<'_> {
     /// run when the session cannot record the edit or the wait is cancelled.
     pub(super) async fn schedule_retry(
         &mut self,
-        accounting: &mut RunAccounting,
         failed: &AssistantMessage,
         failed_id: &str,
+        accounting: &mut RunAccounting,
     ) -> Result<(), RunStop> {
         let config = self.config;
         let retry = &config.retry;

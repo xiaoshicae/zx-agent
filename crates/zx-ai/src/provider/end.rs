@@ -42,13 +42,9 @@ pub trait Answer {
     /// ended, which [`end`] reports as broken off.
     fn finish(&self) -> Result<AssistantMessage, String>;
 
-    /// The message so far, ended by `stop_reason` with `error_message` and its `provider_error`.
-    fn failure(
-        &self,
-        stop_reason: StopReason,
-        error_message: impl Into<String>,
-        provider_error: Option<ProviderError>,
-    ) -> AssistantMessage;
+    /// The message so far, ended by `stop_reason`, without an error: [`end`] adds the error of
+    /// a failure.
+    fn message(&self, stop_reason: StopReason) -> AssistantMessage;
 }
 
 /// End the provider's stream with the message that `outcome` makes of `answer`, timed from
@@ -58,19 +54,28 @@ pub async fn end(outcome: Result<(), Failure>, answer: &impl Answer, started: In
     let mut message = match outcome {
         // A stream that ends before saying how the answer ended broke off, as when a gateway
         // or proxy cuts it: asking again may get the whole answer (pi: `connection.?closed`).
-        Ok(()) => answer.finish().unwrap_or_else(|error| {
-            answer.failure(StopReason::Error, error, Some(ProviderErrorKind::Transport.into()))
+        Ok(()) => answer.finish().unwrap_or_else(|error| AssistantMessage {
+            error_message: Some(error),
+            provider_error: Some(ProviderErrorKind::Transport.into()),
+            ..answer.message(StopReason::Error)
         }),
-        Err(Failure::Aborted) => answer.failure(StopReason::Aborted, ABORTED_MESSAGE, None),
+        Err(Failure::Aborted) => AssistantMessage {
+            error_message: Some(ABORTED_MESSAGE.to_string()),
+            ..answer.message(StopReason::Aborted)
+        },
         Err(Failure::Closed) => return,
         Err(Failure::Error {
             provider_error,
             error_message,
-        }) => answer.failure(StopReason::Error, error_message, Some(provider_error)),
+        }) => AssistantMessage {
+            error_message: Some(error_message),
+            provider_error: Some(provider_error),
+            ..answer.message(StopReason::Error)
+        },
     };
     message.duration_ms = Some(duration_ms(started.elapsed()));
     // Once the consumer closes, a terminal event has nobody left to report to.
-    send_event(tx, StreamEvent::End(Box::new(message))).await;
+    let _ = send_event(tx, StreamEvent::End(Box::new(message))).await;
 }
 
 #[cfg(test)]
@@ -89,17 +94,9 @@ mod tests {
             Err("the stream ended without a finish reason".into())
         }
 
-        fn failure(
-            &self,
-            stop_reason: StopReason,
-            error_message: impl Into<String>,
-            provider_error: Option<ProviderError>,
-        ) -> AssistantMessage {
-            AssistantMessage {
-                content: vec![ContentBlock::Text { text: "so far".into() }],
-                provider_error,
-                ..AssistantMessage::failure("p", "m", stop_reason, error_message)
-            }
+        fn message(&self, stop_reason: StopReason) -> AssistantMessage {
+            let content = vec![ContentBlock::Text { text: "so far".into() }];
+            AssistantMessage::new("p", "m", stop_reason, content)
         }
     }
 

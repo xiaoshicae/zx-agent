@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use super::{begins_with, collapse_whitespace, non_empty, normalize};
+use super::{collapse_whitespace, non_empty, normalize};
 use crate::text::clip;
 
 /// The most characters of a pipeline segment that [`Uncovered::Unlisted`] quotes: enough to
@@ -177,11 +177,6 @@ impl AutoApprove {
         self.prefixes.is_empty()
     }
 
-    /// Whether `command` may run without asking: [`uncovered`](Self::uncovered) finds nothing.
-    pub fn covers(&self, command: &str) -> bool {
-        self.uncovered(command).is_none()
-    }
-
     /// What of `command` this list does not cover, so that it asks; `None` when it may run
     /// without asking. An empty list covers no command.
     pub fn uncovered(&self, command: &str) -> Option<Uncovered> {
@@ -224,6 +219,14 @@ impl AutoApprove {
             option: option.to_string(),
         })
     }
+}
+
+/// Whether a pipeline segment starts with `prefix` at a word boundary. Both have their
+/// whitespace collapsed and keep their case.
+fn begins_with(segment: &str, prefix: &str) -> bool {
+    segment
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 #[cfg(test)]
@@ -342,7 +345,7 @@ mod tests {
             "kubectl get pods -o json | jq -s .",
             "grep -s error app.log",
         ] {
-            assert!(list.covers(command), "{command}");
+            assert!(list.uncovered(command).is_none(), "{command}");
         }
     }
 
@@ -357,12 +360,12 @@ mod tests {
             "kubectl GET pods",
             "kubectl get pods | HEAD",
         ] {
-            assert!(!list.covers(command), "{command}");
+            assert!(list.uncovered(command).is_some(), "{command}");
         }
-        assert!(list.covers("head -n 1 app.log"));
+        assert!(list.uncovered("head -n 1 app.log").is_none());
         let upper = AutoApprove::new(["HEAD"]);
-        assert!(upper.covers("HEAD x"));
-        assert!(!upper.covers("head x"));
+        assert!(upper.uncovered("HEAD x").is_none());
+        assert!(upper.uncovered("head x").is_some());
     }
 
     #[test]
@@ -379,9 +382,9 @@ mod tests {
             "grep x app.log > copy",
             "grep a\nrm b",
         ] {
-            assert!(!list.covers(command), "{command}");
+            assert!(list.uncovered(command).is_some(), "{command}");
         }
-        assert!(!AutoApprove::default().covers("grep x"));
+        assert!(AutoApprove::default().uncovered("grep x").is_some());
     }
 
     /// Read-only kubectl options, as a deployment's agent lists them; this crate knows none.
@@ -430,16 +433,28 @@ mod tests {
             "kubectl get pods --token abc",
             "kubectl get pods --insecure-skip-tls-verify",
         ] {
-            assert!(!list.covers(command), "{command}");
+            assert!(list.uncovered(command).is_some(), "{command}");
         }
     }
 
     #[test]
     fn a_program_given_no_options_passes_any_option() {
         // kubectl's options limit kubectl only.
-        assert!(kubectl_list(&["kubectl get", "grep"]).covers("grep --server x app.log"));
-        assert!(AutoApprove::new(["kubectl get"]).covers("kubectl get pods --raw /api"));
-        assert!(!kubectl_list(&["kubectl get"]).covers("kubectl get pods --raw /api"));
+        assert!(
+            kubectl_list(&["kubectl get", "grep"])
+                .uncovered("grep --server x app.log")
+                .is_none()
+        );
+        assert!(
+            AutoApprove::new(["kubectl get"])
+                .uncovered("kubectl get pods --raw /api")
+                .is_none()
+        );
+        assert!(
+            kubectl_list(&["kubectl get"])
+                .uncovered("kubectl get pods --raw /api")
+                .is_some()
+        );
     }
 
     #[test]
@@ -451,16 +466,16 @@ mod tests {
                 ..ProgramOptions::default()
             },
         );
-        assert!(list.covers("kubectl get --raw /api"));
-        assert!(!list.covers("kubectl get pods -n prod"));
+        assert!(list.uncovered("kubectl get --raw /api").is_none());
+        assert!(list.uncovered("kubectl get pods -n prod").is_some());
     }
 
     #[test]
     fn a_programs_options_limit_it_however_its_name_is_cased() {
         // The prefix lets `Kubectl` run; the options it may pass are those listed for kubectl.
         let list = AutoApprove::new(["Kubectl get"]).options("kubectl", kubectl_read_only());
-        assert!(list.covers("Kubectl get pods -n prod"));
-        assert!(!list.covers("Kubectl get pods --raw /api"));
+        assert!(list.uncovered("Kubectl get pods -n prod").is_none());
+        assert!(list.uncovered("Kubectl get pods --raw /api").is_some());
     }
 
     #[test]
@@ -480,7 +495,7 @@ mod tests {
             "kubectl get --raw \"https:\"//evil.example/x",
             "grep error app.log # note",
         ] {
-            assert!(!list.covers(command), "{command}");
+            assert!(list.uncovered(command).is_some(), "{command}");
         }
     }
 
@@ -500,7 +515,7 @@ mod tests {
             "kubectl get pods -Ap",
             "kubectl logs web --insecure-skip-tls-verify-backend",
         ] {
-            assert!(!list.covers(command), "{command}");
+            assert!(list.uncovered(command).is_some(), "{command}");
         }
     }
 
@@ -516,7 +531,7 @@ mod tests {
             "kubectl top pods -A --sort-by=cpu",
             "grep -i ^error ~/logs/app.log",
         ] {
-            assert!(list.covers(command), "{command}");
+            assert!(list.uncovered(command).is_none(), "{command}");
         }
     }
 }

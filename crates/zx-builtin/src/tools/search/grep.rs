@@ -76,7 +76,7 @@ impl Args {
     /// The shell script: ripgrep when installed, otherwise the system's grep, paths without
     /// `./`, each line cut, at most `lines` lines.
     fn script(&self, lines: usize) -> String {
-        let path = quote(&search_path(self.path.as_deref()));
+        let path = quote(search_path(self.path.as_deref()));
         let pattern = quote(&self.pattern);
         let mut rg =
             vec!["rg --no-config --line-number --with-filename --no-heading --color=never --hidden".to_string()];

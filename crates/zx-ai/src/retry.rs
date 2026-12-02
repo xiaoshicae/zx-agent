@@ -1,9 +1,7 @@
 //! Retry decisions and backoff (pi: packages/ai/src/utils/retry.ts; the jitter follows
 //! provider-retry.ts; the defaults are those of coding-agent/src/core/settings-defaults.ts).
 //!
-//! What went wrong is the provider's to say, as the [`ProviderErrorKind`] of a failed
-//! message; whether to ask again, or to compact a context that overflowed instead, is decided
-//! here from that kind alone.
+//! The decisions read the [`ProviderErrorKind`] of a failed message, as that type says.
 
 use std::time::Duration;
 

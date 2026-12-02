@@ -1,7 +1,7 @@
 //! What a failed response says besides its status: an excerpt of its body and the wait it
 //! asks for, read as milliseconds, seconds or an HTTP date (pi: provider-retry.ts); and the
-//! failure of a connection. What kind of failure a status, an error code or a wording is,
-//! each provider says.
+//! failures of a connection and of a server that does not stream. What kind of failure a
+//! status, an error code or a wording is, each provider says.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -54,6 +54,18 @@ pub fn answers_json(response: &reqwest::Response) -> bool {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"))
+}
+
+/// The failure of a server that answered with the JSON document `body`, which holds no error,
+/// instead of an event stream ([`answers_json`]).
+pub fn unstreamed_failure(body: &[u8]) -> Failure {
+    Failure::error(
+        ProviderErrorKind::Protocol,
+        format!(
+            "the server answered with JSON instead of an event stream; it may not support streaming: {}",
+            excerpt(&String::from_utf8_lossy(body))
+        ),
+    )
 }
 
 /// The start of a server's text, for a failure message.

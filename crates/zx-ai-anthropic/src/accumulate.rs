@@ -9,6 +9,7 @@ use zx_ai::{
     AssistantMessage, ContentBlock, Delta, InputTransformation, ProviderError, ProviderErrorKind, StopReason, ToolCall,
     Usage,
 };
+use zx_util::time::now_ms;
 
 use crate::failure::provider_failure;
 use crate::request::REDACTED;
@@ -50,11 +51,12 @@ pub(crate) struct Accumulator {
 }
 
 impl Accumulator {
-    pub(crate) fn new(provider: &str, model: &str, timestamp: u64) -> Self {
+    /// The answer of `model` through `provider` to a request that starts now.
+    pub(crate) fn new(provider: &str, model: &str) -> Self {
         Self {
             provider: provider.to_string(),
             model: model.to_string(),
-            timestamp,
+            timestamp: now_ms(),
             blocks: Vec::new(),
             positions: HashMap::new(),
             usage: Usage::default(),
@@ -218,34 +220,6 @@ impl Accumulator {
         }
     }
 
-    fn message(
-        &self,
-        stop_reason: StopReason,
-        error_message: Option<String>,
-        provider_error: Option<ProviderError>,
-    ) -> AssistantMessage {
-        let mut usage = self.usage.clone();
-        usage.input = self
-            .fresh_input
-            .saturating_add(usage.cache_read)
-            .saturating_add(usage.cache_write);
-        usage.total_tokens = usage.input.saturating_add(usage.output);
-        AssistantMessage {
-            content: self.content(),
-            provider: self.provider.clone(),
-            model: self.model.clone(),
-            usage,
-            stop_reason,
-            error_message,
-            provider_error,
-            timestamp: self.timestamp,
-            duration_ms: None,
-            response_id: self.response_id.clone(),
-            response_model: self.response_model.clone(),
-            input_transformations: self.input_transformations.clone(),
-        }
-    }
-
     fn content(&self) -> Vec<ContentBlock> {
         self.blocks
             .iter()
@@ -295,24 +269,40 @@ impl Answer for Accumulator {
                     ),
                 };
                 let provider_error = ProviderError {
-                    kind,
-                    status: None,
                     code: Some(other.to_string()),
-                    retry_after_ms: None,
+                    ..kind.into()
                 };
-                return Ok(self.message(StopReason::Error, Some(error), Some(provider_error)));
+                return Ok(AssistantMessage {
+                    error_message: Some(error),
+                    provider_error: Some(provider_error),
+                    ..self.message(StopReason::Error)
+                });
             }
         };
-        Ok(self.message(stop_reason, None, None))
+        Ok(self.message(stop_reason))
     }
 
-    fn failure(
-        &self,
-        stop_reason: StopReason,
-        error_message: impl Into<String>,
-        provider_error: Option<ProviderError>,
-    ) -> AssistantMessage {
-        self.message(stop_reason, Some(error_message.into()), provider_error)
+    fn message(&self, stop_reason: StopReason) -> AssistantMessage {
+        let mut usage = self.usage.clone();
+        usage.input = self
+            .fresh_input
+            .saturating_add(usage.cache_read)
+            .saturating_add(usage.cache_write);
+        usage.total_tokens = usage.input.saturating_add(usage.output);
+        AssistantMessage {
+            content: self.content(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            usage,
+            stop_reason,
+            error_message: None,
+            provider_error: None,
+            timestamp: self.timestamp,
+            duration_ms: None,
+            response_id: self.response_id.clone(),
+            response_model: self.response_model.clone(),
+            input_transformations: self.input_transformations.clone(),
+        }
     }
 }
 

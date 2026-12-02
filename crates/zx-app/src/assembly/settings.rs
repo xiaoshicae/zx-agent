@@ -1,30 +1,22 @@
 //! The environment a process runs in: config.toml, with the model of the host and the
-//! variables over it, and the secret files to redact.
-//!
-//! Where the environment is read, the model is the host's, else `ZX_MODEL`'s, else
-//! config.toml's; the provider's address `ZX_BASE_URL`'s, else config.toml's, else the
-//! provider's own default; and the files of `ZX_SECRET_FILES` are
-//! redacted besides those of config.toml. A host that gives the configuration itself reads none
-//! of these variables. Every other setting comes from config.toml or its built-in default.
+//! variables over it in the order
+//! [`Application::from_environment`](super::Application::from_environment) gives, and the
+//! secret files to redact. Every other setting comes from config.toml or its built-in default.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use zx_agent::builtin::redact::check_secret_files;
 
 use crate::config::{self, Config, Credentials, env_value};
 
-/// The variable that names the model under the host's and over config.toml's.
+/// The variable that names the model.
 const MODEL_ENV: &str = "ZX_MODEL";
-/// The variable that names the provider's address over config.toml.
+/// The variable that names the provider's address.
 pub(super) const BASE_URL_ENV: &str = "ZX_BASE_URL";
 /// Comma-separated secret files to redact, added to `secretFiles` of config.toml; deployments
 /// set it, for example to the token that the platform mounts for the agent's own account.
 const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
-/// How long a person has to answer an approval by default, in seconds: long enough to notice a
-/// card in an IM thread, short enough that a forgotten one does not hold a task.
-const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 600;
 
 /// No model was given, and the configuration names none: the error of a start without a
 /// model, which a host recognizes by downcasting, to name its own ways to give one.
@@ -36,11 +28,9 @@ pub struct NoModel {
     pub config_file: String,
 }
 
-/// config.toml with the host's model and the variables over it, the defaults filled in.
+/// config.toml with the host's model and the variables over it.
 pub(super) struct Settings {
     pub(super) model: String,
-    /// How long a person has to answer an approval.
-    pub(super) approval_timeout: Duration,
     /// The rest of config.toml: the provider, with `ZX_BASE_URL` over its address, the
     /// reasoning level, where commands run and how long, the MCP servers, the models, the
     /// secret files and where long tool results go; with every credential it holds among its
@@ -51,8 +41,8 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    /// Read config.toml from the zx-agent home and lay `model`, the host's, else `ZX_MODEL`,
-    /// and `ZX_BASE_URL` over it. A process without a model anywhere is a configuration error.
+    /// Read config.toml from the zx-agent home and lay `model`, the host's, `ZX_MODEL` and
+    /// `ZX_BASE_URL` over it. A process without a model anywhere is a configuration error.
     pub(super) fn from_environment(model: Option<String>) -> Result<Self> {
         let config = Config::from_environment()?;
         let model = model.or_else(|| env_value(MODEL_ENV));
@@ -61,8 +51,8 @@ impl Settings {
 
     /// `model` and `base_url` over `config`, read from `home`. Every host comes here, so a
     /// configuration that was built rather than read is checked here as well, and the
-    /// credentials among its values join those the reading of a file found
-    /// ([`Config::credential_values`]): they are redacted wherever the configuration came from.
+    /// credentials among its values ([`Config::credential_values`]) join its
+    /// [`credentials`](Config::credentials).
     pub(super) fn over(
         model: Option<String>,
         base_url: Option<String>,
@@ -89,13 +79,7 @@ impl Settings {
                 .options
                 .insert("baseUrl".into(), toml::Value::String(url));
         }
-        let approval_timeout_secs = config.approval_timeout_secs.unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS);
-        Ok(Self {
-            model,
-            approval_timeout: Duration::from_secs(approval_timeout_secs),
-            config,
-            home,
-        })
+        Ok(Self { model, config, home })
     }
 }
 
@@ -139,6 +123,7 @@ pub(super) fn checked_secret_files(secret_files: Vec<PathBuf>) -> Result<Vec<Pat
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use zx_agent::ai::Reasoning;
 
@@ -183,7 +168,7 @@ mod tests {
         assert_eq!(settings.config.max_tokens, Some(512));
         assert_eq!(settings.config.tool_timeout(), Duration::from_secs(30));
         assert_eq!(provider.retry.max_retries, 0);
-        assert_eq!(settings.approval_timeout, Duration::from_secs(60));
+        assert_eq!(settings.config.approval_timeout(), Duration::from_secs(60));
     }
 
     #[test]
@@ -196,7 +181,7 @@ mod tests {
         assert_eq!(settings.config.max_tokens, None);
         assert_eq!(settings.config.tool_timeout(), Duration::from_secs(120));
         assert_eq!(provider.retry.max_retries, 3);
-        assert_eq!(settings.approval_timeout, Duration::from_secs(600));
+        assert_eq!(settings.config.approval_timeout(), Duration::from_secs(600));
     }
 
     #[test]

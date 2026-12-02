@@ -18,7 +18,7 @@ impl Worker {
 
     /// Whether the bot answers `incoming`: it mentions the bot (every direct message does), or
     /// it mentions no one and comes from the person the bot just answered.
-    pub(super) fn answers(&self, incoming: &Incoming) -> bool {
+    fn answers(&self, incoming: &Incoming) -> bool {
         match incoming.addressee {
             Addressee::Bot => true,
             Addressee::Nobody => self.answering.as_ref() == Some(&incoming.sender),

@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
-use tokio_postgres::{Client, Row};
+use tokio_postgres::Client;
+use tokio_postgres::types::{FromSqlOwned, ToSql};
 use tokio_util::sync::CancellationToken;
 
 use super::{Database, Failure, timed};
@@ -84,15 +85,13 @@ pub(crate) async fn lead(
     timed(async { Ok(client.batch_execute(KEEPALIVES).await?) })
         .await
         .map_err(failed)?;
-    let key: i64 = asked(&client, "SELECT lock_key FROM zx_im_leader")
+    let key: i64 = scalar(&client, "SELECT lock_key FROM zx_im_leader", &[])
         .await
-        .and_then(|row| Ok(row.try_get(0)?))
         .map_err(failed)?;
     let mut waiting = Some(waiting);
     loop {
-        let held: bool = timed(async { Ok(client.query_one("SELECT pg_try_advisory_lock($1)", &[&key]).await?) })
+        let held: bool = scalar(&client, "SELECT pg_try_advisory_lock($1)", &[&key])
             .await
-            .and_then(|row| Ok(row.try_get(0)?))
             .map_err(failed)?;
         if held {
             break;
@@ -106,18 +105,22 @@ pub(crate) async fn lead(
         }
     }
     // Waits for the writes of the term before, which hold its row until they are done.
-    let term: i64 = asked(&client, "UPDATE zx_im_leader SET term = term + 1 RETURNING term")
+    let term: i64 = scalar(&client, "UPDATE zx_im_leader SET term = term + 1 RETURNING term", &[])
         .await
-        .and_then(|row| Ok(row.try_get(0)?))
         .map_err(failed)?;
     database.lead_in(term).map_err(failed)?;
     let watch = tokio::spawn(watch(client, connection, term, pace));
     Ok(Some(Lead { term, watch }))
 }
 
-/// The one row `statement` returns on `client`, within the statement timeout.
-async fn asked(client: &Client, statement: &str) -> Result<Row, Failure> {
-    timed(async { Ok(client.query_one(statement, &[]).await?) }).await
+/// The first column of the one row `statement` returns with `params` on `client`, within the
+/// statement timeout.
+async fn scalar<T: FromSqlOwned>(
+    client: &Client,
+    statement: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<T, Failure> {
+    timed(async { Ok(client.query_one(statement, params).await?.try_get(0)?) }).await
 }
 
 /// Watch the lead in `term`, held on `client`, whose connection runs as `connection`: what

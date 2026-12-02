@@ -174,19 +174,13 @@ where
     let telemetry = Telemetry::from_env(service_name, proxy)?;
     let value = body(telemetry.as_ref()).await;
     let end = match telemetry {
-        Some(telemetry) => finish(telemetry).await,
+        Some(telemetry) => ExportEnd {
+            dropped: telemetry.dropped(),
+            error: telemetry.shutdown().await.err(),
+        },
         None => ExportEnd::default(),
     };
     Ok((value, end))
-}
-
-/// End the export of `telemetry`: what it dropped, and whether the rest went out.
-async fn finish(telemetry: Telemetry) -> ExportEnd {
-    let dropped = telemetry.dropped();
-    ExportEnd {
-        dropped,
-        error: telemetry.shutdown().await.err(),
-    }
 }
 
 #[cfg(test)]

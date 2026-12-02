@@ -42,11 +42,6 @@ impl DailyLimit {
         }
     }
 
-    /// The tokens a day may use, input plus output; `None` when it does not limit them.
-    pub fn tokens(self) -> Option<NonZeroU64> {
-        self.tokens
-    }
-
     /// What a day may cost; `None` when it does not limit the cost.
     pub fn cost(self) -> Option<f64> {
         self.cost

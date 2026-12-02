@@ -261,8 +261,8 @@ mod tests {
         assert_eq!(permissions.allowed_tools(), ["prom__query"]);
         assert_eq!(permissions.denied_commands(), ["rm -rf"]);
         assert_eq!(permissions.denied_tools(), ["write_file"]);
-        assert!(permissions.auto_approval().covers("kubectl get pods"));
-        assert!(!permissions.auto_approval().covers("kubectl get secret x"));
+        assert!(permissions.auto_approval().uncovered("kubectl get pods").is_none());
+        assert!(permissions.auto_approval().uncovered("kubectl get secret x").is_some());
         permissions.validate(known, &["prom__query".into()]).unwrap();
     }
 

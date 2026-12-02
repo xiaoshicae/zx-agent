@@ -4,12 +4,14 @@
 //! - `end`: the end of a stream, with the one event that ends it whatever happened ([`end`])
 //! - `convert`: what a provider sends a model API in place of what a message lacks or the
 //!   API does not take, and the characters such an API takes in a name or an ID
+//! - `options`: the options a provider records with each request, and reading them back
 //!
 //! The contract, the API key and the receiving end of a stream are also at the crate root.
 
 mod api_key;
 mod convert;
 mod end;
+mod options;
 
 use futures::SinkExt;
 use futures::channel::mpsc::{Receiver, Sender, channel};
@@ -20,6 +22,7 @@ pub use self::convert::{
     EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, api_identifier, with_note,
 };
 pub use self::end::{Answer, Failure, end};
+pub use self::options::{record_options, recorded_options};
 use crate::request::Request;
 use crate::stream::StreamEvent;
 
@@ -79,7 +82,8 @@ pub fn event_channel() -> (EventSender, EventReceiver) {
 ///         let answer = AssistantMessage::new(self.name(), &request.model, StopReason::Stop, content);
 ///         // Return at once; the events are sent from a task of their own.
 ///         tokio::spawn(async move {
-///             send_event(&mut tx, StreamEvent::End(Box::new(answer))).await;
+///             // A consumer that went away needs no answer.
+///             let _ = send_event(&mut tx, StreamEvent::End(Box::new(answer))).await;
 ///         });
 ///         rx
 ///     }
@@ -89,15 +93,7 @@ pub fn event_channel() -> (EventSender, EventReceiver) {
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
 /// #     use futures::StreamExt;
-/// #     let request = Request {
-/// #         model: "model-id".into(),
-/// #         messages: vec![zx_ai::Message::user("hi")],
-/// #         tools: Vec::new(),
-/// #         max_tokens: None,
-/// #         reasoning: None,
-/// #         cache_key: None,
-/// #         takes_images: false,
-/// #     };
+/// #     let request = Request::new("model-id", vec![zx_ai::Message::user("hi")]);
 /// #     let events: Vec<StreamEvent> = Canned("hello".into()).stream(request, CancellationToken::new()).collect().await;
 /// #     assert!(matches!(events.as_slice(), [StreamEvent::End(answer)] if answer.text() == "hello"));
 /// # }
@@ -117,8 +113,8 @@ pub trait Provider: Send + Sync {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver;
 }
 
-/// Send with backpressure, for providers. False means the consumer closed; the producer must
-/// stop. The send error itself is dropped: a closed receiver needs no further events.
-pub async fn send_event(tx: &mut EventSender, event: StreamEvent) -> bool {
-    tx.send(event).await.is_ok()
+/// Send with backpressure, for providers. Fails with [`Failure::Closed`] once the consumer
+/// has closed, all that a failed send says; the producer must stop.
+pub async fn send_event(tx: &mut EventSender, event: StreamEvent) -> Result<(), Failure> {
+    tx.send(event).await.map_err(|_| Failure::Closed)
 }

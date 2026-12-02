@@ -1,5 +1,4 @@
 //! Scripted provider for tests (pi: packages/ai/src/providers/faux.ts). No network, no keys.
-//! Compiled only for this crate's tests and with the feature `testing`.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -137,7 +136,7 @@ impl Provider for FauxProvider {
         tokio::spawn(async move {
             if let Some(message) = final_message(step, &model, &cancel, &mut tx).await {
                 // A failed terminal send only means its consumer has gone away.
-                send_event(&mut tx, StreamEvent::End(Box::new(message))).await;
+                let _ = send_event(&mut tx, StreamEvent::End(Box::new(message))).await;
             }
         });
         rx
@@ -158,11 +157,10 @@ async fn final_message(
         Some(FauxStep::Fail {
             provider_error,
             error_message,
-        }) => {
-            let mut failed = failure(StopReason::Error, &error_message);
-            failed.provider_error = Some(provider_error);
-            failed
-        }
+        }) => AssistantMessage {
+            provider_error: Some(provider_error),
+            ..failure(StopReason::Error, &error_message)
+        },
         Some(FauxStep::Compute(_)) => failure(StopReason::Error, "faux provider: a computed step computed another"),
         Some(FauxStep::Hang) => {
             cancel.cancelled().await;
@@ -182,21 +180,15 @@ async fn respond(
     tx: &mut EventSender,
 ) -> Option<AssistantMessage> {
     let timestamp = now_ms();
-    if !send_event(tx, StreamEvent::Start).await {
-        return None;
-    }
+    send_event(tx, StreamEvent::Start).await.ok()?;
     for block in &blocks {
         for delta in deltas_for(block) {
-            if !send_event(tx, StreamEvent::Delta(delta)).await {
-                return None;
-            }
+            send_event(tx, StreamEvent::Delta(delta)).await.ok()?;
         }
     }
     let aborted = cancel.is_cancelled();
-    let message = AssistantMessage {
-        content: blocks,
-        provider: "faux".to_string(),
-        model: model.to_string(),
+    let stop = if aborted { StopReason::Aborted } else { stop };
+    Some(AssistantMessage {
         usage: Usage {
             input: 10,
             output: 5,
@@ -204,16 +196,11 @@ async fn respond(
             total_tokens: 15,
             ..Usage::default()
         },
-        stop_reason: if aborted { StopReason::Aborted } else { stop },
         error_message: aborted.then(|| ABORTED_MESSAGE.to_string()),
-        provider_error: None,
         timestamp,
         duration_ms: Some(0),
-        response_id: None,
-        response_model: None,
-        input_transformations: Vec::new(),
-    };
-    Some(message)
+        ..AssistantMessage::new("faux", model, stop, blocks)
+    })
 }
 
 fn deltas_for(block: &ContentBlock) -> Vec<Delta> {
@@ -242,15 +229,7 @@ mod tests {
     use super::*;
 
     fn request() -> Request {
-        Request {
-            model: "m".into(),
-            messages: vec![],
-            tools: vec![],
-            max_tokens: None,
-            reasoning: None,
-            cache_key: None,
-            takes_images: false,
-        }
+        Request::new("m", vec![])
     }
 
     async fn events(provider: &FauxProvider) -> Vec<StreamEvent> {

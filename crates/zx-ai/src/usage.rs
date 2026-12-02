@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::ModelMeta;
 
 /// Token counts of one response, or a sum of several. The counts a server did not report
-/// are 0 and left out of the JSON.
+/// are 0, and `cacheWrite` and `reasoning` are left out of the JSON when they are 0.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {

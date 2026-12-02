@@ -9,9 +9,11 @@ pub(crate) mod kind;
 use std::time::SystemTime;
 
 use serde_json::Value;
+use zx_ai::ProviderError;
 use zx_ai::provider::Failure;
-use zx_ai::{ProviderError, ProviderErrorKind};
-use zx_ai_http::failure::{diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message};
+use zx_ai_http::failure::{
+    diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message, unstreamed_failure,
+};
 
 use crate::config::OpenAiConfig;
 
@@ -49,13 +51,7 @@ pub(crate) async fn json_body_failure(response: reqwest::Response, config: &Open
     if let Some(error) = body.as_ref().and_then(error_object) {
         return provider_failure(error);
     }
-    Failure::error(
-        ProviderErrorKind::Protocol,
-        format!(
-            "the server answered with JSON instead of an event stream; it may not support streaming: {}",
-            excerpt(&String::from_utf8_lossy(&bytes))
-        ),
-    )
+    unstreamed_failure(&bytes)
 }
 
 /// The error object of a body or chunk, when it has one.
@@ -80,11 +76,6 @@ pub(crate) fn provider_failure(error: &Value) -> Failure {
         .map_or_else(|| error.to_string(), str::to_string);
     let text = excerpt(&text);
     let code = error_code(error);
-    let provider_error = ProviderError {
-        kind: kind::of_error(code.as_deref(), &text),
-        status: None,
-        code,
-        retry_after_ms: None,
-    };
-    Failure::error(provider_error, error_object_message(&text))
+    let kind = kind::of_error(code.as_deref(), &text);
+    Failure::error(ProviderError { code, ..kind.into() }, error_object_message(&text))
 }

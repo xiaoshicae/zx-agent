@@ -99,7 +99,7 @@ pub fn executor_tools(
             }),
             READ_FILE => Arc::new(ReadFileTool {
                 executor: Arc::clone(executor),
-                ..ReadFileTool::default()
+                max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             }),
             EDIT_FILE => Arc::new(EditFileTool {
                 executor: Arc::clone(executor),
@@ -133,13 +133,8 @@ pub fn parse_args<'de, T: Deserialize<'de>>(args: &'de Value) -> Result<T, Strin
 }
 
 /// `raw` as a path, read with [`path_text`], and against `cwd` when relative.
-pub(crate) fn resolve(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
-    let path = Path::new(path_text(raw)?);
-    Ok(if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    })
+fn resolve(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
+    Ok(cwd.join(path_text(raw)?))
 }
 
 /// The path a model wrote as `raw`: trimmed, and without a leading `@`, which some models put
@@ -153,17 +148,11 @@ fn path_text(raw: &str) -> Result<&str, String> {
     Ok(path)
 }
 
-/// Check that `raw` names a path, before the call runs: the working directory is not known
-/// yet, so only the form is checked, as [`path_text`] reads it.
-pub(crate) fn check_path(raw: &str) -> Result<(), String> {
-    path_text(raw).map(|_| ())
-}
-
 /// How far into a file the text tools look for a NUL byte, which marks a binary file.
 const BINARY_SNIFF_BYTES: usize = 8192;
 
 /// Whether `bytes` start like a binary file, which the text tools refuse.
-pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
+fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(BINARY_SNIFF_BYTES).any(|&b| b == 0)
 }
 

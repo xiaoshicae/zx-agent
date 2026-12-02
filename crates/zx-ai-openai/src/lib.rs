@@ -25,12 +25,10 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zx_ai::provider::{EventSender, Failure, end, event_channel, send_event};
 use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Request, StreamEvent};
-use zx_ai_http::CONNECT_TIMEOUT;
-use zx_ai_http::client::with_proxy;
+use zx_ai_http::client::provider_client;
 use zx_ai_http::failure::answers_json;
 use zx_ai_http::request::{resolve_api_key, send};
 use zx_ai_http::stream::SseEvents;
-use zx_util::time::now_ms;
 
 use self::accumulate::Accumulator;
 pub use self::config::{BodyOptions, MaxTokensField, OpenAiConfig, ReasoningFormat, SystemUpdates};
@@ -44,17 +42,13 @@ pub struct OpenAiCompatible {
 }
 
 impl OpenAiCompatible {
-    /// Check the settings and build the HTTP client. Errors: an address requests cannot go
-    /// to, a byte budget or a timeout of zero, an extra field the provider sets itself, a
-    /// header the client cannot send, a proxy that is not the `http://` URL of one, and a
-    /// client that cannot be built.
+    /// Check the settings and build the HTTP client. Fails for the settings that
+    /// `OpenAiConfig::check` refuses, a proxy that is not the `http://` URL of one,
+    /// and a client that cannot be built.
     pub fn new(config: OpenAiConfig) -> anyhow::Result<Self> {
         config.check()?;
-        let builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
         Ok(Self {
-            client: with_proxy(builder, &config.proxy)
-                .map_err(anyhow::Error::msg)?
-                .build()?,
+            client: provider_client(&config.proxy)?,
             config,
         })
     }
@@ -90,7 +84,7 @@ async fn run(
     mut tx: EventSender,
 ) {
     let started = Instant::now();
-    let mut acc = Accumulator::new(&config.provider_name, &request.model, now_ms());
+    let mut acc = Accumulator::new(&config.provider_name, &request.model);
     let post = Post {
         client: &client,
         config: &config,
@@ -125,9 +119,7 @@ async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventS
     if answers_json(&response) {
         return Err(json_body_failure(response, config).await);
     }
-    if !send_event(tx, StreamEvent::Start).await {
-        return Err(Failure::Closed);
-    }
+    send_event(tx, StreamEvent::Start).await?;
     read_stream(response, config, acc, tx).await
 }
 
@@ -181,9 +173,7 @@ async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) ->
         return Err(provider_failure(error));
     }
     for delta in acc.apply(&chunk) {
-        if !send_event(tx, StreamEvent::Delta(delta)).await {
-            return Err(Failure::Closed);
-        }
+        send_event(tx, StreamEvent::Delta(delta)).await?;
     }
     Ok(false)
 }
@@ -194,7 +184,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_error_chunk_ends_the_stream_as_a_provider_failure() {
-        let mut acc = Accumulator::new("p", "m", 1);
+        let mut acc = Accumulator::new("p", "m");
         let (mut tx, _rx) = event_channel();
         let chunk = r#"{"error":{"message":"overloaded","code":"server_overloaded"}}"#;
         let Failure::Error {

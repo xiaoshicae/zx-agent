@@ -9,11 +9,11 @@
 //!   their responses
 //! - [`request`]: the API key asked for before each request, and the wait for the response
 //! - [`stream`]: the data of each event of a response, read within the limits
-//! - [`failure`]: what a failed response says besides its status, and the failure of a
-//!   connection
+//! - [`failure`]: what a failed response says besides its status, and the failures of a
+//!   connection and of a server that does not stream
 //! - `sse`: the parser of Server-Sent Events that [`stream`] reads with
-//! - [`client`]: the proxies a client sends through, checked, for the providers and the
-//!   program's other HTTP clients
+//! - [`client`]: the client of a provider, and the proxies a client sends through, checked,
+//!   for the providers and the program's other HTTP clients
 
 pub mod client;
 pub mod failure;
@@ -22,11 +22,7 @@ pub mod settings;
 mod sse;
 pub mod stream;
 
-use std::time::Duration;
-
 pub use self::sse::DEFAULT_MAX_SSE_EVENT_BYTES;
 
-/// Longest wait for a connection to the server to be established. Fixed, unlike a provider's
-/// idle timeout: how long a server takes to answer varies with the model and the request, how
-/// long connecting takes does not.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Default maximum raw bytes of the event stream of one request, reasoning included.
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;

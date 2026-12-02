@@ -32,11 +32,6 @@ enum HeaderLine {
     Session(SessionHeader),
 }
 
-/// `header` as the first line of a session file, without its newline.
-fn header_line(header: &SessionHeader) -> Result<String> {
-    Ok(serde_json::to_string(&HeaderLine::Session(header.clone()))?)
-}
-
 /// The header in `line`, the first line of the session file at `path` that is not blank;
 /// `None` when the file has no such line.
 fn header_in(line: Option<&[u8]>, path: &Path) -> Result<SessionHeader> {
@@ -214,7 +209,7 @@ impl JsonlFile {
             .open(path)
             .with_context(|| format!("cannot create session file {}", path.display()))?;
         lock(&file, path)?;
-        let line = header_line(header)?;
+        let line = serde_json::to_string(&HeaderLine::Session(header.clone()))?;
         writeln!(file, "{line}")
             .and_then(|()| file.flush())
             .with_context(|| format!("cannot write the header of {}", path.display()))?;

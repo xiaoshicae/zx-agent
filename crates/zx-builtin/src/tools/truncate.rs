@@ -10,7 +10,7 @@ pub const MAX_BYTES: usize = 50 * 1024;
 
 /// Truncated text and what was cut.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Truncated {
+pub(super) struct Truncated {
     pub text: String,
     pub truncated: bool,
     pub total_lines: usize,
@@ -19,7 +19,7 @@ pub(crate) struct Truncated {
 }
 
 /// Keep the beginning. Suits file reads and search results.
-pub(crate) fn truncate_head(text: &str, max_lines: usize, max_bytes: usize) -> Truncated {
+pub(super) fn truncate_head(text: &str, max_lines: usize, max_bytes: usize) -> Truncated {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut out = String::new();
     let mut kept = 0;
@@ -62,7 +62,7 @@ pub(crate) fn truncate_head_noted(text: &str, what: &str) -> String {
 }
 
 /// Keep the end. Suits command output and logs, where the latest lines matter most.
-pub(crate) fn truncate_tail(text: &str, max_lines: usize, max_bytes: usize) -> Truncated {
+pub(super) fn truncate_tail(text: &str, max_lines: usize, max_bytes: usize) -> Truncated {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut kept_rev: Vec<&str> = Vec::new();
     let mut bytes = 0;

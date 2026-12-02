@@ -574,7 +574,7 @@ async fn file_writes_pass_the_contents_on_standard_input_as_the_command_user() {
     let executor = fake.start(fake.config()).await.unwrap();
 
     executor
-        .write_file(Path::new("/srv/new/app.conf"), b"port = 8080\n")
+        .write_file(Path::new("/srv/new/app.conf"), b"port = 8080\n".to_vec())
         .await
         .unwrap();
 
@@ -622,7 +622,7 @@ async fn file_writes_map_each_refusal_to_an_actionable_error() {
     ] {
         fake.answer("write.code", code);
         fake.answer("write.err", error);
-        assert_eq!(executor.write_file(path, b"x").await.unwrap_err(), message);
+        assert_eq!(executor.write_file(path, b"x".to_vec()).await.unwrap_err(), message);
     }
 }
 
@@ -635,7 +635,7 @@ async fn a_file_write_dropped_half_way_still_writes_the_whole_file() {
     let received = fake.dir.path().join("write.in");
 
     // Polled once and dropped, as the loop drops the calls of a cancelled run.
-    let write = executor.write_file(Path::new("/srv/app.conf"), &contents);
+    let write = executor.write_file(Path::new("/srv/app.conf"), contents.clone());
     assert!(tokio::time::timeout(Duration::ZERO, write).await.is_err());
 
     let complete = eventually(Duration::from_secs(10), || {
@@ -934,12 +934,15 @@ async fn real_files_are_written_inside_the_container() {
     let executor = start_real(&image, &workspace).await;
     let file = workspace.join("deep/dir/notes.txt");
 
-    executor.write_file(&file, b"first\n").await.unwrap();
-    executor.write_file(&file, b"second\n").await.unwrap();
+    executor.write_file(&file, b"first\n".to_vec()).await.unwrap();
+    executor.write_file(&file, b"second\n".to_vec()).await.unwrap();
 
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "second\n");
     assert_eq!(std::fs::metadata(&file).unwrap().uid(), owner(&workspace));
-    let error = executor.write_file(&workspace.join("deep"), b"x").await.unwrap_err();
+    let error = executor
+        .write_file(&workspace.join("deep"), b"x".to_vec())
+        .await
+        .unwrap_err();
     assert!(error.contains("is a directory"), "{error}");
 }
 
@@ -956,8 +959,8 @@ async fn real_a_file_is_replaced_whole_with_its_permissions_unless_it_has_anothe
     std::fs::hard_link(&shared, workspace.join("other-name.conf")).unwrap();
     let shared_inode = std::fs::metadata(&shared).unwrap().ino();
 
-    executor.write_file(&file, b"new\n").await.unwrap();
-    executor.write_file(&shared, b"new\n").await.unwrap();
+    executor.write_file(&file, b"new\n".to_vec()).await.unwrap();
+    executor.write_file(&shared, b"new\n".to_vec()).await.unwrap();
 
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777, 0o640);
@@ -981,7 +984,10 @@ async fn real_a_read_only_workspace_refuses_writes() {
     };
     let executor = ContainerExecutor::start(config, &workspace).await.unwrap();
 
-    let error = executor.write_file(&workspace.join("new.txt"), b"x").await.unwrap_err();
+    let error = executor
+        .write_file(&workspace.join("new.txt"), b"x".to_vec())
+        .await
+        .unwrap_err();
 
     assert!(error.contains("Read-only file system"), "{error}");
     assert!(!workspace.join("new.txt").exists());

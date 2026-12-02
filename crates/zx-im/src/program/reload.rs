@@ -97,7 +97,7 @@ struct Plan {
     served_chats: Vec<(String, ChatId)>,
     approvers: Vec<(String, UserId)>,
     /// Chats the file serves that were not served, with other settings of their own than
-    /// those in effect: left off `conversations`, and served after a restart.
+    /// those in effect: left off the served chats, and served after a restart.
     held_back: Vec<(String, ChatId)>,
     /// Chats served before and after, whose own settings the file changes: served with those
     /// in effect until a restart.

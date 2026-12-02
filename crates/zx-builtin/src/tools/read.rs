@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::truncate::{MAX_BYTES, MAX_LINES, truncate_head};
-use super::{DEFAULT_MAX_FILE_BYTES, READ_CANCELLED, check_path, looks_binary, parse_args, resolve, unless_cancelled};
+use super::{DEFAULT_MAX_FILE_BYTES, READ_CANCELLED, looks_binary, parse_args, path_text, resolve, unless_cancelled};
 use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 use crate::images;
@@ -48,7 +48,7 @@ impl Args {
     /// The arguments of a call, checked.
     fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
-        check_path(&args.path)?;
+        path_text(&args.path)?;
         if args.offset == Some(0) {
             return Err("offset must be at least 1: lines are numbered from 1".into());
         }
