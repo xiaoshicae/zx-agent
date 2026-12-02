@@ -109,11 +109,11 @@ impl RunTrace {
     }
 }
 
-/// Where the events of a run go: stamped by `trace`, queued for the run's reader in
-/// `events`, then handed to the `hooks` that observe them.
+/// Where the events of a run go: stamped by `trace`, queued for the run's reader through
+/// `sender`, then handed to the `hooks` that observe them.
 #[derive(Clone, Copy)]
 pub(crate) struct EventTarget<'a> {
-    pub(crate) events: &'a mpsc::Sender<Event>,
+    pub(crate) sender: &'a mpsc::Sender<Event>,
     pub(crate) trace: &'a RunTrace,
     pub(crate) hooks: &'a HookChain,
 }
@@ -138,7 +138,7 @@ impl EventTarget<'_> {
     async fn queue(self, event: EventKind) -> Option<Event> {
         // The place first, then the number: tools that emit at the same time still reach
         // the reader in the order of their numbers.
-        let place = self.events.reserve().await;
+        let place = self.sender.reserve().await;
         let event = self.trace.stamp(event);
         let observed = (!self.hooks.is_empty()).then(|| event.clone());
         // Without a place the reader is gone, and with it the run: nobody takes its events
