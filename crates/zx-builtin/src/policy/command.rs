@@ -27,7 +27,7 @@ const AFTER_ROOT: &[char] = &[' ', '*', '"', '\'', ';', '&', '|', ')', '`'];
 /// Programs rejected for every `bash` command by default, as is `init` or `telinit` followed
 /// by `0` or `6`; `mkfs` also covers `mkfs.<type>`. A name counts as a word of a command,
 /// compared by file name (`/sbin/reboot`) after quotes and backslashes are removed. The
-/// arguments of read-only programs ([`DEFAULT_READ_ONLY_PROGRAMS`]) do not count, so
+/// arguments of programs whose arguments are data ([`DEFAULT_DATA_ARGUMENT_PROGRAMS`]) do not count, so
 /// `last reboot` or `grep -i shutdown` may run. Like the patterns, easy to bypass on purpose.
 pub const DEFAULT_DENIED_PROGRAMS: &[&str] = &["shutdown", "reboot", "poweroff", "halt", "mkfs"];
 
@@ -36,7 +36,7 @@ pub const DEFAULT_DENIED_PROGRAMS: &[&str] = &["shutdown", "reboot", "poweroff",
 /// there does not count. A program with an option that names a program to run is not one of
 /// them, however much it otherwise only reads: `rg` (`--pre`), `man` (`-P`) and `sort`
 /// (`--compress-program`).
-pub const DEFAULT_READ_ONLY_PROGRAMS: &[&str] = &[
+pub const DEFAULT_DATA_ARGUMENT_PROGRAMS: &[&str] = &[
     "grep",
     "egrep",
     "fgrep",
@@ -63,7 +63,7 @@ pub const DEFAULT_READ_ONLY_PROGRAMS: &[&str] = &[
 ];
 
 /// Programs that run the command after their options, looked through when deciding whether
-/// a command is one of the read-only programs.
+/// a command is one of the programs whose arguments are data.
 const WRAPPERS: &[&str] = &["sudo", "doas", "nice", "nohup", "time", "command", "exec", "env"];
 
 /// Characters that end one command and start another, or start a command inside another.
@@ -108,7 +108,7 @@ pub struct CommandPolicy {
     /// Program names, lowercased.
     denied_programs: Vec<String>,
     /// Program names, lowercased.
-    read_only_programs: Vec<String>,
+    data_argument_programs: Vec<String>,
 }
 
 impl Default for CommandPolicy {
@@ -118,7 +118,7 @@ impl Default for CommandPolicy {
 }
 
 impl CommandPolicy {
-    /// A policy with the default denied patterns, denied programs and read-only programs.
+    /// A policy with the default denied patterns, denied programs and programs whose arguments are data.
     pub fn new() -> Self {
         Self {
             denied_patterns: DEFAULT_DENIED_PATTERNS
@@ -126,7 +126,7 @@ impl CommandPolicy {
                 .map(|pattern| normalize(pattern))
                 .collect(),
             denied_programs: non_empty(DEFAULT_DENIED_PROGRAMS, program_name),
-            read_only_programs: non_empty(DEFAULT_READ_ONLY_PROGRAMS, program_name),
+            data_argument_programs: non_empty(DEFAULT_DATA_ARGUMENT_PROGRAMS, program_name),
         }
     }
 
@@ -149,8 +149,8 @@ impl CommandPolicy {
     /// Add programs whose arguments are data, so that a denied program named there does not
     /// count, compared like the default ones. Only for programs that cannot run another
     /// program: one that can, for example through an option, would let a denied program run.
-    pub fn read_only_programs_also(mut self, programs: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        self.read_only_programs.extend(non_empty(programs, program_name));
+    pub fn data_argument_programs_also(mut self, programs: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        self.data_argument_programs.extend(non_empty(programs, program_name));
         self
     }
 
@@ -201,7 +201,7 @@ impl CommandPolicy {
             while program.is_some_and(|name| WRAPPERS.contains(&name)) {
                 program = rest.find(|word| !word.starts_with('-') && !is_assignment(word));
             }
-            if program.is_some_and(|name| self.read_only_programs.iter().any(|listed| listed == name)) {
+            if program.is_some_and(|name| self.data_argument_programs.iter().any(|listed| listed == name)) {
                 continue;
             }
             let names: Vec<&str> = words.iter().map(|word| file_name(word)).collect();
@@ -306,7 +306,7 @@ mod tests {
         ] {
             assert!(denied(&policy.evaluate(command)), "{command}");
         }
-        // As with the defaults, the arguments of a read-only program do not count.
+        // As with the defaults, the arguments of a program whose arguments are data do not count.
         assert_eq!(policy.evaluate("grep kubectl notes.txt"), PolicyDecision::Allow);
         // The default denied programs stay.
         assert!(denied(&policy.evaluate("reboot")));
@@ -315,10 +315,10 @@ mod tests {
     }
 
     #[test]
-    fn extra_read_only_programs_make_the_words_after_them_data() {
+    fn extra_data_argument_programs_make_the_words_after_them_data() {
         let command = "zstdcat reboot | head";
         assert!(denied(&CommandPolicy::new().evaluate(command)));
-        let policy = CommandPolicy::new().read_only_programs_also(["ZSTDCAT"]);
+        let policy = CommandPolicy::new().data_argument_programs_also(["ZSTDCAT"]);
         assert_eq!(policy.evaluate(command), PolicyDecision::Allow);
         // Only where that program runs: the word still counts in another program's command.
         assert!(denied(&policy.evaluate("zstdcat log | xargs reboot")));
@@ -356,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn power_words_in_arguments_of_read_only_programs_are_allowed() {
+    fn power_words_in_arguments_of_data_argument_programs_are_allowed() {
         let policy = CommandPolicy::new();
         for command in [
             "kubectl get pods -n asphalt-prod",

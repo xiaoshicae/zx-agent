@@ -552,7 +552,7 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
     .map(String::from)
     .into();
     args.extend(["--network".into(), config.network.to_string()]);
-    if config.root_access == Access::ReadOnly {
+    if config.rootfs_access == Access::ReadOnly {
         args.extend(["--read-only", "--tmpfs", "/tmp"].map(String::from));
     }
     let mount_options = match config.workspace_access {
@@ -686,7 +686,7 @@ mod tests {
     fn a_strict_container_has_a_read_only_workspace_and_root_and_no_network() {
         let strict = ContainerConfig {
             workspace_access: Access::ReadOnly,
-            root_access: Access::ReadOnly,
+            rootfs_access: Access::ReadOnly,
             network: Network::None,
             ..config()
         };

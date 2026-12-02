@@ -59,7 +59,7 @@ impl Executor for Recorder {
         Ok(CommandOutput {
             stdout: Captured {
                 bytes: b"out".to_vec(),
-                dropped: 0,
+                dropped_bytes: 0,
             },
             stderr: Captured::default(),
             end: (self.end)(),

@@ -41,10 +41,10 @@ pub struct ContainerConfig {
     pub docker: PathBuf,
     /// Whether commands may change the workspace, which holds the host's own files.
     pub workspace_access: Access,
-    /// Whether commands may change the container's own files, such as installed packages.
+    /// Whether commands may change the container's root filesystem, such as installed packages.
     /// Changes are discarded with the container. With [`Access::ReadOnly`] only a `/tmp` in
     /// memory is writable.
-    pub root_access: Access,
+    pub rootfs_access: Access,
     /// Docker network the container joins.
     pub network: Network,
     /// `uid:gid` that commands run as. Must not be root: the keep-alive processes run as root,
@@ -74,7 +74,7 @@ impl ContainerConfig {
             image: image.into(),
             docker: PathBuf::from("docker"),
             workspace_access: Access::ReadWrite,
-            root_access: Access::ReadWrite,
+            rootfs_access: Access::ReadWrite,
             network: Network::Bridge,
             user: default_user(),
             memory: Self::DEFAULT_MEMORY.into(),
@@ -309,7 +309,7 @@ pub(super) fn container_section(config: &ContainerConfig, workspace: &Path, plat
         Network::None => "without network access".to_string(),
         network => format!("with network access (Docker network {network})"),
     };
-    let files = match config.root_access {
+    let files = match config.rootfs_access {
         Access::ReadWrite => "the container's own files are writable and are discarded with the container".to_string(),
         Access::ReadOnly => format!("outside {mounted} only /tmp is writable"),
     };
@@ -487,7 +487,7 @@ mod tests {
         ContainerConfig {
             user: "65534:65534".into(),
             workspace_access: Access::ReadOnly,
-            root_access: Access::ReadOnly,
+            rootfs_access: Access::ReadOnly,
             network: Network::None,
             ..ContainerConfig::new("debian:bookworm-slim")
         }

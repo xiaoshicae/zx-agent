@@ -25,7 +25,7 @@ pub use self::grep::GrepTool;
 pub use self::ls::LsTool;
 use super::path_text;
 use super::truncate::{MAX_BYTES, MAX_LINES, truncate_head, truncate_head_noted};
-use crate::executor::{CAPTURE_LIMIT, CommandEnd, Executor, ShellCommand};
+use crate::executor::{CAPTURE_MAX_BYTES, CommandEnd, Executor, ShellCommand};
 use crate::text::{prefix_noted, prefix_within};
 
 /// Longest wait for one search: a search that takes longer is better narrowed than waited for,
@@ -60,7 +60,7 @@ fn first_lines(shown: usize) -> String {
 
 // What `first_lines` keeps of a search that shows the most lines, each with its newline, fits
 // in what the executor keeps.
-const _: () = assert!((MAX_LINES + 1) * (MAX_LINE_BYTES + 2) <= CAPTURE_LIMIT);
+const _: () = assert!((MAX_LINES + 1) * (MAX_LINE_BYTES + 2) <= CAPTURE_MAX_BYTES);
 
 /// The filter that drops the `./` before each path, as ripgrep and grep print the paths
 /// under `.`, the directory they search by default. `sed` reads bytes in the C locale: where
@@ -97,7 +97,7 @@ struct Searched {
     /// system's program.
     engine: Option<String>,
     /// Bytes the executor dropped because there were too many.
-    dropped: usize,
+    dropped_bytes: usize,
 }
 
 /// Run `script` with `executor` in the call's working directory.
@@ -133,7 +133,7 @@ async fn search(executor: &dyn Executor, script: &str, ctx: &ToolContext) -> Res
         stdout: String::from_utf8_lossy(&output.stdout.bytes).into_owned(),
         stderr: stderr.join("\n"),
         engine,
-        dropped: output.stdout.dropped,
+        dropped_bytes: output.stdout.dropped_bytes,
     })
 }
 
@@ -206,7 +206,7 @@ fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOut
         return Ok(ToolOutput::ok(wording.empty));
     }
     let mut all: Vec<&str> = searched.stdout.lines().collect();
-    let more = all.len() > shown || searched.dropped > 0;
+    let more = all.len() > shown || searched.dropped_bytes > 0;
     all.truncate(shown);
     let (text, cut) = bound(&all.join("\n"));
     let kept = text.lines().count();
@@ -287,11 +287,11 @@ mod tests {
             Ok(CommandOutput {
                 stdout: Captured {
                     bytes: self.stdout.clone(),
-                    dropped: 0,
+                    dropped_bytes: 0,
                 },
                 stderr: Captured {
                     bytes: self.stderr.clone(),
-                    dropped: 0,
+                    dropped_bytes: 0,
                 },
                 end: CommandEnd::Exited(0),
             })

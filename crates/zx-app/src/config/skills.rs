@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-use super::MAX_FILE_BYTES;
+use super::MAX_CONFIG_FILE_BYTES;
 
 /// Name of the tool that reads the body of a skill, which an agent enables like the built-in
 /// tools.
@@ -34,7 +34,7 @@ pub(crate) struct Skill {
 
 /// Check the registrations of `skills` without reading their bodies: at most [`MAX_SKILLS`],
 /// unique names of lowercase letters, digits and hyphens, a description, and a regular file
-/// within `MAX_FILE_BYTES` for each.
+/// within `MAX_CONFIG_FILE_BYTES` for each.
 pub(crate) fn validate_skills(skills: &[Skill]) -> Result<()> {
     ensure!(
         skills.len() <= MAX_SKILLS,
@@ -62,8 +62,8 @@ pub(crate) fn validate_skills(skills: &[Skill]) -> Result<()> {
             std::fs::metadata(&skill.path).with_context(|| format!("cannot inspect skill {}", skill.path.display()))?;
         ensure!(meta.is_file(), "skill {} is not a regular file", skill.path.display());
         ensure!(
-            meta.len() <= MAX_FILE_BYTES,
-            "skill {} exceeds {MAX_FILE_BYTES} bytes",
+            meta.len() <= MAX_CONFIG_FILE_BYTES,
+            "skill {} exceeds {MAX_CONFIG_FILE_BYTES} bytes",
             skill.path.display()
         );
     }

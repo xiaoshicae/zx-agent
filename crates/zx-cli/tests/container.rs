@@ -237,7 +237,7 @@ async fn a_strict_container_is_started_read_only_and_offline() {
     let fake = FakeDocker::new();
     let config = ContainerConfig {
         workspace_access: Access::ReadOnly,
-        root_access: Access::ReadOnly,
+        rootfs_access: Access::ReadOnly,
         network: Network::None,
         ..fake.config()
     };
@@ -749,7 +749,7 @@ async fn real_a_strict_container_has_a_read_only_workspace_and_root_and_no_netwo
         label: "zx-agent-test".into(),
         user: "65534:65534".into(),
         workspace_access: Access::ReadOnly,
-        root_access: Access::ReadOnly,
+        rootfs_access: Access::ReadOnly,
         network: Network::None,
         ..ContainerConfig::new(&image)
     };

@@ -150,7 +150,7 @@ fn unknown_keys_and_invalid_values_are_errors_that_name_the_file() {
 fn container_execution_reads_its_settings_and_defaults_to_local() {
     let config = load_text(
         "execution = 'container'\n[container]\nimage = 'debian:bookworm-slim'\nuser = '1000:1000'\nmemory = '512m'\n\
-         pidsLimit = 64\nnetwork = 'none'\nworkspace = 'readOnly'\nroot = 'readOnly'",
+         pidsLimit = 64\nnetwork = 'none'\nworkspace = 'readOnly'\nrootfs = 'readOnly'",
     )
     .unwrap();
     assert_eq!(config.execution, CONTAINER);
@@ -163,13 +163,13 @@ fn container_execution_reads_its_settings_and_defaults_to_local() {
             pids_limit: Some(64),
             network: Some("none".into()),
             workspace: Some(Access::ReadOnly),
-            root: Some(Access::ReadOnly),
+            rootfs: Some(Access::ReadOnly),
         }
     );
     // Unset, the sandbox settings are left to the executor, whose defaults are open.
     let open = load_text("execution = 'container'\n[container]\nimage = 'x'").unwrap();
     assert_eq!(
-        (open.container.network, open.container.workspace, open.container.root),
+        (open.container.network, open.container.workspace, open.container.rootfs),
         (None, None, None)
     );
 }
@@ -185,7 +185,7 @@ fn invalid_container_settings_are_configuration_errors() {
         "[container]\nimage = 'x'\nnetwork = 'container:other'",
         "[container]\nimage = 'x'\nnetwork = ' '",
         "[container]\nimage = 'x'\nworkspace = 'ro'",
-        "[container]\nimage = 'x'\nroot = 'writable'",
+        "[container]\nimage = 'x'\nrootfs = 'writable'",
     ] {
         assert!(load_text(text).is_err(), "{text}");
     }
@@ -330,7 +330,7 @@ fn mcp_servers_are_read_from_the_file() {
     let config = load_text(PROM).unwrap();
     assert_eq!(
         config.mcp,
-        [McpServer {
+        [McpServerSettings {
             name: "prom".into(),
             url: "https://prom.example/mcp".into(),
             token: Some("prom-token".into()),
@@ -471,8 +471,8 @@ fn proxy_gives_the_proxies_in_place_of_the_environments() {
 }
 
 /// An MCP server a host configures itself, with `token`.
-fn built_server(name: &str, token: Option<&str>) -> McpServer {
-    McpServer {
+fn built_server(name: &str, token: Option<&str>) -> McpServerSettings {
+    McpServerSettings {
         name: name.into(),
         url: "https://mcp.example/mcp".into(),
         token: token.map(String::from),

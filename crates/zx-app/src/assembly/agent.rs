@@ -111,7 +111,7 @@ impl ConfiguredAgent {
             tools: enabled,
             permissions,
             limits,
-            continue_on_length,
+            max_continuations,
             context,
             skills,
             compaction,
@@ -123,8 +123,8 @@ impl ConfiguredAgent {
         );
         let models = config.models.clone();
         let executor_factory = executor_factory(app, &permissions)?;
-        let (provider, key) = provider(app)?;
-        let credentials = credentials(app, key);
+        let (provider, key_credentials) = provider(app)?;
+        let credentials = credentials(app, key_credentials);
         let auto_approve_commands = permissions.allowed_commands();
         let offered = Offered {
             enabled: &enabled,
@@ -136,7 +136,7 @@ impl ConfiguredAgent {
         let isolates_commands = executor_factory.isolates();
         let notices = asked.notices(approvals, &permissions, executor_factory.as_ref());
         let (policies, approval_mode) = policies(app, &permissions, &asked, approvals);
-        let hooks = hooks(app, continue_on_length, &credentials);
+        let hooks = hooks(app, max_continuations, &credentials);
         let skills = skills_tool(skills, &enabled);
         let role = AgentConfig {
             system_prompt: SystemPrompt::new(&instructions).with_section(APPROVALS, &approvals_section),
@@ -153,7 +153,7 @@ impl ConfiguredAgent {
             summarizer: app.summarizer.clone(),
             storage: place.storage(),
             session_setup: Some(Arc::new(PerSession {
-                tools: enabled,
+                enabled_tools: enabled,
                 context,
                 skills,
                 executor_factory,
@@ -163,7 +163,7 @@ impl ConfiguredAgent {
                 place: place.clone(),
                 file_queue: Arc::clone(&app.file_queue),
                 host_sections: app.host_sections.clone(),
-                host_tools: app.session_tools.clone(),
+                session_tools: app.session_tools.clone(),
             })),
             ..AgentConfig::new(Arc::clone(&provider), model)
         };
@@ -371,7 +371,7 @@ fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
         .get(&config.provider.api)
         .map_err(|error| anyhow::anyhow!("provider.api: {error}"))?;
     let written = match &config.provider.api_key {
-        Some(key) => key.clone(),
+        Some(written) => written.clone(),
         None => format!("${{{}}}", factory.api_key_env()),
     };
     let named = variables(&written).map_err(|error| anyhow::anyhow!("provider.apiKey: {error}"))?;
@@ -381,7 +381,7 @@ fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
         Err(Unexpandable::Unset(_)) => None,
         Err(error) => anyhow::bail!("provider.apiKey: {error}"),
     };
-    let key = Credentials {
+    let key_credentials = Credentials {
         variables: named,
         values: api_key.iter().cloned().collect(),
     };
@@ -391,7 +391,7 @@ fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
         reasoning: config.reasoning,
         proxy: &config.proxy,
     })?;
-    Ok((built, key))
+    Ok((built, key_credentials))
 }
 
 /// The agent `name`, with the host's tools and budgets over it, validated: explicit values
@@ -479,16 +479,16 @@ fn policies(
     (policies, ApprovalMode::Wait(app.settings.approval_timeout))
 }
 
-/// The hooks every session of the agent shares: continuation of up to `continue_on_length`
+/// The hooks every session of the agent shares: continuation of up to `max_continuations`
 /// cut responses, redaction of the `credentials`, their variables' values and the secret
 /// files, the trace export, and the host's own.
 ///
 /// Each hook declares its stage, so redaction runs before a session's output is saved,
 /// whatever is registered later. A built-in hook's name, which `hook_failed` events and
 /// `[hook]` lines show, is no other hook's: [`check_names`] refuses a host's hook named so.
-fn hooks(app: &Application, continue_on_length: u32, credentials: &Credentials) -> HookChain {
+fn hooks(app: &Application, max_continuations: u32, credentials: &Credentials) -> HookChain {
     let mut hooks = HookChain::new();
-    hooks.push(CONTINUE_ON_LENGTH, Arc::new(ContinueOnLength::new(continue_on_length)));
+    hooks.push(CONTINUE_ON_LENGTH, Arc::new(ContinueOnLength::new(max_continuations)));
     // An unset or empty variable holds nothing to redact. The hook reads the secret files
     // again before every use.
     let named = credentials.variables.iter().map(String::as_str).filter_map(env_value);
@@ -506,11 +506,11 @@ fn hooks(app: &Application, continue_on_length: u32, credentials: &Credentials) 
 }
 
 /// The credentials of every session, whose variables commands must not inherit and whose
-/// values are redacted: the API `key`'s, those of config.toml and of the host, and the
+/// values are redacted: those of the API key (`key_credentials`), those of config.toml and of the host, and the
 /// variables of the headers that authenticate to a trace collector. `env` would put them into
 /// the session file and the context.
-fn credentials(app: &Application, key: Credentials) -> Credentials {
-    let mut credentials = key;
+fn credentials(app: &Application, key_credentials: Credentials) -> Credentials {
+    let mut credentials = key_credentials;
     credentials.extend(app.settings.config.credentials.clone());
     credentials.extend(app.credentials.clone());
     credentials.extend(Credentials {
