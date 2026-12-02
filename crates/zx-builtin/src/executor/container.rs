@@ -535,6 +535,20 @@ fn docker(program: &Path) -> Command {
 /// Arguments for `docker run` of the container `name` that mounts `workspace`, which stays
 /// attached so that its stdin ties the container's lifetime to the agent.
 fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<String> {
+    // Every setting is named, so that one added to the container has to be placed here.
+    let ContainerConfig {
+        image,
+        // The client that runs this command, not an argument of it.
+        docker: _,
+        workspace_access,
+        rootfs_access,
+        network,
+        // Commands name their user with each `docker exec`; PID 1 runs as `KEEPER_USER`.
+        user: _,
+        memory,
+        pids_limit,
+        label,
+    } = config;
     let workspace = workspace.display().to_string();
     let mut args: Vec<String> = [
         "run",
@@ -551,11 +565,11 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
     ]
     .map(String::from)
     .into();
-    args.extend(["--network".into(), config.network.to_string()]);
-    if config.rootfs_access == Access::ReadOnly {
+    args.extend(["--network".into(), network.to_string()]);
+    if *rootfs_access == Access::ReadOnly {
         args.extend(["--read-only", "--tmpfs", "/tmp"].map(String::from));
     }
-    let mount_options = match config.workspace_access {
+    let mount_options = match workspace_access {
         Access::ReadWrite => "",
         Access::ReadOnly => ",readonly",
     };
@@ -563,11 +577,11 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
         "--name".into(),
         name.into(),
         "--label".into(),
-        format!("zx-agent.session={}", config.label),
+        format!("zx-agent.session={label}"),
         "--pids-limit".into(),
-        config.pids_limit.to_string(),
+        pids_limit.to_string(),
         "--memory".into(),
-        config.memory.clone(),
+        memory.clone(),
         // Only PID 1 and its `cat`; every `docker exec` names the command user.
         "--user".into(),
         KEEPER_USER.into(),
@@ -576,7 +590,7 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
     ]);
     // No --workdir: PID 1 needs none, and an unreadable workspace would stop the container
     // from starting with Docker's own error instead of the probe's explanation.
-    args.extend(["--entrypoint".into(), "cat".into(), config.image.clone()]);
+    args.extend(["--entrypoint".into(), "cat".into(), image.clone()]);
     args
 }
 
