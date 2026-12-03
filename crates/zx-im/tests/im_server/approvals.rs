@@ -208,6 +208,38 @@ async fn a_click_by_someone_who_is_not_an_approver_decides_nothing() {
 }
 
 #[tokio::test]
+async fn someone_who_is_not_an_approver_is_told_so_once_per_card() {
+    let mut h = start(Setup {
+        steps: vec![echo_call(), FauxStep::text("not run")],
+        ..Setup::default()
+    });
+    h.say("m1", None, "run echo").await;
+    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let (id, card) = h.card(&thread("m1")).await;
+    h.click("m1", OTHER, &id, Choice::AllowOnce).await;
+    h.posted(&thread("m1"), text(&h.replies.not_approver)).await;
+
+    // Clicked again, or delivered again by the platform.
+    h.click("m1", OTHER, &id, Choice::AllowOnce).await;
+    h.click("m1", APPROVER, &id, Choice::Deny).await;
+
+    // What follows is the decision, not the reply again.
+    h.updated(
+        &card,
+        Replacement::ApprovalResolved {
+            card: echo_card(),
+            id,
+            user: Some(UserId(APPROVER.into())),
+            result: ApprovalResult::Denied,
+        },
+    )
+    .await;
+    h.posted(&thread("m1"), text("not run")).await;
+    h.updated(&status, text(&h.replies.answer_below)).await;
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn an_unanswered_approval_times_out_and_its_card_says_so() {
     let mut h = start(Setup {
         steps: vec![echo_call(), FauxStep::text("gave up")],

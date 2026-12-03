@@ -14,8 +14,9 @@ use crate::{Backlog, Inbound, MessageKey};
 
 /// A message's place in the backlog, which the message carries until it is handled: written
 /// into its session, answered without a run, or dropped on purpose. Dropping the receipt
-/// completes the message ([`Backlog::complete`]), unless the server is stopping: what it has
-/// not handled by then stays pending, for the next start.
+/// completes the message ([`Backlog::complete`]), unless the server is stopping or the task
+/// that held it panicked: what it has not handled by then stays pending, for the next start,
+/// as what a crash leaves does.
 pub(super) struct Receipt {
     /// Taken as the receipt is dropped.
     key: Option<MessageKey>,
@@ -25,7 +26,8 @@ pub(super) struct Receipt {
 
 impl Drop for Receipt {
     fn drop(&mut self) {
-        if self.stop.is_cancelled() {
+        // A task that panics drops what it holds while unwinding.
+        if self.stop.is_cancelled() || std::thread::panicking() {
             return;
         }
         if let Some(key) = self.key.take() {
@@ -104,4 +106,38 @@ pub(super) async fn left_pending(shared: &Shared, backlog: &dyn Backlog) -> Vec<
         }
     }
     left
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChatId, MessageId};
+
+    fn key(message: &str) -> MessageKey {
+        MessageKey {
+            platform: "slack".into(),
+            chat: ChatId("C1".into()),
+            message: MessageId(message.into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_message_of_a_task_that_panicked_stays_pending() {
+        let (handled, mut keys) = mpsc::unbounded_channel();
+        let receipts = Receipts {
+            handled,
+            stop: CancellationToken::new(),
+        };
+        let held = receipts.receipt(key("held by a task that panics"));
+        let task = tokio::spawn(async move {
+            let _held = held;
+            panic!("a bug in the worker");
+        });
+        assert!(task.await.unwrap_err().is_panic());
+
+        drop(receipts.receipt(key("handled")));
+
+        assert_eq!(keys.recv().await, Some(key("handled")));
+        assert!(keys.try_recv().is_err());
+    }
 }

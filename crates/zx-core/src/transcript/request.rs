@@ -48,8 +48,8 @@ pub enum RequestSource {
     /// A task request: the session projection at this request entry's parent, not at the
     /// current leaf.
     Task,
-    /// A summary request: the original records a compaction read, with the request's
-    /// timestamps.
+    /// A summary request: what a compaction read, the context before its boundary at its
+    /// start, with the request's timestamps.
     Summary {
         compaction_id: String,
         system_timestamp: u64,
@@ -210,12 +210,12 @@ impl Transcript {
                 user_timestamp,
             } => {
                 let (_, start) = Self::compaction_start_on(&self.branch_path_from(parent), compaction_id)?;
-                let source = self
-                    .compaction_source(start.parent_id.as_deref(), &start.first_kept_entry_id)
+                let reading = self
+                    .summary_reading(start.parent_id.as_deref(), &start.first_kept_entry_id)
                     .with_context(|| format!("compaction {compaction_id}"))?;
                 Ok(summary_messages(
                     Self::summary_instructions(start)?,
-                    summary_input(&source)?,
+                    summary_input(&reading)?,
                     *system_timestamp,
                     *user_timestamp,
                 ))

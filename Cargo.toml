@@ -39,6 +39,9 @@ jsonschema = { version = "0.33", default-features = false }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+# Property tests of the parsers (dev-dependency only); without the default `fork` and
+# `timeout`, which run each case in a child process.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 # The TLS of zx-im's Postgres connection (D44): aws-lc-rs only, the one backend of the build

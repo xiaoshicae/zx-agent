@@ -94,6 +94,23 @@ async fn sse_event_budget_is_enforced() {
 }
 
 #[tokio::test]
+async fn a_redirect_to_another_origin_is_not_followed() {
+    let elsewhere = MockServer::start(vec![Reply::text("followed")]).await;
+    let location = format!("location: {}/chat/completions\r\n", elsewhere.base_url);
+    let server = MockServer::start(vec![Reply::error(307, &location, "")]).await;
+    let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
+
+    let report = runner.run("check").await;
+
+    assert_eq!(report.outcome, RunOutcome::Failed);
+    assert_eq!(runner.provider_error().status, Some(307));
+    assert!(
+        elsewhere.requests().is_empty(),
+        "the key and the conversation stay home"
+    );
+}
+
+#[tokio::test]
 async fn http_status_prevents_retries_from_diagnostic_words() {
     let server = MockServer::start(vec![Reply::Status(400, r#"{"error":{"message":"connection id 503"}}"#)]).await;
     let (runner, _) = RunnerSetup {
@@ -289,6 +306,30 @@ async fn a_stream_that_ends_without_a_finish_reason_broke_off_and_is_tried_again
     );
     assert_eq!(report.final_text, "whole");
     assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_stream_cut_off_inside_a_line_broke_off_and_is_tried_again() {
+    // As a gateway cuts a stream: in the middle of an event's line, not between lines.
+    let cut_off = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
+        data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"part\"}}]}\n\n\
+        data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ial";
+    let server = MockServer::start(vec![Reply::Raw(cut_off.into()), Reply::text("whole")]).await;
+    let (runner, _) = RunnerSetup {
+        retry: fast_retry(3),
+        ..setup(&server, Duration::from_secs(10))
+    }
+    .build()
+    .await;
+
+    let report = runner.run("check").await;
+
+    assert_eq!(
+        (report.outcome, report.retries),
+        (RunOutcome::Completed, 1),
+        "{report:?}"
+    );
+    assert_eq!(report.final_text, "whole");
 }
 
 #[tokio::test]

@@ -170,6 +170,32 @@ async fn a_message_an_earlier_server_left_in_the_backlog_is_answered() {
 }
 
 #[tokio::test]
+async fn messages_an_earlier_server_left_within_the_pending_limit_are_all_taken() {
+    // More messages in one conversation than a conversation's inbox used to hold, all within
+    // max_pending_messages: replayed at once, before the conversation takes any of them.
+    let count = 40;
+    let backlog = Arc::new(MemoryBacklog::default());
+    kept_before(&backlog, &message(CHAT, "m0", None, "first")).await;
+    for n in 1..count {
+        kept_before(&backlog, &message(CHAT, &format!("m{n}"), Some("m0"), "more")).await;
+    }
+    let h = start(Setup {
+        steps: vec![FauxStep::Hang],
+        config: ServerConfig {
+            max_pending_messages: NonZeroUsize::new(count).unwrap(),
+            ..Setup::default().config
+        },
+        backlog,
+        ..Setup::default()
+    });
+    let (_, events) = h.stop_and_take().await;
+    let dropped = events
+        .iter()
+        .filter(|event| matches!(event, ServerEvent::Failed { error, .. } if error.contains("message not accepted")));
+    assert_eq!(dropped.count(), 0, "{events:?}");
+}
+
+#[tokio::test]
 async fn a_handled_message_delivered_again_is_not_answered_again() {
     let mut h = start(Setup {
         steps: vec![FauxStep::text("one"), FauxStep::text("two")],

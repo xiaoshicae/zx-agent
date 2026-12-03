@@ -337,12 +337,15 @@ impl Server {
     /// A server for `config` whose conversations are sessions of `agent`, but in the chats
     /// with an agent of their own, and which reports to `sink`.
     ///
-    /// A configuration error when a chat with settings of its own ([`ServerConfig::chats`])
-    /// is not among [`ServerConfig::served_chats`], or is given more than once. The lists
-    /// are checked here, as the server is made with them, and not again: a chat that
-    /// [`Access::replace`] takes off them afterwards, before or while the server runs, only
-    /// leaves its settings unused.
+    /// A configuration error when [`ServerConfig::idle`] is zero, or a chat with settings of
+    /// its own ([`ServerConfig::chats`]) is not among [`ServerConfig::served_chats`], or is
+    /// given more than once. The lists are checked here, as the server is made with them, and
+    /// not again: a chat that [`Access::replace`] takes off them afterwards, before or while
+    /// the server runs, only leaves its settings unused.
     pub fn new(mut config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
+        if config.idle.is_zero() {
+            return Err(ImError::Config("the idle time must be greater than zero".into()));
+        }
         let (triggers, triggered) = Triggers::channel();
         let access = Access::new(
             std::mem::take(&mut config.served_chats),

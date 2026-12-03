@@ -1,6 +1,7 @@
 //! Bounded capture of a child process's output streams, and the end of a child, shared by
 //! the executors.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,8 +23,16 @@ const REAP_TIMEOUT: Duration = Duration::from_secs(5);
 /// One output stream being read into a bounded buffer by its own task.
 pub(super) struct Capture {
     /// Shared with the task, so what was read survives the task being aborted.
-    shared: Arc<Mutex<Captured>>,
+    shared: Arc<Mutex<Tail>>,
     task: Option<AbortOnDrop<()>>,
+}
+
+/// What the task has kept of a stream: its most recent bytes, in a deque, which drops the
+/// oldest without moving the rest, as a `Vec` would on every read once the limit is reached.
+#[derive(Default)]
+struct Tail {
+    bytes: VecDeque<u8>,
+    dropped_bytes: usize,
 }
 
 impl Capture {
@@ -33,7 +42,7 @@ impl Capture {
     where
         R: AsyncRead + Unpin + Send + 'static,
     {
-        let shared = Arc::new(Mutex::new(Captured::default()));
+        let shared = Arc::new(Mutex::new(Tail::default()));
         let Some(mut reader) = reader else {
             return Self { shared, task: None };
         };
@@ -45,13 +54,11 @@ impl Capture {
                 if n == 0 {
                     break;
                 }
-                let mut capture = lock(&buffer);
-                capture.bytes.extend_from_slice(&chunk[..n]);
-                if capture.bytes.len() > CAPTURE_MAX_BYTES {
-                    let excess = capture.bytes.len() - CAPTURE_MAX_BYTES;
-                    capture.bytes.drain(..excess);
-                    capture.dropped_bytes += excess;
-                }
+                let mut tail = lock(&buffer);
+                tail.bytes.extend(&chunk[..n]);
+                let excess = tail.bytes.len().saturating_sub(CAPTURE_MAX_BYTES);
+                tail.bytes.drain(..excess);
+                tail.dropped_bytes += excess;
             }
         });
         Self {
@@ -67,7 +74,11 @@ impl Capture {
             // kept, and the command's status still reports why execution ended.
             let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut task.0).await;
         }
-        std::mem::take(&mut *lock(&self.shared))
+        let Tail { bytes, dropped_bytes } = std::mem::take(&mut *lock(&self.shared));
+        Captured {
+            bytes: bytes.into(),
+            dropped_bytes,
+        }
     }
 }
 
@@ -104,4 +115,21 @@ async fn stop_child(child: &mut Child) {
     // Reap the child so it does not linger as a zombie; past the timeout, `kill_on_drop`
     // still cleans up when `child` is dropped.
     let _ = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_last_bytes_are_kept_and_the_older_ones_counted() {
+        let output: Vec<u8> = (0..CAPTURE_MAX_BYTES + 10_000)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let captured = Capture::spawn(Some(std::io::Cursor::new(output.clone())))
+            .finish()
+            .await;
+        assert_eq!(captured.dropped_bytes, 10_000);
+        assert!(captured.bytes == output[10_000..]);
+    }
 }

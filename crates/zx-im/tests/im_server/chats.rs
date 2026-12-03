@@ -158,3 +158,21 @@ fn a_server_is_not_made_with_settings_of_a_chat_not_served_or_given_twice() {
         assert!(matches!(&error, ImError::Config(text) if text == expected), "{error:?}");
     }
 }
+
+#[test]
+fn a_server_is_not_made_with_an_idle_time_of_zero() {
+    let (agent, _) = own_agent(&Arc::default(), Vec::new());
+    let config = ServerConfig {
+        idle: Duration::ZERO,
+        ..Setup::default().config
+    };
+
+    let Err(error) = Server::new(config, agent, Arc::new(NullServerSink)) else {
+        panic!("a server was made with an idle time of zero");
+    };
+
+    assert!(
+        matches!(&error, ImError::Config(text) if text.contains("idle")),
+        "{error:?}"
+    );
+}

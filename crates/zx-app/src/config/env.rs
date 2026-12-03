@@ -309,4 +309,20 @@ mod tests {
         assert_eq!(variables("${MISSING}").unwrap(), ["MISSING"]);
         assert!(variables("${MISSING").is_err());
     }
+
+    proptest::proptest! {
+        /// Any text written with each `$` doubled reads back as itself and names no variable.
+        #[test]
+        fn doubled_dollars_read_back_as_the_text(text in "[A-Za-z0-9_${}:\\- ]{0,24}") {
+            let expanded = expand_with(&text.replace('$', "$$"), lookup).unwrap();
+            proptest::prop_assert_eq!(expanded, Expanded { value: text, variables: Vec::new() });
+        }
+
+        /// A variable's value is taken as it is: a placeholder in it is not expanded.
+        #[test]
+        fn a_value_is_taken_as_it_is(value in "[A-Za-z${}:\\- ]{1,16}") {
+            let expanded = expand_with("${SET}", |_| Some(value.clone())).unwrap();
+            proptest::prop_assert_eq!(expanded.value, value);
+        }
+    }
 }

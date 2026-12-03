@@ -35,7 +35,7 @@
 | 2 | 参数或配置错误 |
 | 3 | 达到 `--max-model-requests`：模型还要请求，次数已用完 |
 | 4 | 达到 `--timeout-secs` |
-| 5 | 被 SIGINT 或 SIGTERM 中止；收尾（如导出追踪）期间再收到信号时，进程立即被该信号结束，没有退出码 |
+| 5 | 被 SIGINT 或 SIGTERM 中止；任务开始之前（连接 MCP、建会话）收到信号，或收尾（如导出追踪）期间再收到时，进程立即被该信号结束，没有退出码 |
 | 6 | 截断：最终回答达到输出 token 上限，自动续写（agent 的 `continueOnLength`）用完后仍未完成；续写所需的请求超出预算时按那项预算的退出码结束。已生成的部分照常输出 |
 | 7 | 达到 `--token-budget`：用量已达预算，模型还要继续 |
 | 8 | 达到 `--cost-budget`：花费已达预算，模型还要继续 |
@@ -58,7 +58,7 @@
 | `/status` | 模型、agent、会话文件、工作目录，以及本会话累计的轮数、请求数与 token 用量 |
 | `/quit` | 取消当前任务并退出 |
 | Ctrl+C | 取消当前任务或审批，保留会话；空闲时 2 秒内连按两次退出 |
-| EOF（Ctrl+D）、SIGTERM | EOF 结束会话，管道中的任务先完成；SIGTERM 取消并退出 |
+| EOF（Ctrl+D）、SIGTERM | EOF 结束会话，管道中的任务先完成，任务等审批时则拒绝这次审批并取消任务（退出码 0）；SIGTERM 取消并退出 |
 
 需要审批的调用显示工具名、参数（长文本至多显示 60 行）与要审批的原因，等待选择：
 
@@ -66,7 +66,7 @@
 [approval 1] bash: ls -la
   the agent requires tool approval
   1/y allow once · 2 allow identical calls in this conversation · 3/n deny · 4 discuss
-[approval] Choose 1, 2, 3 or 4:
+[approval] choose 1, 2, 3 or 4:
 ```
 
 1 只允许这一次；2 本会话允许工具名与参数完全相同的调用；3 拒绝；4 不执行，把输入的话交给当前任务。空输入不授权，超时（`approvalTimeoutSecs`）不执行。自动放行的命令不询问，规则见 [SECURITY.md](SECURITY.md#自动放行)。
@@ -84,7 +84,7 @@
 - 配置项：建会话、载入与续接的应答带两个单选的 `configOptions`：`model`（`[[models]]` 列出的与会话正在用的模型）与 `reasoning`（`default` 与 `off` 到 `xhigh`）。`session/set_config_option` 在空闲时修改，与 chat 的 `/model`、`/reasoning` 相同；回合进行中或值无效时以 `-32602` 应答。
 - 更新：回答与推理流式发送；工具调用发 `tool_call` 及其状态，`read_file`、`edit_file`、`write_file` 带文件的位置，`edit_file` 与 `write_file` 附 diff；内置工具的输出与失败结果放进代码块，运行中的进度显示在调用里。重试、上下文过长与钩子失败以 `notice` 告知（客户端没有声明 `session.notices` 时只写进 stderr）。审批经 `session/request_permission`（允许一次、本会话允许相同调用、拒绝），以要审批的原因为内容，等待时间同 chat。
 - 用量：会话的模型在 `[[models]]` 有 `contextWindow` 时，以 `usage_update` 报告上下文的 token 数与窗口大小；不带花费，因为协议要求写明币种，而单价不记币种。
-- 退出：客户端关闭 stdin 时退出；收到 SIGINT 或 SIGTERM 时先取消进行中的回合，等它们结束再退出，这时回合的应答不保证送达。退出码都是 0；等待期间再收到信号时进程立即被它结束。
+- 退出：客户端关闭 stdin 时退出；收到 SIGINT 或 SIGTERM 时先取消进行中的回合，等它们结束再退出，这时回合的应答不保证送达。退出码都是 0；开始服务之前（连接 MCP、建 agent）收到信号，或等待期间再收到时，进程立即被它结束。
 
 ## IM 服务
 
@@ -174,7 +174,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 | 工具结果与图片 | 文本 `content` 与图片 `images`（在文本旁，不穿插），另有不发给模型的 `details` 与 `usage`；没有 `structuredContent`、`runToolCall` |
 | 失败分类 | provider 判断失败的种类，运行只按种类决定重试或摘要；pi 按错误文本判断 |
 | 上下文过长 | 只按错误识别（HTTP 413、错误码、通用措辞），不按服务推断 |
-| 摘要 | 每次重新读取原始记录，不输入上一份摘要；每条事实引用来源条目；宿主自己做摘要时实现 `Summarizer` |
+| 摘要 | 读取边界之前的上下文，上一份摘要代替它替换的记录；每条事实引用边界之前的原始条目，沿用上一份摘要的事实沿用它的引用；宿主自己做摘要时实现 `Summarizer` |
 | 续跑 | 以失败或被取消的回答结尾时，先省略该回答再续跑 |
 | `prepare_request` | 只能替换模型与推理强度，不能改上下文 |
 | 流式事件 | 增量只有文本、思考、工具调用的开始与参数四种；流以一个 `End` 结束，成败看回答的 `stop_reason`（pi 分 `done` 与 `error`） |
@@ -241,14 +241,14 @@ HTTP 错误按状态归类，错误码表明上下文过长或凭据、配额问
 
 run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（完整地址）或 `OTEL_EXPORTER_OTLP_ENDPOINT`（后接 `/v1/traces`）时，用 OTLP/HTTP 导出追踪，都没设时不建立任何连接；其余标准变量由 OpenTelemetry SDK 读取。导出经 `config.toml` 的 [`[proxy]`](CONFIGURATION.md#代理)，收集端在集群内时写进 `noProxy`。服务名依次取 `OTEL_SERVICE_NAME`、`OTEL_RESOURCE_ATTRIBUTES` 中的 `service.name`，都没有时为 `zx-agent` 或 `zx-im`。只导出 span。
 
-一次运行是一条 trace：`run` 之下有 `attempt`、`step`、`request`、`tool <工具名>` 与 `compaction`，属性带运行 ID（`zx.run.id`）、模型、结果、用量与成本，不含输入、输出、参数与错误文本。`TRACEPARENT`（及 `TRACESTATE`）为合法值时接续调用方的 trace。导出经有界队列，满时丢弃，退出时最多等待 5 秒。命令看不到可能带认证头的 `OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TRACES_HEADERS` 与 `OTEL_EXPORTER_OTLP_METRICS_HEADERS`，工具输出中出现它们的值时脱敏。
+一次运行是一条 trace：`run` 之下有 `attempt`、`step`、`request`、`tool <工具名>` 与 `compaction`，属性带运行 ID（`zx.run.id`）、模型、结果、用量与成本，不含输入、输出、参数与错误文本。`run` 在 `TRACEPARENT`（及 `TRACESTATE`）为合法值时接续调用方的 trace。导出经有界队列，满时丢弃，退出时最多等待 5 秒。命令看不到可能带认证头的 `OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_TRACES_HEADERS` 与 `OTEL_EXPORTER_OTLP_METRICS_HEADERS`，工具输出中出现它们的值时脱敏。
 
 ### 会话文件（`--session`）
 
 第一行是头部，之后每行一个条目，条目之间通过 `parentId` 连成一棵树：
 
 ```json
-{"type":"session","version":16,"id":"…","timestamp":1761700000000,"cwd":"/srv"}
+{"type":"session","version":17,"id":"…","timestamp":1761700000000,"cwd":"/srv"}
 {"type":"message","id":"a1b2c3d4","parentId":"f0e1d2c3","timestamp":…,"message":{"role":"user","content":"…","timestamp":…}}
 {"type":"context_edit","id":"c3d4e5f6","parentId":"b2c3d4e5","timestamp":…,"targetId":"b2c3d4e5","replacement":null}
 ```
@@ -256,7 +256,7 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 - 只追加：修正上下文靠追加 `context_edit`，原始记录保留；`context_edit` 不能指向 system 或摘要消息。
 - 同一文件同一时间只有一个写入者（`flock`）；被占用时 `run` 与 `chat` 以 2 结束。Unix 以外的平台不加锁。
 - 崩溃留下的未写完的尾记录在下次打开时略过并在 stderr 报告，在追加下一条记录之前截掉；其他损坏报错，文件保持原样。一次写入失败、超时或被中断后不再写入，会话随即关闭。
-- 只读写版本 16，其他版本的文件拒绝打开，不做升级。此后格式变化时，新程序仍能读版本 16 及之后的会话。zx-im 的对话索引跳过其他版本的会话：这样的对话下次被回答时新建会话。
+- 只读写版本 17，其他版本的文件拒绝打开，不做升级。此后格式变化时，新程序仍能读版本 17 及之后的会话。zx-im 的对话索引跳过其他版本的会话：这样的对话下次被回答时新建会话。
 - 头部记格式版本、会话 ID、开始时间与工作目录，创建后不变；可选的 `labels`（宿主给会话的标签）与 `parentSession`（复制分支时的来源会话）。模型可以中途更换，每次请求用的在 `request_config` 里。
 - 每次模型请求前记录 `request_started`（配置变化时先记 `request_config`），可还原当时的请求；`source.kind` 是 `task` 或 `summary`。不记录 API key、URL 与 HTTP 头。
 - 用户消息与工具结果可以带 `images`（`mimeType` 与 base64 的 `data`）；用户消息可以带 `actor`（谁发的，由接入方给出，不发给模型）。
@@ -266,4 +266,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.55 · 2026年12月
+REFERENCE.md · v0.56 · 2026年12月

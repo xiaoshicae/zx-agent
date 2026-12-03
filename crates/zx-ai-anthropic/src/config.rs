@@ -56,7 +56,9 @@ pub struct AnthropicConfig {
     /// is refused, since the key goes through `api_key`. Neither the names nor the values
     /// are recorded in the session.
     pub headers: Vec<(String, String)>,
-    /// Name recorded on assistant messages and with every request; not blank.
+    /// Name recorded on assistant messages and with every request; not blank. Thinking goes
+    /// back only to answers of the same name and model, so a provider of another protocol
+    /// needs another name.
     pub provider_name: String,
     /// Longest wait for each step of a request: the key from its source, the response
     /// headers, each stream chunk, and the body of an error response.

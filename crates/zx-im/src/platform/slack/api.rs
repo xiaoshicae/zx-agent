@@ -116,7 +116,7 @@ impl SlackChannel {
         text: &str,
         blocks: Option<Value>,
     ) -> Result<MessageRef, ImError> {
-        self.posts.turn(&to.chat.0).await;
+        self.posts.turn(&to.chat.0).await?;
         let mut body = json!({"channel": to.chat.0, "text": text});
         if let Some(thread) = &to.thread {
             body["thread_ts"] = json!(thread.0);

@@ -536,12 +536,13 @@ impl RawConfig {
 
 /// What each string of config.toml holds: the API key is kept for the assembly, which expands
 /// it with the provider's own variable as the default; the MCP servers' tokens are credentials,
-/// and so are the headers that name variables and the proxies that carry a user or password.
+/// and so are the headers and the servers' URLs that name variables and the proxies that carry
+/// a user or password.
 fn holds(keys: &[&str]) -> Holds {
     match keys {
         ["provider", "apiKey"] => Holds::Kept,
         ["mcp", "token"] => Holds::Credential,
-        ["provider" | "mcp", "headers", _] => Holds::Header,
+        ["provider" | "mcp", "headers", _] | ["provider", "baseUrl"] | ["mcp", "url"] => Holds::Named,
         ["proxy", "http" | "https"] => Holds::Address,
         _ => Holds::Text,
     }

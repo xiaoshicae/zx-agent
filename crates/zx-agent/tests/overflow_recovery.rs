@@ -241,13 +241,14 @@ async fn an_answer_after_a_recovery_allows_another_recovery() {
 }
 
 #[tokio::test]
-async fn a_failed_recovery_summary_pauses_automatic_compaction() {
-    let (session, _) = seeded_session().await;
+async fn an_overflow_is_recovered_from_while_automatic_compaction_is_paused() {
+    let (session, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([
         overflow(),
         FauxStep::text("not JSON"),
         overflow(),
-        FauxStep::text("must not be requested"),
+        FauxStep::text(summary_json(&old)),
+        FauxStep::text("answer"),
     ]));
     let (runner, _) = runner(&provider, session, test_limits()).await;
 
@@ -262,10 +263,12 @@ async fn a_failed_recovery_summary_pauses_automatic_compaction() {
         Some(Entry::CompactionFailed(_))
     ));
 
+    // The failed summary paused automatic compaction until the context grows, but a context
+    // that overflows fits again only once summarized: the next run still recovers, once.
     let second = runner.run("try again").await;
-    assert_eq!(second.outcome, RunOutcome::Failed);
-    assert!(second.error.unwrap_or_default().contains("paused"));
-    assert_eq!(provider.requests().len(), 3, "the failed summary is not paid for again");
+    assert_eq!(second.outcome, RunOutcome::Completed, "{second:?}");
+    assert_eq!(second.final_text, "answer");
+    assert_eq!(provider.requests().len(), 5);
 }
 
 #[tokio::test]

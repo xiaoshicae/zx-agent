@@ -20,7 +20,7 @@
 
 | 编号 | 现行规则 |
 |---|---|
-| D2 | 已授权的依赖：`toml`、`rmcp`、`agent-client-protocol`（只开 `stdio`）、`opentelemetry` / `opentelemetry_sdk` / `opentelemetry-otlp`、`chrono`（只开 `clock`）、`jsonschema`（`zx-core` 的 feature `json-schema`）、`thiserror`、`tokio-tungstenite`、`base64`、`image`（只开 `gif`、`jpeg`、`png`、`webp`），以及 zx-im 的 feature `postgres` 后的 `tokio-postgres`、`tokio-postgres-rustls`（只开 `aws-lc-rs`）、`rustls` 与 `rustls-platform-verifier`。reqwest 与 rustls 的约束见规则 07，serde_json 的 `preserve_order` 见规则 01。其他新依赖与升级先征得同意 |
+| D2 | 已授权的依赖：`toml`、`rmcp`、`agent-client-protocol`（只开 `stdio`）、`opentelemetry` / `opentelemetry_sdk` / `opentelemetry-otlp`、`chrono`（只开 `clock`）、`jsonschema`（`zx-core` 的 feature `json-schema`）、`thiserror`、`tokio-tungstenite`、`base64`、`image`（只开 `gif`、`jpeg`、`png`、`webp`），以及 zx-im 的 feature `postgres` 后的 `tokio-postgres`、`tokio-postgres-rustls`（只开 `aws-lc-rs`）、`rustls` 与 `rustls-platform-verifier`，以及只作测试依赖的 `proptest`（关掉默认 feature，只开 `std`）。reqwest 与 rustls 的约束见规则 07，serde_json 的 `preserve_order` 见规则 01。其他新依赖与升级先征得同意 |
 | D4 | 会话 API 是进程内方法调用，不做提交队列 / 事件队列（SQ/EQ） |
 | D5 | 命令默认在本机执行，容器执行在 `config.toml` 中显式开启：Kubernetes Job 的 Pod 内通常没有 Docker |
 | D8 | 只做 MCP 客户端：只接工具，只用 Streamable HTTP；MCP 服务器与领域工具由外部实现 |
@@ -29,10 +29,10 @@
 | D12 | chat 不给 `--session` 时把会话存到主目录的会话目录，`--no-session` 只存在内存；`run` 只在给出 `--session` 时写文件 |
 | D13 | 界面交给 ACP 客户端：`acp` 只实现 agent 一侧；`chat` 冻结为应急与脚本化入口，不再加功能；`run` 保留并维护 |
 | D14 | 不做 rpc 模式：非 Rust 宿主经 ACP，无人值守经 `run`，常驻服务经 `zx-im` 与 SDK |
-| D15 | 只读写当前会话格式（`SESSION_VERSION`，现为 16），其他版本一律拒绝；格式变化时提高版本号，只加字段也提高。16 是最后一次不带兼容的变化（D57）：此后改会话格式，新代码仍要能读版本 16 及之后的会话，兼容的代码与测试随那次改动一起提交；16 之前的版本照旧拒绝 |
+| D15 | 只读写当前会话格式（`SESSION_VERSION`，现为 17），其他版本一律拒绝；格式变化时提高版本号，只加字段也提高，由记录还原请求的方式变化也提高。17 是最后一次不带兼容的变化（D60）：此后改会话格式，新代码仍要能读版本 17 及之后的会话，兼容的代码与测试随那次改动一起提交；17 之前的版本照旧拒绝 |
 | D16 | IM 按人的对话直觉：私聊整段一个会话，群聊一个线程一个会话；机器人参与过的线程里不 @ 它的消息只作上下文，刚被它回答的人接着说不必 @；在频道里直接 @ 时先读入上次 @ 之后的消息（至多 50 条），“上次”以平台上的消息为准，不另存游标，不加开关 |
 | D17 | `config.toml` 是环境，agent 文件是角色，都在主目录，agent 的 front matter 用 TOML。没有项目级配置文件，项目内容不能改变环境或权限；主目录的 `agents/<名字>.md` 替换同名内置 agent，没有 `--agent`，其他名字的文件只在宿主选用时读取（zx-im 按聊天选，D39）。命令行设置权限的唯一例外是 `--dangerously-skip-approvals`（D47） |
-| D18 | 没有命令白名单、幂等键与增量摘要：摘要每次读取原始记录 |
+| D18 | 没有命令白名单与幂等键（增量摘要见 D60） |
 | D19 | CLI 精简：chat 没有执行时间线、状态行、fork 与会话树命令（会话树与复制在 SDK）；otel 只导出 span；审批等待只有 `approvalTimeoutSecs` 一个设置；`--session` 只属于 `run` 与 `chat`；`[[mcp]]` 没有不看进度的总超时 |
 | D20 | 会话可以起名（pi 的 `/name`）：追加 `session_info` 记录，不改头部与文件名，不进入模型上下文，不能清除；只经 ACP 的 `/name` 与 SDK 的 `Session::set_name` 设置，chat 按 D13 不加命令；`session/set_title` 在协议中仍不稳定，不实现 |
 | D21 | 唯一入口是 `Agent`、`Session` 与由调用方读取的 `Run`；`Runner`、`StepLoop`、`LoopConfig` 与 `Toolbox` 是内核内部类型 |
@@ -44,7 +44,7 @@
 | D27 | IM 的路由只分派消息；运行、排队与空闲的会话数以及每个会话待处理消息的数量与字节都有上限。打开会话都要先取得运行名额；运行结束时没读到的插话留给下一次运行；第一次为对话建会话前先读它之前的消息（D16） |
 | D28 | 宿主自己的会话索引从会话头部建立（`SessionStorage::headers`），JSONL 存储不缓存；IM 服务启动时这样建立对话到会话的索引。宿主的配额作为输入的凭证（`PendingInput::held`）随消息转移，内核只携带、不计量 |
 | D29 | 内核只留机制：内核定义记录格式与存储接口，自带的存储只有 `MemoryStorage`；只有一个程序或一种存储用的代码不在内核；内核的文档与报错用 Rust 字段名，不提命令行参数与 agent 文件的键；只有内核写的审计记录（请求、摘要、工具调用的开始）没有公开的写入方法。`zx-app` 只放各程序都要的装配与收尾，不打印，要说的返回给宿主；只有一个程序用的行为留在那个程序里 |
-| D30 | 自动摘要只在请求得到回答、摘要却不可用时暂停（出错、断流或超时不暂停），上下文再增长两次成功摘要之间的那段后再试，同一个失败付费的频率不超过正常摘要；token 阈值按会话当时的模型取窗口（同 pi 的 `shouldCompact`）。IM 的每个平台是 `zx-im` 的 `platform` 下的同层模块，互不引用，带着自己的 `im.toml` 段与 `PlatformFactory`（D34）；飞书在默认开启的 feature `feishu` 后 |
+| D30 | 自动摘要只在请求得到回答、摘要却不可用时暂停（出错、断流或超时不暂停），上下文再增长两次成功摘要之间的那段后再试，同一个失败付费的频率不超过正常摘要；暂停不挡上下文溢出后的恢复（每次运行至多一次）：溢出的上下文只有摘要才放得下，挡住它会话就只能手动摘要或新建；token 阈值按会话当时的模型取窗口（同 pi 的 `shouldCompact`）。IM 的每个平台是 `zx-im` 的 `platform` 下的同层模块，互不引用，带着自己的 `im.toml` 段与 `PlatformFactory`（D34）；飞书在默认开启的 feature `feishu` 后 |
 | D31 | 模型请求的失败由 provider 归类：`zx-ai` 只定义中立的种类（`ProviderErrorKind`），重试与上下文溢出恢复只看种类，没有种类的失败不重试；HTTP 状态、错误码与措辞属于哪一类是协议与厂商的知识，只写在 provider 的 crate 里 |
 | D32 | `zx-builtin` 与内核同一规则（D29）：设置类型自己校验，文档与报错用自己的字段名，`zx-app` 把错误换成 `config.toml` 的键并给出程序的默认值；执行器自己决定 shell 并为提示词描述自己；命令策略的程序清单可以追加，续写的提示语可以替换，都不新增配置键 |
 | D33 | IM 收到的每条消息先写入 backlog（trait `Backlog`）再确认投递，写入会话、已回复或有意丢弃之后才删除，去重也只由它做。消息的凭证与配额作为输入的 hold 交给内核（D28），写入会话后才释放。停止时没写入会话的消息留到下次启动、不再回复；崩溃落在写入会话与删除记录之间时重复处理一次，先接受，不为此改会话格式 |
@@ -71,9 +71,10 @@
 | D54 | 应用层的规则：① 哪些工具要审批只决定一次，策略与提示词的 `<approvals>` 段读同一份清单；② `from_config` 给的 `Config` 与 `config.toml` 同样保护凭据，占位符只在读文件时展开；③ 不起作用的设置要说出来（登记了 skill 却没有 `read_skill` 报错，`[container]` 没被用到时提示）；④ `build(名字, 模型, …)` 是唯一入口，凭据经 `add_credentials` 给出；⑤ `[[mcp]]` 到 `mcp::ServerConfig` 的转换只写一处；⑥ `${NAME}` 的解析只有 zx-app 用，在它的 `config::env` |
 | D55 | IM 服务与命令行的规则：① 聊天自己的设置只在建服务时核对一次（`Server::new` 返回 `Result`），换名单时不再核对；② 平台的地址在建 channel 时检查，错误里不写地址本身；③ `DailyLimit` 自己校验（`DailyLimit::new`）；④ 平台调用的出站时限是常量 30 秒；⑤ `--deltas` 须与 `--output jsonl` 同用 |
 | D56 | 重读名单不让聊天按别的设置开始服务：重读时比较文件给聊天的 `[[chats]]` 项与生效中的那一项，重读前不在名单里、两项不同的聊天等重启才服务，已在名单里的聊天仍用生效中的设置，都记 `deferred`。理由：否则本该用只读 agent、只让值班的人审批的聊天，会先按默认的 agent 与审批人服务，日志里看不出来。库的 `Access::replace` 不核对设置，由宿主决定 |
-| D57 | 会话格式版本 16：删去头部的 `model`、`compaction` 记录的 `firstKeptEntryId` 与摘要请求里重复的 provider、模型与输出上限，这些事实各有一处原本；版本 15 及更早的会话被拒绝，不写升级代码（还没有使用者）。这是最后一次不带兼容的格式变化，此后的规则见 D15 |
+| D57 | 会话格式版本 16：删去头部的 `model`、`compaction` 记录的 `firstKeptEntryId` 与摘要请求里重复的 provider、模型与输出上限，这些事实各有一处原本；版本 15 及更早的会话被拒绝，不写升级代码（还没有使用者）。此后的规则见 D15，D60 又一次不带兼容 |
 | D58 | 模型层的规则：① 流只以一个 `StreamEvent::End` 结束，成败看 `stop_reason`；② `AssistantMessage::tool_calls` 返回借用的迭代器；③ 空的 API key 不论怎样给出都不带凭据；④ 回答的 `provider` 与 `model` 须是 provider 的名字与请求的模型（推理内容按这两个字段回放，D10）；⑤ 类型按主题分模块，只有实现 provider 才用的项在 `zx_ai::provider`；⑥ 用户消息是具名的 `UserMessage`；⑦ 选项方法叫 `Provider::provider_options`；⑧ 结束流的共用件（`Failure`、`Answer`、`end`）在 `zx_ai::provider`，第三方 provider 不必依赖 `zx-ai-http` |
 | D59 | 毫秒时钟（`now_ms`、`duration_ms`）与 `create_private_dir` 在 `zx-util`：几个 crate 都用，与模型无关。不下沉：两个程序的 `connect` 与 `with_model_hint`、两个 `http_client`（依赖 reqwest）、两个 `exists`、过期文件的清理（按规则 08 保留重复）、只让属主读的文件权限 |
+| D60 | 增量摘要，会话格式版本 17：摘要读取边界之前的上下文，生效的摘要代替它替换的记录，不再每次读取全部原始记录（会话越长摘要请求越大，超过 2 MiB 后只能新建会话）。事实仍只能引用边界之前的原始记录，沿用上一份摘要的事实引用它方括号里的条目，不引用摘要本身；被纠正的记录照旧让读过它的摘要失效。由会话还原的摘要请求随之改变，按 D15 提高版本号；版本 16 的会话被拒绝，不写兼容代码（用户同意） |
 
 ## 4. 当前阶段
 
@@ -168,4 +169,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.94 · 2026年12月
+ROADMAP.md · v0.95 · 2026年12月

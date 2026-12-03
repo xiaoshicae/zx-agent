@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 
 use super::{CompactionEntry, CompactionStartedEntry, Entry, Transcript};
-use crate::ai::{ContentBlock, Image, Message, Usage, UserMessage};
+use crate::ai::{ContentBlock, Image, Message, ToolResultMessage, Usage, UserMessage};
 
 /// A model-visible message and the entry it came from.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -22,6 +22,8 @@ pub struct ProjectedMessage {
 pub(crate) trait HasMessage {
     fn message(&self) -> &Message;
     fn message_mut(&mut self) -> &mut Message;
+    /// A copy of the carrier with `message` in place of its own.
+    fn with_message(&self, message: Message) -> Self;
 }
 
 impl HasMessage for Message {
@@ -32,6 +34,10 @@ impl HasMessage for Message {
     fn message_mut(&mut self) -> &mut Message {
         self
     }
+
+    fn with_message(&self, message: Message) -> Self {
+        message
+    }
 }
 
 impl HasMessage for ProjectedMessage {
@@ -41,6 +47,13 @@ impl HasMessage for ProjectedMessage {
 
     fn message_mut(&mut self) -> &mut Message {
         &mut self.message
+    }
+
+    fn with_message(&self, message: Message) -> Self {
+        Self {
+            entry_id: self.entry_id.clone(),
+            message,
+        }
     }
 }
 
@@ -82,23 +95,71 @@ pub(crate) fn image_count<T: HasMessage>(items: &[T]) -> usize {
     items.iter().map(|item| images_of(item.message()).len()).sum()
 }
 
-/// `items` with the data of their images left out, their media types kept: what a text of
-/// the conversation, such as a summary request, can carry of them. Copies only when an item
-/// has images.
-pub(crate) fn without_image_data<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]> {
-    if image_count(items) == 0 {
+/// `items` as a text of the conversation carries them, such as a summary request or a size
+/// estimate: [`without_details`], and with the data of their images left out, their media
+/// types kept. Copies only when an item has details or images, and never an image's data.
+pub(crate) fn as_text<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]> {
+    let plain = |item: &T| !has_details(item.message()) && images_of(item.message()).is_empty();
+    if items.iter().all(plain) {
         return Cow::Borrowed(items);
     }
-    let mut copy = items.to_vec();
-    for item in &mut copy {
-        let images = match item.message_mut() {
-            Message::User(UserMessage { images, .. }) => images,
-            Message::ToolResult(result) => &mut result.images,
-            Message::System(_) | Message::Assistant(_) => continue,
-        };
-        images.iter_mut().for_each(|image| image.data.clear());
+    let copy = items.iter().map(|item| {
+        if plain(item) {
+            item.clone()
+        } else {
+            item.with_message(text_copy(item.message()))
+        }
+    });
+    Cow::Owned(copy.collect())
+}
+
+/// A copy of `message` without tool result details and usage and without the data of its
+/// images, built field by field so that the data is not copied only to be cleared.
+fn text_copy(message: &Message) -> Message {
+    let blank = |images: &[Image]| {
+        images
+            .iter()
+            .map(|image| Image {
+                mime_type: image.mime_type.clone(),
+                data: String::new(),
+            })
+            .collect()
+    };
+    match message {
+        Message::User(UserMessage {
+            content,
+            images,
+            timestamp,
+            kind,
+        }) => Message::User(UserMessage {
+            content: content.clone(),
+            images: blank(images),
+            timestamp: *timestamp,
+            kind: *kind,
+        }),
+        Message::ToolResult(ToolResultMessage {
+            tool_call_id,
+            tool_name,
+            content,
+            images,
+            is_error,
+            timestamp,
+            duration_ms,
+            details: _,
+            usage: _,
+        }) => Message::ToolResult(ToolResultMessage {
+            tool_call_id: tool_call_id.clone(),
+            tool_name: tool_name.clone(),
+            content: content.clone(),
+            images: blank(images),
+            is_error: *is_error,
+            timestamp: *timestamp,
+            duration_ms: *duration_ms,
+            details: None,
+            usage: None,
+        }),
+        Message::System(_) | Message::Assistant(_) => message.clone(),
     }
-    Cow::Owned(copy)
 }
 
 /// Replace the text of `message` with `text`, as a context edit's replacement does: the
@@ -443,6 +504,25 @@ mod tests {
     fn messages_without_details_are_not_copied() {
         let messages = vec![Message::user("go"), result_with_details(None)];
         assert!(matches!(without_details(&messages), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn the_text_of_messages_leaves_out_details_and_image_data_and_nothing_else() {
+        let image = |data: &str| Image {
+            mime_type: "image/png".into(),
+            data: data.into(),
+        };
+        let mut result = result_with_details(Some(serde_json::json!({"marker": "for-observers"})));
+        let mut blank = result_with_details(None);
+        for (message, data) in [(&mut result, "aGVsbG8="), (&mut blank, "")] {
+            if let Message::ToolResult(result) = message {
+                result.images = vec![image(data)];
+            }
+        }
+        let prompt = Message::user("go");
+        let messages = vec![prompt.clone(), result];
+        assert_eq!(*as_text(&messages), [prompt.clone(), blank]);
+        assert!(matches!(as_text(&messages[..1]), Cow::Borrowed(_)));
     }
 
     #[test]

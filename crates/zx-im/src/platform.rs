@@ -450,16 +450,26 @@ impl Pacer {
         }
     }
 
-    /// Wait for the next turn to post to `chat`.
-    async fn turn(&self, chat: &str) {
+    /// Wait for the next turn to post to `chat`. Fails at once, taking no turn, when the turn
+    /// is further away than a call waits out rate limits ([`RATE_LIMIT_BUDGET`]): the server
+    /// would stop waiting for the post first, and the turn taken for it would put every later
+    /// post to the chat further back, until none got through.
+    async fn turn(&self, chat: &str) -> Result<(), ImError> {
         let at = {
             let mut next = lock(&self.next);
             let now = Instant::now();
             let at = next.get(chat).copied().filter(|at| *at > now).unwrap_or(now);
+            if at - now > RATE_LIMIT_BUDGET {
+                return Err(ImError::Transport(format!(
+                    "rate limited: chat {chat} has more posts waiting than a call waits out ({}s)",
+                    RATE_LIMIT_BUDGET.as_secs()
+                )));
+            }
             next.insert(chat.to_string(), at + self.interval);
             at
         };
         tokio::time::sleep_until(at).await;
+        Ok(())
     }
 }
 
@@ -647,6 +657,23 @@ mod tests {
 
     use super::*;
     use crate::{Addressee, ChatId, ChatKind, Destination, MemoryBacklog, MessageId, UserId};
+
+    #[tokio::test]
+    async fn a_turn_further_away_than_a_call_waits_is_answered_at_once() {
+        let pacer = Pacer::new(Duration::from_secs(1));
+        // Posts the server stopped waiting for, as its timeout does, each with its turn taken.
+        for _ in 0..=RATE_LIMIT_BUDGET.as_secs() {
+            let _ = tokio::time::timeout(Duration::ZERO, pacer.turn("c")).await;
+        }
+        let next = tokio::time::timeout(Duration::from_millis(100), pacer.turn("c")).await;
+        let error = next.expect("answered at once").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("rate limited: chat c has more posts waiting"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_platforms_section_names_its_default_variables_and_keeps_its_credentials_apart() {

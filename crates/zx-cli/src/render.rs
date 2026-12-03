@@ -31,7 +31,8 @@ pub(crate) fn call_label(name: &str, args: &Value) -> String {
 }
 
 /// `name: <main argument> other=value`, or `name: <arguments as JSON>`; nothing is cut,
-/// control characters are escaped and a multi-line command stays on one line.
+/// control characters are escaped and a multi-line command stays on one line, which
+/// [`describe_arguments`] lists again line by line.
 pub(crate) fn describe_call(name: &str, args: &Value) -> String {
     let mut labels = label_fields(args);
     let detail = match labels.next() {
@@ -57,14 +58,17 @@ fn label_fields(args: &Value) -> impl Iterator<Item = (&'static str, &str)> {
     })
 }
 
-/// The arguments [`describe_call`] left out, readable: scalars inline, long or multi-line
-/// strings as indented blocks with their line count, arrays and objects by path. Nothing is
-/// escaped as JSON, so a file to be written looks like the file.
+/// The arguments [`describe_call`] left out or put on one line, readable: scalars inline,
+/// long or multi-line strings as indented blocks with their line count, arrays and objects by
+/// path. Nothing is escaped as JSON, so a file to be written looks like the file.
 pub(crate) fn describe_arguments(args: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     match args.as_object() {
         Some(fields) => {
-            let shown: Vec<&str> = label_fields(args).map(|(field, _)| field).collect();
+            let shown: Vec<&str> = label_fields(args)
+                .filter(|(_, value)| !value.contains('\n'))
+                .map(|(field, _)| field)
+                .collect();
             for (key, value) in fields {
                 if !shown.contains(&key.as_str()) {
                     describe_value(key, value, &mut lines);
@@ -352,6 +356,15 @@ mod tests {
 
     // Fields keep the order they were sent in: the root `Cargo.toml` turns on serde_json's
     // `preserve_order`.
+    #[test]
+    fn a_multi_line_label_field_is_listed_again_line_by_line() {
+        // The label puts it on one line, where a second command would read as arguments.
+        assert_eq!(
+            describe_arguments(&json!({"command": "cat README.md\nrm -rf ~/.ssh"})),
+            ["command (2 line(s)):", "    cat README.md", "    rm -rf ~/.ssh"]
+        );
+    }
+
     #[test]
     fn arguments_left_out_of_the_label_are_listed_readably() {
         assert_eq!(

@@ -29,14 +29,13 @@ impl Running<'_> {
         if is_context_overflow(failed) && self.scope.compacts_automatically() {
             // A context the model rejects as too long fails again however often it is sent:
             // compact once and continue. Not a retry, so it has its own limit: once per run,
-            // until an answer succeeds again (more than one step in the attempt).
-            let refusal = if self.overflow_recovered && attempt_steps <= 1 {
-                Some("the context still overflowed after compacting it once".to_string())
-            } else {
-                self.scope.pause.refusal()
-            };
-            if let Some(refusal) = refusal {
-                return Err(RunStop::Failed(format!("{error}; {refusal}")));
+            // until an answer succeeds again (more than one step in the attempt). A pause of
+            // automatic compaction does not hold it back: only a summary makes such a context
+            // fit, and without one every later run would fail the same way.
+            if self.overflow_recovered && attempt_steps <= 1 {
+                return Err(RunStop::Failed(format!(
+                    "{error}; the context still overflowed after compacting it once"
+                )));
             }
             if no_further_request {
                 return Err(RunStop::Failed(error.to_string()));

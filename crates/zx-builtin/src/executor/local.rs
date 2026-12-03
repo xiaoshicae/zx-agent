@@ -204,8 +204,9 @@ enum Replacement {
 
 /// Write `bytes` into a new file beside `path`, to disk, and rename it over `path` in place of
 /// the `existing` file, with its permissions and group, or of none. `InPlace`, with nothing
-/// changed, where the new file would not be the same file ([`Executor::write_file`]), and when
-/// the group or the rename is refused. Fails, with nothing changed, when the new file cannot be
+/// changed, where the new file would not be the same file ([`Executor::write_file`]), when the
+/// group or the rename is refused, and when the new file's ACL or security label would differ
+/// ([`takes_access_attributes`]). Fails, with nothing changed, when the new file cannot be
 /// written whole.
 #[cfg(unix)]
 fn replace(path: &Path, existing: Option<&Metadata>, bytes: &[u8]) -> Result<Replacement, String> {
@@ -251,8 +252,9 @@ fn replace(_path: &Path, _existing: Option<&Metadata>, _bytes: &[u8]) -> Result<
     Ok(Replacement::InPlace)
 }
 
-/// Give the new `file` at `temporary` the permissions and group of the `existing` one, write
-/// `bytes` into it to disk, and rename it over `path`, as [`replace`] does.
+/// Give the new `file` at `temporary` the permissions and group of the `existing` one, check
+/// that it has its ACL and security label too, write `bytes` into it to disk, and rename it
+/// over `path`, as [`replace`] does.
 #[cfg(unix)]
 fn fill_and_rename(
     mut file: File,
@@ -262,7 +264,7 @@ fn fill_and_rename(
     bytes: &[u8],
 ) -> Result<Replacement, String> {
     if let Some(existing) = existing
-        && !takes_permissions_and_group(&file, existing)
+        && !(takes_permissions_and_group(&file, existing) && takes_access_attributes(temporary, path))
     {
         return Ok(Replacement::InPlace);
     }
@@ -290,6 +292,45 @@ fn takes_permissions_and_group(file: &File, existing: &Metadata) -> bool {
         Ok(_) => std::os::unix::fs::fchown(file, None, Some(existing.gid())).is_ok(),
         Err(_) => false,
     }
+}
+
+/// The extended attributes that decide, besides the permissions and the owner, who may do
+/// what with a file: its POSIX ACL and its SELinux label. A new file gets its own, from its
+/// directory and the system's policy, and renaming it over the old file would change them.
+#[cfg(target_os = "linux")]
+const ACCESS_ATTRIBUTES: [&std::ffi::CStr; 2] = [c"system.posix_acl_access", c"security.selinux"];
+
+/// Whether the new file at `temporary` has the [`ACCESS_ATTRIBUTES`] of the file at `path`.
+/// Checked after its permissions are set, which change the mask of an ACL it was given.
+#[cfg(target_os = "linux")]
+fn takes_access_attributes(temporary: &Path, path: &Path) -> bool {
+    ACCESS_ATTRIBUTES
+        .iter()
+        .all(|name| attribute(temporary, name) == attribute(path, name))
+}
+
+/// Where ACLs and security labels are not read as extended attributes, as on macOS, a new
+/// file is taken to have the old one's.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn takes_access_attributes(_temporary: &Path, _path: &Path) -> bool {
+    true
+}
+
+/// The value of the extended attribute `name` of the file at `path`; `None` when it has none or
+/// the value cannot be read.
+#[cfg(target_os = "linux")]
+fn attribute(path: &Path, name: &std::ffi::CStr) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: both strings end with NUL and outlive the call; a null buffer of size zero only
+    // asks for the size of the value, and nothing is written.
+    let size = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
+    let mut value = vec![0u8; usize::try_from(size).ok()?];
+    // SAFETY: both strings end with NUL and outlive the call, and `value` has room for the
+    // `value.len()` bytes the call writes at most.
+    let read = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+    value.truncate(usize::try_from(read).ok()?);
+    Some(value)
 }
 
 /// The error of a replacement of `path` that failed with `error` before it changed anything.
@@ -413,6 +454,60 @@ mod tests {
             assert_eq!(read(&target), "through a link");
             assert_eq!(inode(&target), target_inode);
             assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        }
+
+        /// The POSIX ACL that also lets the user `uid` read, as `setfacl -m u:<uid>:r` writes it:
+        /// version 2, then (tag, permissions, id) for the owner, the user, the owning group,
+        /// the mask and the others (linux/posix_acl_xattr.h).
+        #[cfg(target_os = "linux")]
+        fn acl_with_reader(uid: u32) -> Vec<u8> {
+            const UNDEFINED: u32 = u32::MAX;
+            let mut acl = 2u32.to_le_bytes().to_vec();
+            for (tag, permissions, id) in [
+                (0x01u16, 6u16, UNDEFINED),
+                (0x02, 4, uid),
+                (0x04, 4, UNDEFINED),
+                (0x10, 4, UNDEFINED),
+                (0x20, 0, UNDEFINED),
+            ] {
+                acl.extend(tag.to_le_bytes());
+                acl.extend(permissions.to_le_bytes());
+                acl.extend(id.to_le_bytes());
+            }
+            acl
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_file_with_an_acl_a_new_file_would_not_have_is_written_in_place() {
+            use std::os::unix::ffi::OsStrExt;
+
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.txt");
+            std::fs::write(&path, "old").unwrap();
+            let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            let acl = acl_with_reader(65534);
+            // SAFETY: both strings end with NUL and outlive the call, and `acl` holds the
+            // `acl.len()` bytes the call reads.
+            let set = unsafe {
+                libc::setxattr(
+                    c_path.as_ptr(),
+                    c"system.posix_acl_access".as_ptr(),
+                    acl.as_ptr().cast(),
+                    acl.len(),
+                    0,
+                )
+            };
+            if set != 0 {
+                // A file system without ACLs: a new file loses none.
+                return;
+            }
+            let before = inode(&path);
+
+            overwrite_regular_file(&path, b"new").unwrap();
+
+            assert_eq!(read(&path), "new");
+            assert_eq!(inode(&path), before, "written in place, with its ACL");
         }
 
         #[test]

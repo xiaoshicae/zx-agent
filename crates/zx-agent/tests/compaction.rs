@@ -16,8 +16,8 @@ use zx_agent::session::SessionError;
 use zx_agent::transcript::Entry;
 use zx_testing::summary_eval::{PLANTED, Planted, ROUNDS, evaluate, round, text_of};
 use zx_testing::{
-    EchoTool, NotifyingProvider, RunnerSetup, Seed, config, fast_retry, header, replayed_requests, seeded_session,
-    summarize, summary_json,
+    EchoTool, NotifyingProvider, RunnerSetup, Seed, config, create_session_file, fast_retry, header, open_session_file,
+    replayed_requests, seeded_session, summarize, summary_json,
 };
 
 fn budget() -> Config {
@@ -288,7 +288,7 @@ async fn summary_requests_and_context_sizes_leave_tool_result_details_out() {
 }
 
 #[tokio::test]
-async fn repeated_compaction_uses_originals_instead_of_a_previous_summary() {
+async fn a_repeated_compaction_reads_the_previous_summary_and_what_followed_it() {
     let (seed, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([
         FauxStep::text(summary_json(&old)),
@@ -305,12 +305,54 @@ async fn repeated_compaction_uses_originals_instead_of_a_previous_summary() {
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Noop);
     runner.run("new task").await;
+    // The second summary may cite what the first one cited, which it does not read again.
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     let requests = provider.requests();
     let source = serde_json::to_string(&requests[2].messages).unwrap();
-    assert!(source.contains("observed observed"));
-    assert!(!source.contains("<context_summary>"));
-    assert!(!source.contains("Old observation"));
+    assert!(source.contains("<context_summary>"), "{source}");
+    assert!(source.contains("Old observation"), "{source}");
+    assert!(source.contains("new task"), "{source}");
+    assert!(!source.contains("observed observed"), "{source}");
+    // The session rebuilds the request as it was sent.
+    assert_eq!(replayed_requests(&runner.transcript()), requests);
+}
+
+#[tokio::test]
+async fn the_latest_summary_covers_a_boundary_before_its_own_when_an_edit_omits_the_message_it_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut seed = create_session_file(&path, header()).await.unwrap();
+    let old = seed.append_old_observation().await;
+    seed.append_message(Message::user("next task")).await.unwrap();
+    let boundary = seed.append_message(Message::user("follow-up")).await.unwrap();
+    let provider = Arc::new(FauxProvider::new([FauxStep::text(summary_json(&old))]));
+    let setup = || RunnerSetup {
+        compaction: budget(),
+        ..RunnerSetup::new(config(provider.clone(), vec![]))
+    };
+    let (runner, _) = RunnerSetup {
+        session: seed.into(),
+        ..setup()
+    }
+    .build()
+    .await;
+    assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
+    drop(runner);
+    // A hook may omit any message, the one the summary keeps from too.
+    let mut seed = open_session_file(&path).await.unwrap();
+    seed.append_context_edit(&boundary, None).await.unwrap();
+    let (runner, _) = RunnerSetup {
+        session: seed.into(),
+        ..setup()
+    }
+    .build()
+    .await;
+
+    // What is before "next task" is what the summary stands for already.
+    let report = runner.compact().await.unwrap();
+
+    assert_eq!(report.outcome, Outcome::Noop, "{report:?}");
+    assert_eq!(provider.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -1092,7 +1134,8 @@ fn each_planted_fact_of_the_scripted_session_first_appears_in_its_round() {
 }
 
 /// A summarizer that knows the planted facts. It states each one that a record it reads
-/// states, citing that record, unless the input also states its replacement.
+/// states, unless the input also states its replacement: citing that record, or, when the
+/// record is a previous summary, the records that summary cites for the fact.
 fn oracle(request: &Request) -> FauxStep {
     let Message::User(UserMessage { content, .. }) = &request.messages[1] else {
         panic!("a summary request ends with its input");
@@ -1107,16 +1150,30 @@ fn oracle(request: &Request) -> FauxStep {
             (&record["entryId"], text_of(&message))
         })
         .collect();
-    let source = |fact: &Planted| texts.iter().find(|(_, text)| fact.stated_in(text)).map(|(id, _)| *id);
+    let source = |fact: &Planted| texts.iter().find(|(_, text)| fact.stated_in(text));
     let facts: Vec<Value> = PLANTED
         .iter()
         .filter_map(|fact| {
-            let cited = source(fact)?;
+            let (id, text) = source(fact)?;
             let replaced = fact.replacement().is_some_and(|by| source(by).is_some());
-            (!replaced).then(|| json!({"text": fact.text, "sourceEntryIds": [cited]}))
+            (!replaced).then(|| json!({"text": fact.text, "sourceEntryIds": cited(id, text, fact)}))
         })
         .collect();
     FauxStep::text(json!({"facts": facts, "inferences": ["A scripted incident"], "plans": ["Continue"]}).to_string())
+}
+
+/// What a fact that the record `id` with `text` states cites: the record, or, when it is a
+/// summary, the IDs it lists after the fact (`- text [id, ...]`).
+fn cited(id: &Value, text: &str, fact: &Planted) -> Vec<Value> {
+    if !text.starts_with("<context_summary>") {
+        return vec![id.clone()];
+    }
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("- ") && fact.stated_in(line))
+        .expect("a summary states a fact on a line of its own");
+    let (_, ids) = line.rsplit_once(" [").expect("a summary lists the IDs a fact cites");
+    ids.trim_end_matches(']').split(", ").map(Value::from).collect()
 }
 
 #[tokio::test]

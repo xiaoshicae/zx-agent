@@ -47,36 +47,21 @@ struct Triggers {
     tokens: Option<u64>,
 }
 
-/// Why automatic compaction is paused: a paid summary request failed, and repeating it on
-/// every prompt would keep paying for the same failure. It tries once more after the context
-/// has grown by what separates two compactions that succeed, so that a failure that repeats
-/// costs no more often than compacting does. A compaction that succeeds, a manual one
-/// included, or a change of model resumes it. The Runner owns it, so the pause outlives one
-/// prompt and a run whose future is dropped.
+/// Why automatic compaction before a request is paused: a paid summary request failed, and
+/// repeating it on every prompt would keep paying for the same failure. It tries once more
+/// after the context has grown by what separates two compactions that succeed, so that a
+/// failure that repeats costs no more often than compacting does. A compaction that succeeds,
+/// a manual one included, or a change of model resumes it; recovering from a context the model
+/// rejects as too long does not wait for it (`after_failure`). The Runner owns it, so the pause
+/// outlives one prompt and a run whose future is dropped. It holds the triggers automatic
+/// compaction waits for instead of its own while paused.
 #[derive(Default)]
-pub(super) struct CompactionPause(Option<Paused>);
-
-/// A pause of automatic compaction.
-struct Paused {
-    /// Why the summary failed.
-    reason: String,
-    /// The triggers automatic compaction waits for instead of its own while paused.
-    resume_above: Triggers,
-}
+pub(super) struct CompactionPause(Option<Triggers>);
 
 impl CompactionPause {
     /// The triggers automatic compaction waits for while it is paused.
     fn resume_above(&self) -> Option<Triggers> {
-        self.0.as_ref().map(|paused| paused.resume_above)
-    }
-
-    /// Why automatic compaction does not run now, when it is paused.
-    pub(super) fn refusal(&self) -> Option<String> {
-        let reason = &self.0.as_ref()?.reason;
-        Some(format!(
-            "automatic compaction is paused because it failed earlier in this session ({reason}); \
-             it is tried again once the context has grown"
-        ))
+        self.0
     }
 
     pub(super) fn clear(&mut self) {
@@ -88,16 +73,11 @@ impl CompactionPause {
     /// Other ends change nothing: a request that got no answer may succeed the next time.
     fn note(&mut self, compacted: &Compacted, resume_above: impl FnOnce() -> Triggers) {
         let answered = compacted.reply == SummaryReply::Answered;
-        let reason = match &compacted.end {
-            End::Completed { .. } => return self.clear(),
-            End::Failed(error) if answered => error.clone(),
-            End::Unrecorded(error) if answered => format!("{error:#}"),
-            End::Failed(_) | End::Unrecorded(_) | End::Noop | End::Cancelled(_) => return,
-        };
-        self.0 = Some(Paused {
-            reason,
-            resume_above: resume_above(),
-        });
+        match &compacted.end {
+            End::Completed { .. } => self.clear(),
+            End::Failed(_) | End::Unrecorded(_) if answered => self.0 = Some(resume_above()),
+            End::Failed(_) | End::Unrecorded(_) | End::Noop | End::Cancelled(_) => {}
+        }
     }
 }
 

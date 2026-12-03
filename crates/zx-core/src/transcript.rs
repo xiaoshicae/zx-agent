@@ -56,7 +56,7 @@ pub use self::log::{LoadedSession, LogRecord, SessionLog};
 pub use self::memory::MemoryStorage;
 pub use self::name::{SessionInfoEntry, SessionName};
 pub use self::projection::ProjectedMessage;
-pub(crate) use self::projection::{image_count, replace_text, without_details, without_image_data};
+pub(crate) use self::projection::{as_text, image_count, replace_text, without_details};
 pub use self::recovery::{InterruptedToolCall, StartRecord, ToolCallStartedEntry};
 pub use self::request::{RequestConfig, RequestConfigEntry, RequestSource, RequestStartedEntry};
 pub use self::storage::{ListedSession, SessionList, SessionQuery, SessionStorage, Unreadable};
@@ -69,13 +69,14 @@ use crate::time::now_ms;
 /// may have to be created, loaded or read; sessions of any other version are refused
 /// ([`SessionHeader::check_version`]).
 ///
-/// A change to the format raises this number, and from version 16 on it must handle
-/// compatibility with the older versions as well: at the least, the code that raises it
-/// still reads the sessions of version 16 and of every version after it. Such a change
-/// brings the reading of those versions with it, tests included, and widens `check_version`
-/// from this one version to the versions it reads. The versions before 16 stay refused:
-/// each of them was replaced without a way to read it.
-pub const SESSION_VERSION: u32 = 16;
+/// A change to the format raises this number, a change to how a request is rebuilt from
+/// the records too, and from version 17 on it must handle compatibility with the older
+/// versions as well: at the least, the code that raises it still reads the sessions of
+/// version 17 and of every version after it. Such a change brings the reading of those
+/// versions with it, tests included, and widens `check_version` from this one version to the
+/// versions it reads. The versions before 17 stay refused: each of them was replaced without
+/// a way to read it.
+pub const SESSION_VERSION: u32 = 17;
 
 /// How long one append may wait for its log, such as a database that stopped answering.
 /// A file append finishes long before; a timed-out append stops writing, like a failed one.
