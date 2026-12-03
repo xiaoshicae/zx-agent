@@ -5,7 +5,7 @@
 # A newly published advisory fails the check until the dependency is upgraded, or the advisory
 # is listed here with a reason.
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release; rmcp requires it on every target, so replacing it in zx-cli would leave it in the tree" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release; only zx-cli uses it, for local times, and replacing it (jiff or time) would be a new dependency" },
 ]
 
 [licenses]

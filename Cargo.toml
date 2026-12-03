@@ -27,7 +27,7 @@ zx-util = { path = "crates/zx-util" }
 agent-client-protocol = { version = "5.0", default-features = false, features = ["stdio"] }
 anyhow = "1"
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
@@ -35,7 +35,7 @@ futures = "0.3"
 # encoded again. Only the formats the model APIs take.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2"
-jsonschema = { version = "0.33", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
