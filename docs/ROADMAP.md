@@ -20,7 +20,7 @@
 
 | 编号 | 现行规则 |
 |---|---|
-| D2 | 已授权的依赖：`toml`、`rmcp`、`agent-client-protocol`（只开 `stdio`）、`opentelemetry` / `opentelemetry_sdk` / `opentelemetry-otlp`、`chrono`（只开 `clock`）、`jsonschema`（`zx-core` 的 feature `json-schema`）、`thiserror`、`tokio-tungstenite`、`base64`、`image`（只开 `gif`、`jpeg`、`png`、`webp`），以及 zx-im 的 feature `postgres` 后的 `tokio-postgres`、`tokio-postgres-rustls`（只开 `aws-lc-rs`）、`rustls` 与 `rustls-platform-verifier`，以及只作测试依赖的 `proptest`（关掉默认 feature，只开 `std`）。reqwest 与 rustls 的约束见规则 07，serde_json 的 `preserve_order` 见规则 01。其他新依赖与升级先征得同意 |
+| D2 | 已授权的依赖：`toml`、`rmcp`、`agent-client-protocol`（只开 `stdio`）、`opentelemetry` / `opentelemetry_sdk` / `opentelemetry-otlp`、`jiff`（只开 `std`、`tz-system`、`tzdb-zoneinfo`）、`jsonschema`（`zx-core` 的 feature `json-schema`）、`thiserror`、`tokio-tungstenite`、`base64`、`image`（只开 `gif`、`jpeg`、`png`、`webp`），以及 zx-im 的 feature `postgres` 后的 `tokio-postgres`、`tokio-postgres-rustls`（只开 `aws-lc-rs`）、`rustls` 与 `rustls-platform-verifier`，以及只作测试依赖的 `proptest`（关掉默认 feature，只开 `std`）。reqwest 与 rustls 的约束见规则 07，serde_json 的 `preserve_order` 见规则 01。其他新依赖与升级先征得同意 |
 | D4 | 会话 API 是进程内方法调用，不做提交队列 / 事件队列（SQ/EQ） |
 | D5 | 命令默认在本机执行，容器执行在 `config.toml` 中显式开启：Kubernetes Job 的 Pod 内通常没有 Docker |
 | D8 | 只做 MCP 客户端：只接工具，只用 Streamable HTTP；MCP 服务器与领域工具由外部实现 |
@@ -169,4 +169,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.95 · 2026年12月
+ROADMAP.md · v0.96 · 2026年12月

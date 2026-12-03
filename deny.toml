@@ -4,9 +4,7 @@
 [advisories]
 # A newly published advisory fails the check until the dependency is upgraded, or the advisory
 # is listed here with a reason.
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release; only zx-cli uses it, for local times, and replacing it (jiff or time) would be a new dependency" },
-]
+ignore = []
 
 [licenses]
 # The licenses the dependency tree needs; a dependency under another one is reviewed before

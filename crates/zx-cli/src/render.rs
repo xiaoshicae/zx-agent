@@ -254,15 +254,22 @@ fn describe_interruption(state: Interruption) -> &'static str {
 }
 
 /// `ms` since the epoch as a time, or `None` for one the calendar cannot hold: beyond `i64`,
-/// or past the year 262143, which no record holds. A caller then shows no time rather than
-/// a wrong one.
-pub(crate) fn utc_time(ms: u64) -> Option<chrono::DateTime<chrono::Utc>> {
-    i64::try_from(ms).ok().and_then(chrono::DateTime::from_timestamp_millis)
+/// or after `jiff::Timestamp::MAX`, late in the year 9999, which no record holds. A caller
+/// then shows no time rather than a wrong one.
+pub(crate) fn utc_time(ms: u64) -> Option<jiff::Timestamp> {
+    i64::try_from(ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
 }
 
-/// `ms` since the epoch in local time, as a person reads it ([`utc_time`]).
+/// `ms` since the epoch in local time, as a person reads it ([`utc_time`]). Where the system's
+/// time zone cannot be found, the time is shown in UTC.
 pub(crate) fn local_time(ms: u64) -> Option<String> {
-    utc_time(ms).map(|utc| utc.with_timezone(&chrono::Local).format(LOCAL_TIME_FORMAT).to_string())
+    utc_time(ms).map(|time| {
+        time.to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime(LOCAL_TIME_FORMAT)
+            .to_string()
+    })
 }
 
 /// The first non-empty line of `text`, at most [`PROMPT_PREVIEW_CHARS`] characters, with an
@@ -297,6 +304,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_time_past_what_the_calendar_holds_is_none() {
+        let last = u64::try_from(jiff::Timestamp::MAX.as_millisecond()).unwrap();
+        assert!(utc_time(last).is_some());
+        assert_eq!(utc_time(last + 1), None);
+        assert_eq!(utc_time(u64::MAX), None);
+    }
+
+    #[test]
+    fn a_local_time_is_shown_to_the_minute() {
+        let shown = local_time(0).unwrap();
+        let shape: String = shown
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect();
+        assert_eq!(shape, "0000-00-00 00:00", "{shown}");
+    }
 
     #[test]
     fn escapes_terminal_controls_and_bidi_markers_but_preserves_normal_unicode() {
