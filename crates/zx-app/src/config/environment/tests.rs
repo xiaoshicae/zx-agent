@@ -366,6 +366,26 @@ fn an_mcp_server_sends_its_headers_and_trusts_its_read_only_tools_when_told() {
 }
 
 #[test]
+fn a_server_url_that_names_a_variable_is_a_credential() {
+    // A variable every environment has, so that no test sets one.
+    let path = std::env::var("PATH").unwrap();
+    for (text, url) in [
+        (
+            "[provider]\nbaseUrl = 'https://gateway.example/${PATH}'\n",
+            "https://gateway.example/",
+        ),
+        (
+            "[[mcp]]\nname = 'prom'\nurl = 'https://prom.example/${PATH}'\ntools = ['query']\n",
+            "https://prom.example/",
+        ),
+    ] {
+        let config = load_text(text).unwrap();
+        assert_eq!(config.credentials.variables, ["PATH"], "{text}");
+        assert_eq!(config.credentials.values, [format!("{url}{path}")], "{text}");
+    }
+}
+
+#[test]
 fn every_string_of_the_file_may_name_a_variable_but_the_api_key_waits_for_the_assembly() {
     let path = std::env::var("PATH").unwrap();
     let config = load_text("model = 'm-${PATH}-$$'\n[provider]\napiKey = '${ZX_APP_TEST_UNSET_KEY}'\n").unwrap();

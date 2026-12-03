@@ -302,7 +302,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_string(&header).unwrap(),
-            r#"{"version":16,"id":"h","timestamp":1,"cwd":"/w"}"#
+            r#"{"version":17,"id":"h","timestamp":1,"cwd":"/w"}"#
         );
     }
 
@@ -316,7 +316,7 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "session format version 15 is not supported; only version 16 can be read or written"
+            "session format version 15 is not supported; only version 17 can be read or written"
         );
     }
 

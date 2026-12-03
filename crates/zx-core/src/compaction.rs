@@ -18,11 +18,9 @@ use serde::Serialize;
 pub(crate) use self::compactor::Compactor;
 use crate::ai::{Message, ModelMeta, Usage};
 use crate::guard::CancelSignal;
-use crate::transcript::{
-    CompactionSummary, ProjectedMessage, Transcript, image_count, without_details, without_image_data,
-};
+use crate::transcript::{CompactionSummary, ProjectedMessage, Transcript, as_text, image_count};
 
-/// The most bytes of original records one compaction reads.
+/// The most bytes one compaction reads, as a request would send them.
 pub const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 /// The most output tokens [`Config::max_summary_tokens`] may allow, which bounds what one
@@ -129,7 +127,7 @@ impl Config {
             if bytes <= self.keep_recent_bytes {
                 return Err(InvalidConfig::TriggerBytesWithinKept);
             }
-            // The first summary reads about what precedes the kept recent messages.
+            // A summary reads about what precedes the kept recent messages.
             if bytes - self.keep_recent_bytes > MAX_SOURCE_BYTES {
                 return Err(InvalidConfig::TriggerBytesBeyondSource);
             }
@@ -181,10 +179,10 @@ pub enum InvalidConfig {
 /// agent takes one in [`AgentConfig::summarizer`](crate::AgentConfig::summarizer); without
 /// one the kernel asks the model, and the request can be rebuilt from the session.
 ///
-/// The kernel stays in charge either way: when a compaction runs, which records it reads (at
-/// most [`MAX_SOURCE_BYTES`] of them), the records of its start and of its result or
-/// failure, the check that every fact cites a record the compaction read, and the bounds of
-/// time and cancellation.
+/// The kernel stays in charge either way: when a compaction runs, what it reads (at most
+/// [`MAX_SOURCE_BYTES`]), the records of its start and of its result or failure, the check
+/// that every fact cites a record before its boundary, and the bounds of time and
+/// cancellation.
 /// With a summarizer the start records its name instead of a request: how the summary was
 /// made is not in the session.
 #[async_trait]
@@ -192,9 +190,10 @@ pub trait Summarizer: Send + Sync {
     /// Names the summarizer in the start record of every compaction it serves. Not blank.
     fn name(&self) -> &str;
 
-    /// The summary of `source`. Every fact cites the `entry_id` of at least one record of
-    /// `source`; a summary holds at most [`MAX_SUMMARY_BYTES`] and [`MAX_SUMMARY_STATEMENTS`]
-    /// statements of each kind, and must make the context smaller. An error is why the
+    /// The summary of `source`. Every fact cites the `entry_id` of at least one record before
+    /// the boundary: a record of `source`, or one that a previous summary in `source` cites,
+    /// never that summary itself; a summary holds at most [`MAX_SUMMARY_BYTES`] and
+    /// [`MAX_SUMMARY_STATEMENTS`] statements of each kind, and must make the context smaller. An error is why the
     /// compaction fails, which its failure record keeps. The kernel waits at most
     /// [`Config::timeout`] and stops waiting when the run is cancelled; a panic fails the
     /// compaction.
@@ -208,8 +207,9 @@ pub trait Summarizer: Send + Sync {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct SummarySource<'a> {
-    /// The records to summarize, oldest first, as a model may see them: without the details
-    /// and usage of tool results.
+    /// The context before the boundary, oldest first, as a model may see it: a previous
+    /// summary in effect in place of the records it replaced, and tool results without their
+    /// details and usage.
     pub records: &'a [ProjectedMessage],
     /// The output tokens a summary may take ([`Config::max_summary_tokens`]), for a
     /// summarizer that asks a model.
@@ -231,7 +231,7 @@ pub struct Summarized {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
-    /// The summary is recorded and stands in for the records it read.
+    /// The summary is recorded and stands in for the records before its boundary.
     Completed,
     /// There was nothing old enough to summarize.
     Noop,
@@ -375,7 +375,7 @@ pub(crate) enum Initiative {
 /// image counted as [`IMAGE_BYTES`] instead of its data; not a tokenizer or a model
 /// context-window guarantee.
 pub fn context_bytes(messages: &[Message]) -> Result<usize> {
-    let text = serialized_bytes(&without_image_data(&without_details(messages)))?;
+    let text = serialized_bytes(&as_text(messages))?;
     Ok(text.saturating_add(image_count(messages).saturating_mul(IMAGE_BYTES)))
 }
 
@@ -431,7 +431,7 @@ pub(crate) fn estimated_tokens(bytes: usize) -> u64 {
 /// counts them.
 fn message_bytes(message: &Message) -> Result<usize> {
     let alone = std::slice::from_ref(message);
-    let text = serialized_bytes(&without_image_data(&without_details(alone))[0])?;
+    let text = serialized_bytes(&as_text(alone)[0])?;
     Ok(text.saturating_add(image_count(alone).saturating_mul(IMAGE_BYTES)))
 }
 

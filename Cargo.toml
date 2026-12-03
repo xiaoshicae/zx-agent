@@ -27,18 +27,22 @@ zx-util = { path = "crates/zx-util" }
 agent-client-protocol = { version = "5.0", default-features = false, features = ["stdio"] }
 anyhow = "1"
 async-trait = "0.1"
-base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 # Images are fitted to the models' limits before they are stored: decoded, scaled down and
 # encoded again. Only the formats the model APIs take.
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Local times: the system's time zone, looked up by name in its time zone database.
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2"
-jsonschema = { version = "0.33", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
+# Property tests of the parsers (dev-dependency only); without the default `fork` and
+# `timeout`, which run each case in a child process.
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 # The TLS of zx-im's Postgres connection (D44): aws-lc-rs only, the one backend of the build

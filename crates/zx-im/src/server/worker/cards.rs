@@ -17,6 +17,9 @@ pub(super) struct Card {
     /// The card as posted.
     posted: MessageRef,
     state: CardState,
+    /// Who clicked without being an approver and was told so: once each, as a person may
+    /// click again and a platform may deliver a click again.
+    refused: Vec<UserId>,
 }
 
 /// How far a card's decision has come.
@@ -36,7 +39,11 @@ impl Worker {
             return;
         };
         if !self.out.shared.is_approver(&self.out.key, &user) {
-            self.out.post(self.out.replies().not_approver.clone()).await;
+            let refused = &mut self.cards[index].refused;
+            if !refused.contains(&user) {
+                refused.push(user);
+                self.out.post(self.out.replies().not_approver.clone()).await;
+            }
             return;
         }
         // The first approver's click decides; later clicks on the card change nothing.
@@ -81,6 +88,7 @@ impl Worker {
                     shown,
                     posted,
                     state: CardState::Open,
+                    refused: Vec::new(),
                 });
             }
             Err(error) => {

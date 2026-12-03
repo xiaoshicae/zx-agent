@@ -172,7 +172,7 @@ fn locate<'a>(
                 which(index, total, "the text")
             ));
         };
-        let occurrences = tolerant_content.matches(tolerant_old.as_str()).count();
+        let occurrences = occurrences(tolerant_content, tolerant_old);
         if occurrences > 1 {
             return Err(format!(
                 "found {occurrences} occurrences of {} in {path}; oldText must be unique, so include more of the surrounding text",
@@ -188,6 +188,19 @@ fn locate<'a>(
     }
     replacements.sort_by_key(|replacement| replacement.start);
     Ok(replacements)
+}
+
+/// How many times `needle` occurs in `haystack`, counting occurrences that overlap one
+/// another: `str::matches` skips them, and an edit found twice that way is not unique.
+fn occurrences(haystack: &str, needle: &str) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(found) = haystack.get(from..).and_then(|rest| rest.find(needle)) {
+        count += 1;
+        let start = from + found;
+        from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    count
 }
 
 /// Check that no two of `replacements`, sorted by position, touch the same bytes.
@@ -504,6 +517,13 @@ mod tests {
     }
 
     #[test]
+    fn occurrences_that_overlap_each_other_are_counted() {
+        let content = "foo();\nfoo();\nfoo();\n";
+        let error = apply_edits(content, &[edit("foo();\nfoo();\n", "foo();\nbar();\n")], "f").unwrap_err();
+        assert!(error.contains("found 2 occurrences"), "{error}");
+    }
+
+    #[test]
     fn an_old_text_of_spaces_alone_is_refused() {
         // In the form texts are compared in it is empty, which is everywhere and nowhere,
         // also in a file that is empty.
@@ -678,5 +698,17 @@ mod tests {
         );
         assert_eq!(note, format!("{} of {} bytes]\n", kept.len(), text.len()));
         assert_eq!(bounded_patch("short"), "short");
+    }
+
+    proptest::proptest! {
+        /// Every place where the text starts counts, overlapping ones too.
+        #[test]
+        fn occurrences_count_every_place_the_text_starts(haystack in "[ab界]{0,24}", needle in "[ab界]{1,3}") {
+            let starts = haystack
+                .char_indices()
+                .filter(|(at, _)| haystack[*at..].starts_with(needle.as_str()))
+                .count();
+            proptest::prop_assert_eq!(occurrences(&haystack, &needle), starts);
+        }
     }
 }

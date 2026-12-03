@@ -129,8 +129,8 @@ impl CompactionSummary {
     }
 }
 
-/// What a summary request says that no other record holds: its instructions. The records it
-/// read are those before the compaction's boundary, and its provider, model and output limit
+/// What a summary request says that no other record holds: its instructions. What it read is
+/// the context before the compaction's boundary at its start, and its provider, model and output limit
 /// are in the request configuration recorded for the request itself
 /// ([`RequestConfig`](crate::transcript::RequestConfig)); together they rebuild the request
 /// from the session ([`Transcript::replay_request`](crate::transcript::Transcript::replay_request)).
@@ -171,7 +171,9 @@ pub struct CompactionStartedEntry {
     /// latest input, which is then kept anyway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_input_entry_id: Option<String>,
-    /// The records the summary reads, in branch order.
+    /// The records before the boundary, in branch order: those the summary stands for, which
+    /// its facts may cite. It reads them as the context had them, a previous summary in effect
+    /// in place of the records that summary replaced.
     pub source_entry_ids: Vec<String>,
     #[serde(flatten)]
     pub by: SummarizedBy,

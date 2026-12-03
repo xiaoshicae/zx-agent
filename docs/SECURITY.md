@@ -38,19 +38,19 @@
 
 - bash 命令结束、超时或被取消时，终止其进程组；用 `setsid` 等方式脱离进程组的进程可能继续运行，需要保证时用容器执行。
 - `read_file`、`grep`、`find`、`ls` 不经命令检查，可以读进程能读的任何文件；`edit_file`、`write_file` 可以写进程能写的任何普通文件，包括工作目录之外的。需要限制时不启用它们，或用容器执行。内置的 `unattended` 与 Kubernetes 的 agent 不启用写文件与搜索工具。
-- `edit_file` 与 `write_file` 在同一进程中对同一个文件逐个修改，不协调其他进程或经 bash 的写入。它们把新内容写进同目录的新文件再改名替换原文件，中途失败或进程被杀不会留下写了一半的文件；会改变文件身份时（经符号链接、硬链接、属主或属组不同、目录不能新建文件）改为原地写，仍可能留下写了一半的文件。
+- `edit_file` 与 `write_file` 在同一进程中对同一个文件逐个修改，不协调其他进程或经 bash 的写入。它们把新内容写进同目录的新文件再改名替换原文件，中途失败或进程被杀不会留下写了一半的文件；会改变文件身份时（经符号链接、硬链接、属主或属组不同、目录不能新建文件），以及在 Linux 上新文件的 ACL 或 SELinux 标签与原文件不同时，改为原地写，仍可能留下写了一半的文件。macOS 上替换会丢掉文件的 ACL 与其他扩展属性（如 Finder 标签）。
 - 输出都有界：`read_file` 单文件至多 10 MiB，每次至多 2000 行或 50 KiB；搜索工具有条数与 60 秒超时上限。
 - `read_output` 只读落盘目录中以输出 ID 命名的普通文件，不跟随符号链接，过期删除也只删这样的文件；落盘目录在工作目录之下时，其间每一级都不能是符号链接。落盘目录默认在工作目录下，容器中的命令也能写它，而 `read_output` 在本机读取。
-- MCP 服务器与工具都由使用者显式列出；工具描述与结果来自外部服务，可能含注入内容。工具按有副作用处理，除非 `[[mcp]]` 的 `trustReadOnly` 信任该服务器的只读标注：这等于让服务器决定它的哪些工具不经审批执行，只对自己掌控的服务器打开。调用失败的错误里，服务器地址只写到端口。
+- MCP 服务器与工具都由使用者显式列出；工具描述与结果来自外部服务，可能含注入内容。工具按有副作用处理，除非 `[[mcp]]` 的 `trustReadOnly` 信任该服务器的只读标注：这等于让服务器决定它的哪些工具不经审批执行，只对自己掌控的服务器打开。调用失败的错误里，服务器地址只写到端口。服务器以 JSON 回应时，回应整份读进内存后才截断，超过 16 MiB（rmcp 的上限）时这次调用失败。
 - zx-im 每个会话的 `send_file` 把文件作为附件发进对话：模型自己写的内容来自已脱敏的上下文，工作目录里的文件则原样发出、不经脱敏，文件里的密钥会进入聊天平台。只能发工作目录下的普通文件（按真实路径判断），至多 20 MiB。不需要时在 agent 的 `permissions.deny` 中写 `send_file`，要人确认时写进 `permissions.ask`。
 
 ## 密钥
 
-- 凭据是这些值：`config.toml` 的 `provider.apiKey`、MCP 的 `token`、`provider.headers` 与 MCP 的 `headers` 中引用了变量的值、带用户名或密码的代理地址，`im.toml` 的平台凭据（Slack 的两个 token，飞书的 App Secret）与 `postgresUrl`，以及 OpenTelemetry 的请求头变量（`OTEL_EXPORTER_OTLP_HEADERS` 等）。`provider.headers` 与 MCP 的 `headers` 中直接写的值不算凭据。
+- 凭据是这些值：`config.toml` 的 `provider.apiKey`、MCP 的 `token`、`provider.headers` 与 MCP 的 `headers` 中引用了变量的值、引用了变量的 `provider.baseUrl` 与 MCP 的 `url`、带用户名或密码的代理地址，`im.toml` 的平台凭据（Slack 的两个 token，飞书的 App Secret）与 `postgresUrl`，以及 OpenTelemetry 的请求头变量（`OTEL_EXPORTER_OTLP_HEADERS` 等）。`provider.headers` 与 MCP 的 `headers` 中直接写的值、直接写的地址不算凭据。
 - 凭据通常写成 `${变量名}`；直接写在文件里时，它会随文件出现在任何能读到文件的地方：文件只给运行它的账号读，不要提交进仓库。
 - 在本机执行的命令看不到凭据引用的变量；工具输出在写入会话、事件和回传模型之前，把凭据的完整字面值替换为 `[REDACTED]`。这两项由 `zx-app` 的装配设置；作为库使用时要宿主自己设置（`LocalExecutor::hidden_env` 与 `RedactSecrets`，见 [LIBRARY.md](LIBRARY.md)）。宿主注册的执行环境经 `ExecutorSession::hidden_env` 得到要隐藏的变量，命令看不到它们由该执行环境负责；宿主加的 IM 平台经 `BuiltChannel::credentials` 报告自己的凭据，与内置平台的同样处理。
 - 其他凭据文件用 `config.toml` 的 `secretFiles` 或 `ZX_SECRET_FILES` 登记（如 Kubernetes ServiceAccount 的 token）。文件每次过滤前重新读取，轮换下来的旧值保留最近 32 个继续过滤；短于 8 个字符的值会替换掉所有相同的文本，启动时在 stderr 以 `[secret] <文件>: …` 提示。过滤器出错时丢弃原始输出，返回错误结果。
-- 过滤不识别未知、编码或拆分后的密钥，也不处理用户输入、模型输出、工具参数、项目上下文、说明与图片：截图里的密钥会原样进入模型请求与会话文件。需要控制会话文件的访问权限；chat 默认把会话写到主目录下，不想留下记录时用 `--no-session`。zx-im 把会话存进 Postgres 时，会话、没处理完的消息与用量都在库里：给它一个只能访问自己那个库的账号，跨网络连接时写 `sslmode=require`（默认的 `prefer` 在服务端声称不支持 TLS 时改用明文，中间人可借此降级）。
+- 过滤不识别未知、编码或拆分后的密钥（工具先截断输出再过滤，密钥正好跨在截断处时，留下的那一段不被替换），也不处理用户输入、模型输出、工具参数、项目上下文、说明与图片：截图里的密钥会原样进入模型请求与会话文件。需要控制会话文件的访问权限；chat 默认把会话写到主目录下，不想留下记录时用 `--no-session`。zx-im 把会话存进 Postgres 时，会话、没处理完的消息与用量都在库里：给它一个只能访问自己那个库的账号，跨网络连接时写 `sslmode=require`（默认的 `prefer` 在服务端声称不支持 TLS 时改用明文，中间人可借此降级）。
 - 本机执行时，工具与 agent 是同一系统用户，仍可经其他途径读到凭据（如 Linux 的 `/proc/<pid>/environ`）；其他环境变量（如云厂商凭证）bash 仍能读到，需要时在启动前清理。隔离要靠容器执行或不同账号。
 - 项目上下文会发给模型服务方；在不可信仓库中用 `discover = false` 的 agent（见[项目上下文](CONFIGURATION.md#项目上下文)）。
 
@@ -68,4 +68,4 @@
 
 ---
 
-SECURITY.md · v0.21 · 2026年12月
+SECURITY.md · v0.22 · 2026年12月

@@ -31,7 +31,8 @@ pub(crate) fn call_label(name: &str, args: &Value) -> String {
 }
 
 /// `name: <main argument> other=value`, or `name: <arguments as JSON>`; nothing is cut,
-/// control characters are escaped and a multi-line command stays on one line.
+/// control characters are escaped and a multi-line command stays on one line, which
+/// [`describe_arguments`] lists again line by line.
 pub(crate) fn describe_call(name: &str, args: &Value) -> String {
     let mut labels = label_fields(args);
     let detail = match labels.next() {
@@ -57,14 +58,17 @@ fn label_fields(args: &Value) -> impl Iterator<Item = (&'static str, &str)> {
     })
 }
 
-/// The arguments [`describe_call`] left out, readable: scalars inline, long or multi-line
-/// strings as indented blocks with their line count, arrays and objects by path. Nothing is
-/// escaped as JSON, so a file to be written looks like the file.
+/// The arguments [`describe_call`] left out or put on one line, readable: scalars inline,
+/// long or multi-line strings as indented blocks with their line count, arrays and objects by
+/// path. Nothing is escaped as JSON, so a file to be written looks like the file.
 pub(crate) fn describe_arguments(args: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     match args.as_object() {
         Some(fields) => {
-            let shown: Vec<&str> = label_fields(args).map(|(field, _)| field).collect();
+            let shown: Vec<&str> = label_fields(args)
+                .filter(|(_, value)| !value.contains('\n'))
+                .map(|(field, _)| field)
+                .collect();
             for (key, value) in fields {
                 if !shown.contains(&key.as_str()) {
                     describe_value(key, value, &mut lines);
@@ -250,15 +254,22 @@ fn describe_interruption(state: Interruption) -> &'static str {
 }
 
 /// `ms` since the epoch as a time, or `None` for one the calendar cannot hold: beyond `i64`,
-/// or past the year 262143, which no record holds. A caller then shows no time rather than
-/// a wrong one.
-pub(crate) fn utc_time(ms: u64) -> Option<chrono::DateTime<chrono::Utc>> {
-    i64::try_from(ms).ok().and_then(chrono::DateTime::from_timestamp_millis)
+/// or after `jiff::Timestamp::MAX`, late in the year 9999, which no record holds. A caller
+/// then shows no time rather than a wrong one.
+pub(crate) fn utc_time(ms: u64) -> Option<jiff::Timestamp> {
+    i64::try_from(ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
 }
 
-/// `ms` since the epoch in local time, as a person reads it ([`utc_time`]).
+/// `ms` since the epoch in local time, as a person reads it ([`utc_time`]). Where the system's
+/// time zone cannot be found, the time is shown in UTC.
 pub(crate) fn local_time(ms: u64) -> Option<String> {
-    utc_time(ms).map(|utc| utc.with_timezone(&chrono::Local).format(LOCAL_TIME_FORMAT).to_string())
+    utc_time(ms).map(|time| {
+        time.to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime(LOCAL_TIME_FORMAT)
+            .to_string()
+    })
 }
 
 /// The first non-empty line of `text`, at most [`PROMPT_PREVIEW_CHARS`] characters, with an
@@ -293,6 +304,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_time_past_what_the_calendar_holds_is_none() {
+        let last = u64::try_from(jiff::Timestamp::MAX.as_millisecond()).unwrap();
+        assert!(utc_time(last).is_some());
+        assert_eq!(utc_time(last + 1), None);
+        assert_eq!(utc_time(u64::MAX), None);
+    }
+
+    #[test]
+    fn a_local_time_is_shown_to_the_minute() {
+        let shown = local_time(0).unwrap();
+        let shape: String = shown
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect();
+        assert_eq!(shape, "0000-00-00 00:00", "{shown}");
+    }
 
     #[test]
     fn escapes_terminal_controls_and_bidi_markers_but_preserves_normal_unicode() {
@@ -352,6 +381,15 @@ mod tests {
 
     // Fields keep the order they were sent in: the root `Cargo.toml` turns on serde_json's
     // `preserve_order`.
+    #[test]
+    fn a_multi_line_label_field_is_listed_again_line_by_line() {
+        // The label puts it on one line, where a second command would read as arguments.
+        assert_eq!(
+            describe_arguments(&json!({"command": "cat README.md\nrm -rf ~/.ssh"})),
+            ["command (2 line(s)):", "    cat README.md", "    rm -rf ~/.ssh"]
+        );
+    }
+
     #[test]
     fn arguments_left_out_of_the_label_are_listed_readably() {
         assert_eq!(

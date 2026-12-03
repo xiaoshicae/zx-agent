@@ -24,8 +24,8 @@ zx-util.workspace = true
 
 agent-client-protocol.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
 clap.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `#[tokio::main]` runs the program on the multi-thread runtime.

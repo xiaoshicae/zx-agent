@@ -59,12 +59,13 @@ impl Args {
     }
 
     /// The shell script, run in the search directory: `rg --files` when installed, otherwise
-    /// `find`, sorted, at most `limit + 1` paths.
+    /// `find`, sorted, at most `limit + 1` paths. A `CDPATH` from the environment would send
+    /// `cd` with a relative path elsewhere, and have it print where.
     fn script(&self, limit: usize) -> String {
         let directory = quote(search_path(self.path.as_deref()));
         let glob = glob_of(&self.pattern);
         format!(
-            "cd -- {directory} || exit 2; {} | LC_ALL=C sort | {}",
+            "unset CDPATH; cd -- {directory} || exit 2; {} | LC_ALL=C sort | {}",
             choose_engine(&ripgrep(glob), "find", &posix_find(glob)),
             first_lines(limit)
         )
@@ -307,5 +308,23 @@ mod tests {
         assert!(Args::parse(&json!({"pattern": " "})).is_err());
         assert!(Args::parse(&json!({"pattern": "./"})).is_err());
         assert!(Args::parse(&json!({"pattern": "*.rs", "limit": 0})).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_path_is_below_the_working_directory_whatever_cdpath_says() {
+        let (work, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for path in [work.path().join("src/here.rs"), elsewhere.path().join("src/there.rs")] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let args = Args::parse(&json!({"pattern": "*.rs", "path": "src"})).unwrap().0;
+        let output = std::process::Command::new("sh")
+            .args(["-c", &args.script(10)])
+            .current_dir(work.path())
+            .env("CDPATH", elsewhere.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "here.rs\n");
     }
 }

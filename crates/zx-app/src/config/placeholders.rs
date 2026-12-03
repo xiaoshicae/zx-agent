@@ -14,9 +14,9 @@ pub enum Holds {
     Text,
     /// A credential, named by variables or written as it is.
     Credential,
-    /// The value of a request header: a credential when it names a variable, as a token in it
-    /// would; text when written as it is, as most headers are.
-    Header,
+    /// A credential when it names a variable, as a token in a request header or in a server's
+    /// URL would; text when written as it is, as most headers and URLs are.
+    Named,
     /// The URL of a server that may carry a user and password (`http://user:password@host`),
     /// as a proxy's does: a credential when it carries either.
     Address,
@@ -127,7 +127,7 @@ fn expand_text(
     let expanded = expand(text).map_err(|error| anyhow!("{}: {error}", shown(path)))?;
     let credential = match holds {
         Holds::Credential => true,
-        Holds::Header => !expanded.variables.is_empty(),
+        Holds::Named => !expanded.variables.is_empty(),
         Holds::Address => carries_user(&expanded.value),
         Holds::Text | Holds::Kept => false,
     };
@@ -175,7 +175,7 @@ mod tests {
     fn holds(keys: &[&str]) -> Holds {
         match keys {
             [.., "secret"] => Holds::Credential,
-            [.., "headers", _] => Holds::Header,
+            [.., "headers", _] => Holds::Named,
             [.., "proxy"] => Holds::Address,
             ["kept"] => Holds::Kept,
             _ => Holds::Text,

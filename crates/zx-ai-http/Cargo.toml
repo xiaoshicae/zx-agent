@@ -21,3 +21,4 @@ tokio = { workspace = true, features = ["time"] }
 [dev-dependencies]
 # A unit test of `request` runs on Tokio's test runtime.
 tokio = { workspace = true, features = ["macros", "rt"] }
+proptest.workspace = true

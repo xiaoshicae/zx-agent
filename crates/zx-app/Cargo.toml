@@ -39,6 +39,7 @@ zx-testing.workspace = true
 
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+proptest.workspace = true
 
 # A second signal ends the process by that signal (`shutdown`).
 [target."cfg(unix)".dependencies]

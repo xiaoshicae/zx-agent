@@ -79,7 +79,8 @@ impl ApprovalGate {
     }
 
     /// Give `decision` to the request `id`. False when no such request waits: it was
-    /// answered already, it timed out, or its run was cancelled.
+    /// answered already, it timed out, or its run's cancellation ended the wait. A
+    /// cancellation counts even when an answer reached the request as well.
     pub(crate) fn resolve(&self, id: &str, decision: ApprovalDecision) -> bool {
         let Some(decide) = lock(&self.state).waiting.remove(id) else {
             return false;
@@ -125,9 +126,11 @@ impl Waiting<'_> {
         &self.id
     }
 
-    /// Wait for the host's answer, at most `timeout` and until `cancel` is cancelled.
+    /// Wait for the host's answer, at most `timeout` and until `cancel` is cancelled. A
+    /// request that times out is withdrawn at once, and an answer that took it just before,
+    /// which [`ApprovalGate::resolve`] reported as taken, is what it ends with.
     pub(crate) async fn wait(&mut self, timeout: Duration, cancel: &CancellationToken) -> ApprovalEnd {
-        tokio::select! {
+        let end = tokio::select! {
             biased;
             () = cancel.cancelled() => ApprovalEnd::Cancelled,
             decision = &mut self.answer => match decision {
@@ -136,6 +139,18 @@ impl Waiting<'_> {
                 Err(_) => ApprovalEnd::Cancelled,
             },
             () = tokio::time::sleep(timeout) => ApprovalEnd::TimedOut(timeout),
+        };
+        if !matches!(end, ApprovalEnd::TimedOut(_)) {
+            return end;
+        }
+        let withdrawn = lock(&self.gate.state).waiting.remove(&self.id).is_some();
+        if withdrawn {
+            return end;
+        }
+        // The answer that took the request is sent right after it does.
+        match (&mut self.answer).await {
+            Ok(decision) => ApprovalEnd::Decided(decision),
+            Err(_) => end,
         }
     }
 }
@@ -170,6 +185,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_that_timed_out_takes_no_answer() {
+        let gate = ApprovalGate::default();
+        let brief = Duration::from_millis(1);
+        let mut request = gate.open();
+
+        let end = request.wait(brief, &CancellationToken::new()).await;
+
+        assert_eq!(end, ApprovalEnd::TimedOut(brief));
+        // Withdrawn as it timed out, before the request itself goes: the host learns that the
+        // call was denied.
+        assert!(!gate.resolve(request.id(), ApprovalDecision::AllowOnce));
+    }
+
+    #[tokio::test]
     async fn a_request_ends_by_its_timeout_or_the_runs_cancellation() {
         let gate = ApprovalGate::default();
         let brief = Duration::from_millis(1);
@@ -179,6 +208,7 @@ mod tests {
             ApprovalEnd::TimedOut(brief)
         );
 
+        let mut request = gate.open();
         let cancel = CancellationToken::new();
         cancel.cancel();
         // Cancellation counts even when an answer has arrived as well.

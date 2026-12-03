@@ -136,7 +136,7 @@ pub(super) struct LimitsSection {
     max_conversations: Option<NonZeroUsize>,
     max_pending_messages: Option<NonZeroUsize>,
     max_pending_bytes: Option<NonZeroUsize>,
-    idle_secs: Option<u64>,
+    idle_secs: Option<NonZeroU64>,
     /// Characters beyond which an answer is posted as a file.
     long_answer_chars: Option<NonZeroUsize>,
     /// What the work of all chats may use in a day: tokens, input plus output, and cost.
@@ -361,7 +361,9 @@ pub(super) fn server_config(
         max_conversations: limits.max_conversations.unwrap_or(defaults.max_conversations),
         max_pending_messages: limits.max_pending_messages.unwrap_or(defaults.max_pending_messages),
         max_pending_bytes: limits.max_pending_bytes.unwrap_or(defaults.max_pending_bytes),
-        idle: limits.idle_secs.map_or(defaults.idle, Duration::from_secs),
+        idle: limits
+            .idle_secs
+            .map_or(defaults.idle, |secs| Duration::from_secs(secs.get())),
         long_answer_chars: limits.long_answer_chars.unwrap_or(defaults.long_answer_chars),
         ..defaults
     }
@@ -667,6 +669,7 @@ mod tests {
             "maxConversations",
             "maxPendingMessages",
             "maxPendingBytes",
+            "idleSecs",
             "longAnswerChars",
         ] {
             assert!(ConfigFile::parse(&format!("{SERVER}[limits]\n{name} = 0\n")).is_err());

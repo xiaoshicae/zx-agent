@@ -1,4 +1,5 @@
-//! The client of a provider ([`provider_client`]), and the proxies an HTTP client sends
+//! The client of a provider ([`provider_client`]), the redirects a client that sends
+//! credentials follows ([`same_origin_redirects`]), and the proxies an HTTP client sends
 //! through ([`Proxy`]), for the providers and for the other clients of a program: its MCP
 //! servers, its chat platforms and its trace export.
 
@@ -11,12 +12,41 @@ use zx_ai::{Proxies, Proxy};
 /// long connecting takes does not.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The HTTP client of a provider: it sends through `proxy` ([`with_proxy`]) and connects
-/// within a fixed timeout. Fails for a given proxy that [`check_proxy`] refuses and for a
-/// client that cannot be built.
+/// Redirects one request may follow (rmcp: `MAX_REDIRECTS`).
+const MAX_REDIRECTS: usize = 10;
+
+/// The HTTP client of a provider: it sends through `proxy` ([`with_proxy`]), connects within
+/// a fixed timeout and follows redirects by [`same_origin_redirects`]. Fails for a given
+/// proxy that [`check_proxy`] refuses and for a client that cannot be built.
 pub fn provider_client(proxy: &Proxy) -> anyhow::Result<reqwest::Client> {
-    let builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
+    let builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(same_origin_redirects());
     Ok(with_proxy(builder, proxy).map_err(anyhow::Error::msg)?.build()?)
+}
+
+/// Follow 307 and 308 to the same origin, at most `MAX_REDIRECTS` of them, and answer any
+/// other redirect with itself: a 301, 302 or 303 would turn the request into a `GET` without
+/// its body, and another origin would get the request's credentials, its configured headers
+/// and its body, which reqwest strips only some of (rmcp: `same_origin_redirect_policy`).
+pub fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let keeps_body = matches!(
+            attempt.status(),
+            reqwest::StatusCode::TEMPORARY_REDIRECT | reqwest::StatusCode::PERMANENT_REDIRECT
+        );
+        let same_origin = attempt
+            .previous()
+            .first()
+            .is_some_and(|original| original.origin() == attempt.url().origin());
+        if !keeps_body || !same_origin {
+            attempt.stop()
+        } else if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error(format!("more than {MAX_REDIRECTS} redirects"))
+        } else {
+            attempt.follow()
+        }
+    })
 }
 
 /// `builder` sending through `proxy`. The environment's proxies are the client's default;

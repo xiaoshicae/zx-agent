@@ -50,7 +50,7 @@ input = ["text", "image"]                                  # 这个模型能看�
 | `toolTimeoutSecs` | bash 命令与 MCP 调用的默认超时，秒，至少 1，默认 120。模型可以为单条 bash 命令申请更长时间，上限为该值与 600 秒中较大的一个 |
 | `secretFiles` | 存放密钥的文件或目录（目录中以 `.` 开头的文件跳过），其内容在工具输出中替换为 `[REDACTED]`；相对路径相对 `config.toml` 所在目录，启动时须存在，每个文件至多 64 KiB。`ZX_SECRET_FILES`（逗号分隔）中的文件另外加上。见 [SECURITY.md](SECURITY.md#密钥) |
 | `provider.api` | 由哪个 provider 访问模型：`openai`（默认，OpenAI 兼容的 Chat Completions）、`anthropic`（Anthropic Messages API），或宿主经 `register_provider` 注册的名字；没有注册的名字以 2 报错。标明“仅 `openai`”的键对 `anthropic` 是配置错误；宿主注册的 provider 自己检查 `api`、`apiKey`、`maxRetries` 以外的键 |
-| `provider.baseUrl` | 服务地址，请求的路径接在它后面：`openai` 不含 `/chat/completions`，默认 `https://api.openai.com/v1`；`anthropic` 不含 `/v1/messages`，默认 `https://api.anthropic.com`。须是 `http://` 或 `https://` 开头、以路径结尾的地址，不带查询串与片段（`ZX_BASE_URL` 也一样） |
+| `provider.baseUrl` | 服务地址，请求的路径接在它后面：`openai` 不含 `/chat/completions`，默认 `https://api.openai.com/v1`；`anthropic` 不含 `/v1/messages`，默认 `https://api.anthropic.com`。须是 `http://` 或 `https://` 开头、以路径结尾的地址，不带查询串与片段（`ZX_BASE_URL` 也一样）；引用了变量时是凭据 |
 | `provider.apiKey` | API key，通常写成 `"${变量名}"`，也可以直接写 key。不写时为 `${OPENAI_API_KEY}`（`openai`）或 `${ANTHROPIC_API_KEY}`（`anthropic`）。引用的变量没有值时请求不带认证头（本地模型服务不要 key）。是凭据，见 [SECURITY.md](SECURITY.md#密钥) |
 | `provider.apiKeyHeader` | 仅 `anthropic`。API key 放在哪个请求头：`x-api-key`（默认）或 `authorization`（发 `Authorization: Bearer <key>`，如 OpenRouter 的 Anthropic 兼容接口）。不按服务地址推断 |
 | `provider.systemUpdates` | 续接会话时系统提示词的变化怎样发送：`collapse`（默认）合进开头的系统提示词；`inline` 发在变化发生的位置，保留提示词缓存，但服务必须接受对话中间的 system 消息 |
@@ -283,7 +283,7 @@ trustReadOnly = true
 | 键 | 语义 |
 |---|---|
 | `name` | 服务器名，小写 ASCII 字母、数字与 `-`，不能重复。模型看到的工具名是 `<name>__<工具名>`（其他字符换成 `_`，全名至多 64 个字符） |
-| `url` | `http://` 或 `https://` 端点 |
+| `url` | `http://` 或 `https://` 端点；引用了变量时是凭据 |
 | `token` | 可选，以 `Authorization: Bearer` 发送，通常写成 `"${变量名}"`；是凭据 |
 | `headers` | 可选，每个请求另带的请求头；引用了变量的值是凭据，直接写的值不是。头名不能重复，不能是传输自己用的 `Accept`、`Content-Type`、`Mcp-Session-Id`、`MCP-Protocol-Version`、`Last-Event-ID`；写了 `token` 时不能再设 `Authorization` |
 | `tools` | 交给模型的工具，至少一个，其余不暴露；服务器缺少其中的工具时启动失败 |
@@ -291,7 +291,7 @@ trustReadOnly = true
 | `timeoutSecs` | 可选，大于零：一次调用多久没有应答也没有进度通知就超时，默认同 `toolTimeoutSecs`；每条进度通知重新计时 |
 
 - 列出的工具中，agent 的 `permissions.allow` 列出的与 `trustReadOnly` 认作只读的直接执行，其余每次都要审批（run 中因此拒绝）。
-- 每个进程启动时连接一次并列出工具，服务器之后更新了工具，重启后才生效。连不上或缺少列出的工具时以 2 报错。成功时 stderr 每个服务器一行 `[mcp] <名字>: <工具>; protocol <版本>; <地址去掉路径的部分>`，经 `http://` 发送凭据时另加 `; credentials are sent unencrypted`。
+- 每个进程启动时连接一次并列出工具，服务器之后更新了工具，重启后才生效。连不上或缺少列出的工具时以 2 报错。成功时 stderr 每个服务器一行 `[mcp] <名字>: <工具>; protocol <版本>; <地址去掉路径的部分>`（只读的工具名后带 ` (read-only)`），经 `http://` 发送凭据时另加 `; credentials are sent unencrypted`。
 - 服务器在运行中停机或重启后不必重启 zx-agent 或 zx-im：停机期间的调用失败，错误作为工具结果交给模型；会话失效（404）时自动重新握手并重发。
 - 结果中的文本原样交给模型，最多 2000 行或 50 KiB；图片按模型 API 的上限适配后随结果交给模型，适配不了的图片、音频与二进制资源只写一行说明；进度通知作为工具进度显示。
 
@@ -317,8 +317,8 @@ skills 只来自 agent 的 `[[skills]]`，不扫描全局目录，不解析 SKIL
 | `compaction.timeoutSecs` | 摘要的总超时，秒，至少 1，默认 120 |
 
 - 一次摘要占一次模型请求预算；配置了花费预算时，摘要前同样校验模型单价。
-- 自动摘要失败时上下文保持原样，运行照常发出请求。摘要得到了回答却不可用（如不是合法的 JSON，或用完了输出上限）时，本会话暂停自动摘要，等上下文再增长一个摘要间隔后再试；手动 `/compact` 成功或切换模型时恢复。请求出错、断流或超时不暂停。
-- 开启自动摘要时，模型以上下文过长拒绝请求后，运行先摘要一次再继续（不占 `provider.maxRetries`）；没开时运行失败。摘要每次重新读取边界之前的全部原始记录，累计超过 2 MiB 后无法再摘要，需要 `/new`。
+- 自动摘要失败时上下文保持原样，运行照常发出请求。摘要得到了回答却不可用（如不是合法的 JSON，或用完了输出上限）时，本会话暂停自动摘要，等上下文再增长一个摘要间隔后再试；手动 `/compact` 成功或切换模型时恢复。请求出错、断流或超时不暂停。暂停期间模型以上下文过长拒绝请求时，仍摘要一次再继续。
+- 开启自动摘要时，模型以上下文过长拒绝请求后，运行先摘要一次再继续（不占 `provider.maxRetries`）；没开时运行失败。摘要读取边界之前的上下文，上一份摘要代替它替换的记录；这部分超过 2 MiB 时无法摘要，需要 `/new`。
 
 ## 工具结果落盘
 
@@ -398,4 +398,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.60 · 2026年12月
+CONFIGURATION.md · v0.61 · 2026年12月

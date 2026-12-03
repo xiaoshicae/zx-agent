@@ -52,11 +52,12 @@ impl SseParser {
         Ok(events)
     }
 
-    /// Flush an event left unterminated at end of stream.
+    /// Flush an event left unterminated at end of stream: its whole lines. A line without its
+    /// end is dropped: the stream broke off inside it, and the reader then sees a stream that
+    /// broke off, as it does when the stream ends between lines, not a payload cut short.
     pub(crate) fn finish(&mut self) -> Option<String> {
-        let tail = std::mem::take(&mut self.buffer);
+        self.buffer.clear();
         self.event_bytes = 0;
-        keep_data(&mut self.data, &String::from_utf8_lossy(&tail));
         self.take_event()
     }
 
@@ -105,9 +106,12 @@ mod tests {
     fn ignores_comments_and_handles_crlf_and_unterminated_tail() {
         let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
         assert_eq!(
-            parser.push(b": keep-alive\r\ndata: x\r\n\r\ndata: y").unwrap(),
+            parser
+                .push(b": keep-alive\r\ndata: x\r\n\r\ndata: y\r\ndata: {\"cut")
+                .unwrap(),
             vec!["x"]
         );
+        // The whole line of the unterminated event is kept, the line cut off inside is not.
         assert_eq!(parser.finish().as_deref(), Some("y"));
     }
 
@@ -124,5 +128,35 @@ mod tests {
         assert_eq!(parser.push(b"data: a\n\ndata: b\n\n").unwrap(), ["a", "b"]);
         assert!(parser.push(b"data: a\n").unwrap().is_empty());
         assert!(parser.push(b"data: b\n").is_err());
+    }
+
+    proptest::proptest! {
+        /// However a stream is split into chunks, even inside a character, the parser reads
+        /// the events it holds, each line of a payload as a data line of its own.
+        #[test]
+        fn events_survive_any_split_into_chunks(
+            payloads in proptest::collection::vec("[^\r]{0,12}", 0..6),
+            cuts in proptest::collection::vec(proptest::num::usize::ANY, 0..8),
+        ) {
+            let stream: String = payloads
+                .iter()
+                .map(|payload| {
+                    let lines: String = payload.split('\n').map(|line| format!("data: {line}\n")).collect();
+                    format!("{lines}\n")
+                })
+                .collect();
+            let bytes = stream.as_bytes();
+            let mut at: Vec<usize> = cuts.iter().map(|cut| cut % (bytes.len() + 1)).collect();
+            at.extend([0, bytes.len()]);
+            at.sort_unstable();
+            at.dedup();
+            let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
+            let mut events = Vec::new();
+            for chunk in at.windows(2) {
+                events.extend(parser.push(&bytes[chunk[0]..chunk[1]]).unwrap());
+            }
+            proptest::prop_assert_eq!(parser.finish(), None);
+            proptest::prop_assert_eq!(events, payloads);
+        }
     }
 }

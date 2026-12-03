@@ -1,0 +1,35 @@
+# Supply-chain checks for `cargo deny check`, run in CI: known advisories, licenses, banned
+# crates and features, and where crates come from. The keys and their defaults: `cargo deny init`.
+
+[advisories]
+# A newly published advisory fails the check until the dependency is upgraded, or the advisory
+# is listed here with a reason.
+ignore = []
+
+[licenses]
+# The licenses the dependency tree needs; a dependency under another one is reviewed before
+# its license is added.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+# Several versions of one crate come from dependencies the workspace does not control.
+multiple-versions = "allow"
+
+[[bans.features]]
+# rustls has one crypto backend, aws-lc-rs from reqwest; with `ring` as well it picks no process
+# default and wss:// connections panic (.claude/rules/07-dependencies.md).
+crate = "rustls"
+deny = ["ring"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

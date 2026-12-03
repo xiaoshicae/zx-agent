@@ -105,8 +105,8 @@ pub(super) async fn list(configured: &ConfiguredAgent, request: &ListSessionsReq
 /// A listed session as the client shows it: its name, else its first prompt, as the title,
 /// and its last activity as the time.
 fn session_info(session: &ListedSession) -> SessionInfo {
-    let updated_at =
-        utc_time(session.last_activity_ms).map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    // RFC 3339 in UTC to the millisecond, as `1970-01-01T00:00:02.000Z`.
+    let updated_at = utc_time(session.last_activity_ms).map(|time| format!("{time:.3}"));
     SessionInfo::new(SessionId::new(session.id.as_str()), PathBuf::from(&session.cwd))
         .title(session.title().map(preview_text))
         .updated_at(updated_at)

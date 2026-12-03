@@ -21,8 +21,10 @@ use crate::{
 
 /// Inbound events buffered between the channels and the router, which only passes them on.
 const INBOUND_CAPACITY: usize = 64;
-/// Input buffered for one conversation. People write slower than a conversation takes input;
-/// a full buffer drops the message and reports it.
+/// Input buffered for one conversation, at least: people write slower than a conversation
+/// takes input, and a full buffer drops the message and reports it. An inbox also holds as
+/// many messages as may be pending (`max_pending_messages`): the backlog an earlier process
+/// left is replayed at once, before the conversation takes any of it.
 const INBOX_CAPACITY: usize = 32;
 /// Idle notices of conversations, which the router handles at once.
 const RETIRE_CAPACITY: usize = 16;
@@ -372,7 +374,7 @@ impl Router {
         if self.tasks.len() >= self.shared.max_conversations.get() {
             return self.over_capacity(channel, &key, addressee, Limit::Conversations);
         }
-        let (sender, inbox) = mpsc::channel(INBOX_CAPACITY);
+        let (sender, inbox) = mpsc::channel(INBOX_CAPACITY.max(self.shared.max_pending_messages.get()));
         let budget = Arc::new(InputBudget::new(
             self.shared.max_pending_messages,
             self.shared.max_pending_bytes,

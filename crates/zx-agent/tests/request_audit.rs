@@ -35,8 +35,8 @@ fn replays(transcript: &Transcript) -> serde_json::Value {
 /// call, a retried failure hidden by a context edit, a full summary and a request after it.
 /// If a change to the projection, to summaries or to the OpenAI conversion alters this
 /// output, sessions written before it would no longer show what they sent. A change of the
-/// session format raises `SESSION_VERSION` and still reads the sessions of version 16 and
-/// later: this fixture stays as version 16 wrote it and keeps rebuilding to the same
+/// session format raises `SESSION_VERSION` and still reads the sessions of version 17 and
+/// later: this fixture stays as version 17 wrote it and keeps rebuilding to the same
 /// requests, and a session of the new version gets a fixture of its own. A change to the
 /// OpenAI conversion raises the request conversion version, so that the requests recorded
 /// before it are refused instead; then update the fixture's options and regenerate the

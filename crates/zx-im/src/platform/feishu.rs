@@ -195,7 +195,7 @@ impl FeishuChannel {
     /// Post `content` of type `msg_type`: a reply in the thread when `to` names one,
     /// otherwise a new message in the chat.
     async fn post(&self, to: &Destination, msg_type: &str, content: String) -> Result<MessageRef, ImError> {
-        self.posts.turn(&to.chat.0).await;
+        self.posts.turn(&to.chat.0).await?;
         let answer = match &to.thread {
             Some(root) => {
                 let direct = lock(&self.direct).contains(&to.chat.0);
