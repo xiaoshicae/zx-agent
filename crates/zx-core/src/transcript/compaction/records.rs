@@ -1,6 +1,5 @@
-//! Recording a compaction: its start before the request, then its result or its failure,
-//! and the rules each record follows, both when it is appended and when a transcript is
-//! opened.
+//! 记录一次摘要：请求之前记下它的开始，之后记下结果或失败；
+//! 以及每条记录在追加时与打开会话记录时都遵守的规则。
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
@@ -12,8 +11,7 @@ use crate::time::now_ms;
 use crate::transcript::{Entry, Transcript};
 
 impl Transcript {
-    /// Persist the start, with who makes the summary, before the summary is asked for.
-    /// Fails without writing anything if the plan does not match the branch.
+    /// 在请求摘要之前持久化开始记录，写明由谁做摘要。计划与分支不符时失败，什么都不写。
     pub(crate) async fn append_compaction_started(&mut self, plan: CompactionPlan) -> Result<String> {
         self.append(Entry::CompactionStarted(CompactionStartedEntry {
             id: self.new_id(),
@@ -28,9 +26,8 @@ impl Transcript {
         .await
     }
 
-    /// Commit the result of a summary, validated like loading: an error, and nothing
-    /// written, when the compaction is not open on this branch. Persistence precedes
-    /// projection changes.
+    /// 提交摘要的结果，校验方式与加载时相同：这次摘要在这条分支上并非进行中时，报错且什么都不写。
+    /// 先持久化，再改投影。
     pub(crate) async fn append_compaction(
         &mut self,
         compaction_id: &str,
@@ -48,7 +45,7 @@ impl Transcript {
         .await
     }
 
-    /// Record a failed summary without replacing the current projection.
+    /// 记录一次失败的摘要，不替换当前的投影。
     pub(crate) async fn append_compaction_failed(
         &mut self,
         compaction_id: &str,
@@ -68,8 +65,7 @@ impl Transcript {
         .await
     }
 
-    /// The start record of compaction `id` and its position on `path`. An error when the
-    /// compaction did not start on this branch.
+    /// 摘要 `id` 的开始记录及其在 `path` 上的位置。摘要不是在这条分支上开始的时报错。
     pub(in crate::transcript) fn compaction_start_on<'s>(
         path: &[&'s Entry],
         id: &str,
@@ -83,8 +79,8 @@ impl Transcript {
             .ok_or_else(|| anyhow!("compaction {id} is not on this branch"))
     }
 
-    /// As [`Self::compaction_start_on`], for a compaction that is still open: neither its
-    /// result nor its failure is on `path`.
+    /// 同 [`Self::compaction_start_on`]，用于仍在进行中的摘要：`path` 上既没有它的结果，
+    /// 也没有它的失败。
     fn open_compaction_on<'s>(path: &[&'s Entry], id: &str) -> Result<(usize, &'s CompactionStartedEntry)> {
         let found = Self::compaction_start_on(path, id)?;
         ensure!(
@@ -106,12 +102,10 @@ impl Transcript {
         Ok(found)
     }
 
-    /// The rules the start of a compaction follows when it is recorded: a summarizer that
-    /// makes the summary has a name, and its plan matches the branch.
+    /// 摘要的开始记录在记录时遵守的规则：做摘要的摘要器有名字，计划与分支相符。
     pub(in crate::transcript) fn validate_compaction_start(&self, start: &CompactionStartedEntry) -> Result<()> {
         match &start.by {
-            // The model and the output limit of a request are in its request configuration,
-            // which has its own rules.
+            // 请求的模型与输出上限在它的请求配置里，请求配置有自己的规则。
             SummarizedBy::Request { .. } => {}
             SummarizedBy::Summarizer(name) => ensure!(
                 !name.trim().is_empty(),
@@ -146,8 +140,7 @@ impl Transcript {
         Ok(())
     }
 
-    /// The rules a compaction's result follows: the compaction is still open on this branch,
-    /// no source was corrected meanwhile, and the summary cites only what the compaction read.
+    /// 摘要结果遵守的规则：摘要在这条分支上仍在进行中，期间没有来源被修正，摘要只引用它读过的内容。
     pub(in crate::transcript) fn validate_compaction(&self, done: &CompactionEntry) -> Result<()> {
         let path = self.branch_path_from(done.parent_id.as_deref());
         let (position, started) = Self::open_compaction_on(&path, &done.compaction_id)?;
@@ -160,7 +153,7 @@ impl Transcript {
         done.summary.validate(&started.source_entry_ids)
     }
 
-    /// The rule a compaction's failure follows: the compaction is still open on this branch.
+    /// 摘要失败遵守的规则：摘要在这条分支上仍在进行中。
     pub(in crate::transcript) fn validate_compaction_failure(&self, failed: &CompactionFailedEntry) -> Result<()> {
         let path = self.branch_path_from(failed.parent_id.as_deref());
         Self::open_compaction_on(&path, &failed.compaction_id)?;

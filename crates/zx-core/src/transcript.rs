@@ -1,28 +1,22 @@
-//! Append-only record tree of one conversation and its projection (pi: coding-agent
-//! `SessionManager`).
+//! 一次对话的只追加记录树及其投影（pi: coding-agent 的 `SessionManager`）。
 //!
-//! Every change appends an entry; stored entries are never rewritten. Entries link to their
-//! parent, so the transcript is a tree and the "leaf" pointer selects the current branch. The
-//! messages a model sees are a projection of that branch: context edits can omit or replace
-//! earlier messages without touching the stored history, which stays available for auditing.
+//! 每次改动都追加一个条目，已存储的条目从不改写。条目指向父条目，所以会话记录是一棵树，
+//! “叶子”指针选定当前分支。模型看到的消息是这条分支的投影：上下文修正可以省略或替换先前的消息，
+//! 而不碰存储的历史，历史留作审计。
 //!
-//! A [`TranscriptStore`] keeps the transcripts, each by its ID: memory ([`MemoryStore`]),
-//! files (`JsonlStore` of the zx-builtin crate), or a backend of the host's choice. Only the
-//! current format, [`TRANSCRIPT_VERSION`], is read and written.
+//! [`TranscriptStore`] 按 ID 保存会话记录：内存（[`MemoryStore`]）、
+//! 文件（zx-builtin crate 的 `JsonlStore`），或宿主选用的后端。
+//! 只读写当前格式 [`TRANSCRIPT_VERSION`]。
 //!
-//! - `entry`: the header and the entries of the tree
-//! - `store`: where transcripts are kept, what a store reads back, and what a listing asks
-//!   for and returns
-//! - `memory`: the store that ships with the kernel, in memory
-//! - `projection`: the messages a branch projects for the model
-//! - `compaction`: what a summary holds, and the records of a compaction with the rules they
-//!   follow
-//! - `request`: request configuration changes and per-request checkpoints
-//! - `recovery`: start records of calls with side effects, and the calls an interrupted run
-//!   left without results
-//! - `name`: the name a transcript is given, kept in `name` records
-//! - `test_support` and `tests`, compiled for tests only: what the transcript's unit tests
-//!   share, and the tests of the transcript
+//! - `entry`：头部与树的条目
+//! - `store`：会话记录存在哪里、存储读回什么、列出时问什么和返回什么
+//! - `memory`：内核自带的内存存储
+//! - `projection`：一条分支投影给模型的消息
+//! - `compaction`：摘要包含什么，以及摘要的各条记录与它们遵守的规则
+//! - `request`：请求配置的变化与每次请求的检查点
+//! - `recovery`：有副作用的调用的开始记录，以及中断的运行留下的没有结果的调用
+//! - `name`：会话记录的名称，记在 `name` 记录里
+//! - `test_support` 与 `tests`，只在测试时编译：会话记录的单元测试共用的部分，以及会话记录的测试
 
 mod compaction;
 mod entry;
@@ -66,47 +60,42 @@ pub(crate) use self::test_support::{FailingSink, TestStore};
 use crate::ai::{Message, UserMessageKind};
 use crate::time::now_ms;
 
-/// The transcript format: written to every new header, and for now the only version a
-/// transcript may have to be created, loaded or read; transcripts of any other version are
-/// refused ([`TranscriptHeader::check_version`]).
+/// 会话记录的格式：写进每个新头部，目前也是创建、加载或读取会话记录时唯一允许的版本；
+/// 其他版本的会话记录一律拒绝（[`TranscriptHeader::check_version`]）。
 ///
-/// A change to the format raises this number, a change to how a request is rebuilt from
-/// the records too. The new version replaces the old one, without a way to read it;
-/// `docs/ROADMAP.md` says from when on older versions must be read as well.
+/// 格式变化时提高这个数字，由记录还原请求的方式变化时也提高。新版本替换旧版本，
+/// 不提供读取旧版本的办法；从什么时候起也要读取旧版本，见 `docs/ROADMAP.md`。
 pub const TRANSCRIPT_VERSION: u32 = 18;
 
-/// How long one append may wait for its store, such as a database that stopped answering.
-/// A file append finishes long before; a timed-out append stops writing, like a failed one.
+/// 一次追加最多等它的存储多久，例如数据库不再应答时。写文件的追加远在这之前就完成；
+/// 追加超时后与失败后一样不再写入。
 const APPEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Why a transcript no longer writes, as the error of every later append says. Its owner lets
-/// it go and opens it again from its store, which holds what was recorded.
+/// 会话记录为什么不再写入，之后每次追加的报错都这样说。它的所有者放开它，再从存储重新打开，
+/// 存储里有已经记下的内容。
 #[derive(Debug, thiserror::Error)]
 enum WritesStopped {
-    /// An append was dropped while it waited for its store, so the store may or may not hold
-    /// the record.
+    /// 一次追加在等存储时被丢弃，所以存储里可能有、也可能没有这条记录。
     #[error("an earlier append was interrupted before its store answered, so its outcome is unknown")]
     Interrupted,
-    /// An append did not finish within this time; its outcome is unknown, as above.
+    /// 一次追加没有在这段时间内完成；结果未知，同上。
     #[error("an earlier append did not finish within {0:?}, so its outcome is unknown")]
     TimedOut(Duration),
-    /// An append failed with this error.
+    /// 一次追加因这个错误失败。
     #[error("an earlier write failed: {0}")]
     Failed(String),
-    /// The transcript is a snapshot ([`Transcript::snapshot`]), which never writes.
+    /// 会话记录是快照（[`Transcript::snapshot`]），从不写入。
     #[error("it was read as a snapshot, which is read-only")]
     ReadOnly,
 }
 
-/// Whether `message` is a prompt: what a person sent, or what a hook asked for in a
-/// person's place.
+/// `message` 是否为提示：人发来的，或钩子代替人要求的。
 fn is_prompt(message: &Message) -> bool {
     message.user_kind() == Some(UserMessageKind::Prompt)
 }
 
-/// The writer of a stored transcript: the store and the transcript's ID in it. Dropping it
-/// lets the transcript go ([`TranscriptStore::close`]), also when an open fails or is dropped
-/// after the store answered.
+/// 已存储的会话记录的写入者：存储，以及会话记录在其中的 ID。
+/// 丢弃它就放开这份会话记录（[`TranscriptStore::close`]）；打开在存储应答之后失败或被丢弃时也一样。
 struct Writer {
     store: Arc<dyn TranscriptStore>,
     id: String,
@@ -118,34 +107,30 @@ impl Drop for Writer {
     }
 }
 
-/// A tree of records, kept in memory and, unless it is [`in_memory`](Self::in_memory) or a
-/// [`snapshot`](Self::snapshot), in a [`TranscriptStore`].
+/// 一棵记录树，保存在内存里；除非它是 [`in_memory`](Self::in_memory) 或
+/// [`snapshot`](Self::snapshot)，也保存在一个 [`TranscriptStore`] 里。
 ///
-/// Methods that write are `async`: each waits until its store has stored the entry, and only
-/// then changes memory. After a failed write, every later append fails without writing; so
-/// does every append after one that timed out or whose future was dropped, because its
-/// outcome is unknown. A failed write can leave a partial record; stopping there keeps it the
-/// last one, which a file repairs when the transcript is opened again. A transcript is the
-/// only writer of its records until it is dropped. Appending waits with a Tokio timer, so it
-/// needs a Tokio runtime with time enabled.
+/// 写入的方法是 `async` 的：每个都等存储存好条目，然后才改内存。一次写入失败后，
+/// 之后的每次追加都失败、不写入；一次追加超时或它的 future 被丢弃后也一样，因为它的结果未知。
+/// 失败的写入可能留下半条记录；在那里停下，它就一直是最后一条，文件在会话记录再次打开时修复它。
+/// 会话记录在被丢弃之前是它的各条记录唯一的写入者。追加用 Tokio 的计时器等待，
+/// 所以需要开启了 time 的 Tokio 运行时。
 pub struct Transcript {
     writer: Option<Writer>,
-    /// Why this transcript no longer writes, if it does not.
+    /// 这份会话记录不再写入的原因；仍可写入时为 `None`。
     stopped: Option<WritesStopped>,
     append_timeout: Duration,
     header: TranscriptHeader,
     entries: Vec<Entry>,
     index: HashMap<String, usize>,
-    /// For each entry, by position, the position of the request configuration in force there:
-    /// the nearest one on its branch, itself included.
+    /// 按位置给出每个条目处生效的请求配置的位置：它所在分支上最近的那个，包括它自己。
     request_configs: Vec<Option<usize>>,
     leaf: Option<String>,
     incomplete_tail_bytes: usize,
 }
 
 impl Transcript {
-    /// A transcript kept only in memory: nothing stores it, so nothing can list it or open it
-    /// again.
+    /// 只保存在内存里的会话记录：没有存储保存它，所以无法列出它，也无法再次打开。
     pub fn in_memory(header: TranscriptHeader) -> Self {
         Self {
             writer: None,
@@ -160,26 +145,26 @@ impl Transcript {
         }
     }
 
-    /// A new transcript with `header`, which `store` keeps from now on, with this transcript
-    /// as its writer ([`TranscriptStore::create`]). Fails when `header` is of another format
-    /// ([`TranscriptHeader::check_version`]), and then stores nothing.
+    /// 带 `header` 的新会话记录，从现在起由 `store` 保存，
+    /// 这份会话记录是它的写入者（[`TranscriptStore::create`]）。
+    /// `header` 是其他格式时失败（[`TranscriptHeader::check_version`]），此时什么都不存储。
     pub async fn create(store: Arc<dyn TranscriptStore>, header: TranscriptHeader) -> Result<Self> {
         header.check_version()?;
         store.create(&header).await?;
         Ok(Self::writing_to(store, header))
     }
 
-    /// The transcript `id` that `store` keeps, with this transcript as its writer from now on
-    /// ([`TranscriptStore::open`]), rebuilt on a blocking thread: checks the format version,
-    /// which must be [`TRANSCRIPT_VERSION`], and every record. The leaf is the last entry.
+    /// `store` 保存的会话记录 `id`，从现在起这份会话记录是它的写入者（[`TranscriptStore::open`]），
+    /// 在阻塞线程上重建：检查格式版本（必须是 [`TRANSCRIPT_VERSION`]）与每条记录。
+    /// 叶子是最后一个条目。
     ///
-    /// A crash during the final write can leave an incomplete last record, which the store
-    /// leaves out ([`Transcript::incomplete_tail_bytes`]); damage anywhere else is an error,
-    /// and the stored transcript is left unchanged. On an error, and when this call is
-    /// dropped, the transcript is left without a writer ([`TranscriptStore`] says how).
+    /// 最后一次写入时崩溃可能留下不完整的最后一条记录，
+    /// 存储会略过它（[`Transcript::incomplete_tail_bytes`]）；其他地方的损坏都是错误，
+    /// 存储的会话记录保持不变。出错时，以及这次调用被丢弃时，
+    /// 会话记录都不会留下写入者（做法见 [`TranscriptStore`]）。
     pub async fn open(store: Arc<dyn TranscriptStore>, id: &str) -> Result<Self> {
         let loaded = store.open(id).await?;
-        // Held from the store's answer on, so that every way out of this call lets go.
+        // 从存储应答起就持有，这样这次调用无论从哪里退出都会放开会话记录。
         let writer = Writer {
             store,
             id: id.to_string(),
@@ -191,17 +176,16 @@ impl Transcript {
         Ok(transcript)
     }
 
-    /// A stored transcript to read, not to write: what [`TranscriptStore::read`] returned,
-    /// also of a transcript that another one is writing. Checked like [`Transcript::open`];
-    /// every append to the snapshot fails.
+    /// 用来读、不用来写的已存储会话记录：[`TranscriptStore::read`] 返回的内容，
+    /// 也可以是别的写入者正在写的会话记录。检查方式同 [`Transcript::open`]；对快照的每次追加都失
+    /// 败。
     pub fn snapshot(loaded: LoadedTranscript) -> Result<Self> {
         let mut transcript = Self::replay(loaded)?;
         transcript.stopped = Some(WritesStopped::ReadOnly);
         Ok(transcript)
     }
 
-    /// The transcript with `header`, which `store` has created, written by this one from now
-    /// on.
+    /// 带 `header` 的会话记录，`store` 已经创建了它，从现在起由这份会话记录写入。
     fn writing_to(store: Arc<dyn TranscriptStore>, header: TranscriptHeader) -> Self {
         let writer = Writer {
             store,
@@ -232,9 +216,8 @@ impl Transcript {
         Ok(transcript)
     }
 
-    /// Whether an append failed, timed out or was interrupted, so that this transcript, which
-    /// wrote until then, no longer agrees with its store. A snapshot never wrote and does not
-    /// count.
+    /// 是否有一次追加失败、超时或被中断，以致这份此前一直在写的会话记录与存储不再一致。快照从没写
+    /// 过，不算。
     pub(crate) fn lost_its_store(&self) -> bool {
         match self.stopped {
             Some(WritesStopped::Interrupted | WritesStopped::TimedOut(_) | WritesStopped::Failed(_)) => true,
@@ -242,47 +225,47 @@ impl Transcript {
         }
     }
 
-    /// A transcript whose test store writes each record to `sink` ([`TestStore::sink`]), so
-    /// tests can make writes fail. The header is not written.
+    /// 测试存储把每条记录写到 `sink` 的会话记录（[`TestStore::sink`]），测试借此让写入失败。
+    /// 头部不写入。
     #[cfg(test)]
     pub(crate) fn with_sink(header: TranscriptHeader, sink: Box<dyn std::io::Write + Send + Sync>) -> Self {
         Self::writing_to(Arc::new(TestStore::sink(sink)), header)
     }
 
-    /// The header the transcript was created with.
+    /// 创建会话记录时的头部。
     pub fn header(&self) -> &TranscriptHeader {
         &self.header
     }
 
-    /// Bytes of an incomplete final record that the store left out when the transcript was
-    /// loaded ([`LoadedTranscript::incomplete_tail_bytes`]); zero if there was none.
+    /// 加载会话记录时，
+    /// 存储略过的不完整最后一条记录的字节数（[`LoadedTranscript::incomplete_tail_bytes`]）；
+    /// 没有时为零。
     pub fn incomplete_tail_bytes(&self) -> usize {
         self.incomplete_tail_bytes
     }
 
-    /// Every entry in the order it was appended, on all branches.
+    /// 按追加顺序排列的所有条目，包括所有分支。
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
-    /// The entry with `id`, on any branch.
+    /// ID 为 `id` 的条目，在任一分支上。
     pub fn get(&self, id: &str) -> Option<&Entry> {
         self.index.get(id).map(|&i| &self.entries[i])
     }
 
-    /// The current position in the tree; `None` before the first entry.
+    /// 在树中的当前位置；第一个条目之前为 `None`。
     pub fn leaf_id(&self) -> Option<&str> {
         self.leaf.as_deref()
     }
 
-    /// Append a message as a child of the leaf and make it the leaf. Returns its id.
+    /// 把一条消息作为叶子的子条目追加，并让它成为叶子。返回它的 ID。
     pub async fn append_message(&mut self, message: Message) -> Result<String> {
         self.append_message_from(message, None).await
     }
 
-    /// Append `message` as [`Self::append_message`] does, with `actor`, the person who sent
-    /// it as the host names its people. Only a person's input has one: an actor with any
-    /// other message is an error, and nothing is written.
+    /// 像 [`Self::append_message`] 一样追加 `message`，并带上 `actor`：发送它的人，
+    /// 按宿主对其用户的称呼。只有人的输入有发送者：其他消息带发送者是错误，什么都不写入。
     pub async fn append_message_from(&mut self, message: Message, actor: Option<String>) -> Result<String> {
         let entry = Entry::Message(MessageEntry {
             id: self.new_id(),
@@ -294,9 +277,8 @@ impl Transcript {
         self.append(entry).await
     }
 
-    /// Who sent the latest input of the current branch: the actor recorded with its last
-    /// prompt, the message a person sent or a hook asked for. `None` when that message names
-    /// nobody, and when the branch has no prompt.
+    /// 当前分支最新输入的发送者：与最后一条提示一起记下的发送者，提示即人发来的消息或钩子要求的消
+    /// 息。那条消息没有写明发送者时，以及分支上没有提示时，为 `None`。
     pub fn latest_actor(&self) -> Option<&str> {
         self.ancestors(self.leaf.as_deref()).find_map(|entry| match entry {
             Entry::Message(entry) if is_prompt(&entry.message) => Some(entry.actor.as_deref()),
@@ -304,11 +286,9 @@ impl Transcript {
         })?
     }
 
-    /// Omit (`None`) or replace the text of a message on the current branch, for future
-    /// model context only. The target keeps its original content in the store.
-    /// System and synthetic summary messages cannot be edited directly. Editing a record that
-    /// a summary read corrects its evidence: the summary is then invalid as a whole and the
-    /// originals are projected again.
+    /// 省略（`None`）或替换当前分支上一条消息的文本，只影响以后的模型上下文。
+    /// 目标在存储里保留原始内容。不能直接修正 system 消息和合成的摘要消息。修正一条被摘要读过的记
+    /// 录，等于更正了它的依据：这份摘要随即整体失效，原始记录重新投影。
     pub async fn append_context_edit(&mut self, target_id: &str, replacement: Option<String>) -> Result<String> {
         let entry = Entry::ContextEdit(ContextEditEntry {
             id: self.new_id(),
@@ -320,7 +300,7 @@ impl Transcript {
         self.append(entry).await
     }
 
-    /// Record state of an extension, which never reaches the model (pi: `appendEntry`).
+    /// 记录扩展的状态，它不会到达模型（pi: `appendEntry`）。
     pub async fn append_custom_entry(&mut self, custom_type: CustomType, data: serde_json::Value) -> Result<String> {
         let entry = Entry::Custom(CustomEntry {
             id: self.new_id(),
@@ -332,8 +312,7 @@ impl Transcript {
         self.append(entry).await
     }
 
-    /// Record a message from an extension, which the model sees as a user message from now
-    /// on (pi: `sendMessage`).
+    /// 记录一条来自扩展的消息，模型从此把它当作用户消息看到（pi: `sendMessage`）。
     pub async fn append_custom_message(&mut self, message: CustomMessage) -> Result<String> {
         let entry = Entry::CustomMessage(CustomMessageEntry {
             id: self.new_id(),
@@ -344,7 +323,7 @@ impl Transcript {
         self.append(entry).await
     }
 
-    /// The rules every record follows, when it is appended and when a transcript is loaded.
+    /// 每条记录在追加时与加载会话记录时都遵守的规则。
     fn validate_entry(&self, entry: &Entry) -> Result<()> {
         ensure!(!entry.id().is_empty(), "an entry has an empty ID");
         ensure!(
@@ -361,7 +340,7 @@ impl Transcript {
                 "entry {}: only a person's input names an actor",
                 message.id
             ),
-            // A name and a custom type are valid by their types, whether appended or loaded.
+            // 名称与自定义类型由各自的类型保证有效，无论是追加的还是加载的。
             Entry::Name(_) | Entry::Custom(_) | Entry::CustomMessage(_) => {}
             Entry::ContextEdit(edit) => self.validate_context_edit(edit)?,
             Entry::CompactionStarted(started) => self.validate_compaction_start(started)?,
@@ -374,9 +353,8 @@ impl Transcript {
         Ok(())
     }
 
-    /// The rules an edit follows, when it is appended and when a transcript is loaded: it
-    /// targets an earlier message on its own branch, one that an edit may change
-    /// ([`context_edit_refusal`]).
+    /// 修正在追加时与加载会话记录时遵守的规则：它指向自己分支上更早的一条消息，
+    /// 并且这条消息允许修正（[`context_edit_refusal`]）。
     fn validate_context_edit(&self, edit: &ContextEditEntry) -> Result<()> {
         let target = edit.target_id.as_str();
         match self.get(target) {
@@ -385,7 +363,7 @@ impl Transcript {
                     bail!("entry {target} {reason}");
                 }
             }
-            // A custom message is a user message to the model, edited like one.
+            // 自定义消息对模型来说是一条用户消息，修正方式也与用户消息相同。
             Some(Entry::CustomMessage(_)) => {}
             Some(
                 Entry::ContextEdit(_)
@@ -408,10 +386,9 @@ impl Transcript {
         Ok(())
     }
 
-    /// Move the leaf to the entry `id`, where the next append starts a new branch, or, when
-    /// `id` is `None`, before the first entry (pi: `resetLeaf`), where the projection is empty
-    /// and the next append is a new root. Only the pointer moves; nothing is written until the
-    /// next append. Fails when there is no entry `id`.
+    /// 把叶子移到条目 `id`，下一次追加从那里开始一条新分支；
+    /// `id` 为 `None` 时移到第一个条目之前（pi: `resetLeaf`），这时投影为空，下一次追加是新的根。
+    /// 只移动指针；下一次追加之前什么都不写。没有条目 `id` 时失败。
     pub fn branch(&mut self, id: Option<&str>) -> Result<()> {
         if let Some(id) = id
             && !self.index.contains_key(id)
@@ -422,9 +399,8 @@ impl Transcript {
         Ok(())
     }
 
-    /// The header of a transcript that continues one of this transcript's branches, for
-    /// [`Transcript::copy_branch`]: a fresh ID and start time, the given working directory,
-    /// this transcript's labels, and this transcript as `forked_from`.
+    /// 接续这份会话记录某条分支的新会话记录的头部，供 [`Transcript::copy_branch`] 使用：
+    /// 新的 ID 与开始时间、给定的工作目录、这份会话记录的标签，`forked_from` 为这份会话记录。
     pub fn fork_header(&self, cwd: &Path) -> TranscriptHeader {
         TranscriptHeader {
             forked_from: Some(self.header.id.clone()),
@@ -433,16 +409,14 @@ impl Transcript {
         }
     }
 
-    /// Append the entries of `source` from its root to `leaf`, unchanged: the same IDs,
-    /// parents, timestamps and content, so the projection, compactions and request audit of
-    /// that branch carry over. Returns how many entries were copied. Fails without writing
-    /// when this transcript already has entries or `leaf` is not in `source`. A failed append
-    /// stops writing, as any append does.
+    /// 原样追加 `source` 从根到 `leaf` 的条目：ID、父条目、时间戳与内容都相同，
+    /// 所以这条分支的投影、摘要与请求审计都随之带过来。返回复制了多少个条目。
+    /// 这份会话记录已有条目，或 `leaf` 不在 `source` 中时，失败且不写入。追加失败后不再写入，
+    /// 与任何追加一样。
     ///
-    /// A branch that ends with calls without results, as one that ends at the answer that
-    /// issued them does, gets a start record of its own for each call that `source` recorded
-    /// as started after `leaf`: the copy says of those calls what `source` says once it goes
-    /// back to `leaf`, that they began.
+    /// 分支以没有结果的调用结尾时（例如结束在发出这些调用的回答上），
+    /// `source` 在 `leaf` 之后记为已开始的每个调用，都在副本里得到一条自己的开始记录：
+    /// 副本对这些调用的说法，与 `source` 回到 `leaf` 后的说法相同，即它们已经开始。
     pub async fn copy_branch(&mut self, source: &Self, leaf: &str) -> Result<usize> {
         if !self.entries.is_empty() {
             bail!("a branch can only be copied into an empty session");
@@ -454,8 +428,7 @@ impl Transcript {
         for entry in &path {
             self.append((*entry).clone()).await?;
         }
-        // The same calls in the same order, of the same entries: only what each transcript
-        // knows of their starts can differ.
+        // 同样的调用、同样的顺序、属于同样的条目：两份会话记录只在各自对调用开始的了解上可能不同。
         let known = source.interrupted_tool_calls_at(Some(leaf));
         for (known, copied) in known.into_iter().zip(self.interrupted_tool_calls()) {
             if known.start == StartRecord::Present && copied.start == StartRecord::Absent {
@@ -466,19 +439,19 @@ impl Transcript {
         Ok(path.len())
     }
 
-    /// Entries from the root to the leaf.
+    /// 从根到叶子的条目。
     pub fn branch_path(&self) -> Vec<&Entry> {
         self.branch_path_from(self.leaf.as_deref())
     }
 
-    /// The branch that ends at `leaf`, from the root to `leaf`.
+    /// 以 `leaf` 结尾的分支，从根到 `leaf`。
     fn branch_path_from(&self, leaf: Option<&str>) -> Vec<&Entry> {
         let mut path: Vec<&Entry> = self.ancestors(leaf).collect();
         path.reverse();
         path
     }
 
-    /// The branch that ends at `leaf`, walked upward: `leaf` first, the root last.
+    /// 以 `leaf` 结尾的分支，向上遍历：`leaf` 在前，根在最后。
     fn ancestors(&self, leaf: Option<&str>) -> impl Iterator<Item = &Entry> {
         std::iter::successors(leaf.and_then(|id| self.get(id)), |entry| {
             entry.parent_id().and_then(|id| self.get(id))
@@ -488,20 +461,17 @@ impl Transcript {
     async fn append(&mut self, entry: Entry) -> Result<String> {
         self.validate_entry(&entry)?;
         if let Some(reason) = &self.stopped {
-            // Appending after a partial record would glue the next entry to it, turning a
-            // repairable tail into a corrupt record in the middle of the transcript.
+            // 在半条记录之后追加，会把下一个条目粘在它后面，
+            // 使可修复的尾部变成会话记录中间的一条损坏记录。
             bail!("the session is no longer written: {reason}");
         }
         if let Some(writer) = &self.writer {
-            // Store before updating memory: an entry missing from the store must never become
-            // the parent of later entries.
+            // 先存储再更新内存：存储里没有的条目绝不能成为之后条目的父条目。
             let json = serde_json::to_string(&entry)?;
-            // Writing does not limit how deep a value is nested and reading does: a record
-            // that could not be read back would leave the whole transcript unreadable.
+            // 写入不限制值的嵌套深度，读取却有限制：读不回来的记录会让整份会话记录无法读取。
             serde_json::from_str::<Entry>(&json).context("the entry could not be read back")?;
             let seq = u64::try_from(self.entries.len())? + 1;
-            // Until the store answers, the outcome is unknown. If this future is dropped while
-            // waiting, the reason stays and nothing more is written.
+            // 存储应答之前，结果未知。如果这个 future 在等待时被丢弃，原因保留，之后不再写入。
             self.stopped = Some(WritesStopped::Interrupted);
             let appended = writer.store.append(&writer.id, seq, &json);
             match tokio::time::timeout(self.append_timeout, appended).await {
@@ -523,8 +493,7 @@ impl Transcript {
     }
 
     fn insert(&mut self, entry: Entry) {
-        // A request configuration is in force from its own entry; any other entry inherits
-        // its parent's.
+        // 请求配置从它自己的条目起生效；其他条目继承父条目的。
         let request_config = if matches!(entry, Entry::RequestConfig(_)) {
             Some(self.entries.len())
         } else {
@@ -540,7 +509,7 @@ impl Transcript {
         self.leaf = Some(id);
     }
 
-    /// Short id like pi's: 8 hex characters, collision-checked.
+    /// 与 pi 一样的短 ID：8 个十六进制字符，检查过不重复。
     fn new_id(&self) -> String {
         loop {
             let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
@@ -551,13 +520,12 @@ impl Transcript {
     }
 }
 
-/// Why a context edit may not change `message` to `replacement`, or omit it when that is
-/// `None`, if it may not. A system message is never edited: prompt changes are new system
-/// messages. A text replacement does not erase tool calls, whose results would otherwise
-/// lose their call.
+/// 上下文修正为什么不能把 `message` 改成 `replacement`（为 `None` 时为什么不能省略它）；
+/// 允许时返回 `None`。system 消息从不修正：提示词的变化是新的 system 消息。
+/// 文本替换不抹掉工具调用，否则它们的结果会失去对应的调用。
 ///
-/// The transcript applies this to every edit it records or loads, and the hook chain to a whole
-/// plan of edits before any of them is recorded, so both refuse the same edits.
+/// 会话记录对它记录或加载的每个修正应用这条规则，钩子链在记录任何修正之前对整组修正计划应用它，
+/// 所以两者拒绝的修正相同。
 pub(crate) fn context_edit_refusal(message: &Message, replacement: Option<&str>) -> Option<&'static str> {
     match message {
         Message::System(_) => Some("is a system message; record prompt changes as new system messages"),

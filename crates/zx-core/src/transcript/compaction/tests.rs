@@ -9,8 +9,8 @@ use crate::time::now_ms;
 use crate::transcript::test_support::{header, loaded, plan, records_of, seeded, summary};
 use crate::transcript::{Entry, RequestSource, Transcript};
 
-/// Each message as its role and what it says, such as `user:latest input`, as the integration
-/// tests' `zx_testing::summarize` writes them.
+/// 每条消息写成角色加内容，例如 `user:latest input`，与集成测试的 `zx_testing::summarize` 写法相
+/// 同。
 fn summarize(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
@@ -206,7 +206,7 @@ async fn omitting_the_first_kept_message_keeps_the_summary_in_place_of_the_old_p
         .unwrap();
     transcript.append_message(Message::user("after")).await.unwrap();
     transcript.append_context_edit(&kept, None).await.unwrap();
-    // The kept message is not summarized evidence, so the summary stays valid.
+    // 保留的消息不是被摘要的依据，所以摘要仍然有效。
     assert!(transcript.latest_compaction().is_some());
     let messages = summarize(&transcript.messages());
     assert_eq!(messages.len(), 2, "{messages:?}");
@@ -292,7 +292,7 @@ async fn serialized_compaction_records_use_camel_case_fields_and_snake_case_tags
     assert_eq!(json["compactionId"], started);
     assert_eq!(json["summary"]["facts"][0]["sourceEntryIds"][0], old);
     assert_eq!(entry.summary.facts[0].text, "The old observation");
-    // The boundary is recorded once, by the start.
+    // 边界只记录一次，由开始记录记下。
     let fields: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(
         fields,
@@ -314,7 +314,7 @@ async fn serialized_compaction_records_use_camel_case_fields_and_snake_case_tags
 async fn a_loaded_compaction_keeps_from_the_boundary_its_start_records() {
     let mut transcript = Transcript::in_memory(header());
     let old = transcript.append_message(Message::user("old evidence")).await.unwrap();
-    // Not the latest input: only the start says that the summary keeps from here.
+    // 不是最新输入：只有开始记录说明摘要从这里起保留。
     let kept = transcript.append_message(Message::user("kept question")).await.unwrap();
     transcript.append_message(Message::user("latest input")).await.unwrap();
     let started = transcript
@@ -339,7 +339,7 @@ async fn a_loaded_compaction_keeps_from_the_boundary_its_start_records() {
 async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_the_instructions_of_its_start() {
     let mut transcript = Transcript::in_memory(header());
     let (_, kept) = seeded(&mut transcript).await;
-    // What the summary reads: the records before its boundary.
+    // 摘要读什么：它边界之前的记录。
     let read: Vec<_> = transcript
         .raw_projection()
         .into_iter()
@@ -374,7 +374,7 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_the_ins
         (config.provider.as_str(), config.model.as_str(), config.max_tokens),
         ("summary-provider", "summary-model", Some(77))
     );
-    // The start holds the one thing of the request that no other record does.
+    // 开始记录保存请求中唯一一项其他记录都没有的内容。
     let start = serde_json::to_value(reopened.get(&started).unwrap()).unwrap();
     assert_eq!(start["request"], json!({"instructions": "Summarize"}));
 }
@@ -399,7 +399,7 @@ async fn a_start_records_either_the_request_or_the_name_of_the_summarizer() {
         .await
         .unwrap();
 
-    // The records as the transcript's store was given them.
+    // 各条记录，与会话记录的存储收到的一样。
     let records = records_of(&transcript);
     let lines: Vec<serde_json::Value> = records
         .iter()
@@ -413,7 +413,7 @@ async fn a_start_records_either_the_request_or_the_name_of_the_summarizer() {
     assert!(starts[0].get("summarizer").is_none());
     assert_eq!(starts[1]["summarizer"], "notes");
     assert!(starts[1].get("request").is_none());
-    // Both load again, each as it was written.
+    // 两者都能再次加载，各自与写入时相同。
     let reopened = Transcript::snapshot(loaded(transcript.header().clone(), records)).unwrap();
     let recorded: Vec<&SummarizedBy> = reopened
         .entries()
@@ -463,7 +463,7 @@ async fn a_summarizer_needs_a_name_and_has_no_request_in_the_transcript() {
     );
 }
 
-/// An answer that calls `read_file` as `id`, and that call's result.
+/// 以 `id` 调用 `read_file` 的回答，以及这次调用的结果。
 fn exchange(id: &str) -> [Message; 2] {
     let assistant = AssistantMessage::new(
         "faux",
@@ -490,8 +490,8 @@ fn exchange(id: &str) -> [Message; 2] {
     [Message::Assistant(assistant), Message::ToolResult(result)]
 }
 
-/// A transcript whose latest run, for "the task", made two calls, c1 and c2, after an earlier
-/// question: the IDs of the earlier question, of the task, and of the two calls.
+/// 一份会话记录：在先前的一个问题之后，最近一次运行为“the task”发出了两个调用 c1 与 c2。
+/// 返回先前问题、任务与两个调用的 ID。
 async fn a_run_with_two_calls() -> (Transcript, [String; 4]) {
     let mut transcript = Transcript::in_memory(header());
     let earlier = transcript
@@ -512,7 +512,7 @@ async fn a_run_with_two_calls() -> (Transcript, [String; 4]) {
 async fn a_compaction_inside_a_run_keeps_the_input_of_that_run_before_its_summary() {
     let (mut transcript, [earlier, task, first_call, kept]) = a_run_with_two_calls().await;
 
-    // Only the latest input before the boundary can be kept.
+    // 只有边界之前的最新输入可以被保留。
     let wrong = CompactionPlan {
         kept_input_entry_id: Some(earlier.clone()),
         ..plan(&transcript, &kept)

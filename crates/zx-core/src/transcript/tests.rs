@@ -6,8 +6,7 @@ use super::test_support::{assistant, header, loaded, records_of, texts};
 use super::*;
 use crate::ai::{AssistantMessage, ContentBlock, StopReason, ToolCall, Usage};
 
-/// Give `transcript` a store that answers, so that a refusal that follows is its own and not
-/// the store's.
+/// 给 `transcript` 一个会应答的存储，这样随后的拒绝来自它自己，而不是存储。
 fn answering(transcript: &mut Transcript) {
     transcript.writer = Some(Writer {
         store: Arc::new(TestStore::sink(Box::new(std::io::sink()))),
@@ -55,7 +54,7 @@ async fn opening_rejects_a_context_edit_of_a_system_message() {
         .await
         .unwrap();
     transcript.append_message(Message::user("q")).await.unwrap();
-    // Written by another program, or by hand: appending through the transcript refuses it.
+    // 由另一个程序或手工写入：经会话记录追加时会拒绝它。
     let edit = Entry::ContextEdit(ContextEditEntry {
         id: "edit".into(),
         parent_id: transcript.leaf.clone(),
@@ -133,8 +132,7 @@ async fn an_entry_that_could_not_be_read_back_is_not_written() {
     let (sender, records) = mpsc::channel();
     let mut transcript = Transcript::writing_to(Arc::new(TestStore::channel(sender)), header());
     transcript.append_message(Message::user("q")).await.unwrap();
-    // As deep as arguments read on their own may be nested. Within a record they lie deeper,
-    // which writing does not limit and reading does.
+    // 这是单独读取参数时允许的最大嵌套深度。放进记录后它们位于更深处：写入不限制深度，读取会限制。
     let arguments = (0..127).fold(serde_json::json!(1), |inner, _| serde_json::json!({ "a": inner }));
     let answer = AssistantMessage::new(
         "p",
@@ -151,7 +149,7 @@ async fn an_entry_that_could_not_be_read_back_is_not_written() {
     let error = transcript.append_message(Message::Assistant(answer)).await.unwrap_err();
 
     assert!(format!("{error:#}").contains("recursion limit"), "{error:#}");
-    // Refused, not half done: the transcript goes on, and what it wrote opens.
+    // 是拒绝，而不是做了一半：会话记录继续可用，它写下的内容能打开。
     transcript.append_message(Message::user("next")).await.unwrap();
     let written: Vec<String> = records.try_iter().map(|(_, json)| json).collect();
     assert_eq!(written.len(), 2);
@@ -265,7 +263,7 @@ async fn an_append_that_times_out_stops_later_writes() {
 
 #[tokio::test]
 async fn a_later_append_says_why_writes_stopped() {
-    /// Why `transcript` refuses the next append.
+    /// `transcript` 为什么拒绝下一次追加。
     async fn refusal(transcript: &mut Transcript) -> String {
         transcript
             .append_message(Message::user("later"))
@@ -301,7 +299,7 @@ async fn a_later_append_says_why_writes_stopped() {
 async fn an_append_dropped_while_waiting_stops_later_writes() {
     let mut transcript = Transcript::writing_to(Arc::new(TestStore::unresponsive()), header());
 
-    // Poll once: the store has the record but has not answered, so its outcome is unknown.
+    // 只轮询一次：存储已有这条记录但还没应答，所以结果未知。
     assert!(transcript.append_message(Message::user("q")).now_or_never().is_none());
 
     assert!(transcript.entries().is_empty());
@@ -310,7 +308,7 @@ async fn an_append_dropped_while_waiting_stops_later_writes() {
     assert!(later.to_string().contains("outcome is unknown"), "{later}");
 }
 
-/// The message for a transcript of `version`, which is not the current one.
+/// `version` 版本（不是当前版本）的会话记录的报错消息。
 fn unsupported(version: u32) -> String {
     format!(
         "session format version {version} is not supported; only version {TRANSCRIPT_VERSION} can be read or written"
@@ -419,7 +417,7 @@ async fn branches_select_a_path_and_edits_are_branch_local() {
 
     transcript.branch(Some(&answer)).unwrap();
     transcript.append_message(Message::user("new branch")).await.unwrap();
-    // The edit lives on the old branch, so the answer is visible again here.
+    // 这个修正在旧分支上，所以回答在这里重新可见。
     assert_eq!(texts(&transcript), ["q", "a", "new branch"]);
     assert!(transcript.append_context_edit("missing", None).await.is_err());
     transcript.branch(Some(&question)).unwrap();

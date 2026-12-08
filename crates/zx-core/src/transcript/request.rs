@@ -1,4 +1,4 @@
-//! Request configuration changes and per-request checkpoints.
+//! 请求配置的变化与每次请求的检查点。
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use super::{CompactionStartedEntry, Entry, SummarizedBy, Transcript, summary_inp
 use crate::ai::{Message, Reasoning, Request, ToolDef};
 use crate::time::now_ms;
 
-/// Non-secret request fields. Authentication and transport credentials are not recorded.
+/// 请求中不涉密的字段。认证与传输用的凭据不记录。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestConfig {
@@ -16,21 +16,20 @@ pub struct RequestConfig {
     pub model: String,
     pub tools: Vec<ToolDef>,
     pub max_tokens: Option<u32>,
-    /// The request's reasoning level, absent unless set.
+    /// 请求的推理强度，未设置时没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Reasoning>,
-    /// The request's prompt cache key, absent unless set.
+    /// 请求的提示缓存键，未设置时没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_key: Option<String>,
-    /// Whether the model took images, which decides what the request sent in their place
-    /// ([`Request::takes_images`]); absent when it did not.
+    /// 模型是否接受图片，它决定请求在图片的位置发了什么（[`Request::takes_images`]）；不接受时没
+    /// 有。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub takes_images: bool,
     pub provider_options: Value,
 }
 
-/// The configuration requests use from here on. Recorded only when it differs from the
-/// latest one on the branch, in any field.
+/// 从这里起请求使用的配置。只在任一字段与分支上最近的配置不同时才记录。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestConfigEntry {
@@ -40,16 +39,14 @@ pub struct RequestConfigEntry {
     pub config: RequestConfig,
 }
 
-/// Which request a checkpoint records, as the `kind` of `request_start` events names it, and
-/// how to rebuild its messages without copying the whole transcript.
+/// 检查点记录的是哪一次请求（名称同 `request_start` 事件的 `kind`），
+/// 以及怎样在不复制整份会话记录的情况下重建它的消息。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum RequestSource {
-    /// A task request: the projection at this request entry's parent, not at the
-    /// current leaf.
+    /// 任务请求：取这个请求条目的父条目处的投影，而不是当前叶子处的。
     Task,
-    /// A summary request: what a compaction read, the context before its boundary at its
-    /// start, with the request's timestamps.
+    /// 摘要请求：摘要读的内容，即摘要开始时边界之前的上下文，带着请求的时间戳。
     Summary {
         compaction_id: String,
         system_timestamp: u64,
@@ -57,11 +54,10 @@ pub enum RequestSource {
     },
 }
 
-/// A model request as it is about to be sent: its configuration, and how to rebuild its
-/// messages.
+/// 即将发送的模型请求：它的配置，以及怎样重建它的消息。
 ///
-/// Written before Provider::stream. A missing response means dispatch was unresolved;
-/// the record alone cannot prove that a remote server accepted the request.
+/// 在 `Provider::stream` 之前写入。没有响应说明发送结果不明；
+/// 单凭这条记录无法证明远端服务器接受了请求。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestStartedEntry {
@@ -73,9 +69,8 @@ pub struct RequestStartedEntry {
 }
 
 impl Transcript {
-    /// Persist configuration changes and a request checkpoint before a model call; any
-    /// failure prevents the request. The checkpoint records how to rebuild the messages, not the
-    /// messages: the caller sends the ones `source` names, as of the current leaf.
+    /// 在调用模型之前持久化配置的变化与请求检查点；任何失败都会阻止这次请求。
+    /// 检查点记录的是怎样重建消息，而不是消息本身：调用方发送 `source` 指明的消息，以当前叶子为准。
     pub(crate) async fn record_request(
         &mut self,
         request: &Request,
@@ -119,8 +114,8 @@ impl Transcript {
         .await
     }
 
-    /// Recover the exact provider-neutral request at a historical dispatch checkpoint,
-    /// including tool definitions and model/options before later edits or model switches.
+    /// 还原历史上某个发送检查点处与 provider 无关的确切请求，包括工具定义，
+    /// 以及之后的修正或换模型之前的模型与选项。
     pub fn replay_request(&self, id: &str) -> Result<(RequestConfig, Request)> {
         let Some(Entry::RequestStarted(started)) = self.get(id) else {
             bail!("request entry {id:?} not found");
@@ -138,8 +133,7 @@ impl Transcript {
         Ok((config, request))
     }
 
-    /// The request configuration in force at the entry `id`: the nearest one on its branch,
-    /// which is the one every request recorded there names.
+    /// 条目 `id` 处生效的请求配置：它所在分支上最近的那个，也就是在那里记录的每个请求所指的配置。
     fn request_config_at(&self, id: Option<&str>) -> Option<&RequestConfigEntry> {
         let position = self.request_configs[*self.index.get(id?)?]?;
         match &self.entries[position] {
@@ -155,7 +149,7 @@ impl Transcript {
         }
     }
 
-    /// The rule a request configuration follows: it names a provider and a model.
+    /// 请求配置遵守的规则：写明 provider 与模型。
     pub(super) fn validate_request_config(entry: &RequestConfigEntry) -> Result<()> {
         ensure!(
             !entry.config.model.trim().is_empty() && !entry.config.provider.trim().is_empty(),
@@ -165,9 +159,9 @@ impl Transcript {
         Ok(())
     }
 
-    /// The rules a request checkpoint follows: its configuration is the one in force on its
-    /// branch, as [`Transcript::record_request`] records it, and the compaction whose summary
-    /// it requests, if it requests one, which the kernel's own request makes, is on its branch.
+    /// 请求检查点遵守的规则：它的配置是它所在分支上生效的那个，
+    /// 与 [`Transcript::record_request`] 记录的一致；如果它请求的是一份摘要（由内核自己的请求来
+    /// 做），那次摘要在它的分支上。
     pub(super) fn validate_request_start(&self, started: &RequestStartedEntry) -> Result<()> {
         let parent = started.parent_id.as_deref();
         ensure!(
@@ -176,8 +170,8 @@ impl Transcript {
             "request config {} is not the one in force on this branch",
             started.config_id
         );
-        // Check only what can fail: a projection can always be built, and building one for
-        // every request record would clone the branch's messages once per record.
+        // 只检查可能失败的：投影总能构建出来，而为每条请求记录构建一次投影，
+        // 会让每条记录都克隆一遍分支上的消息。
         if let RequestSource::Summary { compaction_id, .. } = &started.source {
             let (_, start) = Self::compaction_start_on(&self.branch_path_from(parent), compaction_id)?;
             Self::summary_instructions(start)?;
@@ -185,9 +179,8 @@ impl Transcript {
         Ok(())
     }
 
-    /// The instructions of the request that makes the summary of the compaction `start`
-    /// began. An error when a summarizer of the host makes it: the transcript then holds
-    /// no request for it.
+    /// 为开始于 `start` 的摘要做摘要的那次请求的说明。由宿主的摘要器来做时报错：
+    /// 这时会话记录里没有它的请求。
     fn summary_instructions(start: &CompactionStartedEntry) -> Result<&str> {
         match &start.by {
             SummarizedBy::Request { instructions } => Ok(instructions),
@@ -231,12 +224,12 @@ mod tests {
     use super::*;
     use crate::transcript::test_support::{header, loaded, records_of};
 
-    /// A request for `model` and nothing else.
+    /// 只指定了 `model` 的请求。
     fn request_for(model: &str) -> Request {
         Request::new(model, vec![])
     }
 
-    /// The IDs of the request configurations `transcript` recorded, oldest first.
+    /// `transcript` 记录的请求配置的 ID，最早的在前。
     fn config_ids(transcript: &Transcript) -> Vec<String> {
         transcript
             .entries()
@@ -248,8 +241,7 @@ mod tests {
             .collect()
     }
 
-    /// Why the records of `transcript` do not load once a request checkpoint after `parent` names
-    /// the configuration `config`.
+    /// 一旦 `parent` 之后的请求检查点指明配置 `config`，`transcript` 的各条记录为什么无法加载。
     fn refusal_of_a_request(transcript: &Transcript, parent: &str, config: &str) -> String {
         let mut records = records_of(transcript);
         records.push(
