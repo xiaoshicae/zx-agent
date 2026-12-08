@@ -1,101 +1,79 @@
-//! Kernel of zx-agent: the agent and its sessions, the runner and the step loop, and the
-//! interfaces the kernel defines for everything scenario-specific (tools, policies, hooks,
-//! summarizers, the transcript store, session setup). The `zx-agent` crate re-exports it
-//! whole, module by module.
+//! zx-agent 的内核：agent 与它的会话、运行器与步骤循环，
+//! 以及内核为所有场景相关的部分定义的接口（工具、策略、钩子、摘要器、会话记录存储、会话设置）。
+//! `zx-agent` crate 按模块原样再导出它的全部内容。
 //!
-//! One module per domain, from the bottom layer up. A module uses only modules listed before
-//! it, named in brackets where it uses any; the crate's tests check the source against this
-//! list:
+//! 每个领域一个模块，从最底层往上列。一个模块只使用排在它之前的模块，用到时在括号中写明；
+//! crate 的测试按这份列表检查源码：
 //!
-//! - [`transcript`]: the append-only record tree of a session, every record's format and
-//!   rules, the projection the model sees, and where transcripts are kept (pi:
-//!   `SessionManager`)
-//! - `guard`: a run's cancellation as host code sees it ([`CancelSignal`]), and the bound on
-//!   the calls into hooks, policies and summarizers
-//! - [`tools`]: the tool interface, the tools of a session, and which of them a run offers
-//! - [`input`] (transcript): the messages given to a run and the queues that hold them while
-//!   it runs
-//! - [`policy`] (guard): the interface that decides whether a tool call may run, and the
-//!   approval of a call a policy asks about
-//! - [`events`] (policy): what a run emits, and the envelope of each event
-//! - [`compaction`] (transcript, events, guard): running one bounded, auditable summary of
-//!   the conversation, which the kernel asks the model for or the host's summarizer makes
-//! - [`hooks`] (transcript, events, guard, tools, input): the extension points around the
-//!   loop, and the chain that runs them
-//! - `runner` (all of the above): one run at a time: the step loop of each attempt, the
-//!   retries, limits, summaries and recovery around it, and the delivery of its events (pi:
-//!   packages/agent)
-//! - [`session`] (all of the above): a conversation shared by frontends, and the run each
-//!   prompt, continuation or compaction returns: its events and its result
-//! - [`agent`] (all of the above): the role every session plays, the host's setup of what
-//!   belongs to one session, and the sessions that are open
-//! - `test_support`, compiled for tests only: what the unit tests of several modules share
-//! - `tests`, compiled for tests only: that this list names every module, and that each one
-//!   uses only the modules it names for it
+//! - [`transcript`]：会话只追加的记录树、每种记录的格式与规则、模型看到的投影，
+//!   以及会话记录存在哪里（pi: `SessionManager`）
+//! - `guard`：宿主代码看到的运行取消（[`CancelSignal`]），以及对钩子、策略与摘要器调用的约束
+//! - [`tools`]：工具接口、会话的工具，以及一次运行提供其中哪些
+//! - [`input`]（transcript）：给一次运行的消息，以及运行期间保存它们的队列
+//! - [`policy`]（guard）：决定工具调用能否运行的接口，以及对策略询问的调用的审批
+//! - [`events`]（policy）：运行发出什么，以及每个事件的信封
+//! - [`compaction`]（transcript、events、guard）：对对话执行一次有界、可审计的摘要，
+//!   由内核请求模型或宿主的摘要器做出
+//! - [`hooks`]（transcript、events、guard、tools、input）：循环周围的扩展点，以及运行它们的链
+//! - `runner`（以上全部）：一次只进行一个运行：每次尝试的步骤循环，围绕它的重试、上限、摘要与恢复，
+//!   以及事件的投递（pi: packages/agent）
+//! - [`session`]（以上全部）：由前端共用的对话，以及每次提示、续跑或摘要返回的运行：它的事件与结果
+//! - [`agent`]（以上全部）：每个会话扮演的角色、宿主为单个会话做的设置，以及打开着的会话
+//! - `test_support`，只在测试时编译：几个模块的单元测试共用的东西
+//! - `tests`，只在测试时编译：检查这份列表列出了每个模块，并且每个模块只使用列表为它写明的模块
 //!
-//! # Where each feature lives
+//! # 每个功能在哪里
 //!
-//! The transcript owns what a feature records: the format, the checks a record passes both
-//! when it is appended and when a session is loaded, and the queries the projection and
-//! recovery need. The layers above act on it. A feature therefore spans several modules. For
-//! each feature below, "records" names where the transcript keeps its records and rules, and
-//! "acts" names the code above it that acts on them:
+//! 会话记录负责一个功能记录什么：格式、记录在追加时与会话加载时都要通过的检查，
+//! 以及投影与恢复需要的查询。上面的层据此行动。所以一个功能横跨几个模块。下面每个功能中，
+//! “记录”指会话记录在哪里保存它的记录与规则，“行动”指上层据此行动的代码：
 //!
-//! - **Compaction** (the summary is the text it produces)
-//!   - records: `transcript/compaction.rs` (types and limits),
-//!     `transcript/compaction/records.rs` (appending and checking the records),
-//!     `transcript/compaction/source.rs` (what a compaction reads),
-//!     `transcript/projection.rs` (the summary in the context, and which answer's usage
-//!     still measures it)
-//!   - acts: `compaction.rs` (budgets, the token estimate and report),
-//!     `compaction/compactor.rs` (one compaction), `compaction/answer.rs` (the model's
-//!     answer), `runner/run_scope.rs` (when to compact)
-//! - **Interrupted tool calls**
-//!   - records: `transcript/recovery.rs` (start records, the calls left without results)
-//!   - acts: `runner/step_loop/tools.rs` (records the start of a call with side effects),
-//!     `runner/interrupted.rs` (records their results)
-//! - **Request audit**
-//!   - records: `transcript/request.rs` (request settings and per-request checkpoints)
-//!   - acts: `runner/step_loop/model.rs` (task requests), `compaction/compactor.rs` (summary
-//!     requests)
-//! - **Context edits**
-//!   - records: `transcript.rs` (the rules of an edit), `transcript/projection.rs` (applying
-//!     edits)
-//!   - acts: `hooks.rs` (checking a hook's plan of edits before any is recorded),
-//!     `runner/step_loop/context.rs` (input and hook edits), `runner/failure.rs` (omitting a
-//!     failed answer before another attempt or a continuation)
-//! - **Session names**
-//!   - records: `transcript/name.rs` (the `name` record, the latest name),
-//!     `transcript/store.rs` (the name a listing shows)
-//!   - acts: `session.rs` (naming a session while idle)
-//! - **Tool policies and approval**
-//!   - records: none; decisions and approvals are not recorded
-//!   - acts: `policy.rs` (the policy interface and its decision), `policy/chain.rs` (asking
-//!     every policy, each bounded), `policy/approval.rs` (the gate where a call waits for the
-//!     host's answer, and the session's grants), `runner/step_loop/tools.rs` (checking a
-//!     call and waiting at the gate), `session.rs` (the host's answer)
-//! - **Events**
-//!   - records: none
-//!   - acts: `events.rs` (the events and their envelope), `runner/trace.rs` (numbering a
-//!     run's events and delivering them to the run's reader and the observing hooks),
-//!     `session/run.rs` (the reader's end: the stream of a run's events)
+//! - **摘要**（compaction；它产出的文本是 summary）
+//!   - 记录：`transcript/compaction.rs`（类型与上限）、
+//!     `transcript/compaction/records.rs`（追加与检查记录）、
+//!     `transcript/compaction/source.rs`（摘要读什么）、
+//!     `transcript/projection.rs`（上下文中的摘要，以及哪个回答的用量仍能测量它）
+//!   - 行动：`compaction.rs`（预算、token 估算与报告）、`compaction/compactor.rs`（一次摘要）、
+//!     `compaction/answer.rs`（模型的回答）、`runner/run_scope.rs`（何时摘要）
+//! - **中断的工具调用**
+//!   - 记录：`transcript/recovery.rs`（开始记录、没有结果的调用）
+//!   - 行动：`runner/step_loop/tools.rs`（记录有副作用调用的开始）、
+//!     `runner/interrupted.rs`（记录它们的结果）
+//! - **请求审计**
+//!   - 记录：`transcript/request.rs`（请求配置与每次请求的检查点）
+//!   - 行动：`runner/step_loop/model.rs`（任务请求）、`compaction/compactor.rs`（摘要请求）
+//! - **上下文修正**
+//!   - 记录：`transcript.rs`（修正的规则）、`transcript/projection.rs`（应用修正）
+//!   - 行动：`hooks.rs`（在记录任何修正之前检查钩子的修正计划）、
+//!     `runner/step_loop/context.rs`（输入与钩子的修正）、
+//!     `runner/failure.rs`（在下一次尝试或续跑之前省略失败的回答）
+//! - **会话名称**
+//!   - 记录：`transcript/name.rs`（`name` 记录、最近的名称）、
+//!     `transcript/store.rs`（列表显示的名称）
+//!   - 行动：`session.rs`（空闲时给会话命名）
+//! - **工具策略与审批**
+//!   - 记录：无；决定与审批都不记录
+//!   - 行动：`policy.rs`（策略接口及其决定）、`policy/chain.rs`（逐个询问策略，各自有界）、
+//!     `policy/approval.rs`（调用等待宿主回答的关口，以及会话的授权）、
+//!     `runner/step_loop/tools.rs`（检查调用并在关口等待）、`session.rs`（宿主的回答）
+//! - **事件**
+//!   - 记录：无
+//!   - 行动：`events.rs`（事件及其信封）、`runner/trace.rs`（为运行的事件编号，
+//!     并投递给运行的读取方与观察的钩子）、`session/run.rs`（读取方的一端：运行事件的流）
 //!
-//! An [`Agent`] creates and opens sessions. A session holds a conversation across runs. Each
-//! [`Session::send`] starts a [`Run`], which processes one prompt and may retry a failed
-//! provider response as another loop attempt. A task step is one task response and its tool
-//! calls; a model request may also be a compaction summary, which consumes the request budget
-//! without creating a separate task step. Retries and summary requests both consume the
-//! run's model-request budget.
+//! [`Agent`] 创建并打开会话。会话在多次运行之间保存一段对话。
+//! 每次 [`Session::send`] 启动一个 [`Run`]，它处理一条提示，
+//! 并可能把失败的 provider 响应作为循环的又一次尝试来重试。一个任务步骤是一次任务响应及其工具调用；
+//! 模型请求也可能是摘要请求，它消耗请求预算，但不构成单独的任务步骤。
+//! 重试与摘要请求都消耗运行的模型请求预算。
 //!
-//! A host makes an [`Agent`] from an [`AgentConfig`], asks it for a [`Session`], and reads
-//! the [`Run`] each prompt returns. The extension interfaces are [`tools::Tool`],
-//! [`policy::ToolPolicy`], [`hooks::Hook`], [`compaction::Summarizer`],
-//! [`agent::SessionSetup`], and [`transcript::TranscriptStore`]; approvals are answered
-//! through the session. The store in memory ships with the kernel; the store of session
-//! files, the built-in tools, executors, policies and hooks live in the `zx-builtin` crate,
-//! providers in crates such as `zx-ai-openai`.
+//! 宿主由 [`AgentConfig`] 创建 [`Agent`]，向它要 [`Session`]，再读取每次提示返回的 [`Run`]。
+//! 扩展接口是 [`tools::Tool`]、[`policy::ToolPolicy`]、[`hooks::Hook`]、
+//! [`compaction::Summarizer`]、[`agent::SessionSetup`] 与 [`transcript::TranscriptStore`]；
+//! 审批经由会话回答。内存中的存储随内核提供；会话文件的存储、内置工具、执行环境、
+//! 策略与钩子在 `zx-builtin` crate 中，provider 在 `zx-ai-openai` 等 crate 中。
 
-// The modules name the model layer and the shared helpers by these crate-root paths.
+// 各模块经这些 crate 根路径称呼模型层与共用的辅助代码。
 use zx_ai as ai;
 use zx_util::{sync, text, time};
 

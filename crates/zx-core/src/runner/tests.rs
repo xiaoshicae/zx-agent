@@ -19,7 +19,7 @@ fn default_token_budget_is_unbounded() {
     assert_eq!(RunLimits::default().token_budget, None);
 }
 
-/// A loop over `provider` and `tools` with no system prompt.
+/// 基于 `provider` 与 `tools`、没有系统提示词的循环。
 fn config(provider: &Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> LoopConfig {
     LoopConfig {
         tools: Toolbox::new(tools).unwrap(),
@@ -27,8 +27,7 @@ fn config(provider: &Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> LoopConfig
     }
 }
 
-/// Run `prompt` on `runner` to its end, cancelled by `cancel`, with a reader that drops
-/// the events.
+/// 在 `runner` 上把 `prompt` 运行到结束，由 `cancel` 取消，读取方丢弃所有事件。
 async fn run(runner: &mut Runner, prompt: &str, cancel: &CancellationToken) -> RunReport {
     let (sender, mut receiver) = mpsc::channel(1);
     let link = RunLink {
@@ -46,20 +45,19 @@ async fn run(runner: &mut Runner, prompt: &str, cancel: &CancellationToken) -> R
     }
 }
 
-/// Fails every write that contains `needle`, like a disk filling up at that record; the
-/// error says "disk full on" `what`.
+/// 写入内容包含 `needle` 时都失败，像在那条记录处写满的磁盘；错误写的是 "disk full on" `what`。
 struct RejectWrites {
     needle: String,
     what: &'static str,
 }
 
 impl RejectWrites {
-    /// Rejects the records of one entry type, which the error names.
+    /// 拒绝一种条目类型的记录，错误中写明这个类型。
     fn entry(kind: &'static str) -> Box<Self> {
         Self::containing(&format!("\"type\":\"{kind}\""), kind)
     }
 
-    /// Rejects every record that contains `needle`.
+    /// 拒绝每条包含 `needle` 的记录。
     fn containing(needle: &str, what: &'static str) -> Box<Self> {
         Box::new(Self {
             needle: needle.into(),
@@ -141,8 +139,7 @@ async fn a_cancelled_summary_whose_failure_cannot_be_recorded_ends_the_run_as_an
         .unwrap();
     transcript.append_message(Message::user("recent")).await.unwrap();
     let cancel = CancellationToken::new();
-    // The run is cancelled while its summary request waits; the session then rejects the
-    // record of that failure.
+    // 运行在它的摘要请求等待时被取消；随后会话拒绝那次失败的记录。
     let cancel_on_request = cancel.clone();
     let provider = Arc::new(FauxProvider::new([FauxStep::compute(move |_| {
         cancel_on_request.cancel();
@@ -206,7 +203,7 @@ async fn a_request_checkpoint_write_failure_prevents_the_request() {
     }
 }
 
-/// Counts its executions, which must never happen without an audit trail.
+/// 统计它的执行次数，没有审计记录时绝不能执行。
 struct Counted(std::sync::atomic::AtomicUsize);
 #[async_trait]
 impl Tool for Counted {
@@ -254,7 +251,7 @@ async fn a_start_record_write_failure_prevents_the_call() {
 
 #[tokio::test]
 async fn a_recovery_write_failure_fails_the_run_before_any_request() {
-    // Recovery writes tool results; reject them, and only them.
+    // 恢复会写入工具结果；拒绝它们，且只拒绝它们。
     let mut transcript = Transcript::with_sink(
         TranscriptHeader::new(Path::new(".")),
         RejectWrites::containing("\"role\":\"toolResult\"", "a tool result"),
@@ -313,7 +310,7 @@ async fn a_context_edit_write_failure_prevents_the_request() {
     );
 }
 
-/// Queues extension state as an attempt ends, after its last step recorded what was queued.
+/// 在一次尝试结束、它的最后一步记录了排队内容之后，排入扩展状态。
 struct NoteAtTheEnd;
 
 #[async_trait]

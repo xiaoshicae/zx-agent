@@ -1,4 +1,4 @@
-//! The tool interface, the tools of a session, and which of them a run declares.
+//! 工具接口、会话的工具，以及一次运行声明其中哪些。
 
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
@@ -14,32 +14,30 @@ use crate::ai::{Image, ToolDef, Usage};
 use crate::sync::lock;
 use crate::text::prefix_within;
 
-/// The tools of a session, found by the name the model calls them by. Each tool declares
-/// itself once, when the toolbox is made: what requests declare, what arguments are checked
-/// against, and how a call runs and is recorded is that one declaration.
+/// 会话的工具，按模型调用它们的名字查找。每个工具在创建工具箱时声明一次自己：请求声明的内容、
+/// 检查参数所依据的 schema、调用怎样运行与记录，都来自这一次声明。
 #[derive(Default)]
 pub(crate) struct Toolbox {
-    /// In the order requests declare them.
+    /// 按请求声明它们的顺序。
     tools: Vec<Declared>,
 }
 
-/// A tool, and what it declared when the toolbox was made.
+/// 一个工具，以及它在创建工具箱时声明的内容。
 pub(crate) struct Declared {
     pub(crate) tool: Arc<dyn Tool>,
     definition: ToolDef,
     pub(crate) execution_mode: ExecutionMode,
     pub(crate) effects: Effects,
-    /// The declared parameter schema, compiled.
+    /// 声明的参数 schema，已编译。
     #[cfg(feature = "json-schema")]
     schema: jsonschema::Validator,
 }
 
 impl Toolbox {
-    /// Check what a loop relies on: the model calls tools by the names they declare, so each
-    /// tool must declare the name it is called by and no two may share one, and, with the
-    /// `json-schema` feature, each declared parameter schema must be a JSON Schema. A tool's
-    /// `name`, `definition`, `execution_mode` and `effects` must not panic; they are tried
-    /// here, so that a panic refuses the tool instead of escaping a run.
+    /// 检查循环所依赖的条件：模型按工具声明的名字调用它们，所以每个工具必须声明它被调用时的名字，
+    /// 且不能有两个重名；开启 `json-schema` feature 时，每个声明的参数 schema 都必须是 JSON
+    /// Schema。工具的 `name`、`definition`、`execution_mode` 与 `effects` 不能 panic；
+    /// 这里会试调它们，这样 panic 会拒绝这个工具，而不是在运行中逃逸。
     pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Result<Self, String> {
         let mut declared: Vec<Declared> = Vec::with_capacity(tools.len());
         for (index, tool) in tools.into_iter().enumerate() {
@@ -78,23 +76,22 @@ impl Toolbox {
         Ok(Self { tools: declared })
     }
 
-    /// The names the model calls the tools by, in the order requests declare them.
+    /// 模型调用各工具所用的名字，按请求声明它们的顺序。
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.tools.iter().map(|declared| declared.definition.name.as_str())
     }
 
-    /// The tool the model calls `name`, with how it runs beside other calls and what it
-    /// changes, as it declared.
+    /// 模型称为 `name` 的工具，以及它声明的与其他调用一起时怎样运行、会改变什么。
     pub(crate) fn declared(&self, name: &str) -> Option<&Declared> {
         self.tools.iter().find(|declared| declared.definition.name == name)
     }
 
-    /// What the tool the model calls `name` changes, as it declared.
+    /// 模型称为 `name` 的工具声明自己会改变什么。
     pub(crate) fn effects(&self, name: &str) -> Option<Effects> {
         self.declared(name).map(|declared| declared.effects)
     }
 
-    /// The declarations of the tools that `active` offers, for a request.
+    /// `active` 提供的工具的声明，供请求使用。
     pub(crate) fn definitions(&self, active: &ActiveTools) -> Vec<ToolDef> {
         self.tools
             .iter()
@@ -104,16 +101,14 @@ impl Toolbox {
             .collect()
     }
 
-    /// Why `arguments` do not fit the parameter schema that the tool called `name` declares,
-    /// when they do not.
+    /// `arguments` 为什么不符合名为 `name` 的工具声明的参数 schema（如果不符合）。
     #[cfg(feature = "json-schema")]
     pub(crate) fn schema_mismatch(&self, name: &str, arguments: &Value) -> Option<String> {
         let schema = &self.declared(name)?.schema;
         schema.validate(arguments).err().map(|error| error.to_string())
     }
 
-    /// Without the `json-schema` feature nothing is compared with the declared schema: each
-    /// tool checks its own arguments.
+    /// 没有 `json-schema` feature 时，不与声明的 schema 比较：每个工具自己检查参数。
     #[cfg(not(feature = "json-schema"))]
     #[expect(
         clippy::unused_self,
@@ -124,29 +119,27 @@ impl Toolbox {
     }
 }
 
-/// Which of the configured tools the model is offered (pi: `setActiveTools`). Shared by the
-/// loop, the host and the hooks: a change applies to the next request, also in the middle
-/// of a run, and the request audit records the tools each request declared. By default
-/// every configured tool is active.
+/// 向模型提供配置的工具中的哪些（pi: `setActiveTools`）。由循环、宿主与钩子共享：
+/// 修改对下一次请求生效，运行中途也一样，请求审计记录每次请求声明的工具。默认所有配置的工具都启用。
 #[derive(Debug, Default)]
 pub struct ActiveTools {
-    /// `None` means every configured tool.
+    /// `None` 表示所有配置的工具。
     names: Mutex<Option<HashSet<String>>>,
 }
 
 impl ActiveTools {
-    /// Offer only `names` from the next request on. A name that no configured tool has
-    /// selects nothing; the host checks names, hooks do not have to.
+    /// 从下一次请求起只提供 `names`。没有任何配置的工具具有的名字什么也选不中；名字由宿主检查，
+    /// 钩子不必检查。
     pub fn set(&self, names: impl IntoIterator<Item = impl Into<String>>) {
         *lock(&self.names) = Some(names.into_iter().map(Into::into).collect());
     }
 
-    /// Offer every configured tool again.
+    /// 再次提供所有配置的工具。
     pub fn reset(&self) {
         *lock(&self.names) = None;
     }
 
-    /// The selected names, sorted; `None` while every configured tool is active.
+    /// 选中的名字，已排序；所有配置的工具都启用时为 `None`。
     pub fn names(&self) -> Option<Vec<String>> {
         lock(&self.names).as_ref().map(|names| {
             let mut sorted: Vec<String> = names.iter().cloned().collect();
@@ -155,51 +148,49 @@ impl ActiveTools {
         })
     }
 
-    /// Whether the tool called `name` is offered.
+    /// 名为 `name` 的工具是否被提供。
     pub fn is_active(&self, name: &str) -> bool {
         lock(&self.names).as_ref().is_none_or(|names| names.contains(name))
     }
 }
 
-/// Whether a tool may run alongside other calls from the same assistant message.
+/// 工具能否与同一条助手消息中的其他调用一起运行。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExecutionMode {
-    /// May run concurrently with other calls from the same assistant message.
+    /// 可以与同一条助手消息中的其他调用并发运行。
     #[default]
     Parallel,
-    /// Forces the whole batch of calls to run one at a time.
+    /// 迫使整批调用逐个运行。
     Sequential,
 }
 
-/// What a tool call can change. Recovery after an interrupted run depends on it.
+/// 一个工具调用能改变什么。中断的运行之后的恢复依赖它。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Effects {
-    /// Only reads state, so running the call again is harmless.
+    /// 只读取状态，所以再次运行这个调用无害。
     ReadOnly,
-    /// May change files, processes or remote systems. The default: a tool that does not
-    /// declare its effects is treated as one that changes state.
+    /// 可能改变文件、进程或远程系统。这是默认值：没有声明效果的工具按会改变状态处理。
     #[default]
     SideEffects,
 }
 
-/// What a tool receives besides its arguments. Fields are only added over time, so code
-/// outside this crate builds one with [`ToolContext::new`].
+/// 工具除参数外收到的内容。字段只会随时间增加，所以这个 crate 之外的代码用 [`ToolContext::new`]
+/// 构造。
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ToolContext {
     pub cwd: PathBuf,
-    /// Cancelled when the run is aborted or times out. Long-running tools must honor it. In
-    /// a run it is the call's own token: a tool may cancel it to stop work of its own
-    /// without stopping the run.
+    /// 运行被中止或超时时取消。耗时的工具必须响应它。在运行中它是这个调用自己的取消令牌：
+    /// 工具可以取消它来停止自己的工作，而不停止运行。
     pub cancel: CancellationToken,
-    /// The model's tool call ID, absent for direct SDK calls.
+    /// 模型的工具调用 ID，SDK 直接调用时没有。
     pub tool_call_id: Option<String>,
-    /// Bounded progress channel, installed by the loop. Use `report_progress` to send.
+    /// 有界的进度通道，由循环安装。用 `report_progress` 发送。
     pub progress: Option<tokio::sync::mpsc::Sender<String>>,
 }
 
 impl ToolContext {
-    /// Context for a direct SDK call, without a loop or progress events.
+    /// SDK 直接调用的上下文，没有循环，也没有进度事件。
     pub fn new(cwd: PathBuf, cancel: CancellationToken) -> Self {
         Self {
             cwd,
@@ -209,12 +200,10 @@ impl ToolContext {
         }
     }
 
-    /// Queue a bounded progress update without blocking the tool. Text longer than
-    /// [`MAX_PROGRESS_BYTES`] is cut at a character boundary. The loop passes updates
-    /// through the redaction hooks, then emits them as `tool_execution_update` events; they
-    /// are not recorded in the session and the model never sees them. Returns false when the
-    /// queue ([`MAX_QUEUED_PROGRESS`] updates) is full, the call has finished, or this is a
-    /// direct call without an observer; the update is then dropped.
+    /// 不阻塞工具地排入一条有界的进度更新。长于 [`MAX_PROGRESS_BYTES`] 的文本在字符边界处截断。
+    /// 循环让更新经过脱敏钩子，再作为 `tool_execution_update` 事件发出；它们不记录在会话中，
+    /// 模型也从不看到。队列（[`MAX_QUEUED_PROGRESS`] 条更新）已满、调用已结束，
+    /// 或这是没有观察者的直接调用时，返回 false；这时更新被丢弃。
     pub fn report_progress(&self, text: impl Into<String>) -> bool {
         let Some(progress) = &self.progress else { return false };
         let mut text = text.into();
@@ -224,51 +213,48 @@ impl ToolContext {
     }
 }
 
-/// The most bytes of one progress update; longer text is cut.
+/// 一条进度更新的最大字节数；更长的文本被截断。
 pub const MAX_PROGRESS_BYTES: usize = 16 * 1024;
 
-/// The most progress updates one call may have queued before the loop takes them: a burst
-/// of a few lines between two polls of the loop fits, and a tool that keeps reporting faster
-/// than the loop emits events holds at most `MAX_QUEUED_PROGRESS * MAX_PROGRESS_BYTES` of
-/// updates in memory (512 KiB).
+/// 循环取走之前，一个调用最多可以排队的进度更新条数：循环两次轮询之间突发的几行放得下，
+/// 而报告速度一直快于循环发出事件的工具，
+/// 在内存中最多保存 `MAX_QUEUED_PROGRESS * MAX_PROGRESS_BYTES` 的更新（512 KiB）。
 pub const MAX_QUEUED_PROGRESS: usize = 32;
 
-/// The most bytes of [`ToolOutput::details`], as compact JSON. Details are recorded with
-/// every result, so they get the same bound as a progress update.
+/// [`ToolOutput::details`] 按紧凑 JSON 计的最大字节数。细节随每个结果记录，
+/// 所以与进度更新的上限相同。
 pub const MAX_DETAILS_BYTES: usize = MAX_PROGRESS_BYTES;
 
-/// What a tool returns. In JSON `content` is required and the flags default to `false`, so
-/// output that a hook process forgot cannot silently replace the result with nothing.
+/// 工具返回的内容。在 JSON 中 `content` 必填，标志默认为 `false`，
+/// 这样钩子进程漏写的输出不会悄悄把结果替换成空。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolOutput {
-    /// Text returned to the model.
+    /// 返回给模型的文本。
     pub content: String,
-    /// Images returned to the model after the text (pi: the image blocks of a result's
-    /// `content`), fitted to the model APIs' limits (`zx_agent::builtin::images`).
+    /// 在文本之后返回给模型的图片（pi: 结果 `content` 中的图片块），
+    /// 已调整到模型 API 的限制之内（`zx_agent::builtin::images`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
     #[serde(default)]
     pub is_error: bool,
-    /// Ask to stop after this batch. Takes effect only when every result in the batch sets it.
+    /// 要求在这一批之后停止。只有这一批的每个结果都设置了它才生效。
     #[serde(default)]
     pub terminate: bool,
-    /// Structured data for frontends and logs. After the `after_tool` hooks,
-    /// the redaction hooks included, it is recorded with the result message and sent in the
-    /// `tool_execution_end` event; the model never sees it. Details larger than
-    /// [`MAX_DETAILS_BYTES`] as compact JSON are dropped from both.
+    /// 给前端与日志的结构化数据。经过 `after_tool` 钩子（包括脱敏钩子）之后，它随结果消息记录，
+    /// 并在 `tool_execution_end` 事件中发送；模型从不看到它。
+    /// 按紧凑 JSON 超过 [`MAX_DETAILS_BYTES`] 的细节从两处都丢弃。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
-    /// What the tool spent on work of its own, such as a model it asked (pi: a result's
-    /// `usage`). Recorded with the result, sent in the `tool_execution_end` event and summed
-    /// by tool name in the run report; the model never sees it, and the token budget, which
-    /// bounds the run's own model requests, leaves it out.
+    /// 工具为自己的工作花费的用量，例如它请求的模型（pi: 结果的 `usage`）。随结果记录，
+    /// 在 `tool_execution_end` 事件中发送，并在运行报告中按工具名汇总；模型从不看到它，
+    /// 限制运行自身模型请求的 token 预算也不计入它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
 
 impl ToolOutput {
-    /// A successful result.
+    /// 成功的结果。
     pub fn ok(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
@@ -276,7 +262,7 @@ impl ToolOutput {
         }
     }
 
-    /// A failed result. The model sees `content` as the error description.
+    /// 失败的结果。模型把 `content` 看作错误说明。
     pub fn error(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
@@ -285,12 +271,12 @@ impl ToolOutput {
         }
     }
 
-    /// The same result with `images` for the model.
+    /// 同一个结果，带给模型的 `images`。
     pub fn with_images(self, images: Vec<Image>) -> Self {
         Self { images, ..self }
     }
 
-    /// The same result with structured `details` for observers.
+    /// 同一个结果，带给观察者的结构化 `details`。
     pub fn with_details(self, details: Value) -> Self {
         Self {
             details: Some(details),
@@ -298,7 +284,7 @@ impl ToolOutput {
         }
     }
 
-    /// The same result with what the tool spent on work of its own.
+    /// 同一个结果，带上工具为自己的工作花费的用量。
     pub fn with_usage(self, usage: Usage) -> Self {
         Self {
             usage: Some(usage),
@@ -307,19 +293,17 @@ impl ToolOutput {
     }
 }
 
-/// A tool the model can call.
+/// 模型可以调用的工具。
 ///
-/// Arguments arrive as raw JSON; tools validate them by deserializing into their own
-/// argument type. `Err` becomes an error result that the model sees, and the loop
-/// continues.
+/// 参数以原始 JSON 到达；工具通过反序列化成自己的参数类型来校验它们。`Err` 变成模型看到的错误结果，
+/// 循环继续。
 ///
-/// `name`, `definition`, `execution_mode` and `effects` must not panic: they are tried when
-/// an agent is made and when it makes a session, and a panic refuses the agent or the
-/// session.
+/// `name`、`definition`、`execution_mode` 与 `effects` 不能 panic：
+/// 创建 agent 与 agent 创建会话时都会试调它们，panic 会让 agent 或会话被拒绝。
 ///
-/// # Example
+/// # 示例
 ///
-/// A tool that counts the words of a text, offered in every session of an agent:
+/// 统计一段文本单词数的工具，在 agent 的每个会话中提供：
 ///
 /// ```
 /// use std::sync::Arc;
@@ -369,14 +353,14 @@ impl ToolOutput {
 ///     }
 /// }
 ///
-/// // Tools of one session only come from a `SessionSetup` instead.
+/// // 只属于一个会话的工具改由 `SessionSetup` 提供。
 /// fn add_to(config: &mut AgentConfig) {
 ///     config.tools.push(Arc::new(WordCount));
 /// }
 ///
 /// # #[tokio::main]
 /// # async fn main() -> Result<(), String> {
-/// // A direct call, as a test of the tool makes it.
+/// // 直接调用，与工具的测试一样。
 /// let ctx = ToolContext::new(".".into(), CancellationToken::new());
 /// let output = WordCount.execute(json!({ "text": "check the disk" }), &ctx).await?;
 /// assert_eq!(output.content, "3");
@@ -385,52 +369,45 @@ impl ToolOutput {
 /// ```
 #[async_trait]
 pub trait Tool: Send + Sync {
-    /// Name the model calls the tool by. Must match `definition().name`.
+    /// 模型调用工具时用的名字。必须与 `definition().name` 一致。
     fn name(&self) -> &str;
 
-    /// Declaration sent to the model with every request, and whose parameter schema the
-    /// arguments of a call are checked against. A session asks for it when it is made and
-    /// keeps the answer.
+    /// 随每个请求发给模型的声明，调用的参数按其中的参数 schema 检查。会话在创建时请求它，
+    /// 并保留得到的结果。
     fn definition(&self) -> ToolDef;
 
-    /// Defaults to `Parallel`.
+    /// 默认为 `Parallel`。
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Parallel
     }
 
-    /// Defaults to `SideEffects`. The session records that a call with side effects
-    /// started before it runs, so recovery never assumes that an interrupted call did
-    /// nothing. Return `ReadOnly` only when the tool cannot change any state.
+    /// 默认为 `SideEffects`。会话在有副作用的调用运行之前记录它已开始，
+    /// 所以恢复从不假定被中断的调用什么都没做。只有工具不可能改变任何状态时才返回 `ReadOnly`。
     fn effects(&self) -> Effects {
         Effects::SideEffects
     }
 
-    /// Rewrite the model's arguments before they are checked, to tolerate a mistake models
-    /// commonly make, such as a JSON string where an array belongs or a field at the wrong
-    /// level (pi: `prepareEditArguments`). Return `None` to keep them as they are, which the
-    /// default does.
+    /// 在检查之前改写模型给出的参数，以容忍模型常犯的错误，例如该是数组的地方给了 JSON 字符串，
+    /// 或字段放错了层级（pi: `prepareEditArguments`）。返回 `None` 保持原样，默认实现就是这样。
     ///
-    /// The rewritten arguments are what the schema check, `validate_arguments`, the policies,
-    /// approval, `execute` and the `after_tool` hooks see; `tool_execution_start` still shows
-    /// the model's. The session keeps the model's original call, so the rewrite must depend on
-    /// nothing but `args`: an audit then derives the arguments that ran from the recorded
-    /// ones. Direct SDK calls skip this step.
+    /// schema 检查、`validate_arguments`、策略、审批、`execute` 与 `after_tool`
+    /// 钩子看到的都是改写后的参数；`tool_execution_start` 仍显示模型给出的参数。
+    /// 会话保存模型的原始调用，所以改写只能依赖 `args`：这样审计能从记录的参数推出实际运行的参数。
+    /// SDK 直接调用跳过这一步。
     fn prepare_arguments(&self, _args: &Value) -> Option<Value> {
         None
     }
 
-    /// Validate before policy and approval, after the declared JSON Schema has been checked.
-    /// Override for semantic checks; `execute` must still validate direct SDK calls. The
-    /// default adds no checks.
+    /// 在策略与审批之前、声明的 JSON Schema 检查之后校验。需要语义检查时覆盖；
+    /// `execute` 仍必须校验 SDK 的直接调用。默认不增加任何检查。
     fn validate_arguments(&self, _args: &Value) -> Result<(), String> {
         Ok(())
     }
 
-    /// Run the tool. Must honor `ctx.cancel` if it can take long, and bound its output.
+    /// 运行工具。可能耗时较长时必须响应 `ctx.cancel`，并限制输出大小。
     ///
-    /// When the run is cancelled, the loop stops waiting at once and drops this future, so
-    /// cleanup that must happen, such as ending a process, belongs in `Drop`; the built-in
-    /// tools do so. `ctx.cancel` lets a tool stop early when it is called directly.
+    /// 运行被取消时，循环立即停止等待并丢弃这个 future，所以必须进行的清理（例如结束进程）
+    /// 应放在 `Drop` 中；内置工具就是这样做的。`ctx.cancel` 让工具在被直接调用时能提前停止。
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String>;
 }
 
@@ -442,7 +419,7 @@ mod tests {
 
     use super::*;
 
-    /// Declares another required argument each time it is asked: `v0`, then `v1`, and so on.
+    /// 每次被询问时多声明一个必填参数：`v0`，然后 `v1`，依此类推。
     struct Shifting(AtomicUsize);
 
     #[async_trait]
@@ -527,7 +504,7 @@ mod tests {
     #[test]
     fn long_progress_is_cut_at_a_character_boundary() {
         let (ctx, mut updates) = observed(1);
-        // Three bytes each, so the limit falls inside a character.
+        // 每个三字节，所以上限落在一个字符中间。
         assert!(ctx.report_progress("界".repeat(MAX_PROGRESS_BYTES)));
         let update = updates.try_recv().unwrap();
         assert_eq!(update.len(), MAX_PROGRESS_BYTES / 3 * 3);

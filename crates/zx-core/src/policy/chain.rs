@@ -1,5 +1,4 @@
-//! The chain that asks the registered policies about a tool call: each bounded by its
-//! timeout and the run's cancellation, and one that cannot answer denies the call.
+//! 就一个工具调用询问已注册策略的链：每个策略受它的超时与运行的取消约束，无法回答的策略拒绝调用。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +7,7 @@ use super::{PolicyContext, PolicyDecision, ToolPolicy};
 use crate::ai::ToolCall;
 use crate::guard::{Priority, bounded};
 
-/// The bound of one policy check unless the host gives another.
+/// 宿主没有另给时，一次策略检查的时间界限。
 pub const DEFAULT_POLICY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
@@ -18,27 +17,26 @@ struct Registered {
     timeout: Duration,
 }
 
-/// The policies of an agent, asked in the order they were registered. The strictest decision
-/// stands, so the order never loosens one: a deny ends the check, and an ask outweighs an
-/// allow. A clone is a chain of the same policies: each session of the agent asks one.
+/// agent 的策略，按注册顺序询问。最严的决定生效，所以顺序永远不会放宽决定：拒绝结束检查，
+/// 询问压过允许。克隆出的是同样策略的链：agent 的每个会话询问一份。
 #[derive(Clone, Default)]
 pub struct PolicyChain {
     policies: Vec<Registered>,
 }
 
 impl PolicyChain {
-    /// A chain without policies, which allows every call.
+    /// 没有策略的链，允许所有调用。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Add `policy`, called `name` in the reason of a denial when it cannot answer. Each of
-    /// its checks is bounded by [`DEFAULT_POLICY_TIMEOUT`].
+    /// 添加 `policy`，它无法回答时，拒绝原因中称它为 `name`。
+    /// 它的每次检查受 [`DEFAULT_POLICY_TIMEOUT`] 约束。
     pub fn push(&mut self, name: impl Into<String>, policy: Arc<dyn ToolPolicy>) {
         self.push_with_timeout(name, policy, DEFAULT_POLICY_TIMEOUT);
     }
 
-    /// Add `policy` as [`push`](Self::push) does, with `timeout` bounding each check.
+    /// 像 [`push`](Self::push) 一样添加 `policy`，每次检查受 `timeout` 约束。
     pub fn push_with_timeout(&mut self, name: impl Into<String>, policy: Arc<dyn ToolPolicy>, timeout: Duration) {
         self.policies.push(Registered {
             name: name.into(),
@@ -47,9 +45,8 @@ impl PolicyChain {
         });
     }
 
-    /// The decision on `call`: the first deny, else the first ask, else allow. A policy that
-    /// panics, runs past its timeout or is cut short by cancellation denies the call, and the
-    /// reason names it.
+    /// 对 `call` 的决定：第一个拒绝，否则第一个询问，否则允许。panic、
+    /// 超时或被取消打断的策略拒绝这个调用，原因中写明它。
     pub(crate) async fn check(&self, call: &ToolCall, ctx: &PolicyContext) -> PolicyDecision {
         let mut strictest = PolicyDecision::Allow;
         for entry in &self.policies {

@@ -1,5 +1,4 @@
-//! The messages given to a run, the one that starts it and those injected while it runs, the
-//! queues that hold them, and the records an extension asks the loop to keep.
+//! 给一次运行的消息：启动它的那条，以及运行期间注入的；保存它们的队列；以及扩展要求循环保存的记录。
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -11,27 +10,25 @@ use crate::ai::Image;
 use crate::sync::lock;
 use crate::transcript::{CustomMessage, CustomType};
 
-/// A message a frontend or an extension queues for a run (pi: `AgentMessage`).
+/// 前端或扩展为运行排队的消息（pi: `AgentMessage`）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
-    /// Text a person sent. It passes through the `on_input` hooks and is recorded as a user
-    /// message. A string converts into one without images or an actor.
+    /// 人发送的文本。它经过 `on_input` 钩子，记录为用户消息。
+    /// 字符串可以转换成不带图片与发送者的这种输入。
     User {
         text: String,
-        /// Images sent with the text, fitted to the model APIs' limits by the host
-        /// (`zx_agent::builtin::images`). They are recorded with the message as they are:
-        /// the input hooks see the text only.
+        /// 随文本发送的图片，由宿主调整到模型 API 的限制之内（`zx_agent::builtin::images`）。
+        /// 它们按原样随消息记录：输入钩子只看到文本。
         images: Vec<Image>,
-        /// Who sent it, as the host names the people it serves, such as a user ID of a chat
-        /// where several people talk to one session; `None` when the host does not say. The
-        /// kernel records it with the message and tells the hooks and the policies
-        /// ([`HookContext::actor`](crate::hooks::HookContext::actor),
-        /// [`PolicyContext::actor`](crate::policy::PolicyContext::actor)); it decides
-        /// nothing by it, and the model does not see it.
+        /// 由谁发送，按宿主对它所服务的人的称呼，例如多人与同一个会话交谈的聊天中的用户 ID；
+        /// 宿主不说明时为 `None`。内核把它随消息记录，
+        /// 并告诉钩子与策略（[`HookContext::actor`](crate::hooks::HookContext::actor)、
+        /// [`PolicyContext::actor`](crate::policy::PolicyContext::actor)）；内核不据此做任何决定，
+        /// 模型也看不到它。
         actor: Option<String>,
     },
-    /// A message from an extension (pi: `sendMessage`). It is recorded as a `custom_message`
-    /// entry, without input hooks, and the model sees it as a user message.
+    /// 来自扩展的消息（pi: `sendMessage`）。它记录为 `custom_message` 条目，不经过输入钩子，
+    /// 模型把它看作用户消息。
     Custom(CustomMessage),
 }
 
@@ -51,11 +48,10 @@ impl From<&str> for Input {
     }
 }
 
-/// Input waiting in a queue, or to start a run ([`Session::send`](crate::Session::send)), with
-/// what the host attached to it, if anything: a hold, such as a share of the host's capacity,
-/// that ends when the input leaves the queues: once it is recorded, withdrawn or taken without
-/// it ([`PendingInput::into_input`]), or when the queues are dropped. Ending a hold drops it,
-/// never under a queue's lock.
+/// 在队列中等待的输入，或用于启动运行的输入（[`Session::send`](crate::Session::send)），
+/// 以及宿主附在它上面的东西（如果有）：一个占位（hold），例如宿主容量的一份，在输入离开队列时结束：
+/// 输入被记录、被撤回或被不带占位地取走（[`PendingInput::into_input`]），或者队列被丢弃时。
+/// 结束占位就是丢弃它，且从不在持有队列锁时进行。
 #[derive(Debug)]
 pub struct PendingInput {
     input: Input,
@@ -63,7 +59,7 @@ pub struct PendingInput {
 }
 
 impl PendingInput {
-    /// `input` with `hold`, which lasts while the input waits.
+    /// 带有 `hold` 的 `input`，占位在输入等待期间一直存在。
     pub fn held(input: impl Into<Input>, hold: impl Any + Send) -> Self {
         Self {
             input: input.into(),
@@ -71,18 +67,18 @@ impl PendingInput {
         }
     }
 
-    /// The input, while it waits.
+    /// 等待中的输入。
     pub fn input(&self) -> &Input {
         &self.input
     }
 
-    /// The input, ending its hold.
+    /// 取出输入，并结束它的占位。
     pub fn into_input(self) -> Input {
         self.input
     }
 
-    /// The input and its hold, which is the host's again: for a host that joins several
-    /// inputs into one and keeps their holds with it.
+    /// 取出输入及其占位，占位重新归宿主所有：供把几条输入合成一条、
+    /// 并让它们的占位随之保留的宿主使用。
     pub fn into_parts(self) -> (Input, Option<Box<dyn Any + Send>>) {
         (self.input, self.hold)
     }
@@ -106,32 +102,29 @@ impl From<&str> for PendingInput {
     }
 }
 
-/// How many queued messages a run takes at a time, from either queue (pi: `QueueMode`).
+/// 运行每次从任一队列取多少条排队的消息（pi: `QueueMode`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum QueueMode {
-    /// Every queued message, oldest first, before the next request.
+    /// 在下一次请求之前取出所有排队的消息，最早的在前。
     #[default]
     All,
-    /// Only the oldest; the rest wait for later requests, so each gets a step of its own
-    /// (pi's default).
+    /// 只取最早的一条；其余的等待之后的请求，这样每条都有自己的一步（pi 的默认）。
     OneAtATime,
 }
 
-/// A record an extension asked for during a run, kept until the loop can write it.
+/// 扩展在运行期间请求的一条记录，保存到循环能写入它时。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingEntry {
     pub(crate) custom_type: CustomType,
     pub(crate) data: Value,
 }
 
-/// Messages injected into a running loop, and the custom entries extensions append while a
-/// run owns the session.
+/// 注入正在运行的循环的消息，以及运行占有会话期间扩展追加的自定义条目。
 ///
-/// - Steering messages are taken after each step and enter the conversation before the
-///   next model request, while the task is still in progress.
-/// - Follow-up messages are taken only when the agent would otherwise stop.
-/// - Both queues take all of their messages at once or one at a time ([`QueueMode`]).
-/// - Custom entries are recorded at the start of the next step, or when the run ends.
+/// - 引导消息（steering）在每一步之后取出，在下一次模型请求之前进入对话，此时任务仍在进行。
+/// - 后续消息（follow-up）只在 agent 本会停止时才取出。
+/// - 两个队列都可以一次取出全部消息或一次一条（[`QueueMode`]）。
+/// - 自定义条目在下一步开始时，或运行结束时记录。
 #[derive(Debug, Default)]
 pub struct InputQueues {
     steering: Mutex<VecDeque<PendingInput>>,
@@ -141,42 +134,39 @@ pub struct InputQueues {
 }
 
 impl InputQueues {
-    /// Queue a message for the next step of the current task: the person's text, any
-    /// [`Input`], or input with a hold of the host's ([`PendingInput::held`]).
+    /// 为当前任务的下一步排队一条消息：人的文本、任意 [`Input`]，
+    /// 或带宿主占位的输入（[`PendingInput::held`]）。
     pub fn steer(&self, message: impl Into<PendingInput>) {
-        // The conversion is host code: it runs before the queue is locked.
+        // 转换是宿主代码：它在锁住队列之前运行。
         let message = message.into();
         lock(&self.steering).push_back(message);
     }
 
-    /// Queue a message for after the current task finishes, as [`steer`](Self::steer) takes
-    /// it.
+    /// 排队一条消息，在当前任务完成之后取出，接受的参数与 [`steer`](Self::steer) 相同。
     pub fn follow_up(&self, message: impl Into<PendingInput>) {
         let message = message.into();
         lock(&self.follow_up).push_back(message);
     }
 
-    /// Ask the loop to record state of an extension (pi: `appendEntry`) at the start of its
-    /// next step, or when the run ends. Without a run the entry waits for the next one; a
-    /// host that is idle records directly through its session instead.
+    /// 请求循环在下一步开始时、或运行结束时记录扩展的状态（pi: `appendEntry`）。没有运行时，
+    /// 条目等待下一次运行；空闲的宿主改为直接经由会话记录。
     pub fn append_custom_entry(&self, custom_type: CustomType, data: Value) {
         lock(&self.entries).push(PendingEntry { custom_type, data });
     }
 
-    /// How queued messages are taken.
+    /// 排队的消息怎样取出。
     pub fn mode(&self) -> QueueMode {
         *lock(&self.mode)
     }
 
-    /// Change how queued messages are taken, from the next time the loop looks.
+    /// 修改排队消息的取出方式，从循环下一次查看时生效。
     pub fn set_mode(&self, mode: QueueMode) {
         *lock(&self.mode) = mode;
     }
 
-    /// Withdraw the oldest queued message equal to `message`, from the steering queue if it
-    /// has one, else from the follow-up queue (pi: a queued submission's `abort`). Returns
-    /// whether one was queued. Works during a run too; a message the loop has already taken
-    /// is recorded even so, since it leaves the queue only once recorded.
+    /// 撤回与 `message` 相同的最早一条排队消息：引导队列中有就从引导队列撤回，
+    /// 否则从后续队列撤回（pi: 排队提交的 `abort`）。返回是否有这样一条排队的消息。
+    /// 运行期间也可以使用；循环已经取走的消息仍会被记录，因为它要记录之后才离开队列。
     pub fn withdraw(&self, message: &Input) -> bool {
         [Queue::Steering, Queue::FollowUp].into_iter().any(|queue| {
             let withdrawn = {
@@ -188,34 +178,32 @@ impl InputQueues {
         })
     }
 
-    /// Take every queued message with its hold: steering first, then follow-ups, each oldest
-    /// first. A host that moves the messages into queues of its own keeps the holds with them.
+    /// 取出所有排队的消息及其占位：先是引导消息，再是后续消息，各自最早的在前。
+    /// 把消息移入自己队列的宿主让占位随之保留。
     pub fn take_all(&self) -> Vec<PendingInput> {
         let mut messages = Self::take(&self.steering);
         messages.extend(Self::take(&self.follow_up));
         messages
     }
 
-    /// Everything in `lane`, taken under its lock and handed out after it.
+    /// `lane` 中的全部内容，在持有它的锁时取出，释放锁之后交出。
     fn take(lane: &Mutex<VecDeque<PendingInput>>) -> Vec<PendingInput> {
         lock(lane).drain(..).collect()
     }
 
-    /// Take the entries waiting to be recorded, oldest first.
+    /// 取出等待记录的条目，最早的在前。
     pub(crate) fn take_entries(&self) -> Vec<PendingEntry> {
         std::mem::take(&mut *lock(&self.entries))
     }
 
-    /// The oldest message of `queue`, left in place: the loop removes it only once the
-    /// session has recorded it, so input that a cancelled or dropped run never recorded is
-    /// still queued for the next run.
+    /// `queue` 中最早的消息，留在原处：循环只在会话记录它之后才移除它，
+    /// 所以被取消或丢弃的运行没有记录的输入仍在队列中，留给下一次运行。
     pub(crate) fn front(&self, queue: Queue) -> Option<Input> {
         lock(self.lane(queue)).front().map(|pending| pending.input.clone())
     }
 
-    /// Remove the oldest message of `queue` after the session recorded it, unless a frontend
-    /// drained the queue in the meantime and it now starts with another message. Its hold
-    /// ends here, after the queue's lock is released.
+    /// 会话记录了 `queue` 中最早的消息之后移除它，除非前端在此期间清空了队列、
+    /// 队列现在以另一条消息开头。它的占位在这里、释放队列锁之后结束。
     pub(crate) fn remove_front(&self, queue: Queue, message: &Input) {
         let removed = {
             let mut messages = lock(self.lane(queue));
@@ -240,7 +228,7 @@ impl InputQueues {
     }
 }
 
-/// One of the two input queues.
+/// 两个输入队列之一。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Queue {
     Steering,
@@ -254,12 +242,12 @@ mod tests {
 
     use super::*;
 
-    /// The inputs of `messages`, whose holds end here, outside any queue's lock.
+    /// `messages` 中的输入，它们的占位在这里、在任何队列锁之外结束。
     fn inputs(messages: Vec<PendingInput>) -> Vec<Input> {
         messages.into_iter().map(PendingInput::into_input).collect()
     }
 
-    /// Take every message `queue` holds, oldest first, whatever the mode, ending their holds.
+    /// 不论模式，取出 `queue` 中的所有消息，最早的在前，并结束它们的占位。
     fn drain(queues: &InputQueues, queue: Queue) -> Vec<Input> {
         inputs(InputQueues::take(queues.lane(queue)))
     }
@@ -333,7 +321,7 @@ mod tests {
     fn removing_after_a_drain_leaves_newer_input_queued() {
         let queues = InputQueues::default();
         queues.follow_up("a");
-        // A frontend drains the queue and queues other input while the loop records "a".
+        // 循环记录 "a" 时，前端清空了队列，又排入了别的输入。
         drain(&queues, Queue::FollowUp);
         queues.follow_up("b");
 
@@ -367,7 +355,7 @@ mod tests {
         assert!(queues.take_entries().is_empty());
     }
 
-    /// A hold that counts how many of its kind are alive.
+    /// 统计同类占位还有多少个存活的占位。
     struct Hold(Arc<AtomicUsize>);
 
     impl Hold {

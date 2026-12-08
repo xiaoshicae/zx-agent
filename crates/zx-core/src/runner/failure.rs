@@ -1,6 +1,5 @@
-//! What follows a provider failure: whether the run tries again, and how. A retry waits
-//! and asks again; a context the model rejected as too long is compacted once instead.
-//! Either way the failed answer stays in the session and leaves the context.
+//! provider 失败之后怎么做：运行是否再试、怎样再试。重试会等待并再次请求；
+//! 被模型以过长为由拒绝的上下文改为摘要一次。不论哪种，失败的回答都留在会话中，并从上下文中移出。
 
 use super::run_scope::{RunScope, RunStop};
 use super::{Ending, RunAccounting, Running};
@@ -11,10 +10,9 @@ use crate::events::EventKind;
 use crate::time::duration_ms;
 
 impl Running<'_> {
-    /// Recover from a context overflow by compacting once, or schedule a retry; an error
-    /// says why the run ends instead. Both are requests, so both need budget. `failed` is
-    /// the response that failed, in the session as `failed_id`; `attempt_steps` counts the
-    /// steps of its attempt.
+    /// 通过摘要一次从上下文溢出中恢复，或安排一次重试；返回错误说明运行为什么改为结束。
+    /// 两者都是请求，所以都需要预算。`failed` 是失败的响应，在会话中为 `failed_id`；
+    /// `attempt_steps` 是它所在尝试的步数。
     pub(super) async fn after_failure(
         &mut self,
         failed: &AssistantMessage,
@@ -27,11 +25,10 @@ impl Running<'_> {
         let cancelled = self.scope.is_cancelled();
         let no_further_request = self.accounting.exhausted().is_some() || cancelled;
         if is_context_overflow(failed) && self.scope.compacts_automatically() {
-            // A context the model rejects as too long fails again however often it is sent:
-            // compact once and continue. Not a retry, so it has its own limit: once per run,
-            // until an answer succeeds again (more than one step in the attempt). A pause of
-            // automatic compaction does not hold it back: only a summary makes such a context
-            // fit, and without one every later run would fail the same way.
+            // 被模型以过长为由拒绝的上下文，不论发送多少次都会再次失败：摘要一次再继续。
+            // 这不是重试，所以有自己的上限：每次运行一次，直到再次有回答成功（尝试中多于一步）。
+            // 自动摘要的暂停不会阻止它：只有摘要能让这样的上下文放得下，没有摘要的话，
+            // 之后的每次运行都会以同样的方式失败。
             if self.overflow_recovered && attempt_steps <= 1 {
                 return Err(RunStop::Failed(format!(
                     "{error}; the context still overflowed after compacting it once"
@@ -46,7 +43,7 @@ impl Running<'_> {
             self.overflow_recovered = true;
             return Ok(());
         }
-        // Without budget, the provider error is the reason the run ends.
+        // 没有预算时，provider 的错误就是运行结束的原因。
         if !is_retryable(failed) || self.accounting.retries >= retry.max_retries || no_further_request {
             return Err(RunStop::Failed(error.to_string()));
         }
@@ -61,9 +58,8 @@ impl Running<'_> {
 }
 
 impl RunScope<'_> {
-    /// Keep the failed answer `answer_id` in the session but drop it from the model context, so
-    /// that the next attempt continues from the message before it without repeating the user
-    /// message.
+    /// 把失败的回答 `answer_id` 留在会话中，但从模型上下文中去掉，
+    /// 这样下一次尝试从它之前的消息继续，而不重复用户消息。
     pub(super) async fn omit_answer(&mut self, answer_id: &str) -> Result<(), String> {
         let index = self
             .transcript
@@ -87,9 +83,8 @@ impl RunScope<'_> {
         Ok(())
     }
 
-    /// Omit the failed answer and summarize the old prefix, so that a new attempt can continue
-    /// from the compacted context. The summary's cost is added to `accounting` whether or not
-    /// it succeeds.
+    /// 省略失败的回答并摘要旧的前缀，这样新的尝试可以从摘要后的上下文继续。
+    /// 摘要的费用不论成功与否都计入 `accounting`。
     pub(super) async fn recover_overflow(
         &mut self,
         error: &str,
@@ -116,9 +111,8 @@ impl RunScope<'_> {
         )))
     }
 
-    /// Omit the failed answer from the context, then count and announce the retry and wait
-    /// out the backoff: as every step, a retry is recorded before it is announced. Ends the
-    /// run when the session cannot record the edit or the wait is cancelled.
+    /// 从上下文中省略失败的回答，然后计数并发布重试、等待退避结束：与每一步一样，重试先记录再发布。
+    /// 会话无法记录这次修正或等待被取消时结束运行。
     pub(super) async fn schedule_retry(
         &mut self,
         failed: &AssistantMessage,

@@ -1,4 +1,4 @@
-//! Resolve tool calls left unfinished by an interrupted run.
+//! 处理中断的运行留下的未完成工具调用。
 
 use anyhow::{Context, Result};
 
@@ -11,13 +11,13 @@ use crate::tools::{Effects, Toolbox};
 use crate::transcript::{StartRecord, Transcript};
 
 impl RunScope<'_> {
-    /// Record an error result for each call that an interrupted run left without one, so
-    /// the next request cannot suggest that such a call did nothing. Calls are never run
-    /// again. Stops at the first result the session cannot record.
+    /// 为中断的运行留下的、没有结果的每个调用记录一个错误结果，
+    /// 这样下一次请求不会暗示这样的调用什么都没做。调用永远不会再运行。
+    /// 遇到第一个会话无法记录的结果时停止。
     pub(super) async fn recover_interrupted_calls(&mut self) -> Result<()> {
         for (result, recovered) in recovered_results(self.transcript, &self.config.tools) {
             self.append_from(result, None, None).await?;
-            // Reported once recorded, so the event never claims a result the session lacks.
+            // 记录之后才报告，所以事件从不声称有会话里没有的结果。
             self.target.emit(recovered).await;
         }
         Ok(())
@@ -25,9 +25,8 @@ impl RunScope<'_> {
 }
 
 impl Runner {
-    /// Record the results a run's start records, while idle and without events, as no run
-    /// reads them: before a record the model reads, which would otherwise come between the
-    /// calls and their results and leave the calls unanswered for good.
+    /// 在空闲时、不发事件地记录运行开始时会记录的结果，因为没有运行读取它们：
+    /// 在模型会读取的记录之前进行，否则那条记录会插在调用与其结果之间，让这些调用永远得不到回答。
     pub(crate) async fn recover_interrupted_calls(&mut self) -> Result<()> {
         for (result, _) in recovered_results(&self.transcript, &self.config.tools) {
             self.transcript.append_message(result).await.context(PERSIST_FAILED)?;
@@ -36,8 +35,7 @@ impl Runner {
     }
 }
 
-/// The result to record for each call that an interrupted run left without one, in call
-/// order, with the event that reports it.
+/// 中断的运行留下的、没有结果的每个调用要记录的结果，按调用顺序，带着报告它的事件。
 fn recovered_results(transcript: &Transcript, tools: &Toolbox) -> Vec<(Message, EventKind)> {
     transcript
         .interrupted_tool_calls()
@@ -65,9 +63,8 @@ fn recovered_results(transcript: &Transcript, tools: &Toolbox) -> Vec<(Message, 
         .collect()
 }
 
-/// What recovery may claim about an interrupted call. A start record means the call may
-/// have taken effect; its absence proves nothing for read-only tools, which are never
-/// recorded, or for tools that are no longer configured, whose effects are unknown.
+/// 恢复对一个被中断的调用能断言什么。有开始记录说明调用可能已经生效；没有开始记录，
+/// 对只读工具（从不记录）或已不在配置中的工具（效果未知）说明不了什么。
 fn interruption(start: StartRecord, effects: Option<Effects>) -> Interruption {
     match (start, effects) {
         (StartRecord::Present, _) => Interruption::Started,
@@ -77,7 +74,7 @@ fn interruption(start: StartRecord, effects: Option<Effects>) -> Interruption {
     }
 }
 
-/// The result the model sees for an interrupted call.
+/// 模型看到的被中断调用的结果。
 fn recovered_result(state: Interruption) -> &'static str {
     match state {
         Interruption::Started => {

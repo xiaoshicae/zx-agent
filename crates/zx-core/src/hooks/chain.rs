@@ -1,5 +1,4 @@
-//! The chain that runs the registered hooks: in stage order, each call bounded by its timeout
-//! and the run's cancellation, with panics turned into failures.
+//! 运行已注册钩子的链：按层级顺序，每次调用受它的超时与运行的取消约束，panic 转为失败。
 
 use std::borrow::Cow;
 use std::future::Future;
@@ -20,24 +19,22 @@ use crate::tools::ToolOutput;
 struct Registered {
     name: String,
     stage: HookStage,
-    // Shared, not owned: the hooks of an agent serve every session it opens, and the
-    // sessions run at the same time.
+    // 共享而非独占：agent 的钩子服务它打开的每个会话，而这些会话同时运行。
     hook: Arc<dyn Hook>,
     timeout: Duration,
 }
 
 impl Registered {
-    /// Run one callback of this hook in `phase`, bounded by the hook's timeout and the
-    /// run's cancellation; a rejection, a panic, a timeout and a cancellation each become a
-    /// failure of their own kind.
+    /// 在 `phase` 中运行这个钩子的一个回调，受钩子的超时与运行的取消约束；拒绝、panic、
+    /// 超时与取消各自成为一种失败。
     async fn run<T>(
         &self,
         phase: HookPhase,
         future: impl Future<Output = HookResult<T>>,
         ctx: &HookContext,
     ) -> Result<T, HookError> {
-        // Ready observers still see the final event after cancellation. Pending
-        // observers stop immediately; operational hooks give cancellation priority.
+        // 已就绪的观察者在取消之后仍能看到最后一个事件。尚未完成的观察者立即停止；
+        // 非观察者的钩子以取消优先。
         let priority = if phase == HookPhase::OnEvent {
             Priority::Completion
         } else {
@@ -50,7 +47,7 @@ impl Registered {
         }
     }
 
-    /// The error of this hook failing in `phase`.
+    /// 这个钩子在 `phase` 中失败的错误。
     fn error(&self, phase: HookPhase, failure: HookFailure) -> HookError {
         HookError {
             hook: self.name.clone(),
@@ -60,28 +57,27 @@ impl Registered {
     }
 }
 
-/// A chain of hooks, kept in stage order, and borrowed by concurrent tool futures. A clone
-/// is a chain of the same hooks: an agent's chain is cloned for each of its sessions, whose
-/// own hooks are then added to the clone.
+/// 一条钩子链，按层级顺序保存，由并发的工具 future 借用。克隆出的是同样钩子的链：
+/// agent 的链为它的每个会话克隆一份，再把会话自己的钩子加到克隆上。
 #[derive(Clone, Default)]
 pub struct HookChain {
     hooks: Vec<Registered>,
 }
 
 impl HookChain {
-    /// A chain without hooks.
+    /// 没有钩子的链。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Register `hook` as `name`, which `hook_failed` events and traces show, each of its
-    /// calls bounded by [`DEFAULT_HOOK_TIMEOUT`]. It runs in the stage it declares, after the
-    /// hooks already registered in that stage.
+    /// 以 `name` 注册 `hook`，`hook_failed` 事件与追踪中显示这个名字，
+    /// 它的每次调用受 [`DEFAULT_HOOK_TIMEOUT`] 约束。它在自己声明的层级中运行，
+    /// 排在该层级已注册的钩子之后。
     pub fn push(&mut self, name: impl Into<String>, hook: Arc<dyn Hook>) {
         self.push_with_timeout(name, hook, DEFAULT_HOOK_TIMEOUT);
     }
 
-    /// Register `hook` as [`push`](Self::push) does, with `timeout` bounding each call.
+    /// 像 [`push`](Self::push) 一样注册 `hook`，每次调用受 `timeout` 约束。
     pub fn push_with_timeout(&mut self, name: impl Into<String>, hook: Arc<dyn Hook>, timeout: Duration) {
         self.insert(Registered {
             name: name.into(),
@@ -91,8 +87,7 @@ impl HookChain {
         });
     }
 
-    /// Register the hooks of `other`, each after the hooks this chain already has in its
-    /// stage, with the name and the timeout it was registered with.
+    /// 注册 `other` 的钩子，每个排在这条链在其层级已有的钩子之后，保留它注册时的名字与超时。
     pub(crate) fn extend(&mut self, other: HookChain) {
         for entry in other.hooks {
             self.insert(entry);
@@ -104,12 +99,12 @@ impl HookChain {
         self.hooks.insert(position, entry);
     }
 
-    /// Whether no hook is registered: nothing then observes the events.
+    /// 是否没有注册任何钩子：此时没有东西观察事件。
     pub(crate) fn is_empty(&self) -> bool {
         self.hooks.is_empty()
     }
 
-    /// Run `on_input` of every hook, each seeing the text the previous ones returned.
+    /// 运行每个钩子的 `on_input`，每个看到前面的钩子返回的文本。
     pub(crate) async fn on_input(&self, mut text: String, ctx: &HookContext) -> Result<String, HookError> {
         for entry in &self.hooks {
             text = entry
@@ -119,14 +114,14 @@ impl HookChain {
         Ok(text)
     }
 
-    /// The context edits of every hook, each hook seeing the projection after the edits of
-    /// the ones before it. An edit that does not apply fails the hook that planned it.
+    /// 每个钩子的上下文修正，每个钩子看到的投影已应用了它前面钩子的修正。
+    /// 无法应用的修正让计划它的钩子失败。
     pub(crate) async fn transform_context(
         &self,
         messages: &[Message],
         ctx: &HookContext,
     ) -> Result<Vec<ContextEdit>, HookError> {
-        // A separate projection validates the complete ordered plan before any write.
+        // 在任何写入之前，用一份单独的投影校验完整的有序计划。
         let mut projected = Cow::Borrowed(messages);
         let mut edits = Vec::new();
         for entry in &self.hooks {
@@ -144,7 +139,7 @@ impl HookChain {
         Ok(edits)
     }
 
-    /// Run `prepare_request` of every hook, each seeing the settings the previous ones chose.
+    /// 运行每个钩子的 `prepare_request`，每个看到前面的钩子选定的设置。
     pub(crate) async fn prepare_request(
         &self,
         messages: &[Message],
@@ -169,7 +164,7 @@ impl HookChain {
         Ok(settings)
     }
 
-    /// Run `after_tool` of every hook, each seeing the output the previous ones returned.
+    /// 运行每个钩子的 `after_tool`，每个看到前面的钩子返回的输出。
     pub(crate) async fn after_tool(
         &self,
         call: &ToolCall,
@@ -179,8 +174,8 @@ impl HookChain {
         self.after_tool_in(|_| true, call, output, ctx).await
     }
 
-    /// Filter transient progress through redaction hooks without invoking final-output hooks
-    /// or spilling it to storage. A failed redactor withholds the update.
+    /// 让临时进度经过脱敏钩子过滤，不调用处理最终输出的钩子，也不落盘到存储。
+    /// 脱敏钩子失败时扣下这条更新。
     pub(crate) async fn filter_tool_progress(
         &self,
         call: &ToolCall,
@@ -191,8 +186,7 @@ impl HookChain {
             .await
     }
 
-    /// Run `after_tool` of the hooks in the stages `selected` accepts, in order, each
-    /// seeing the preceding hook's output.
+    /// 按顺序运行 `selected` 接受的层级中钩子的 `after_tool`，每个看到前一个钩子的输出。
     async fn after_tool_in(
         &self,
         selected: impl Fn(HookStage) -> bool,
@@ -208,8 +202,8 @@ impl HookChain {
         Ok(output)
     }
 
-    /// What follows a step: the first hook that stops ends the chain; otherwise the first
-    /// that asks to continue the answer or to follow up decides.
+    /// 一步之后怎么做：第一个要求停止的钩子结束这条链；
+    /// 否则由第一个要求续写回答或追加后续消息的钩子决定。
     pub(crate) async fn finish_step(
         &self,
         finished: &FinishedStep<'_>,
@@ -233,11 +227,11 @@ impl HookChain {
         Ok(decision)
     }
 
-    /// Call `on_event` of every hook that observes `event`, in stage and registration order.
+    /// 按层级与注册顺序，调用每个观察 `event` 的钩子的 `on_event`。
     pub(crate) async fn on_event(&self, event: &Event, ctx: &HookContext) -> Vec<HookError> {
         let mut errors = Vec::new();
         for entry in &self.hooks {
-            // Synchronous extension code: a panic is a failure of this hook, not of the run.
+            // 同步的扩展代码：panic 是这个钩子的失败，不是运行的失败。
             match std::panic::catch_unwind(AssertUnwindSafe(|| entry.hook.observes(&event.event))) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -301,7 +295,7 @@ mod tests {
         }
     }
 
-    /// A chain of `hooks`, registered in order, each named after its position.
+    /// 由 `hooks` 组成的链，按顺序注册，各以其位置命名。
     fn chain_of(hooks: Vec<Arc<dyn Hook>>) -> HookChain {
         let mut chain = HookChain::new();
         for (index, hook) in hooks.into_iter().enumerate() {
@@ -371,7 +365,7 @@ mod tests {
     struct Noop;
     impl Hook for Noop {}
 
-    /// A hook that does nothing, registered as "test" with `timeout`.
+    /// 什么也不做的钩子，以 "test" 注册，超时为 `timeout`。
     fn registered(timeout: Duration) -> Registered {
         Registered {
             name: "test".into(),

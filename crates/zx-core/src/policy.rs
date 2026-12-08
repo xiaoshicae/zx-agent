@@ -1,17 +1,14 @@
-//! Whether a tool call may run: the [`ToolPolicy`] interface, the decision it gives, and the
-//! approval of a call a policy asks about (pi: `beforeToolCall`, wired to the extension
-//! `tool_call` event).
+//! 工具调用能否运行：[`ToolPolicy`] 接口、它给出的决定，
+//! 以及对策略询问的调用的审批（pi: `beforeToolCall`，接到扩展的 `tool_call` 事件上）。
 //!
-//! An unattended run has no one to ask, so a policy should deny when unsure. A decision is a
-//! first line of defense, not a security boundary: run the agent as a least-privilege user,
-//! in a container or VM, for real isolation.
+//! 无人值守的运行没有人可问，所以策略拿不准时应当拒绝。决定是第一道防线，不是安全边界：要真正隔离，
+//! 用最小权限的用户、在容器或虚拟机中运行 agent。
 //!
-//! Only policies decide; hooks observe and transform. The policies that ship with zx-agent
-//! live outside the kernel, in the zx-builtin crate (`zx_agent::builtin::policy`).
+//! 只有策略做决定；钩子负责观察与变换。zx-agent 附带的策略在内核之外，
+//! 位于 zx-builtin crate（`zx_agent::builtin::policy`）。
 //!
-//! - `chain`: the policies of a loop, and how their decisions combine
-//! - `approval`: who answers when a policy asks, the answer, and the gate where the call
-//!   waits for it
+//! - `chain`：一个循环的策略，以及它们的决定怎样合并
+//! - `approval`：策略询问时谁回答、回答是什么，以及调用等待回答的关口
 
 mod approval;
 mod chain;
@@ -29,18 +26,15 @@ pub use self::chain::{DEFAULT_POLICY_TIMEOUT, PolicyChain};
 use crate::ai::ToolCall;
 use crate::guard::CancelSignal;
 
-/// Decides whether a tool call may run. Registered in a loop's [`PolicyChain`], where the
-/// strictest decision of all policies stands.
+/// 决定工具调用能否运行。注册在循环的 [`PolicyChain`] 中，所有策略中最严的决定生效。
 ///
-/// `check` is called after the tool is found and its arguments are validated, before it
-/// runs; the call cannot be changed here. Return [`PolicyDecision::Deny`] when unsure. A
-/// check that panics, outlasts its timeout or is cut short by cancellation denies the call,
-/// with a reason that names the policy.
+/// `check` 在找到工具、校验了参数之后、运行之前调用；这里不能修改调用。
+/// 拿不准时返回 [`PolicyDecision::Deny`]。panic、超过超时时间或被取消打断的检查会拒绝调用，
+/// 原因中写明策略。
 ///
-/// # Example
+/// # 示例
 ///
-/// A policy that asks before every call of `deploy` and has no objection to other calls,
-/// which the other policies of the chain still check:
+/// 在每次调用 `deploy` 之前询问、对其他调用没有异议（链中的其他策略仍会检查它们）的策略：
 ///
 /// ```
 /// use std::sync::Arc;
@@ -72,34 +66,31 @@ pub trait ToolPolicy: Send + Sync {
     async fn check(&self, call: &ToolCall, ctx: &PolicyContext) -> PolicyDecision;
 }
 
-/// What a policy knows about the run a call belongs to. Fields are only ever added, so the
-/// struct is `#[non_exhaustive]`: read its fields, and outside the crate build one with
-/// [`PolicyContext::new`].
+/// 策略知道的、关于调用所属运行的信息。字段只会增加，所以这个结构体是 `#[non_exhaustive]`：
+/// 读取它的字段，在 crate 外用 [`PolicyContext::new`] 构造。
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PolicyContext {
-    /// The ID of the session the run belongs to.
+    /// 运行所属会话的 ID。
     pub session_id: String,
-    /// The run, as in the events' `runId`.
+    /// 运行，与事件中的 `runId` 相同。
     pub run_id: String,
-    /// The tools' working directory.
+    /// 工具的工作目录。
     pub cwd: PathBuf,
-    /// The session's labels: what its host said about it when it was created, such as its
-    /// tenant or the chat it belongs to.
+    /// 会话的标签：宿主在创建会话时对它的说明，例如它的租户或所属的聊天。
     pub labels: BTreeMap<String, String>,
-    /// Who sent the input the run is answering: the actor of the latest prompt of the
-    /// session ([`Input::User`](crate::input::Input::User)); `None` when the host named
-    /// nobody, and after a `finish_step` hook asked for a follow-up, which nobody sent. Other
-    /// people may have spoken earlier in the run: a policy that must hold for each of them
-    /// keeps track of them itself, with a hook's `on_input`.
+    /// 运行正在回应的输入由谁发送：
+    /// 会话最近一条提示的发送者（[`Input::User`](crate::input::Input::User)）；宿主没有写明发送者，
+    /// 以及 `finish_step` 钩子要求了后续消息（没有人发送）之后，为 `None`。
+    /// 运行中可能更早有别人发过言：必须对其中每个人都成立的策略，用钩子的 `on_input` 自己记下他们。
     pub actor: Option<String>,
-    /// Set when the run is cancelled; the chain then stops waiting for the policy.
+    /// 运行被取消时置位；此时链不再等待这个策略。
     pub cancel: CancelSignal,
 }
 
 impl PolicyContext {
-    /// A context for a new run of session `session_id` with a fresh ID, cancelled with
-    /// `cancel`, without labels or an actor.
+    /// 会话 `session_id` 的一次新运行的上下文：带新的 ID，随 `cancel` 取消，没有标签，
+    /// 也没有发送者。
     pub fn new(session_id: String, cwd: PathBuf, cancel: CancellationToken) -> Self {
         Self {
             session_id,
@@ -112,20 +103,19 @@ impl PolicyContext {
     }
 }
 
-/// The decision on one tool call. In JSON: `{"decision":"allow"}`, or `deny` / `ask` with a
-/// `reason`.
+/// 对一个工具调用的决定。在 JSON 中：`{"decision":"allow"}`，或带 `reason` 的 `deny` / `ask`。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", content = "reason", rename_all = "snake_case")]
 pub enum PolicyDecision {
     Allow,
-    /// The reason is shown to the model as the tool result.
+    /// 原因作为工具结果展示给模型。
     Deny(String),
-    /// Ask the host; no human is an explicit rejection.
+    /// 询问宿主；没有人回答就是明确的拒绝。
     Ask(String),
 }
 
 impl PolicyDecision {
-    /// The decision as JSON names it, without its reason: `allow`, `deny` or `ask`.
+    /// JSON 中的决定名称，不带原因：`allow`、`deny` 或 `ask`。
     pub fn name(&self) -> &'static str {
         match self {
             Self::Allow => "allow",

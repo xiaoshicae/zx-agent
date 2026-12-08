@@ -1,5 +1,4 @@
-//! What follows a step: the finish hooks' decision, the queued input that takes precedence
-//! over it, and the outcome that ends the attempt instead.
+//! 一步之后怎么做：结束钩子的决定、优先于它的排队输入，以及改为结束尝试的结果。
 
 use super::{Halt, StepLoop};
 use crate::ai::{AssistantMessage, Message, StopReason, UserMessageKind};
@@ -8,8 +7,7 @@ use crate::input::Queue;
 use crate::runner::{Ending, Exhausted};
 
 impl StepLoop<'_> {
-    /// Ask the finish hooks and decide what the next step starts with. Ends the attempt when
-    /// no step follows.
+    /// 询问结束钩子，决定下一步以什么开始。没有下一步时结束尝试。
     pub(super) async fn decide_next_step(&mut self, response: StepResponse) -> Result<NextInput, Halt> {
         let StepResponse {
             response,
@@ -33,8 +31,8 @@ impl StepLoop<'_> {
         if decision == StepDecision::Stop {
             return Err(Halt::Ended(completed(stop)));
         }
-        // Inspect again: input may have arrived while the hook ran. Steering is taken at the
-        // top of every step; follow-ups only when the model has nothing left to do.
+        // 再检查一次：钩子运行期间可能有输入到达。引导消息在每一步开头取出；
+        // 后续消息只在模型无事可做时取出。
         let queues = &self.scope.config.queues;
         if queues.has(Queue::Steering) {
             return Ok(NextInput::None);
@@ -56,7 +54,7 @@ impl StepLoop<'_> {
         }
     }
 
-    /// Ask the finish hooks what follows the step `finished` describes.
+    /// 询问结束钩子，`finished` 所描述的这一步之后怎么做。
     async fn finish_step(&self, finished: &FinishedStep<'_>) -> Result<StepDecision, Halt> {
         match self
             .scope
@@ -70,11 +68,10 @@ impl StepLoop<'_> {
         }
     }
 
-    /// What the normal loop would do after a response, before the finish hooks decide.
+    /// 在结束钩子决定之前，正常的循环在一次响应之后会做什么。
     fn disposition(&self, after_tools: AfterTools) -> StepDisposition {
         let needs_more = after_tools == AfterTools::Ran;
-        // Inspect queues without consuming them: stopping or failing in a hook must
-        // leave accepted user input available to the next run.
+        // 检查队列但不取出：钩子中的停止或失败必须让已接受的用户输入留给下一次运行。
         let queues = &self.scope.config.queues;
         let queued = queues.has(Queue::Steering) || (!needs_more && queues.has(Queue::FollowUp));
         if needs_more || queued {
@@ -87,9 +84,8 @@ impl StepLoop<'_> {
     }
 }
 
-/// The input a finish decision asks the next step to start with, once no queued input takes
-/// precedence. Ends the attempt when the decision needs a request that the `exhausted`
-/// budget does not leave; the run's outcome then says whether the answer was cut off.
+/// 在没有排队输入优先时，结束决定要求下一步以之开始的输入。
+/// 决定需要一个 `exhausted` 预算不再允许的请求时，结束尝试；此时运行的结果说明回答是否被截断。
 fn requested_input(
     decision: StepDecision,
     disposition: StepDisposition,
@@ -116,31 +112,30 @@ fn completed(stop: StopReason) -> Ending {
     }
 }
 
-/// What the next step starts with besides queued steering, decided at the end of the step
-/// before it.
+/// 除排队的引导消息之外，下一步以什么开始，在上一步结束时决定。
 #[derive(Default)]
 pub(super) enum NextInput {
     #[default]
     None,
-    /// The follow-up queue: the model had nothing left to do.
+    /// 后续消息队列：模型无事可做。
     FollowUps,
-    /// A message a finish hook requested: a continuation of the answer, or a follow-up of
-    /// its own. Boxed: the variant is rare and the others carry nothing.
+    /// 结束钩子请求的消息：回答的续写，或它自己的后续消息。装箱：这个变体很少见，
+    /// 其他变体不携带数据。
     Requested(Box<Message>),
 }
 
-/// What the tool calls of one response leave for the loop.
+/// 一次响应的工具调用给循环留下什么。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AfterTools {
-    /// The response called no tool.
+    /// 响应没有调用工具。
     NoCalls,
-    /// The calls ran; the model sees their results next.
+    /// 调用已经运行；模型接下来看到它们的结果。
     Ran,
-    /// A tool asked the loop to end the attempt.
+    /// 某个工具要求循环结束尝试。
     Terminated,
 }
 
-/// A step whose response and tool results are recorded.
+/// 响应与工具结果都已记录的一步。
 pub(super) struct StepResponse {
     pub(super) response: AssistantMessage,
     pub(super) step: u32,

@@ -1,5 +1,4 @@
-//! What guards the kernel's calls into host code: the run's cancellation as that code sees
-//! it, and the bound that the calls into hooks, policies and summarizers get.
+//! 守护内核对宿主代码的调用：宿主代码看到的运行取消，以及对钩子、策略与摘要器调用的约束。
 
 use std::fmt;
 use std::future::Future;
@@ -9,9 +8,8 @@ use std::time::Duration;
 use futures::FutureExt;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 
-/// A run's cancellation as host code sees it: a hook or a policy can wait for it, check it,
-/// and derive a token for work of its own, but cannot cancel the run, which only its caller
-/// does.
+/// 宿主代码看到的运行取消：钩子或策略可以等待它、检查它，并为自己的工作派生一个取消令牌，
+/// 但不能取消运行，只有运行的调用方能取消。
 ///
 /// ```compile_fail
 /// fn stop(ctx: &zx_core::hooks::HookContext) {
@@ -26,35 +24,34 @@ impl CancelSignal {
         Self(token)
     }
 
-    /// Whether the run has been cancelled.
+    /// 运行是否已被取消。
     pub fn is_cancelled(&self) -> bool {
         self.0.is_cancelled()
     }
 
-    /// Completes once the run is cancelled.
+    /// 运行被取消时完成。
     pub fn cancelled(&self) -> WaitForCancellationFuture<'_> {
         self.0.cancelled()
     }
 
-    /// A token cancelled with the run, for work of the host code's own; cancelling it stops
-    /// only that work.
+    /// 随运行一起取消的令牌，供宿主代码自己的工作使用；取消它只停止那项工作。
     pub fn child_token(&self) -> CancellationToken {
         self.0.child_token()
     }
 
-    /// The run's own token, for the kernel, which waits on the host code.
+    /// 运行自己的取消令牌，供等待宿主代码的内核使用。
     pub(crate) fn token(&self) -> &CancellationToken {
         &self.0
     }
 }
 
-/// Why a bounded call ended without its value.
+/// 受约束的调用为什么没有拿到值就结束了。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stopped {
-    /// The call did not finish within this time.
+    /// 调用没有在这段时间内完成。
     TimedOut(Duration),
     Panicked,
-    /// The run was cancelled while the call ran.
+    /// 调用运行期间运行被取消。
     Cancelled,
 }
 
@@ -68,18 +65,17 @@ impl fmt::Display for Stopped {
     }
 }
 
-/// Which counts when a call is ready and the run is cancelled at the same moment.
+/// 调用就绪与运行被取消同时发生时，以哪个为准。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Priority {
-    /// The cancellation: the call's value is dropped. For calls that decide or change
-    /// something, which a cancelled run must not act on.
+    /// 以取消为准：丢弃调用的值。用于做出决定或改变状态的调用，被取消的运行不能依据它们行事。
     Cancellation,
-    /// The call's value. For observers, which still see the last events of a cancelled run.
+    /// 以调用的值为准。用于观察者，它们仍能看到被取消运行的最后几个事件。
     Completion,
 }
 
-/// Wait for `future`, bounded by `timeout` and by `cancel`. A panic, a timeout and a
-/// cancellation each end the wait with their own [`Stopped`].
+/// 等待 `future`，受 `timeout` 与 `cancel` 约束。panic、超时与取消各自以对应的 [`Stopped`]
+/// 结束等待。
 pub(crate) async fn bounded<T>(
     future: impl Future<Output = T>,
     timeout: Duration,

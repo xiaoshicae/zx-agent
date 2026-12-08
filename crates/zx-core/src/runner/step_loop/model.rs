@@ -1,4 +1,4 @@
-//! Model request recording and streaming.
+//! 模型请求的记录与流式接收。
 
 use anyhow::Context;
 use futures::StreamExt;
@@ -11,7 +11,7 @@ use crate::runner::accounting::check_priced;
 use crate::transcript::RequestSource;
 
 impl StepLoop<'_> {
-    /// Record and send the task request of step `step`, then account for its response.
+    /// 记录并发送步骤 `step` 的任务请求，然后为它的响应记账。
     pub(super) async fn request_model(&mut self, step: u32) -> Result<AssistantMessage, Halt> {
         let config = self.scope.config;
         let messages = self.scope.transcript.messages();
@@ -32,12 +32,11 @@ impl StepLoop<'_> {
         let request = Request {
             model: settings.model,
             messages,
-            // The active set may have changed since the last request; the audit records
-            // what each request declared.
+            // 自上一次请求以来，启用的工具集可能已变化；审计记录每次请求声明了什么。
             tools: config.tools.definitions(&config.active_tools),
             max_tokens: config.max_tokens,
             reasoning: settings.reasoning,
-            // The conversation the request belongs to; whether it is sent is the provider's.
+            // 请求所属的对话；是否发送它由 provider 决定。
             cache_key: Some(self.scope.transcript.header().id.clone()),
             takes_images,
         };
@@ -70,8 +69,8 @@ impl StepLoop<'_> {
         Ok(message)
     }
 
-    /// Stream the response to `request`, which asks `model`, reporting its start and its
-    /// deltas. The caller records the response and reports its end.
+    /// 流式接收对 `request`（请求 `model`）的响应，报告它的开始与增量。
+    /// 调用方记录响应并报告它的结束。
     async fn stream(&self, request: Request, model: &str) -> AssistantMessage {
         let config = self.scope.config;
         let mut events = config.provider.stream(request, self.scope.cancel().clone());

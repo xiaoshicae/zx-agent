@@ -19,7 +19,7 @@ fn cwd() -> &'static Path {
     Path::new(".")
 }
 
-/// An agent that answers with `steps`, and its store and provider.
+/// 用 `steps` 回答的 agent，以及它的存储与 provider。
 fn agent(steps: impl IntoIterator<Item = FauxStep>) -> (Agent, Arc<MemoryStore>, Arc<FauxProvider>) {
     let provider = Arc::new(FauxProvider::new(steps));
     let store = Arc::new(MemoryStore::default());
@@ -31,13 +31,13 @@ fn agent(steps: impl IntoIterator<Item = FauxStep>) -> (Agent, Arc<MemoryStore>,
     (agent, store, provider)
 }
 
-/// The IDs of the sessions `store` keeps.
+/// `store` 保存的会话的 ID。
 async fn kept(store: &MemoryStore) -> Vec<String> {
     let list = store.list(&TranscriptQuery::default()).await.unwrap();
     list.transcripts.into_iter().map(|listed| listed.id).collect()
 }
 
-/// A tool called by the name it is made with, which answers "ran".
+/// 以创建时给的名字被调用、回答 "ran" 的工具。
 struct Named(&'static str);
 
 #[async_trait]
@@ -59,9 +59,8 @@ impl Tool for Named {
     }
 }
 
-/// Gives each session a tool of its own and a prompt section that names its working
-/// directory, counts the sessions it set up, waits at `gate` when it has one, and fails
-/// with `fail` when it has one.
+/// 给每个会话一个它自己的工具和一个写明其工作目录的提示词段落，统计它设置过的会话数；
+/// 有 `gate` 时在那里等待，有 `fail` 时以 `fail` 失败。
 #[derive(Default)]
 struct Setup {
     calls: AtomicUsize,
@@ -87,7 +86,7 @@ impl SessionSetup for Setup {
     }
 }
 
-/// An agent with the tool `shared` and with `setup`, and its store and provider.
+/// 带工具 `shared` 与 `setup` 的 agent，以及它的存储与 provider。
 fn agent_with(
     setup: Arc<Setup>,
     steps: impl IntoIterator<Item = FauxStep>,
@@ -136,8 +135,7 @@ async fn a_relative_working_directory_is_recorded_as_the_absolute_one() {
 
     let session = agent.create_session(SessionOptions::new(".")).await.unwrap();
 
-    // Taken from the process's current directory when the session is created, so that the
-    // session works there whenever it is opened again.
+    // 创建会话时取自进程的当前目录，这样会话无论何时再次打开，都在那里工作。
     let current = std::env::current_dir().unwrap();
     assert_eq!(session.cwd(), current);
     let list = store.list(&TranscriptQuery::default()).await.unwrap();
@@ -152,7 +150,7 @@ async fn an_open_session_is_found_and_opened_as_the_same_one() {
     let found = agent.session(session.id()).unwrap();
     let opened = agent.open_session(session.id()).await.unwrap();
 
-    // One conversation: a run on one handle makes the others busy.
+    // 同一个对话：一个句柄上的运行让其他句柄都处于忙碌状态。
     let run = session.send("go").unwrap();
     assert_eq!(found.send("too").err(), Some(SessionError::Busy));
     assert_eq!(opened.send("too").err(), Some(SessionError::Busy));
@@ -183,15 +181,14 @@ async fn a_closed_session_refuses_its_handles_and_opens_again_from_the_store() {
     assert_eq!(messages, 4);
 }
 
-/// Keeps transcripts in memory, but appends never answer until a transcript is opened again:
-/// what a caller meets who drops a run while a record is on its way to the store. A
-/// transcript opened again is written as usual.
+/// 把会话记录保存在内存中，但在会话记录再次打开之前，追加从不应答：
+/// 这是调用方在一条记录正发往存储时丢弃运行会遇到的情况。再次打开的会话记录照常写入。
 #[derive(Default)]
 struct Stalling {
     kept: MemoryStore,
-    /// Whether a transcript was opened again, after which appends answer.
+    /// 会话记录是否已再次打开；打开之后追加会应答。
     reopened: AtomicBool,
-    /// Notified when a record is handed to an append that will not answer.
+    /// 一条记录交给一次不会应答的追加时得到通知。
     writing: Notify,
 }
 
@@ -247,7 +244,7 @@ async fn a_run_dropped_while_a_record_is_written_closes_the_session_which_opens_
         }
     }
 
-    // Whether the store got the record is unknown from here on.
+    // 从这里起，存储是否收到了这条记录是未知的。
     drop(run);
 
     assert_eq!(session.send("again").err(), Some(SessionError::Closed));
@@ -270,7 +267,7 @@ async fn closing_a_session_cancels_its_run_and_frees_it_once_the_run_ended() {
 
     assert_eq!(report.outcome, RunOutcome::Cancelled);
     assert_eq!(session.send("again").err(), Some(SessionError::Closed));
-    // The store has its one writer back.
+    // 存储重新有了它唯一的写入者。
     agent.open_session(&id).await.unwrap();
 }
 
@@ -298,7 +295,7 @@ async fn a_session_runs_with_the_parts_its_setup_makes() {
     assert_eq!(setup.calls.load(Ordering::SeqCst), 1);
 }
 
-/// Remembers the sessions whose input it saw.
+/// 记住它见过其输入的会话。
 struct Remember(Arc<Mutex<Vec<String>>>);
 
 #[async_trait]
@@ -354,7 +351,7 @@ async fn opening_one_session_twice_at_once_gives_the_same_session() {
     store.close(&header.id);
 
     let release = async {
-        // Both calls are under way before the one setup goes on.
+        // 两个调用都已开始，那一次设置才继续。
         tokio::task::yield_now().await;
         gate.notify_one();
     };
@@ -381,7 +378,7 @@ async fn an_opening_that_fails_leaves_the_session_to_be_opened_later() {
     agent.open_session(&header.id).await.unwrap();
 }
 
-/// A provider called `name`, whose streams end at once.
+/// 名为 `name` 的 provider，它的流立即结束。
 struct Called(&'static str);
 
 impl Provider for Called {
@@ -395,7 +392,7 @@ impl Provider for Called {
     }
 }
 
-/// An agent of the model `m` with a cost budget of `budget`.
+/// 使用模型 `m`、费用预算为 `budget` 的 agent。
 fn budgeted(budget: f64) -> AgentConfig {
     AgentConfig {
         limits: RunLimits {
@@ -406,7 +403,7 @@ fn budgeted(budget: f64) -> AgentConfig {
     }
 }
 
-/// An agent of the model `m`, about which `meta` is known.
+/// 使用模型 `m` 的 agent，已知该模型的 `meta`。
 fn knowing(meta: ModelMeta) -> AgentConfig {
     AgentConfig {
         models: [("m".to_string(), meta)].into(),
@@ -414,7 +411,7 @@ fn knowing(meta: ModelMeta) -> AgentConfig {
     }
 }
 
-/// An agent of the model `m` at the prices `cost`.
+/// 使用模型 `m`、价格为 `cost` 的 agent。
 fn priced(cost: ModelCost) -> AgentConfig {
     knowing(ModelMeta {
         cost: Some(cost),
@@ -422,8 +419,8 @@ fn priced(cost: ModelCost) -> AgentConfig {
     })
 }
 
-/// Agents of the model `m` that no session could run with, one for each rule but those of the
-/// model's and the provider's names, each with words of its refusal.
+/// 使用模型 `m`、但没有会话能以之运行的 agent：除了模型名与 provider 名两条规则，每条规则一个，
+/// 各自带着它拒绝时报错中的词。
 fn unusable() -> Vec<(AgentConfig, &'static str)> {
     let config = || AgentConfig::new(Arc::new(FauxProvider::new([])), "m");
     let free = ModelCost::default();
@@ -516,7 +513,7 @@ fn an_agent_no_session_could_run_with_is_refused() {
             "{blank:?}"
         );
     }
-    // Zero is a budget like any other, and a price too.
+    // 零和其他值一样是预算，也是价格。
     assert!(Agent::new(budgeted(0.0)).is_ok());
     assert!(Agent::new(priced(ModelCost::default())).is_ok());
 }
