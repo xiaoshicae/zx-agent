@@ -22,7 +22,7 @@ pub use crate::runner::RunLimits;
 use crate::session::{Session, SessionError, SessionOptions};
 use crate::sync::lock;
 use crate::tools::{Tool, Toolbox};
-use crate::transcript::{MemoryStorage, SessionHeader, SessionList, SessionQuery, SessionStorage, Transcript};
+use crate::transcript::{MemoryStore, Transcript, TranscriptHeader, TranscriptList, TranscriptQuery, TranscriptStore};
 
 /// The role an agent plays in every session: the model, the tools and what surrounds them,
 /// the bounds of a run, and where sessions are kept.
@@ -63,7 +63,7 @@ pub struct AgentConfig {
     /// be rebuilt from the session.
     pub summarizer: Option<Arc<dyn Summarizer>>,
     /// Where sessions are kept; in memory by default, which forgets them with the process.
-    pub storage: Arc<dyn SessionStorage>,
+    pub store: Arc<dyn TranscriptStore>,
     /// Makes what belongs to one session. None by default: every session then has what the
     /// fields above give it, and nothing of its own.
     pub session_setup: Option<Arc<dyn SessionSetup>>,
@@ -88,7 +88,7 @@ impl AgentConfig {
             retry: RetryPolicy::default(),
             compaction: compaction::Config::default(),
             summarizer: None,
-            storage: Arc::new(MemoryStorage::default()),
+            store: Arc::new(MemoryStore::default()),
             session_setup: None,
         }
     }
@@ -105,9 +105,9 @@ impl AgentConfig {
 pub trait SessionSetup: Send + Sync {
     /// The parts of the session with `header`: its ID, its labels, and `cwd`, the directory
     /// it works in. An error refuses the session, and a new one is then not created in the
-    /// storage. The agent waits as long as this takes; dropping the call that creates or
+    /// store. The agent waits as long as this takes; dropping the call that creates or
     /// opens the session drops this one.
-    async fn setup(&self, header: &SessionHeader) -> Result<SessionParts>;
+    async fn setup(&self, header: &TranscriptHeader) -> Result<SessionParts>;
 }
 
 /// What belongs to one session, added to what the agent gives every session.
@@ -127,7 +127,7 @@ pub struct SessionParts {
 /// A handle: its clones are the same agent.
 ///
 /// A session works in the directory it was created in, which its header records, also when
-/// it is opened again later. It stays open, with its place in the storage and everything set
+/// it is opened again later. It stays open, with its place in the store and everything set
 /// up for it, until [`close_session`](Self::close_session) or until the agent and every
 /// handle of the session are dropped.
 ///
@@ -244,13 +244,13 @@ impl Agent {
         };
         // What every session shares is assembled once and dropped, so that it is refused
         // here rather than with the first session.
-        let probe = SessionHeader::new(Path::new("."));
+        let probe = TranscriptHeader::new(Path::new("."));
         agent.assemble(&probe, SessionParts::default())?;
         Ok(agent)
     }
 
     /// Create a session and open it. The setup comes first, so a session whose setup fails
-    /// leaves nothing in the storage. Fails when the working directory is empty, or relative
+    /// leaves nothing in the store. Fails when the working directory is empty, or relative
     /// and the process's current directory cannot be read.
     pub async fn create_session(&self, options: SessionOptions) -> Result<Session> {
         let config = &self.shared.config;
@@ -258,23 +258,22 @@ impl Agent {
         // whatever directory.
         let cwd = std::path::absolute(&options.cwd)
             .with_context(|| format!("cannot make the working directory {} absolute", options.cwd.display()))?;
-        let header = SessionHeader {
+        let header = TranscriptHeader {
             labels: options.labels,
-            ..SessionHeader::new(&cwd)
+            ..TranscriptHeader::new(&cwd)
         };
         let parts = self.set_up(&header).await?;
         let assembled = self.assemble(&header, parts)?;
-        let log = config
-            .storage
-            .create(&header)
+        let transcript = Transcript::create(config.store.clone(), header)
             .await
             .context("cannot create the session")?;
-        self.register(Session::new(assembled, Transcript::with_log(header, log)))
+        self.register(Session::new(assembled, transcript))
     }
 
-    /// The session `id`: the open one when it is open, else the one in the storage, opened
+    /// The session `id`: the open one when it is open, else the one in the store, opened
     /// and set up again; a session that closed itself counts as not open. Fails when the
-    /// storage has no such session or another writer holds it, and when its setup fails.
+    /// store has no such session or refuses to open it, as for a second writer, and when its
+    /// setup fails.
     pub async fn open_session(&self, id: &str) -> Result<Session> {
         let (opening, closed) = {
             let mut sessions = lock(&self.shared.sessions);
@@ -292,7 +291,7 @@ impl Agent {
     }
 
     /// The session `id` when it is open. Reads nothing: a session that is only in the
-    /// storage is not found.
+    /// store is not found.
     pub fn session(&self, id: &str) -> Option<Session> {
         let session = lock(&self.shared.sessions).get(id)?.get().cloned()?;
         // One that closed itself is in the table until it is asked for again.
@@ -300,9 +299,9 @@ impl Agent {
     }
 
     /// Close the session `id`: cancel its run, if it has one, and let go of its place in the
-    /// storage and of everything set up for it, at once when idle, else when the cancelled
+    /// store and of everything set up for it, at once when idle, else when the cancelled
     /// run has ended. Handles of the session then return [`SessionError::Closed`]; the
-    /// session stays in the storage, to be opened again. Returns false when no such session
+    /// session stays in the store, to be opened again. Returns false when no such session
     /// is open.
     pub fn close_session(&self, id: &str) -> bool {
         let closed = {
@@ -317,32 +316,30 @@ impl Agent {
         closed.as_deref().and_then(OnceCell::get).is_some_and(Session::close)
     }
 
-    /// The headers of the sessions in the storage that `query` asks for, the most recently
+    /// The headers of the sessions in the store that `query` asks for, the most recently
     /// started first, read without their records: what a host that keeps an index of its
     /// sessions starts from. Opening one checks its records.
-    pub async fn session_headers(&self, query: &SessionQuery) -> Result<Vec<SessionHeader>> {
-        self.shared.config.storage.headers(query).await
+    pub async fn session_headers(&self, query: &TranscriptQuery) -> Result<Vec<TranscriptHeader>> {
+        self.shared.config.store.headers(query).await
     }
 
-    /// The sessions in the storage that `query` asks for, most recently active first.
-    pub async fn list_sessions(&self, query: &SessionQuery) -> Result<SessionList> {
-        self.shared.config.storage.list(query).await
+    /// The sessions in the store that `query` asks for, most recently active first.
+    pub async fn list_sessions(&self, query: &TranscriptQuery) -> Result<TranscriptList> {
+        self.shared.config.store.list(query).await
     }
 
-    /// Open the session `id` from the storage and set it up.
+    /// Open the session `id` from the store and set it up.
     async fn open(&self, id: &str) -> Result<Session> {
-        let (loaded, log) = self.shared.config.storage.open(id).await?;
-        let transcript = tokio::task::spawn_blocking(move || Transcript::load(loaded, log))
+        let transcript = Transcript::open(self.shared.config.store.clone(), id)
             .await
-            .context("session replay stopped")?
-            .with_context(|| format!("cannot load session {id}"))?;
+            .with_context(|| format!("cannot open session {id}"))?;
         let parts = self.set_up(transcript.header()).await?;
         let assembled = self.assemble(transcript.header(), parts)?;
         Ok(Session::new(assembled, transcript))
     }
 
     /// What the host's setup makes for the session with `header`.
-    async fn set_up(&self, header: &SessionHeader) -> Result<SessionParts> {
+    async fn set_up(&self, header: &TranscriptHeader) -> Result<SessionParts> {
         match &self.shared.config.session_setup {
             Some(setup) => setup.setup(header).await.context("cannot set up the session"),
             None => Ok(SessionParts::default()),
@@ -353,7 +350,7 @@ impl Agent {
     /// names: the agent's role, then the session's own `parts`.
     ///
     /// Every field of the role is named, so that a field added to it has to be placed here.
-    fn assemble(&self, header: &SessionHeader, parts: SessionParts) -> Result<LoopConfig> {
+    fn assemble(&self, header: &TranscriptHeader, parts: SessionParts) -> Result<LoopConfig> {
         let AgentConfig {
             provider,
             model,
@@ -371,7 +368,7 @@ impl Agent {
             summarizer,
             // Where the agent keeps its sessions and what sets each up: the agent's, not the
             // runs'.
-            storage: _,
+            store: _,
             session_setup: _,
         } = &self.shared.config;
         let tools: Vec<Arc<dyn Tool>> = tools.iter().cloned().chain(parts.tools).collect();

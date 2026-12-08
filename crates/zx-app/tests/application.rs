@@ -16,7 +16,7 @@ use zx_agent::compaction::{Summarized, Summarizer, SummarySource};
 use zx_agent::hooks::{Hook, HookContext, HookResult};
 use zx_agent::policy::{PolicyContext, PolicyDecision, ToolPolicy};
 use zx_agent::tools::{Tool, ToolContext, ToolOutput};
-use zx_agent::transcript::{SessionHeader, SessionName, SessionQuery};
+use zx_agent::transcript::{TranscriptHeader, TranscriptName, TranscriptQuery};
 use zx_app::config::{Config, ContainerSettings, Credentials, McpServerSettings};
 use zx_app::{
     Application, Approvals, Asking, ExecutorFactory, ExecutorSession, Overrides, ProviderFactory, ProviderInput,
@@ -192,12 +192,12 @@ async fn an_explicit_host_builds_and_reopens_sessions_without_the_command_line()
     let session = configured.create(None).await.unwrap();
     let id = session.id().to_string();
     session
-        .set_name(SessionName::new("host session").unwrap())
+        .set_name(TranscriptName::new("host session").unwrap())
         .await
         .unwrap();
     let headers = configured
         .agent()
-        .session_headers(&SessionQuery::default())
+        .session_headers(&TranscriptQuery::default())
         .await
         .unwrap();
     assert_eq!(
@@ -214,7 +214,7 @@ async fn an_explicit_host_builds_and_reopens_sessions_without_the_command_line()
                 transcript.header().cwd,
                 work.canonicalize().unwrap().display().to_string()
             );
-            assert_eq!(transcript.session_name().unwrap().as_str(), "host session");
+            assert_eq!(transcript.name().unwrap().as_str(), "host session");
         })
         .unwrap();
 }
@@ -493,7 +493,7 @@ impl SessionTools for Whom {
         vec!["probe".into()]
     }
 
-    fn tools(&self, header: &SessionHeader) -> Vec<Arc<dyn Tool>> {
+    fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
         let who = header.labels.get("who").into_iter();
         who.map(|who| Arc::new(SaysWho(who.clone())) as Arc<dyn Tool>).collect()
     }

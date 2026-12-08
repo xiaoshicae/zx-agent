@@ -1,31 +1,18 @@
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
-use async_trait::async_trait;
 use futures::FutureExt;
 
 use super::test_support::{assistant, header, loaded, records_of, texts};
 use super::*;
 use crate::ai::{AssistantMessage, ContentBlock, StopReason, ToolCall, Usage};
 
-/// Sends every record it stores to the test, which keeps the receiver.
-struct ChannelLog(mpsc::Sender<(u64, String)>);
-
-#[async_trait]
-impl SessionLog for ChannelLog {
-    async fn append(&mut self, record: &LogRecord<'_>) -> Result<()> {
-        self.0.send((record.seq, record.json.to_string()))?;
-        Ok(())
-    }
-}
-
-/// Never answers, like a database that stopped responding.
-struct Unresponsive;
-
-#[async_trait]
-impl SessionLog for Unresponsive {
-    async fn append(&mut self, _record: &LogRecord<'_>) -> Result<()> {
-        std::future::pending().await
-    }
+/// Give `transcript` a store that answers, so that a refusal that follows is its own and not
+/// the store's.
+fn answering(transcript: &mut Transcript) {
+    transcript.writer = Some(Writer {
+        store: Arc::new(TestStore::sink(Box::new(std::io::sink()))),
+        id: transcript.header.id.clone(),
+    });
 }
 
 #[tokio::test]
@@ -108,16 +95,16 @@ async fn context_edits_omit_or_replace_and_latest_wins() {
 
 #[tokio::test]
 async fn a_failed_write_leaves_the_tree_unchanged() {
-    let mut transcript = Transcript::with_writer(header(), Box::new(FailingWriter));
+    let mut transcript = Transcript::with_sink(header(), Box::new(FailingSink));
     assert!(transcript.append_message(Message::user("q")).await.is_err());
     assert!(transcript.entries().is_empty());
     assert_eq!(transcript.leaf_id(), None);
 }
 
 #[tokio::test]
-async fn a_log_receives_numbered_records_that_load_into_the_same_session() {
+async fn a_store_receives_numbered_records_that_open_into_the_same_transcript() {
     let (sender, records) = mpsc::channel();
-    let mut transcript = Transcript::with_log(header(), Box::new(ChannelLog(sender)));
+    let mut transcript = Transcript::writing_to(Arc::new(TestStore::channel(sender)), header());
     let question = transcript.append_message(Message::user("q")).await.unwrap();
     transcript.append_message(assistant("a")).await.unwrap();
     transcript
@@ -128,13 +115,14 @@ async fn a_log_receives_numbered_records_that_load_into_the_same_session() {
     let received: Vec<(u64, String)> = records.try_iter().collect();
     let seqs: Vec<u64> = received.iter().map(|(seq, _)| *seq).collect();
     assert_eq!(seqs, [1, 2, 3]);
-    let loaded = LoadedSession {
+    let loaded = LoadedTranscript {
         header: transcript.header().clone(),
         records: received.into_iter().map(|(_, json)| json).collect(),
         incomplete_tail_bytes: 0,
     };
     let (sender, _records) = mpsc::channel();
-    let reloaded = Transcript::load(loaded, Box::new(ChannelLog(sender))).unwrap();
+    let store = Arc::new(TestStore::channel(sender).holding(loaded));
+    let reloaded = Transcript::open(store, &transcript.header().id).await.unwrap();
     assert_eq!(reloaded.entries(), transcript.entries());
     assert_eq!(texts(&reloaded), ["edited", "a"]);
     assert_eq!(reloaded.leaf_id(), transcript.leaf_id());
@@ -143,7 +131,7 @@ async fn a_log_receives_numbered_records_that_load_into_the_same_session() {
 #[tokio::test]
 async fn an_entry_that_could_not_be_read_back_is_not_written() {
     let (sender, records) = mpsc::channel();
-    let mut transcript = Transcript::with_log(header(), Box::new(ChannelLog(sender)));
+    let mut transcript = Transcript::writing_to(Arc::new(TestStore::channel(sender)), header());
     transcript.append_message(Message::user("q")).await.unwrap();
     // As deep as arguments read on their own may be nested. Within a record they lie deeper,
     // which writing does not limit and reading does.
@@ -163,7 +151,7 @@ async fn an_entry_that_could_not_be_read_back_is_not_written() {
     let error = transcript.append_message(Message::Assistant(answer)).await.unwrap_err();
 
     assert!(format!("{error:#}").contains("recursion limit"), "{error:#}");
-    // Refused, not half done: the session goes on, and what it wrote loads.
+    // Refused, not half done: the transcript goes on, and what it wrote opens.
     transcript.append_message(Message::user("next")).await.unwrap();
     let written: Vec<String> = records.try_iter().map(|(_, json)| json).collect();
     assert_eq!(written.len(), 2);
@@ -177,7 +165,7 @@ async fn an_entry_that_could_not_be_read_back_is_not_written() {
 #[expect(clippy::too_many_lines, reason = "one entry of every kind")]
 async fn records_carry_the_serialized_type_of_every_entry_kind() {
     let (sender, records) = mpsc::channel();
-    let mut transcript = Transcript::with_log(header(), Box::new(ChannelLog(sender)));
+    let mut transcript = Transcript::writing_to(Arc::new(TestStore::channel(sender)), header());
     let first = transcript.append_message(Message::user("old")).await.unwrap();
     transcript.append_message(assistant("a")).await.unwrap();
     let kept = transcript.append_message(Message::user("recent")).await.unwrap();
@@ -186,9 +174,9 @@ async fn records_carry_the_serialized_type_of_every_entry_kind() {
         first_kept_entry_id: kept.clone(),
         kept_input_entry_id: None,
         source_entry_ids: ids[..2].to_vec(),
-        by: SummarizedBy::Request(SummaryRequest {
+        by: SummarizedBy::Request {
             instructions: "summarize".into(),
-        }),
+        },
         input_bytes: 1,
     };
     let started = transcript.append_compaction_started(plan()).await.unwrap();
@@ -246,7 +234,7 @@ async fn records_carry_the_serialized_type_of_every_entry_kind() {
         .await
         .unwrap();
     transcript
-        .append_session_name(SessionName::new("checks").unwrap())
+        .append_name(TranscriptName::new("checks").unwrap())
         .await
         .unwrap();
 
@@ -263,14 +251,14 @@ async fn records_carry_the_serialized_type_of_every_entry_kind() {
 
 #[tokio::test]
 async fn an_append_that_times_out_stops_later_writes() {
-    let mut transcript = Transcript::with_log(header(), Box::new(Unresponsive));
+    let mut transcript = Transcript::writing_to(Arc::new(TestStore::unresponsive()), header());
     transcript.append_timeout = Duration::from_millis(10);
 
     let error = transcript.append_message(Message::user("q")).await.unwrap_err();
 
     assert!(error.to_string().contains("did not answer within 10ms"), "{error}");
     assert!(transcript.entries().is_empty());
-    transcript.log = Some(Box::new(WriterLog::new(Box::new(std::io::sink()))));
+    answering(&mut transcript);
     let later = transcript.append_message(Message::user("later")).await.unwrap_err();
     assert!(later.to_string().contains("outcome is unknown"), "{later}");
 }
@@ -288,21 +276,21 @@ async fn a_later_append_says_why_writes_stopped() {
     let mut writing = Transcript::in_memory(header());
     assert!(writing.append_message(Message::user("q")).await.is_ok());
 
-    let mut failed = Transcript::with_writer(header(), Box::new(FailingWriter));
+    let mut failed = Transcript::with_sink(header(), Box::new(FailingSink));
     failed.append_message(Message::user("q")).await.unwrap_err();
     let error = refusal(&mut failed).await;
     assert!(error.contains("an earlier write failed: disk full"), "{error}");
 
-    let mut silent = Transcript::with_log(header(), Box::new(Unresponsive));
+    let mut silent = Transcript::writing_to(Arc::new(TestStore::unresponsive()), header());
     silent.append_timeout = Duration::from_millis(10);
     silent.append_message(Message::user("q")).await.unwrap_err();
     let error = refusal(&mut silent).await;
     assert!(error.contains("did not finish within 10ms"), "{error}");
 
-    let mut dropped = Transcript::with_log(header(), Box::new(Unresponsive));
+    let mut dropped = Transcript::writing_to(Arc::new(TestStore::unresponsive()), header());
     assert!(dropped.append_message(Message::user("q")).now_or_never().is_none());
     let error = refusal(&mut dropped).await;
-    assert!(error.contains("interrupted before its log answered"), "{error}");
+    assert!(error.contains("interrupted before its store answered"), "{error}");
 
     let mut snapshot = Transcript::snapshot(loaded(header(), Vec::new())).unwrap();
     let error = refusal(&mut snapshot).await;
@@ -311,44 +299,53 @@ async fn a_later_append_says_why_writes_stopped() {
 
 #[tokio::test]
 async fn an_append_dropped_while_waiting_stops_later_writes() {
-    let mut transcript = Transcript::with_log(header(), Box::new(Unresponsive));
+    let mut transcript = Transcript::writing_to(Arc::new(TestStore::unresponsive()), header());
 
-    // Poll once: the log has the record but has not answered, so its outcome is unknown.
+    // Poll once: the store has the record but has not answered, so its outcome is unknown.
     assert!(transcript.append_message(Message::user("q")).now_or_never().is_none());
 
     assert!(transcript.entries().is_empty());
-    transcript.log = Some(Box::new(WriterLog::new(Box::new(std::io::sink()))));
+    answering(&mut transcript);
     let later = transcript.append_message(Message::user("later")).await.unwrap_err();
     assert!(later.to_string().contains("outcome is unknown"), "{later}");
 }
 
-/// The message for a session of `version`, which is not the current one.
+/// The message for a transcript of `version`, which is not the current one.
 fn unsupported(version: u32) -> String {
-    format!("session format version {version} is not supported; only version {SESSION_VERSION} can be read or written")
+    format!(
+        "session format version {version} is not supported; only version {TRANSCRIPT_VERSION} can be read or written"
+    )
 }
 
 #[tokio::test]
-async fn sessions_of_an_older_or_newer_version_are_refused() {
-    for version in [1, SESSION_VERSION - 1, SESSION_VERSION + 1] {
-        let other = SessionHeader { version, ..header() };
+async fn transcripts_of_an_older_or_newer_version_are_refused() {
+    for version in [1, TRANSCRIPT_VERSION - 1, TRANSCRIPT_VERSION + 1] {
+        let other = TranscriptHeader { version, ..header() };
         let message =
             serde_json::json!({"type":"message","id":"a","parentId":null,"timestamp":2,"message":Message::user("hi")});
         let records = vec![message.to_string()];
 
-        let log = Box::new(WriterLog::new(Box::new(std::io::sink())));
-        let opened = Transcript::load(loaded(other.clone(), records.clone()), log);
-        let read = Transcript::snapshot(loaded(other, records));
+        let store = TestStore::sink(Box::new(std::io::sink())).holding(loaded(other.clone(), records.clone()));
+        let opened = Transcript::open(Arc::new(store), &other.id).await;
+        let read = Transcript::snapshot(loaded(other.clone(), records));
+        let store = Arc::new(MemoryStore::default());
+        let created = Transcript::create(store.clone(), other.clone()).await;
 
         assert_eq!(opened.err().unwrap().to_string(), unsupported(version));
         assert_eq!(read.err().unwrap().to_string(), unsupported(version));
+        assert_eq!(created.err().unwrap().to_string(), unsupported(version));
+        assert!(
+            store.read(&other.id).await.is_err(),
+            "the store kept the refused header"
+        );
     }
 }
 
 #[tokio::test]
 async fn an_actor_is_recorded_with_a_prompt_and_with_no_other_message() {
-    let storage = MemoryStorage::default();
+    let store = Arc::new(MemoryStore::default());
     let header = header();
-    let mut transcript = Transcript::with_log(header.clone(), storage.create(&header).await.unwrap());
+    let mut transcript = Transcript::create(store.clone(), header.clone()).await.unwrap();
     transcript
         .append_message_from(Message::user("first"), Some("alice".into()))
         .await
@@ -367,7 +364,7 @@ async fn an_actor_is_recorded_with_a_prompt_and_with_no_other_message() {
     );
     assert_eq!(transcript.entries().len(), recorded, "nothing is written");
     drop(transcript);
-    let stored = storage.read(&header.id).await.unwrap();
+    let stored = store.read(&header.id).await.unwrap();
     let lines: Vec<serde_json::Value> = stored
         .records
         .iter()
@@ -396,7 +393,7 @@ async fn the_latest_actor_is_that_of_the_last_prompt_of_the_branch() {
         .unwrap();
     assert_eq!(transcript.latest_actor(), Some("bob"));
 
-    transcript.branch(&first).unwrap();
+    transcript.branch(Some(&first)).unwrap();
     assert_eq!(transcript.latest_actor(), Some("alice"), "Bob spoke on another branch");
 }
 
@@ -420,12 +417,12 @@ async fn branches_select_a_path_and_edits_are_branch_local() {
     transcript.append_message(Message::user("old branch")).await.unwrap();
     assert_eq!(texts(&transcript), ["q", "old branch"]);
 
-    transcript.branch(&answer).unwrap();
+    transcript.branch(Some(&answer)).unwrap();
     transcript.append_message(Message::user("new branch")).await.unwrap();
     // The edit lives on the old branch, so the answer is visible again here.
     assert_eq!(texts(&transcript), ["q", "a", "new branch"]);
     assert!(transcript.append_context_edit("missing", None).await.is_err());
-    transcript.branch(&question).unwrap();
+    transcript.branch(Some(&question)).unwrap();
     assert!(
         transcript.append_context_edit(&answer, None).await.is_err(),
         "target not on the current branch"

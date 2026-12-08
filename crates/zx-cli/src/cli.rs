@@ -386,7 +386,7 @@ mod tests {
             let args = ["zx-agent", "chat", "--model", "m"].iter().chain(conflict);
             assert!(Cli::try_parse_from(args).is_err(), "{conflict:?}");
         }
-        // run keeps its storage: a file only when --session names one.
+        // run keeps its store: a file only when --session names one.
         assert!(Cli::try_parse_from(["zx-agent", "run", "--model", "m", "--resume", "go"]).is_err());
         // chat starts from no copy of another session.
         assert!(Cli::try_parse_from(["zx-agent", "chat", "--model", "m", "--fork", "0b7c"]).is_err());

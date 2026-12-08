@@ -14,8 +14,8 @@
 //!     (`policies`), and approval
 //!   - [`hooks`]: [`hooks::Hook`], the extension points around the loop (`hooks`)
 //!   - [`transcript`]: the append-only record tree of a session and its projection, and where
-//!     sessions are kept, [`transcript::SessionStorage`] with its [`transcript::SessionLog`]
-//!     (`storage`) (pi: SessionManager)
+//!     transcripts are kept, [`transcript::TranscriptStore`] (`store`) (pi:
+//!     `SessionManager`)
 //!   - [`compaction`]: the bounded summary of a conversation, and
 //!     [`compaction::Summarizer`], which makes it (`summarizer`)
 //!   - [`agent`]: [`agent::SessionSetup`], the tools, hooks and prompt sections of one

@@ -1,6 +1,6 @@
 //! What a summary reads: the context before its boundary; the records before the boundary,
 //! which its facts may cite; and the two messages of its request, built the same way when it
-//! is sent and when it is replayed from the session.
+//! is sent and when it is replayed from the transcript.
 
 use anyhow::{Result, anyhow, ensure};
 

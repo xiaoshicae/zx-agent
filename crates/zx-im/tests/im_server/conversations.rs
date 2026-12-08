@@ -131,7 +131,7 @@ async fn the_session_records_the_sender_of_each_message_it_answers_as_its_actor(
     h.updated(&status, text("two")).await;
 
     let id = h.sessions.of(&key("m1")).await.unwrap().remove(0);
-    let stored = Transcript::snapshot(h.sessions.storage.read(&id).await.unwrap()).unwrap();
+    let stored = Transcript::snapshot(h.sessions.store.read(&id).await.unwrap()).unwrap();
     let actors: Vec<Option<&str>> = stored
         .entries()
         .iter()
@@ -145,7 +145,7 @@ async fn the_session_records_the_sender_of_each_message_it_answers_as_its_actor(
 }
 
 #[tokio::test]
-async fn talk_in_a_thread_the_bot_never_joined_reaches_neither_a_worker_nor_the_storage() {
+async fn talk_in_a_thread_the_bot_never_joined_reaches_neither_a_worker_nor_the_store() {
     let mut h = start(Setup {
         steps: vec![FauxStep::text("hi")],
         ..Setup::default()
@@ -174,13 +174,13 @@ async fn a_conversation_of_an_earlier_process_is_followed_without_a_mention() {
     h.say_as(ASKER, "m2", "m1", Addressee::Bot, "first").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.updated(&status, text("first")).await;
-    let storage = Arc::clone(&h.sessions.storage);
+    let store = Arc::clone(&h.sessions.store);
     h.stop().await.unwrap();
 
-    // A new server over the same storage, as after a restart.
+    // A new server over the same store, as after a restart.
     let mut h = start(Setup {
         steps: vec![FauxStep::text("second")],
-        storage: Some(storage),
+        store: Some(store),
         ..Setup::default()
     });
     h.say_as(OTHER, "m3", "m1", Addressee::Nobody, "said while the bot was away")

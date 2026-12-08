@@ -50,8 +50,8 @@ use zx_agent::hooks::{Hook, HookContext, HookResult};
 use zx_agent::policy::{ApprovalMode, PolicyDecision};
 use zx_agent::tools::Tool;
 use zx_agent::transcript::{
-    CompactionSummary, Entry, LoadedSession, MemoryStorage, SessionHeader, SessionList, SessionLog, SessionQuery,
-    SessionStorage, SummaryFact, Transcript,
+    CompactionSummary, Entry, LoadedTranscript, MemoryStore, SummaryFact, Transcript, TranscriptHeader, TranscriptList,
+    TranscriptQuery, TranscriptStore,
 };
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
@@ -393,15 +393,15 @@ impl Hook for HeldAnswer {
 }
 
 /// What the tests know of the sessions the server opens: the scripted model, the `echo`
-/// tool, the storage that keeps them in memory, how often a session was set up, and how
-/// often the server read the storage's headers or listed sessions. It is the agent's session
+/// tool, the store that keeps them in memory, how often a session was set up, and how
+/// often the server read the store's headers or listed sessions. It is the agent's session
 /// setup, which refuses every session when it has a reason to and can be held at a gate, and
-/// its storage, which counts what it is asked and no longer has the sessions it was told to
+/// its store, which counts what it is asked and no longer has the sessions it was told to
 /// forget, as when their files are removed.
 struct Sessions {
     provider: Arc<FauxProvider>,
     echo: Arc<EchoTool>,
-    storage: Arc<MemoryStorage>,
+    store: Arc<MemoryStore>,
     opened: AtomicUsize,
     indexed: AtomicUsize,
     listed: AtomicUsize,
@@ -411,7 +411,7 @@ struct Sessions {
 }
 
 impl Sessions {
-    /// Lose the session `id` from the storage.
+    /// Lose the session `id` from the store.
     fn forget(&self, id: &str) {
         self.forgotten.lock().unwrap().insert(id.to_string());
     }
@@ -422,12 +422,12 @@ impl Sessions {
 
     /// The IDs of the conversation's sessions, most recently active first.
     async fn of(&self, key: &SessionKey) -> Result<Vec<String>, String> {
-        let query = SessionQuery {
+        let query = TranscriptQuery {
             labels: key.labels(),
-            ..SessionQuery::default()
+            ..TranscriptQuery::default()
         };
-        let list = self.storage.list(&query).await.map_err(|error| format!("{error:#}"))?;
-        Ok(list.sessions.into_iter().map(|session| session.id).collect())
+        let list = self.store.list(&query).await.map_err(|error| format!("{error:#}"))?;
+        Ok(list.transcripts.into_iter().map(|listed| listed.id).collect())
     }
 
     /// The agent of every conversation: its `echo` tool asks for approval, which waits
@@ -469,7 +469,7 @@ impl Sessions {
         );
         config.retry = fast_retry(0);
         config.limits = test_limits();
-        config.storage = self.clone();
+        config.store = self.clone();
         config.session_setup = Some(self.clone());
         Agent::new(config).unwrap()
     }
@@ -477,7 +477,7 @@ impl Sessions {
 
 #[async_trait]
 impl SessionSetup for Sessions {
-    async fn setup(&self, header: &SessionHeader) -> anyhow::Result<SessionParts> {
+    async fn setup(&self, header: &TranscriptHeader) -> anyhow::Result<SessionParts> {
         self.opened.fetch_add(1, Ordering::SeqCst);
         if header.labels.values().any(|value| value == "slow-thread")
             && let Some(gate) = &self.setup_gate
@@ -492,30 +492,38 @@ impl SessionSetup for Sessions {
 }
 
 #[async_trait]
-impl SessionStorage for Sessions {
-    async fn create(&self, header: &SessionHeader) -> anyhow::Result<Box<dyn SessionLog>> {
-        self.storage.create(header).await
+impl TranscriptStore for Sessions {
+    async fn create(&self, header: &TranscriptHeader) -> anyhow::Result<()> {
+        self.store.create(header).await
     }
 
-    async fn open(&self, id: &str) -> anyhow::Result<(LoadedSession, Box<dyn SessionLog>)> {
+    async fn open(&self, id: &str) -> anyhow::Result<LoadedTranscript> {
         anyhow::ensure!(!self.is_forgotten(id), "no session {id}");
-        self.storage.open(id).await
+        self.store.open(id).await
     }
 
-    async fn read(&self, id: &str) -> anyhow::Result<LoadedSession> {
-        self.storage.read(id).await
+    async fn append(&self, id: &str, seq: u64, json: &str) -> anyhow::Result<()> {
+        self.store.append(id, seq, json).await
     }
 
-    async fn headers(&self, query: &SessionQuery) -> anyhow::Result<Vec<SessionHeader>> {
+    fn close(&self, id: &str) {
+        self.store.close(id);
+    }
+
+    async fn read(&self, id: &str) -> anyhow::Result<LoadedTranscript> {
+        self.store.read(id).await
+    }
+
+    async fn headers(&self, query: &TranscriptQuery) -> anyhow::Result<Vec<TranscriptHeader>> {
         self.indexed.fetch_add(1, Ordering::SeqCst);
-        let mut headers = self.storage.headers(query).await?;
+        let mut headers = self.store.headers(query).await?;
         headers.retain(|header| !self.is_forgotten(&header.id));
         Ok(headers)
     }
 
-    async fn list(&self, query: &SessionQuery) -> anyhow::Result<SessionList> {
+    async fn list(&self, query: &TranscriptQuery) -> anyhow::Result<TranscriptList> {
         self.listed.fetch_add(1, Ordering::SeqCst);
-        self.storage.list(query).await
+        self.store.list(query).await
     }
 }
 
@@ -549,9 +557,9 @@ struct Setup {
     fail_open: Option<String>,
     setup_gate: Option<Arc<Gate>>,
     history_gate: Option<Arc<Gate>>,
-    /// Where the sessions are kept: a new storage without one, the one an earlier server
+    /// Where the sessions are kept: a new store without one, the one an earlier server
     /// left with one.
-    storage: Option<Arc<MemoryStorage>>,
+    store: Option<Arc<MemoryStore>>,
     /// Where the messages are kept until handled, the one an earlier server left included.
     backlog: Arc<MemoryBacklog>,
     fail_channel: Option<String>,
@@ -596,7 +604,7 @@ impl Default for Setup {
             fail_open: None,
             setup_gate: None,
             history_gate: None,
-            storage: None,
+            store: None,
             backlog: Arc::default(),
             fail_channel: None,
             late: Vec::new(),
@@ -645,7 +653,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     let sessions = Arc::new(Sessions {
         provider: Arc::new(FauxProvider::new(setup.steps)),
         echo: Arc::new(EchoTool::new("echo")),
-        storage: setup.storage.unwrap_or_default(),
+        store: setup.store.unwrap_or_default(),
         opened: AtomicUsize::new(0),
         indexed: AtomicUsize::new(0),
         listed: AtomicUsize::new(0),

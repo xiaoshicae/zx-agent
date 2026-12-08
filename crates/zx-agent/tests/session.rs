@@ -19,7 +19,7 @@ use zx_agent::input::{Input, PendingInput};
 use zx_agent::policy::{ApprovalDecision, ApprovalMode, PolicyContext, PolicyDecision, ToolPolicy};
 use zx_agent::session::SessionError;
 use zx_agent::tools::{Tool, ToolContext, ToolOutput};
-use zx_agent::transcript::{Entry, SessionName};
+use zx_agent::transcript::{Entry, TranscriptName};
 use zx_agent::{Run, Session};
 use zx_testing::{
     Collect, Driven, NotifyingProvider, RunnerSetup, Start, config, header, summarize, take_queued_inputs,
@@ -393,7 +393,7 @@ async fn a_running_session_rejects_a_reasoning_change() {
 #[tokio::test]
 async fn a_session_is_named_while_idle_and_never_during_a_run() {
     let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("after")]).await;
-    let name = |text| SessionName::new(text).unwrap();
+    let name = |text| TranscriptName::new(text).unwrap();
     session.set_name(name("triage")).await.unwrap();
     let mut running = Box::pin(session.prompt("first"));
     provider.wait_for_start(&mut running).await;
@@ -401,7 +401,7 @@ async fn a_session_is_named_while_idle_and_never_during_a_run() {
     session.cancel();
     running.await.unwrap();
     let named = session
-        .with_transcript(|transcript| transcript.session_name().map(|name| name.as_str().to_string()))
+        .with_transcript(|transcript| transcript.name().map(|name| name.as_str().to_string()))
         .unwrap();
     assert_eq!(named.as_deref(), Some("triage"));
     // The name is the session's, not the conversation's: the model never sees it.
@@ -813,7 +813,7 @@ async fn the_reader_gets_a_message_only_once_it_is_recorded() {
 async fn a_session_whose_record_cannot_be_written_says_why_and_closes() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("never sent")]));
     let (session, _) = RunnerSetup {
-        session: Start::with_log(zx_testing::RefusingLog),
+        session: Start::with_records(zx_testing::refuse_every_record),
         ..RunnerSetup::new(config(provider.clone(), vec![]))
     }
     .build()
@@ -832,6 +832,6 @@ async fn a_session_whose_record_cannot_be_written_says_why_and_closes() {
         provider.requests().is_empty(),
         "nothing is asked without a record of it"
     );
-    // What it holds is released, and the agent opens it again from its storage.
+    // What it holds is released, and the agent opens it again from its store.
     assert!(matches!(session.send("again"), Err(SessionError::Closed)));
 }

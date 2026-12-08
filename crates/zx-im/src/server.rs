@@ -85,10 +85,10 @@ const CHAT_LABEL: &str = "im.chat";
 const THREAD_LABEL: &str = "im.thread";
 
 impl SessionKey {
-    /// The labels of this conversation's sessions, whatever storage the agent keeps them in:
+    /// The labels of this conversation's sessions, whatever store the agent keeps them in:
     /// the server gives them to each session it creates for the conversation, and finds the
     /// conversation's sessions again by asking for them
-    /// ([`SessionQuery`](zx_agent::transcript::SessionQuery)). A direct chat has
+    /// ([`TranscriptQuery`](zx_agent::transcript::TranscriptQuery)). A direct chat has
     /// an empty thread label, so that asking for its sessions never finds a thread's.
     pub fn labels(&self) -> BTreeMap<String, String> {
         let thread = self.thread.as_ref().map(|thread| thread.0.clone());
@@ -273,7 +273,7 @@ pub struct ChatConfig {
     pub platform: String,
     pub chat: ChatId,
     /// The agent whose sessions the chat's conversations are, in place of the server's. It
-    /// keeps them in the storage of the server's agent, where the server looks for the
+    /// keeps them in the store of the server's agent, where the server looks for the
     /// session of each conversation as it starts.
     pub agent: Option<Agent>,
     /// The users whose clicks decide approvals in the chat, on its platform, in place of
@@ -287,7 +287,7 @@ pub struct ChatConfig {
 ///
 /// The sessions are the agent's, or in a chat with an agent of its own, that agent's
 /// ([`ServerConfig::chats`]): it chooses the model, tools, policies and limits, and keeps
-/// the sessions in its storage, where [`SessionKey::labels`] marks those of a conversation.
+/// the sessions in its store, where [`SessionKey::labels`] marks those of a conversation.
 /// Their approvals must wait for the host
 /// ([`ApprovalMode::Wait`](zx_agent::policy::ApprovalMode::Wait)): the server posts a card for
 /// each request in the conversation and resolves it when an approver clicks. A session that

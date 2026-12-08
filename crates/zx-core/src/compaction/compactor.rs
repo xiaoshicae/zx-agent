@@ -17,8 +17,8 @@ use crate::events::{Emit, EventKind, RequestKind};
 use crate::guard::{CancelSignal, Priority, Stopped, bounded};
 use crate::time::now_ms;
 use crate::transcript::{
-    CompactionPlan, CompactionSummary, ProjectedMessage, RequestSource, SummarizedBy, SummaryRequest, Transcript,
-    summary_input, summary_messages, without_details,
+    CompactionPlan, CompactionSummary, ProjectedMessage, RequestSource, SummarizedBy, Transcript, summary_input,
+    summary_messages, without_details,
 };
 
 const SUMMARY_INSTRUCTIONS: &str = "Summarize the supplied conversation records. \
@@ -308,9 +308,9 @@ impl<'a> Compactor<'a> {
     fn summarized_by(source: &Source<'_>) -> SummarizedBy {
         match source {
             Source::Records(summarizer, _) => SummarizedBy::Summarizer(summarizer.name().to_string()),
-            Source::Text(_) => SummarizedBy::Request(SummaryRequest {
+            Source::Text(_) => SummarizedBy::Request {
                 instructions: SUMMARY_INSTRUCTIONS.into(),
-            }),
+            },
         }
     }
 

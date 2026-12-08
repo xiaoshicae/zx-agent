@@ -410,10 +410,9 @@ pub const BYTES_PER_TOKEN: usize = 4;
 
 /// An estimate of the tokens the next request's context holds (pi:
 /// `estimateProjectedContextTokens`): the prompt and output tokens counted by the last answer
-/// whose usage still measures the context ([`Transcript::measured_context`]), plus an
-/// estimate from the bytes of the messages after it; without such an answer, an estimate from
-/// all bytes. Only an estimate: the usage counts the request as it was sent, and bytes are not
-/// tokens.
+/// whose usage still measures the context, plus an estimate from the bytes of the messages
+/// after it; without such an answer, an estimate from all bytes. Only an estimate: the usage
+/// counts the request as it was sent, and bytes are not tokens.
 pub fn context_tokens(transcript: &Transcript) -> Result<u64> {
     let (measured, rest) = transcript.measured_context();
     let known = measured.map_or(0, |usage| usage.input_and_output());

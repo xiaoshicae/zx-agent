@@ -36,7 +36,7 @@ pub struct ExecutorSession<'a> {
     /// Its ID, to label what is started for it.
     pub id: &'a str,
     /// Where its records are kept on this machine: its file, or the directory its file is
-    /// in; `None` in memory or in the host's storage. A sandbox that can read the working
+    /// in; `None` in memory or in the host's store. A sandbox that can read the working
     /// directory must not reach them.
     pub location: Option<&'a Path>,
     /// Variables that commands must not see: the API key's and the other credentials'.

@@ -22,7 +22,7 @@ pub(crate) const EVENT_BUFFER: usize = 64;
 /// after its caller has left moves it into a task of its own.
 ///
 /// A run that is dropped while it records an entry leaves the session closed, because
-/// whether the storage got that entry is unknown: [`Session`](super::Session) says how it is
+/// whether the store got that entry is unknown: [`Session`](super::Session) says how it is
 /// opened again. A host that cancels with [`Session::cancel`](super::Session::cancel) and
 /// reads the run to its end never meets this.
 ///

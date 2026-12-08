@@ -2,7 +2,7 @@
 //! line each, most recent first.
 
 use anyhow::Result;
-use zx_agent::transcript::{ListedSession, SessionList};
+use zx_agent::transcript::{ListedTranscript, TranscriptList};
 use zx_app::{SessionPlace, resolve_cwd};
 use zx_util::stdio::{eprint_line, print_line};
 
@@ -29,7 +29,7 @@ pub(crate) async fn run(args: SessionsArgs) -> Result<u8> {
     let directory = place.location(&cwd).unwrap_or_default();
     eprint_line(&format!(
         "[sessions] {} session(s) in {}",
-        list.sessions.len(),
+        list.transcripts.len(),
         visible(&directory.display().to_string())
     ));
     Ok(EXIT_COMPLETED)
@@ -37,8 +37,8 @@ pub(crate) async fn run(args: SessionsArgs) -> Result<u8> {
 
 /// One line per session: short ID, last activity in local time, message count and the
 /// session's name, else its first prompt.
-fn lines(list: &SessionList) -> Vec<String> {
-    list.sessions
+fn lines(list: &TranscriptList) -> Vec<String> {
+    list.transcripts
         .iter()
         .map(|session| {
             format!(
@@ -57,7 +57,7 @@ fn short_id(id: &str) -> String {
     id.chars().take(SHORT_ID_CHARS).collect()
 }
 
-fn preview(session: &ListedSession) -> String {
+fn preview(session: &ListedTranscript) -> String {
     match session.title() {
         Some(title) => preview_text(title),
         None => "(no prompt)".to_string(),
@@ -66,14 +66,14 @@ fn preview(session: &ListedSession) -> String {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::transcript::SessionName;
+    use zx_agent::transcript::TranscriptName;
 
     use super::*;
     use crate::test_support;
 
     #[test]
     fn a_preview_shows_the_first_line_and_marks_what_it_leaves_out() {
-        let session = |prompt: Option<&str>| ListedSession {
+        let session = |prompt: Option<&str>| ListedTranscript {
             first_prompt: prompt.map(str::to_string),
             ..test_support::session("")
         };
@@ -84,8 +84,8 @@ mod tests {
             format!("{}…", "界".repeat(60))
         );
         assert_eq!(preview(&session(None)), "(no prompt)");
-        let named = ListedSession {
-            name: SessionName::new(&"名".repeat(61)),
+        let named = ListedTranscript {
+            name: TranscriptName::new(&"名".repeat(61)),
             ..session(Some("fix the build"))
         };
         assert_eq!(preview(&named), format!("{}…", "名".repeat(60)));

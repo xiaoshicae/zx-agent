@@ -8,7 +8,7 @@ use agent_client_protocol::v1::schema::{ListSessionsRequest, LoadSessionRequest,
 use agent_client_protocol::{Client, Error, ErrorCode};
 use anyhow::{Context, Result};
 use zx_agent::Session;
-use zx_agent::transcript::ListedSession;
+use zx_agent::transcript::ListedTranscript;
 use zx_app::{ConfiguredAgent, resolve_cwd};
 use zx_util::stdio::eprint_line;
 
@@ -99,12 +99,12 @@ pub(super) async fn list(configured: &ConfiguredAgent, request: &ListSessionsReq
     for unreadable in &kept.unreadable {
         eprint_line(&format!("[acp] {}", visible(&unreadable.error)));
     }
-    Ok(kept.sessions.iter().map(session_info).collect())
+    Ok(kept.transcripts.iter().map(session_info).collect())
 }
 
 /// A listed session as the client shows it: its name, else its first prompt, as the title,
 /// and its last activity as the time.
-fn session_info(session: &ListedSession) -> SessionInfo {
+fn session_info(session: &ListedTranscript) -> SessionInfo {
     // RFC 3339 in UTC to the millisecond, as `1970-01-01T00:00:02.000Z`.
     let updated_at = utc_time(session.last_activity_ms).map(|time| format!("{time:.3}"));
     SessionInfo::new(SessionId::new(session.id.as_str()), PathBuf::from(&session.cwd))

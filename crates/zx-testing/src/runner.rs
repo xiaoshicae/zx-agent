@@ -21,7 +21,7 @@ use zx_agent::input::{Input, PendingInput};
 use zx_agent::policy::{ApprovalDecision, ApprovalMode};
 use zx_agent::session::SessionError;
 use zx_agent::tools::Tool;
-use zx_agent::transcript::{LoadedSession, Transcript};
+use zx_agent::transcript::{LoadedTranscript, Transcript};
 use zx_agent::{Agent, AgentConfig, Run, Session};
 
 use crate::sessions::{Seed, Start, header};
@@ -64,7 +64,7 @@ pub fn fast_retry(max_retries: u32) -> RetryPolicy {
 /// its header names.
 pub struct RunnerSetup {
     /// The agent's role. Its `retry`, `limits` and `compaction` are not used: the fields
-    /// below say them, so that a test sets each in one place. Its `storage` keeps a new
+    /// below say them, so that a test sets each in one place. Its `store` keeps a new
     /// session; a session the test wrote is opened where the test wrote it.
     pub config: AgentConfig,
     /// How a failed response is tried again; it is not, by default.
@@ -139,8 +139,8 @@ impl RunnerSetup {
 async fn session_of(mut config: AgentConfig, start: Start) -> anyhow::Result<Session> {
     match start {
         Start::New(options) => Agent::new(config)?.create_session(options).await,
-        Start::Open { storage, id } => {
-            config.storage = storage;
+        Start::Open { store, id } => {
+            config.store = store;
             Agent::new(config)?.open_session(&id).await
         }
     }
@@ -309,7 +309,7 @@ async fn answered(answering: &mut Option<Answering>) -> (String, Option<Approval
 
 /// A read-only copy of `transcript`: its records, and its position in the tree.
 fn copy_of(transcript: &Transcript) -> Transcript {
-    let loaded = LoadedSession {
+    let loaded = LoadedTranscript {
         header: transcript.header().clone(),
         records: transcript
             .entries()
@@ -319,10 +319,8 @@ fn copy_of(transcript: &Transcript) -> Transcript {
         incomplete_tail_bytes: transcript.incomplete_tail_bytes(),
     };
     let mut copy = Transcript::snapshot(loaded).expect("a session's own records load");
-    match transcript.leaf_id() {
-        Some(leaf) => copy.branch(leaf).expect("the leaf is one of the records"),
-        None => copy.reset_leaf(),
-    }
+    copy.branch(transcript.leaf_id())
+        .expect("the leaf is one of the records");
     copy
 }
 

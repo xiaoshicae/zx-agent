@@ -88,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
     config
         .hooks
         .push("redact_secrets", Arc::new(RedactSecrets::new(api_key)));
-    // The agent keeps its sessions in memory unless it is given a storage; this one works
+    // The agent keeps its sessions in memory unless it is given a store; this one works
     // in the current directory.
     let agent = Agent::new(config)?;
     let session = agent.create_session(SessionOptions::new(cwd)).await?;

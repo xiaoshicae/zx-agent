@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use zx_agent::transcript::{ListedSession, SessionQuery};
+use zx_agent::transcript::{ListedTranscript, TranscriptQuery};
 use zx_app::{SessionPlace, resolve_cwd};
 
 /// The file `path`, opened: where it keeps its session ([`SessionPlace::file`]), and the ID
@@ -24,12 +24,12 @@ pub(crate) async fn open(path: &Path, cwd: Option<&Path>) -> Result<(SessionPlac
 
 /// The session `place`, a file, holds; `None` for a file that does not exist yet. A file that
 /// cannot be read as a session is an error.
-async fn held_session(place: &SessionPlace) -> Result<Option<ListedSession>> {
-    let list = place.storage().list(&SessionQuery::default()).await?;
+async fn held_session(place: &SessionPlace) -> Result<Option<ListedTranscript>> {
+    let list = place.store().list(&TranscriptQuery::default()).await?;
     if let Some(unreadable) = list.unreadable.first() {
         bail!("{}", unreadable.error);
     }
-    Ok(list.sessions.into_iter().next())
+    Ok(list.transcripts.into_iter().next())
 }
 
 /// Refuse `--cwd`'s directory, `explicit`, when it is another than `session_cwd`, where the
@@ -57,7 +57,7 @@ fn check_session_cwd(explicit: Option<&Path>, session_cwd: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use zx_agent::ai::Message;
-    use zx_agent::transcript::{SessionHeader, Transcript};
+    use zx_agent::transcript::{Transcript, TranscriptHeader};
 
     use super::*;
 
@@ -69,9 +69,8 @@ mod tests {
         assert_eq!(held_session(&place).await.unwrap(), None);
         assert_eq!(open(&path, None).await.unwrap().1, None);
 
-        let header = SessionHeader::new(Path::new("/w"));
-        let log = place.storage().create(&header).await.unwrap();
-        let mut transcript = Transcript::with_log(header.clone(), log);
+        let header = TranscriptHeader::new(Path::new("/w"));
+        let mut transcript = Transcript::create(place.store(), header.clone()).await.unwrap();
         transcript.append_message(Message::user("q")).await.unwrap();
         drop(transcript);
 

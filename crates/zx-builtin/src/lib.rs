@@ -1,5 +1,5 @@
 //! Everything of zx-agent that runs outside the kernel but ships with it: the built-in tools,
-//! where they run, the built-in policies and hooks, the storage of session files, and the
+//! where they run, the built-in policies and hooks, the store of session files, and the
 //! MCP client. The `zx-agent` crate re-exports this crate as `builtin`.
 //!
 //! - [`tools`]: built-in tools

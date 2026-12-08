@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use zx_agent::ai::ToolDef;
 use zx_agent::builtin::tools::{parse_args, unless_cancelled};
 use zx_agent::tools::{Tool, ToolContext, ToolOutput};
-use zx_agent::transcript::SessionHeader;
+use zx_agent::transcript::TranscriptHeader;
 use zx_app::SessionTools;
 
 use crate::{Attachment, Destination, ImChannel, SessionKey};
@@ -44,7 +44,7 @@ impl SessionTools for SendFiles {
     }
 
     /// `send_file` for the session of a conversation on a channel; none for another session.
-    fn tools(&self, header: &SessionHeader) -> Vec<Arc<dyn Tool>> {
+    fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
         let Some(key) = SessionKey::of_labels(&header.labels) else {
             return Vec::new();
         };
@@ -344,7 +344,7 @@ mod tests {
     fn each_session_of_a_conversation_gets_the_tool_and_no_other_session_does() {
         let channel: Arc<dyn ImChannel> = Arc::new(Files::default());
         let tools = SendFiles::new(&[channel]);
-        let mut header = SessionHeader::new(Path::new("/w"));
+        let mut header = TranscriptHeader::new(Path::new("/w"));
         assert!(tools.tools(&header).is_empty());
         let key = SessionKey {
             platform: "slack".into(),

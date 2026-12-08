@@ -1,14 +1,18 @@
-//! What the tests of session files share: a header, an answer, and the texts a session
-//! projects.
+//! What the tests of session files share: a header, an answer, the texts a transcript
+//! projects, and the transcript of one file, created or opened by the store of that file.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use zx_core::transcript::{SessionHeader, Transcript};
+use anyhow::Result;
+use zx_core::transcript::{Transcript, TranscriptHeader};
 
+use super::JsonlStore;
+use super::file::read_header;
 use crate::ai::{AssistantMessage, ContentBlock, Message, StopReason, UserMessage};
 
-pub(super) fn header() -> SessionHeader {
-    SessionHeader::new(Path::new("/tmp"))
+pub(super) fn header() -> TranscriptHeader {
+    TranscriptHeader::new(Path::new("/tmp"))
 }
 
 pub(super) fn assistant(text: &str) -> Message {
@@ -32,4 +36,16 @@ pub(super) fn texts(transcript: &Transcript) -> Vec<String> {
             Message::ToolResult(result) => result.content.clone(),
         })
         .collect()
+}
+
+/// A new transcript in the file `path`, made by the store of that one file.
+pub(super) async fn create_file(path: &Path) -> Result<Transcript> {
+    Transcript::create(Arc::new(JsonlStore::file(path)), header()).await
+}
+
+/// The transcript in the file `path`, opened for appending by a store of that one file of its
+/// own, as another process would open it.
+pub(super) async fn open_file(path: &Path) -> Result<Transcript> {
+    let id = read_header(path)?.id;
+    Transcript::open(Arc::new(JsonlStore::file(path)), &id).await
 }

@@ -1,14 +1,15 @@
 //! Kernel of zx-agent: the agent and its sessions, the runner and the step loop, and the
 //! interfaces the kernel defines for everything scenario-specific (tools, policies, hooks,
-//! summarizers, session storage, session setup). The `zx-agent` crate re-exports it whole,
-//! module by module.
+//! summarizers, the transcript store, session setup). The `zx-agent` crate re-exports it
+//! whole, module by module.
 //!
 //! One module per domain, from the bottom layer up. A module uses only modules listed before
 //! it, named in brackets where it uses any; the crate's tests check the source against this
 //! list:
 //!
 //! - [`transcript`]: the append-only record tree of a session, every record's format and
-//!   rules, the projection the model sees, and where sessions are kept (pi: SessionManager)
+//!   rules, the projection the model sees, and where transcripts are kept (pi:
+//!   `SessionManager`)
 //! - `guard`: a run's cancellation as host code sees it ([`CancelSignal`]), and the bound on
 //!   the calls into hooks, policies and summarizers
 //! - [`tools`]: the tool interface, the tools of a session, and which of them a run offers
@@ -64,8 +65,8 @@
 //!     `runner/step_loop/context.rs` (input and hook edits), `runner/failure.rs` (omitting a
 //!     failed answer before another attempt or a continuation)
 //! - **Session names**
-//!   - records: `transcript/name.rs` (the `session_info` record, the latest name),
-//!     `transcript/storage.rs` (the name a listing shows)
+//!   - records: `transcript/name.rs` (the `name` record, the latest name),
+//!     `transcript/store.rs` (the name a listing shows)
 //!   - acts: `session.rs` (naming a session while idle)
 //! - **Tool policies and approval**
 //!   - records: none; decisions and approvals are not recorded
@@ -89,11 +90,10 @@
 //! A host makes an [`Agent`] from an [`AgentConfig`], asks it for a [`Session`], and reads
 //! the [`Run`] each prompt returns. The extension interfaces are [`tools::Tool`],
 //! [`policy::ToolPolicy`], [`hooks::Hook`], [`compaction::Summarizer`],
-//! [`agent::SessionSetup`], and [`transcript::SessionStorage`] with its
-//! [`transcript::SessionLog`]; approvals are answered through the session. The storage in
-//! memory ships with the kernel; the storage of session files, the built-in tools,
-//! executors, policies and hooks live in the `zx-builtin` crate, providers in crates such as
-//! `zx-ai-openai`.
+//! [`agent::SessionSetup`], and [`transcript::TranscriptStore`]; approvals are answered
+//! through the session. The store in memory ships with the kernel; the store of session
+//! files, the built-in tools, executors, policies and hooks live in the `zx-builtin` crate,
+//! providers in crates such as `zx-ai-openai`.
 
 // The modules name the model layer and the shared helpers by these crate-root paths.
 use zx_ai as ai;

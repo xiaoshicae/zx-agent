@@ -14,7 +14,7 @@ use zx_agent::builtin::output_store::{OutputStore, OutputStoreConfig, SpillOutpu
 use zx_agent::builtin::tools::{self, EXECUTOR_TOOL_NAMES, FileMutationQueue, READ_OUTPUT};
 use zx_agent::hooks::HookChain;
 use zx_agent::tools::Tool;
-use zx_agent::transcript::SessionHeader;
+use zx_agent::transcript::TranscriptHeader;
 
 use super::execution::{ExecutorFactory, ExecutorSession};
 use super::{SessionPlace, SessionTools};
@@ -66,7 +66,7 @@ impl SessionSetup for PerSession {
     /// Each time a session is made or opened: a look at its working directory and a read of
     /// the project's instructions, synchronous but small and bounded by the instructions' size
     /// limit; then the start of the session's executor, such as its container.
-    async fn setup(&self, header: &SessionHeader) -> Result<SessionParts> {
+    async fn setup(&self, header: &TranscriptHeader) -> Result<SessionParts> {
         let cwd = Path::new(&header.cwd);
         // A new session's directory was just resolved; one that is opened again may have
         // lost its own since.

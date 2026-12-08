@@ -76,7 +76,7 @@
 2. **由模型决定何时停止。** 工具失败（找不到、参数无效、被策略拒绝、执行报错、panic、同一回答里重复的调用编号）都变成 `is_error` 的工具结果，循环继续（`crates/zx-core/src/runner/step_loop/tools.rs`）。
 3. **并行执行工具分三个阶段：** 逐个检查 → 并发执行 → 按调用顺序写结果。只要有一个工具是 `Sequential`，整批改为串行。
 4. **回复因 `Length` 截断时，不执行其中的工具调用。**
-5. **会话只追加。** 不改写、不删除已写入的记录；`SessionLog::append` 成功后才更新内存（`crates/zx-core/src/transcript.rs`）。唯一的例外是 JSONL 文件在打开之后、追加下一条记录之前，截掉崩溃或写入失败留下的未完成尾记录。一次写入失败、超时或被中断后不再写入，会话在那次操作结束时自行关闭。一个会话同一时间只有一个写入者（JSONL 用 `flock`）。只读写当前格式（`SESSION_VERSION`，现为 17），其他版本一律拒绝，格式变化时提高版本号；此后改格式时新代码仍要读得了版本 17 及之后的会话，读取与测试随那次改动一起加上（D15、D60）。
+5. **会话只追加。** 不改写、不删除已写入的记录；`TranscriptStore::append` 成功后才更新内存（`crates/zx-core/src/transcript.rs`）。唯一的例外是 JSONL 文件在打开之后、追加下一条记录之前，截掉崩溃或写入失败留下的未完成尾记录。一次写入失败、超时或被中断后不再写入，会话在那次操作结束时自行关闭。会话不会分叉：已有的 `seq` 一律拒绝；内存与 JSONL 在打开时拒绝第二个写入者（JSONL 用 `flock`），数据库允许两个都打开，靠记录的唯一键让后写入同一个 `seq` 的那个失败。只读写当前格式（`TRANSCRIPT_VERSION`，现为 18），其他版本一律拒绝，格式变化时提高版本号，不写读取旧版本的代码；SDK 正式上线后才需要兼容旧版本（D15）。
 6. **发给模型的上下文就是会话投影，系统提示词也在其中。** 系统提示词以 system 消息记录，变化时只追加变化的段落（`crates/zx-ai/src/system_prompt.rs`）。重试时用 `context_edit` 省略失败的回答再续跑，不重复用户消息（`crates/zx-core/src/runner/failure.rs`）。
 7. **会话写入失败时立即停止运行**（审计要求）：循环不再执行后续步骤，运行以 `Failed` 结束，即使同时被取消。
 8. **工具输出必须截断**（`crates/zx-builtin/src/tools/truncate.rs`）；耗时的工具必须响应 `ToolContext::cancel`；文件写入一旦开始就写完，调用被丢弃也一样（`Executor::write_file`）。
@@ -93,6 +93,6 @@
 | 工具 | 遵守不变量 8；参数是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-builtin/src/tools/` |
 | 策略 | 无法判断时返回 `Deny`，所有策略取最严的结论；钩子不做放行判断 | `crates/zx-builtin/src/policy/` |
 | 钩子 | 回调必须异步让出执行权，`transform_context` 不能追加 system 消息；运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-agent/tests/hook_contract.rs` |
-| 会话存储 | `append` 存好才返回，一个会话一个写入者，接口里不出现文件路径；列出时用 `SessionList::new` 排序与截断，读头部时把读得出的头部都交给 `SessionQuery::arrange_headers` | `crates/zx-core/src/transcript/memory.rs`；只换写入方式时 `crates/zx-agent/tests/runner.rs` 的 `TableLog` |
+| 会话存储 | 实现 `TranscriptStore`：`append` 存好才返回，已有的 `seq` 拒绝而不覆盖（`check_seq`）；第二个写入者在打开或追加时失败；在最后一个 `.await` 之后才把调用方登记为写入者，`close` 是同步的、不等慢操作；接口里不出现文件路径；列出时用 `TranscriptList::new` 排序与截断（整份读出再回放的用 `TranscriptList::replay`），读头部时把读得出的头部都交给 `TranscriptQuery::arrange_headers` | `crates/zx-core/src/transcript/memory.rs`；数据库式的 `crates/zx-agent/tests/session_storage.rs` 的 `TableStore` |
 | 接入方式（如 Web 服务） | 独立的 crate，不放进库 `zx-agent`：只要内核时依赖 `zx-core`；与命令行共用配置时依赖 `zx-app`，经 `Application` 得到 agent（D34），收尾用 `zx_app::shutdown` | `crates/zx-cli`、`crates/zx-im` |
 | IM 平台 | `zx-im` 的 `platform` 下一个模块实现 `ImChannel`：收到的消息经 `Inlet` 先存入 backlog 再确认投递（去重也在这里）；用 `platform.rs` 的共用件（地址检查 `address` 与 `ApiBase`、一次投递的存入 `keep`、限频 `Pacer` 与 `RateLimitWaits`、`split_text`、`next_message`、`Connection` 与 `Ended`），文案用 `CardLabels`。它的 `im.toml` 段、默认的变量名、要对命令隐藏的密钥变量与 `PlatformFactory` 都在这个模块里，在 `platform::built_in` 登记；可选的平台放在 cargo feature 后 | `crates/zx-im/src/platform/slack.rs`；`crates/zx-im/tests/im_server/main.rs` 的 `FakeChannel` |

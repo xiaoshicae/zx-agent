@@ -121,7 +121,7 @@ fn in_directory(dir: &Path) -> Result<Stores> {
 async fn in_postgres(url: &str) -> Result<Stores> {
     let database = Database::open(connection(url)?).await.map_err(anyhow::Error::msg)?;
     Ok(Stores {
-        place: SessionPlace::from_storage(Arc::new(PostgresSessions::new(Arc::clone(&database)))),
+        place: SessionPlace::from_store(Arc::new(PostgresSessions::new(Arc::clone(&database)))),
         statuses: Arc::new(PostgresStatuses::new(Arc::clone(&database))),
         backlog: Arc::new(PostgresBacklog::new(Arc::clone(&database))),
         usage_store: Some(Arc::new(PostgresUsage::new(Arc::clone(&database)))),

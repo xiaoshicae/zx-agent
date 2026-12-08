@@ -5,13 +5,13 @@
 use super::*;
 
 /// An agent of a chat's own: it answers with `steps` of a model of its own, and keeps its
-/// sessions in `storage`, where the server's agent keeps them.
-fn own_agent(storage: &Arc<MemoryStorage>, steps: Vec<FauxStep>) -> (Agent, Arc<FauxProvider>) {
+/// sessions in `store`, where the server's agent keeps them.
+fn own_agent(store: &Arc<MemoryStore>, steps: Vec<FauxStep>) -> (Agent, Arc<FauxProvider>) {
     let provider = Arc::new(FauxProvider::new(steps));
     let mut config = config(provider.clone(), Vec::new());
     config.retry = fast_retry(0);
     config.limits = test_limits();
-    config.storage = storage.clone();
+    config.store = store.clone();
     (Agent::new(config).unwrap(), provider)
 }
 
@@ -27,12 +27,12 @@ fn own_settings(chat: &str, agent: Option<Agent>, approver: Option<&str>) -> Cha
     }
 }
 
-/// A server over `storage` whose model answers with `steps`, where the direct chat has the
+/// A server over `store` whose model answers with `steps`, where the direct chat has the
 /// agent `own` of its own.
-fn start_with_own_agent(storage: &Arc<MemoryStorage>, steps: Vec<FauxStep>, own: Agent) -> Harness {
+fn start_with_own_agent(store: &Arc<MemoryStore>, steps: Vec<FauxStep>, own: Agent) -> Harness {
     let mut setup = Setup {
         steps,
-        storage: Some(Arc::clone(storage)),
+        store: Some(Arc::clone(store)),
         ..Setup::default()
     };
     setup.config.chats = vec![own_settings(DIRECT, Some(own), None)];
@@ -41,9 +41,9 @@ fn start_with_own_agent(storage: &Arc<MemoryStorage>, steps: Vec<FauxStep>, own:
 
 #[tokio::test]
 async fn a_chat_with_an_agent_of_its_own_is_answered_by_it() {
-    let storage = Arc::new(MemoryStorage::default());
-    let (own, provider) = own_agent(&storage, vec![FauxStep::text("from the chat's agent")]);
-    let mut h = start_with_own_agent(&storage, vec![FauxStep::text("from the server's agent")], own);
+    let store = Arc::new(MemoryStore::default());
+    let (own, provider) = own_agent(&store, vec![FauxStep::text("from the chat's agent")]);
+    let mut h = start_with_own_agent(&store, vec![FauxStep::text("from the server's agent")], own);
     h.say_directly("d1", "hello").await;
     let status = h.posted(&direct(), text(&h.replies.working)).await;
     h.updated(&status, text("from the chat's agent")).await;
@@ -58,18 +58,18 @@ async fn a_chat_with_an_agent_of_its_own_is_answered_by_it() {
 
 #[tokio::test]
 async fn a_conversation_with_a_chat_s_own_agent_goes_on_in_its_session_after_a_restart() {
-    let storage = Arc::new(MemoryStorage::default());
-    let (own, _) = own_agent(&storage, vec![FauxStep::text("one")]);
-    let mut h = start_with_own_agent(&storage, Vec::new(), own);
+    let store = Arc::new(MemoryStore::default());
+    let (own, _) = own_agent(&store, vec![FauxStep::text("one")]);
+    let mut h = start_with_own_agent(&store, Vec::new(), own);
     h.say_directly("d1", "first").await;
     let status = h.posted(&direct(), text(&h.replies.working)).await;
     h.updated(&status, text("one")).await;
     h.stop().await.unwrap();
 
-    // A new server over the same storage, as after a restart: the session the chat's agent
+    // A new server over the same store, as after a restart: the session the chat's agent
     // made is found where the server's agent looks.
-    let (own, provider) = own_agent(&storage, vec![FauxStep::text("two")]);
-    let mut h = start_with_own_agent(&storage, Vec::new(), own);
+    let (own, provider) = own_agent(&store, vec![FauxStep::text("two")]);
+    let mut h = start_with_own_agent(&store, Vec::new(), own);
     h.say_directly("d2", "second").await;
     let status = h.posted(&direct(), text(&h.replies.working)).await;
     h.updated(&status, text("two")).await;

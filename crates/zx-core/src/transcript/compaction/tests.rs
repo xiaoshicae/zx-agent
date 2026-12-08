@@ -148,7 +148,7 @@ async fn compactions_are_branch_local_and_references_to_other_branches_are_rejec
         .await
         .unwrap();
     let compacted = transcript.messages();
-    transcript.branch(&old).unwrap();
+    transcript.branch(Some(&old)).unwrap();
     let other = transcript
         .append_message(Message::user("different branch"))
         .await
@@ -165,7 +165,7 @@ async fn compactions_are_branch_local_and_references_to_other_branches_are_rejec
     let mut invalid = plan(&transcript, &other);
     invalid.first_kept_entry_id = kept;
     assert!(transcript.append_compaction_started(invalid).await.is_err());
-    transcript.branch(&done).unwrap();
+    transcript.branch(Some(&done)).unwrap();
     assert_eq!(transcript.messages(), compacted);
 }
 
@@ -399,7 +399,7 @@ async fn a_start_records_either_the_request_or_the_name_of_the_summarizer() {
         .await
         .unwrap();
 
-    // The records as the session's log was given them.
+    // The records as the transcript's store was given them.
     let records = records_of(&transcript);
     let lines: Vec<serde_json::Value> = records
         .iter()
@@ -423,13 +423,13 @@ async fn a_start_records_either_the_request_or_the_name_of_the_summarizer() {
             _ => None,
         })
         .collect();
-    assert!(matches!(recorded[0], SummarizedBy::Request(request) if request.instructions == "Summarize"));
+    assert!(matches!(recorded[0], SummarizedBy::Request { instructions } if instructions == "Summarize"));
     assert_eq!(recorded[1], &SummarizedBy::Summarizer("notes".into()));
     assert_eq!(reopened.messages().len(), 2, "the summary and the latest input");
 }
 
 #[tokio::test]
-async fn a_summarizer_needs_a_name_and_has_no_request_in_the_session() {
+async fn a_summarizer_needs_a_name_and_has_no_request_in_the_transcript() {
     let mut transcript = Transcript::in_memory(header());
     let (_, kept) = seeded(&mut transcript).await;
     let nameless = CompactionPlan {
@@ -490,7 +490,7 @@ fn exchange(id: &str) -> [Message; 2] {
     [Message::Assistant(assistant), Message::ToolResult(result)]
 }
 
-/// A session whose latest run, for "the task", made two calls, c1 and c2, after an earlier
+/// A transcript whose latest run, for "the task", made two calls, c1 and c2, after an earlier
 /// question: the IDs of the earlier question, of the task, and of the two calls.
 async fn a_run_with_two_calls() -> (Transcript, [String; 4]) {
     let mut transcript = Transcript::in_memory(header());

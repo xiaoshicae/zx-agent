@@ -1,7 +1,7 @@
 //! One JSONL session file: a header line, then one record per line.
 //!
-//! Its functions block on the file system: the storage runs them on a blocking thread
-//! (`JsonlStorage::blocking`), and records reach the file on a writer thread of their own.
+//! Its functions block on the file system: the store runs them on a blocking thread
+//! (`JsonlStore::blocking`), and records reach the file on a writer thread of their own.
 //!
 //! - `tests`, compiled for tests only: the file's lock, reading it, repairing its end, and
 //!   appending to it
@@ -15,11 +15,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use async_trait::async_trait;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
-use zx_core::transcript::{LoadedSession, LogRecord, SessionHeader, SessionLog};
+use zx_core::transcript::{LoadedTranscript, TranscriptHeader, check_seq};
 
 /// The longest header line read from a file that may not be a session at all.
 const MAX_HEADER_BYTES: u64 = 1024 * 1024;
@@ -29,12 +28,12 @@ const MAX_HEADER_BYTES: u64 = 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HeaderLine {
-    Session(SessionHeader),
+    Session(TranscriptHeader),
 }
 
 /// The header in `line`, the first line of the session file at `path` that is not blank;
 /// `None` when the file has no such line.
-fn header_in(line: Option<&[u8]>, path: &Path) -> Result<SessionHeader> {
+fn header_in(line: Option<&[u8]>, path: &Path) -> Result<TranscriptHeader> {
     let line = line.ok_or_else(|| anyhow!("session file {} is empty", path.display()))?;
     let HeaderLine::Session(header) =
         serde_json::from_slice(line).with_context(|| format!("{}: invalid session header", path.display()))?;
@@ -52,7 +51,8 @@ fn cannot_read(path: &Path) -> String {
 }
 
 /// A session file open for appending. On Unix it holds an exclusive `flock(2)` lock until it
-/// is dropped, so a second writer, in this process or another, cannot open the same file.
+/// is dropped or a write fails, so a second writer, in this process or another, cannot open
+/// the same file while this one can write.
 pub(super) struct JsonlFile {
     path: PathBuf,
     target: Target,
@@ -65,7 +65,9 @@ enum Target {
     /// The file as it was found: read and locked, not yet changed.
     Unrepaired(Unrepaired),
     Writer(Writer),
-    /// The writer's thread could not be started, so the file takes no records.
+    /// An append failed: the writer's thread could not be started, or the write may have left
+    /// part of a line, which the next record would be glued to. The file takes no more
+    /// records; opening the session again repairs its end.
     Unusable,
 }
 
@@ -81,7 +83,7 @@ impl Target {
         match self {
             Self::Writer(writer) => Ok(writer),
             Self::Unrepaired(_) | Self::Unusable => {
-                bail!("the session writer could not be started, so the file takes no more records")
+                bail!("an earlier write of the session file failed, so it takes no more records")
             }
         }
     }
@@ -195,7 +197,7 @@ impl JsonlFile {
     /// Create a new file holding only `header`. Fails if the file exists. Unlike pi, the
     /// header is written immediately, so even a run that crashes before the first answer
     /// leaves a record.
-    pub(super) fn create(path: &Path, header: &SessionHeader) -> Result<Self> {
+    pub(super) fn create(path: &Path, header: &TranscriptHeader) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             crate::fs::create_private_dir(parent)
                 .with_context(|| format!("cannot create the session directory {}", parent.display()))?;
@@ -222,8 +224,8 @@ impl JsonlFile {
 
     /// Lock an existing file and read its header and records without changing it. An
     /// incomplete last line is left out, and repaired before the first record is appended
-    /// ([`JsonlStorage`](super::JsonlStorage) says when it occurs).
-    pub(super) fn open(path: &Path) -> Result<(LoadedSession, Self)> {
+    /// ([`JsonlStore`](super::JsonlStore) says when it occurs).
+    pub(super) fn open(path: &Path) -> Result<(LoadedTranscript, Self)> {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
@@ -251,6 +253,23 @@ impl JsonlFile {
         Ok((loaded, opened))
     }
 
+    /// Append record `seq`, whose JSON is `json`, as one line, and return once the file has
+    /// it. Fails when `seq` is not the next record's, and after a write failed.
+    pub(super) async fn append(&mut self, seq: u64, json: &str) -> Result<()> {
+        check_seq(seq, self.next_seq).with_context(|| format!("session file {}", self.path.display()))?;
+        // The line survives a crash of this process, not of the machine: there is no fsync.
+        let mut line = String::with_capacity(json.len() + 1);
+        line.push_str(json);
+        line.push('\n');
+        let written = self.target.writer()?.write(line).await;
+        if let Err(error) = written {
+            self.target = Target::Unusable;
+            return Err(error.context(format!("cannot write session file {}", self.path.display())));
+        }
+        self.next_seq += 1;
+        Ok(())
+    }
+
     /// Records of the file at `path` go to `writer`, so tests can make writes fail. No
     /// header is written.
     #[cfg(test)]
@@ -265,14 +284,14 @@ impl JsonlFile {
 
 /// Read a session file without locking or changing it. An incomplete last line, such as a
 /// record that a writer has not finished, is left out.
-pub(super) fn read(path: &Path) -> Result<LoadedSession> {
+pub(super) fn read(path: &Path) -> Result<LoadedTranscript> {
     let content = std::fs::read(path).with_context(|| cannot_read(path))?;
     parse(&content, path)
 }
 
 /// Read only the header of a session file, without locking or changing it. Blank lines
 /// before it are skipped, as [`parse`] skips them.
-pub(super) fn read_header(path: &Path) -> Result<SessionHeader> {
+pub(super) fn read_header(path: &Path) -> Result<TranscriptHeader> {
     let file = File::open(path).with_context(|| cannot_read(path))?;
     let mut lines = BufReader::new(file).take(MAX_HEADER_BYTES);
     let mut line = Vec::new();
@@ -288,7 +307,7 @@ pub(super) fn read_header(path: &Path) -> Result<SessionHeader> {
 
 /// The header and complete records of `content`, with the length of an incomplete last
 /// line.
-fn parse(content: &[u8], path: &Path) -> Result<LoadedSession> {
+fn parse(content: &[u8], path: &Path) -> Result<LoadedTranscript> {
     // A short final write can end inside a UTF-8 character, so check one record at a
     // time rather than rejecting the whole file during UTF-8 decoding.
     let mut lines = Vec::new();
@@ -311,7 +330,7 @@ fn parse(content: &[u8], path: &Path) -> Result<LoadedSession> {
         let record = std::str::from_utf8(raw).with_context(|| format!("{}: record {position}", path.display()))?;
         records.push(record.trim_end().to_string());
     }
-    Ok(LoadedSession {
+    Ok(LoadedTranscript {
         header,
         records,
         incomplete_tail_bytes: incomplete.map_or(0, |start| content.len() - start),
@@ -330,26 +349,6 @@ impl Unrepaired {
         }
         .with_context(|| format!("cannot repair session file {}", path.display()))?;
         Ok(Box::new(file))
-    }
-}
-
-#[async_trait]
-impl SessionLog for JsonlFile {
-    async fn append(&mut self, record: &LogRecord<'_>) -> Result<()> {
-        record
-            .check_seq(self.next_seq)
-            .with_context(|| format!("session file {}", self.path.display()))?;
-        // The line survives a crash of this process, not of the machine: there is no fsync.
-        let mut line = String::with_capacity(record.json.len() + 1);
-        line.push_str(record.json);
-        line.push('\n');
-        self.target
-            .writer()?
-            .write(line)
-            .await
-            .with_context(|| format!("cannot write session file {}", self.path.display()))?;
-        self.next_seq += 1;
-        Ok(())
     }
 }
 

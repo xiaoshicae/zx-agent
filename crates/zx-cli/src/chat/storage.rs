@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use zx_agent::transcript::{ListedSession, SessionList};
+use zx_agent::transcript::{ListedTranscript, TranscriptList};
 use zx_app::{SessionPlace, resolve_cwd};
 
 use crate::render::visible;
@@ -124,7 +124,7 @@ async fn resume_target(place: &SessionPlace, cwd: Option<&Path>, resume: Resume<
                 .with_context(|| format!("--resume: no single session to resume in {}", directory.display()))?;
             Ok(First::Resume(session.id.clone()))
         }
-        Resume::Latest => Ok(match list.sessions.first() {
+        Resume::Latest => Ok(match list.transcripts.first() {
             Some(session) => First::Resume(session.id.clone()),
             None => First::NothingToResume(format!(
                 "[chat] no earlier session of this directory in {}; starting a new one",
@@ -136,11 +136,11 @@ async fn resume_target(place: &SessionPlace, cwd: Option<&Path>, resume: Resume<
 
 /// The one session of `list` whose ID starts with `prefix`. Fails when none or several match,
 /// or when `prefix` is empty.
-fn session_with_id_prefix<'a>(list: &'a SessionList, prefix: &str) -> Result<&'a ListedSession> {
+fn session_with_id_prefix<'a>(list: &'a TranscriptList, prefix: &str) -> Result<&'a ListedTranscript> {
     if prefix.is_empty() {
         bail!("an empty session ID matches every session");
     }
-    let mut matches = list.sessions.iter().filter(|session| session.id.starts_with(prefix));
+    let mut matches = list.transcripts.iter().filter(|session| session.id.starts_with(prefix));
     match (matches.next(), matches.next()) {
         (Some(session), None) => Ok(session),
         (None, _) => bail!("no session ID starts with {prefix}"),
@@ -163,8 +163,8 @@ mod tests {
     use super::*;
     use crate::test_support;
 
-    fn session(id: &str, last_activity_ms: u64) -> ListedSession {
-        ListedSession {
+    fn session(id: &str, last_activity_ms: u64) -> ListedTranscript {
+        ListedTranscript {
             cwd: "/w".into(),
             last_activity_ms,
             ..test_support::session(id)
@@ -181,8 +181,8 @@ mod tests {
 
     #[test]
     fn resuming_by_id_needs_a_prefix_that_matches_exactly_one_session() {
-        let list = SessionList {
-            sessions: vec![session("abc1", 2), session("abd2", 1)],
+        let list = TranscriptList {
+            transcripts: vec![session("abc1", 2), session("abd2", 1)],
             unreadable: vec![],
         };
         assert_eq!(session_with_id_prefix(&list, "abc").unwrap().id, "abc1");

@@ -13,7 +13,7 @@ use zx_agent::hooks::{Hook, HookContext, HookResult};
 use zx_agent::input::Input;
 use zx_agent::policy::{PolicyContext, PolicyDecision, ToolPolicy};
 use zx_agent::tools::ToolOutput;
-use zx_agent::transcript::{CustomMessage, Entry, SessionHeader, Transcript};
+use zx_agent::transcript::{CustomMessage, Entry, Transcript, TranscriptHeader};
 use zx_testing::{Driven, EchoTool, RunnerSetup, Seed, Start, config, custom_type, header};
 
 /// What a policy or a hook was told about the run: the labels and the actor.
@@ -100,7 +100,7 @@ fn recorded_actors(transcript: &Transcript) -> Vec<Option<String>> {
 #[tokio::test]
 async fn a_policy_is_told_the_labels_of_the_session_and_who_sent_the_input() {
     let labels = BTreeMap::from([("tenant".to_string(), "acme".to_string())]);
-    let seed = Seed::in_memory(SessionHeader {
+    let seed = Seed::in_memory(TranscriptHeader {
         labels: labels.clone(),
         ..header()
     })

@@ -11,7 +11,7 @@ use agent_client_protocol::v1::schema::{
 };
 use anyhow::Result;
 use zx_agent::Session;
-use zx_agent::transcript::SessionName;
+use zx_agent::transcript::TranscriptName;
 
 use super::updates;
 use crate::render::preview_text;
@@ -24,7 +24,7 @@ const COMPACT: &str = "compact";
 /// A prompt that is one of the agent's commands.
 pub(super) enum Command {
     /// `/name <name>`: name the session.
-    Name(SessionName),
+    Name(TranscriptName),
     /// `/compact`: summarize the old part of the conversation.
     Compact,
     /// A command without what it needs, or with what it does not take, and how to use it.
@@ -38,7 +38,7 @@ pub(super) fn parse(text: &str) -> Option<Command> {
     let text = text.trim();
     let (word, input) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
     match word.strip_prefix('/')? {
-        NAME => Some(match SessionName::new(input) {
+        NAME => Some(match TranscriptName::new(input) {
             Some(name) => Command::Name(name),
             None => Command::Invalid("give the session a name: /name <name>"),
         }),
@@ -74,7 +74,7 @@ pub(super) async fn name(
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
     session: &Session,
-    name: SessionName,
+    name: TranscriptName,
 ) -> Result<PromptResponse> {
     // The title `session/list` gives the session from now on.
     let title = preview_text(name.as_str());

@@ -45,7 +45,7 @@ pub struct RequestConfigEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum RequestSource {
-    /// A task request: the session projection at this request entry's parent, not at the
+    /// A task request: the projection at this request entry's parent, not at the
     /// current leaf.
     Task,
     /// A summary request: what a compaction read, the context before its boundary at its
@@ -186,11 +186,11 @@ impl Transcript {
     }
 
     /// The instructions of the request that makes the summary of the compaction `start`
-    /// began. An error when a summarizer of the host makes it: the session then holds no
-    /// request for it.
+    /// began. An error when a summarizer of the host makes it: the transcript then holds
+    /// no request for it.
     fn summary_instructions(start: &CompactionStartedEntry) -> Result<&str> {
         match &start.by {
-            SummarizedBy::Request(request) => Ok(&request.instructions),
+            SummarizedBy::Request { instructions } => Ok(instructions),
             SummarizedBy::Summarizer(name) => {
                 bail!("compaction {} is summarized by {name:?}, not by a request", start.id)
             }
@@ -288,7 +288,7 @@ mod tests {
             .await
             .unwrap();
         let foreign = config_ids(&transcript).pop().unwrap();
-        transcript.branch(&first).unwrap();
+        transcript.branch(Some(&first)).unwrap();
         let last = transcript
             .record_request(&request_for("first"), "p", json!({}), RequestSource::Task)
             .await

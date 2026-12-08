@@ -10,7 +10,7 @@ use zx_agent::builtin::images::fit;
 use zx_agent::events::{RunOutcome, RunReport};
 use zx_agent::input::{Input, PendingInput};
 use zx_agent::session::SessionError;
-use zx_agent::transcript::{CustomMessage, CustomType, SessionQuery};
+use zx_agent::transcript::{CustomMessage, CustomType, TranscriptQuery};
 use zx_agent::{Agent, Session, SessionOptions, compaction};
 use zx_app::shutdown::next_event;
 
@@ -35,7 +35,7 @@ const MAX_IMAGES: usize = 4;
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
 /// The session while the conversation holds it. Dropping it closes the session, which frees
-/// its place in the storage and everything set up for it.
+/// its place in the store and everything set up for it.
 pub(super) struct Opened {
     // Shared with the task that reads the current run, as a Session is meant to be:
     // meanwhile the worker steers, cancels and takes queued input through it.
@@ -255,7 +255,7 @@ impl Outlet {
     /// is not made. A session the conversation has already, such as one `/new` started, is
     /// opened as it is, however little it holds.
     ///
-    /// A session the storage no longer has, such as one whose file was removed, is reported
+    /// A session the store no longer has, such as one whose file was removed, is reported
     /// and replaced as if the conversation were new; any other failure is the caller's to
     /// report, and the next message tries again.
     pub(super) async fn open(&self, mention: Option<&MessageRef>) -> Result<Opened, String> {
@@ -283,12 +283,12 @@ impl Outlet {
         Ok(opened)
     }
 
-    /// Whether the storage still has the conversation's session `id`. A storage that cannot
+    /// Whether the store still has the conversation's session `id`. A store that cannot
     /// tell counts as having it, so that a passing failure never starts a new session.
     async fn still_kept(&self, id: &str) -> bool {
-        let query = SessionQuery {
+        let query = TranscriptQuery {
             labels: self.key.labels(),
-            ..SessionQuery::default()
+            ..TranscriptQuery::default()
         };
         match self.shared.agent_of(&self.key).session_headers(&query).await {
             Ok(headers) => headers.iter().any(|header| header.id == id),
@@ -332,7 +332,7 @@ impl Outlet {
         };
         match created {
             Ok(opened) => {
-                // The session held so far is closed here; it stays in the storage.
+                // The session held so far is closed here; it stays in the store.
                 drop(open);
                 self.post(self.replies().new_session.clone()).await;
                 Some(opened)

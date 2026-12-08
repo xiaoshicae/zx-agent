@@ -3,7 +3,7 @@
 //!
 //! - `file`: one session file: its lock, reading it, repairing its end, and appending to it
 //! - `test_support` and `tests`, compiled for tests only: what the tests of session files
-//!   share, and the tests of the storage
+//!   share, and the tests of the store
 
 mod file;
 #[cfg(test)]
@@ -11,37 +11,50 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use zx_core::transcript::{
-    ListedSession, LoadedSession, SessionHeader, SessionList, SessionLog, SessionQuery, SessionStorage, Transcript,
+    ListedTranscript, LoadedTranscript, Transcript, TranscriptHeader, TranscriptList, TranscriptQuery, TranscriptStore,
     Unreadable,
 };
 
 use self::file::JsonlFile;
 use crate::calendar::civil_from_days;
+use crate::sync::lock;
 
 /// What session files end in.
 const EXTENSION: &str = "jsonl";
 
-/// Sessions kept as JSONL files: a header line, then one record per line.
+/// Sessions kept as JSONL files: a header line, then one record per line. A new file is
+/// readable only by its owner.
 ///
-/// On Unix a session's file holds an exclusive `flock(2)` lock while a log of the session
-/// exists, so opening the session again, in this process or another, fails until that log is
-/// dropped; other platforms do not detect a second writer. A new file is readable only by
-/// its owner. A crash during the final write can leave an incomplete last line: it is left
-/// out when the session is opened, and cut off before the next record is appended, once the
-/// session's other records have been checked.
+/// On Unix a session's file holds an exclusive `flock(2)` lock while the store writes it,
+/// from [`create`](TranscriptStore::create) or [`open`](TranscriptStore::open) until
+/// [`close`](TranscriptStore::close), so opening the session again, in this process or
+/// another, fails until then; other platforms detect a second writer only in the same store.
+/// A crash or a failed write can leave an incomplete last line: it is left out when the
+/// session is opened, and cut off before the next record is appended, once the session's
+/// other records have been checked. After a failed write the file takes no more records and
+/// lets its lock go.
 ///
-/// The storage reads, creates and locks files on Tokio's blocking threads, so it needs a
+/// The store reads, creates and locks files on Tokio's blocking threads, so it needs a
 /// Tokio runtime.
-pub struct JsonlStorage {
+pub struct JsonlStore {
     /// Shared with the blocking threads that do the file work.
     layout: Arc<Layout>,
+    /// The files of the sessions this store writes, by ID, each locked until `close` lets it
+    /// go.
+    ///
+    /// An append waits for its file's writer thread while the file stays here, still locked
+    /// and where `close` finds it. The table's lock cannot be held across that wait (a std
+    /// mutex), and lending the file out by value would lose it, and its lock, when the append
+    /// is dropped; so each file is shared with its append under a lock of its own.
+    writing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<JsonlFile>>>>,
 }
 
 /// Where the session files are.
@@ -52,7 +65,7 @@ enum Layout {
     File(PathBuf),
 }
 
-impl JsonlStorage {
+impl JsonlStore {
     /// Sessions kept under `root`. Each working directory has a directory of its own there,
     /// `--<cwd>--` with the separators of `cwd` turned into `-`, and each session a file in
     /// it, `<UTC time>_<session ID>.jsonl`, so that the names sort in the order the sessions
@@ -63,18 +76,20 @@ impl JsonlStorage {
     pub fn in_directory(root: impl Into<PathBuf>) -> Self {
         Self {
             layout: Arc::new(Layout::Directory(root.into())),
+            writing: Mutex::default(),
         }
     }
 
-    /// One session file, `path`: a storage that holds the session in that file, or none
+    /// One session file, `path`: a store that holds the session in that file, or none
     /// while the file does not exist. Creating a second session fails.
     pub fn file(path: impl Into<PathBuf>) -> Self {
         Self {
             layout: Arc::new(Layout::File(path.into())),
+            writing: Mutex::default(),
         }
     }
 
-    /// Where the sessions started in `cwd` are kept: their directory, or the storage's one
+    /// Where the sessions started in `cwd` are kept: their directory, or the store's one
     /// file.
     pub fn location(&self, cwd: &Path) -> PathBuf {
         match &*self.layout {
@@ -83,7 +98,7 @@ impl JsonlStorage {
         }
     }
 
-    /// The file that holds session `id`; `None` when the storage holds no such session.
+    /// The file that holds session `id`; `None` when the store holds no such session.
     pub async fn path_of(&self, id: &str) -> Result<Option<PathBuf>> {
         let id = id.to_string();
         self.blocking(move |layout| layout.find(&id)).await
@@ -96,33 +111,66 @@ impl JsonlStorage {
             .await
             .context("reading or writing session files stopped")?
     }
+
+    /// Keep `file`, just created or opened, as the one this store writes session `id` to.
+    /// Fails when the store writes that session already.
+    fn hold(&self, id: String, file: JsonlFile) -> Result<()> {
+        let mut writing = lock(&self.writing);
+        // On Unix the file's lock refused the second writer already.
+        ensure!(
+            !writing.contains_key(&id),
+            "session {id} is in use: this store has it open for writing"
+        );
+        writing.insert(id, Arc::new(tokio::sync::Mutex::new(file)));
+        Ok(())
+    }
 }
 
 #[async_trait]
-impl SessionStorage for JsonlStorage {
-    async fn create(&self, header: &SessionHeader) -> Result<Box<dyn SessionLog>> {
+impl TranscriptStore for JsonlStore {
+    async fn create(&self, header: &TranscriptHeader) -> Result<()> {
+        let id = header.id.clone();
         let header = header.clone();
         let file = self.blocking(move |layout| layout.create(&header)).await?;
-        Ok(Box::new(file))
+        self.hold(id, file)
     }
 
-    async fn open(&self, id: &str) -> Result<(LoadedSession, Box<dyn SessionLog>)> {
-        let id = id.to_string();
-        let (loaded, file) = self.blocking(move |layout| layout.open(&id)).await?;
-        Ok((loaded, Box::new(file)))
+    async fn open(&self, id: &str) -> Result<LoadedTranscript> {
+        let wanted = id.to_string();
+        let (loaded, file) = self.blocking(move |layout| layout.open(&wanted)).await?;
+        self.hold(id.to_string(), file)?;
+        Ok(loaded)
     }
 
-    async fn read(&self, id: &str) -> Result<LoadedSession> {
+    async fn append(&self, id: &str, seq: u64, json: &str) -> Result<()> {
+        let file = lock(&self.writing)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("session {id} is not open for writing in this store"))?;
+        // Its one writer appends one record at a time.
+        let mut file = file
+            .try_lock()
+            .map_err(|_| anyhow!("an earlier append to session {id} has not finished"))?;
+        file.append(seq, json).await
+    }
+
+    fn close(&self, id: &str) {
+        let file = lock(&self.writing).remove(id);
+        // Without the table's lock: dropping the file waits for its idle writer thread.
+        drop(file);
+    }
+
+    async fn read(&self, id: &str) -> Result<LoadedTranscript> {
         let id = id.to_string();
         self.blocking(move |layout| layout.read(&id)).await
     }
 
-    async fn headers(&self, query: &SessionQuery) -> Result<Vec<SessionHeader>> {
+    async fn headers(&self, query: &TranscriptQuery) -> Result<Vec<TranscriptHeader>> {
         let query = query.clone();
         self.blocking(move |layout| layout.headers(&query)).await
     }
 
-    async fn list(&self, query: &SessionQuery) -> Result<SessionList> {
+    async fn list(&self, query: &TranscriptQuery) -> Result<TranscriptList> {
         let query = query.clone();
         self.blocking(move |layout| layout.list(&query)).await
     }
@@ -131,8 +179,7 @@ impl SessionStorage for JsonlStorage {
 impl Layout {
     /// Create the file of a new session. In a directory, fails when a file there is named
     /// after the same session ID; one placed there under another name is not noticed.
-    fn create(&self, header: &SessionHeader) -> Result<JsonlFile> {
-        header.check_version()?;
+    fn create(&self, header: &TranscriptHeader) -> Result<JsonlFile> {
         let path = match self {
             Layout::File(path) => path.clone(),
             Layout::Directory(root) => {
@@ -146,26 +193,26 @@ impl Layout {
         JsonlFile::create(&path, header)
     }
 
-    fn open(&self, id: &str) -> Result<(LoadedSession, JsonlFile)> {
+    fn open(&self, id: &str) -> Result<(LoadedTranscript, JsonlFile)> {
         let path = self.existing(id)?;
         let (loaded, file) = JsonlFile::open(&path)?;
         holds(&path, &loaded.header, id)?;
         Ok((loaded, file))
     }
 
-    fn read(&self, id: &str) -> Result<LoadedSession> {
+    fn read(&self, id: &str) -> Result<LoadedTranscript> {
         let path = self.existing(id)?;
         let loaded = file::read(&path)?;
         holds(&path, &loaded.header, id)?;
         Ok(loaded)
     }
 
-    fn list(&self, query: &SessionQuery) -> Result<SessionList> {
-        let mut sessions = Vec::new();
+    fn list(&self, query: &TranscriptQuery) -> Result<TranscriptList> {
+        let mut transcripts = Vec::new();
         let (candidates, mut unreadable) = self.candidates(query)?;
         for path in candidates {
             match listed(&path, query) {
-                Ok(Some(session)) => sessions.push(session),
+                Ok(Some(transcript)) => transcripts.push(transcript),
                 Ok(None) => {}
                 Err(error) => unreadable.push(Unreadable {
                     location: path.display().to_string(),
@@ -173,13 +220,13 @@ impl Layout {
                 }),
             }
         }
-        Ok(SessionList::new(query, sessions, unreadable))
+        Ok(TranscriptList::new(query, transcripts, unreadable))
     }
 
     /// The headers of the sessions `query` asks for, from the first line of each file. A file
-    /// whose header cannot be read is no session this storage can open, so it is left out; a
+    /// whose header cannot be read is no session this store can open, so it is left out; a
     /// listing reports it.
-    fn headers(&self, query: &SessionQuery) -> Result<Vec<SessionHeader>> {
+    fn headers(&self, query: &TranscriptQuery) -> Result<Vec<TranscriptHeader>> {
         let (paths, _) = self.candidates(query)?;
         let headers = paths.iter().filter_map(|path| file::read_header(path).ok()).collect();
         Ok(query.arrange_headers(headers))
@@ -187,7 +234,7 @@ impl Layout {
 
     /// The files in which `query` may find its sessions, and the directories it would look in
     /// that cannot be read.
-    fn candidates(&self, query: &SessionQuery) -> Result<(Vec<PathBuf>, Vec<Unreadable>)> {
+    fn candidates(&self, query: &TranscriptQuery) -> Result<(Vec<PathBuf>, Vec<Unreadable>)> {
         match self {
             Layout::File(path) => Ok((if path.is_file() { vec![path.clone()] } else { Vec::new() }, Vec::new())),
             Layout::Directory(root) => {
@@ -221,7 +268,7 @@ impl Layout {
             }
             Layout::Directory(root) => root,
         };
-        // A directory that cannot be read holds no session this storage can open; a listing
+        // A directory that cannot be read holds no session this store can open; a listing
         // reports it.
         let (mut files, _) = session_files_in_each(directories_in(root)?);
         // A file named after the session first, so that finding it reads few headers.
@@ -235,7 +282,7 @@ impl Layout {
 
 /// An error unless the session in `path`, with `header`, is session `id`: the file changed
 /// since its header was read.
-fn holds(path: &Path, header: &SessionHeader, id: &str) -> Result<()> {
+fn holds(path: &Path, header: &TranscriptHeader, id: &str) -> Result<()> {
     ensure!(
         header.id == id,
         "{} holds session {}, not {id}",
@@ -271,12 +318,12 @@ fn session_files_in(directory: &Path) -> Result<Vec<PathBuf>> {
 
 /// What a listing shows of the session in `path`, if `query` asks for it. Only a session it
 /// asks for is read whole.
-fn listed(path: &Path, query: &SessionQuery) -> Result<Option<ListedSession>> {
+fn listed(path: &Path, query: &TranscriptQuery) -> Result<Option<ListedTranscript>> {
     if !query.matches(&file::read_header(path)?) {
         return Ok(None);
     }
     let transcript = Transcript::snapshot(file::read(path)?).with_context(|| path.display().to_string())?;
-    Ok(Some(ListedSession::of(&transcript)))
+    Ok(Some(ListedTranscript::of(&transcript)))
 }
 
 /// The session files in each of `directories`, and the directories that cannot be read.
@@ -360,7 +407,7 @@ fn directory_name(cwd: &str) -> String {
 
 /// `<UTC time>_<session ID>.jsonl`, as pi names them: sorted by name they are in the order
 /// they were started. Fails for an ID that could name another file or directory.
-fn file_name(header: &SessionHeader) -> Result<String> {
+fn file_name(header: &TranscriptHeader) -> Result<String> {
     let id = &header.id;
     ensure!(
         !id.is_empty()

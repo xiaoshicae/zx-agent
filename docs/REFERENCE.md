@@ -128,7 +128,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 ### 崩溃、重启与多副本
 
 - 收到的消息先写入 backlog（`<dir>/.backlog`，每条一个文件，Unix 上只有属主能读），再确认投递；写入会话、已回复或有意丢弃之后才删除，处理完的消息 24 小时内再被投递时被认出并丢弃。写不进 backlog 的消息不确认，等平台重投。启动时先按到达顺序处理上个进程留下的消息，再接收新的；上个进程遗留的“处理中”改为 `interrupted`。崩溃恰好落在写入会话与删除记录之间时，这条消息处理两次；不防断电（写入后不 fsync）。
-- `[sessions]` 写 `postgresUrl` 时，会话、backlog、“处理中”的记录与每天的用量存进 Postgres 中 `zx_im_` 开头的表，行为同上，写入以库的提交为准。启动时建好缺的表，表的版本与程序的不同时拒绝启动；一条语句（含连接）30 秒内没完成即算失败；同一会话有第二个写入者时它的追加失败，会话不会分叉。
+- `[sessions]` 写 `postgresUrl` 时，会话、backlog、“处理中”的记录与每天的用量存进 Postgres 中 `zx_im_` 开头的表，行为同上，写入以库的提交为准。启动时建好缺的表，表的版本与程序的不同时拒绝启动；一条语句（含连接）30 秒内没完成即算失败；同一会话有两个写入者时，后写入同一条记录的那个追加失败，会话不会分叉。
 - 存在 Postgres 时，几个 `zx-im` 可以用同一个 `im.toml` 同时运行，一个进程也先当选再服务。拿到库里那把锁的当选为主，在 stderr 写 `[im] leading, term <n>`，再连平台；其余写 `[im] another replica leads; this one waits to take over`，每 2 秒再试，期间不连平台，照样响应 SIGHUP。主的进程结束时锁随即放出，主所在的节点或网络出问题时库约半分钟后放出（按服务端的 TCP keepalive 推算，没有实测）。接手的主把任期号加一，此后上一任的写入都被拒绝；接手按启动的流程读会话头部、替换遗留的“处理中”、处理 backlog，对话在原会话里接着。主每 5 秒核对一次任期，连接断开、5 秒没有回应或任期变了就停止服务，在 stderr 写 `zx-im: lost the lead: <原因>`，以 1 结束。
 
 ### 网络、日志与退出
@@ -248,7 +248,7 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 第一行是头部，之后每行一个条目，条目之间通过 `parentId` 连成一棵树：
 
 ```json
-{"type":"session","version":17,"id":"…","timestamp":1761700000000,"cwd":"/srv"}
+{"type":"session","version":18,"id":"…","timestamp":1761700000000,"cwd":"/srv"}
 {"type":"message","id":"a1b2c3d4","parentId":"f0e1d2c3","timestamp":…,"message":{"role":"user","content":"…","timestamp":…}}
 {"type":"context_edit","id":"c3d4e5f6","parentId":"b2c3d4e5","timestamp":…,"targetId":"b2c3d4e5","replacement":null}
 ```
@@ -256,14 +256,14 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 - 只追加：修正上下文靠追加 `context_edit`，原始记录保留；`context_edit` 不能指向 system 或摘要消息。
 - 同一文件同一时间只有一个写入者（`flock`）；被占用时 `run` 与 `chat` 以 2 结束。Unix 以外的平台不加锁。
 - 崩溃留下的未写完的尾记录在下次打开时略过并在 stderr 报告，在追加下一条记录之前截掉；其他损坏报错，文件保持原样。一次写入失败、超时或被中断后不再写入，会话随即关闭。
-- 只读写版本 17，其他版本的文件拒绝打开，不做升级。此后格式变化时，新程序仍能读版本 17 及之后的会话。zx-im 的对话索引跳过其他版本的会话：这样的对话下次被回答时新建会话。
-- 头部记格式版本、会话 ID、开始时间与工作目录，创建后不变；可选的 `labels`（宿主给会话的标签）与 `parentSession`（复制分支时的来源会话）。模型可以中途更换，每次请求用的在 `request_config` 里。
+- 只读写版本 18，其他版本的文件拒绝打开，不做升级。SDK 正式上线后才兼容旧版本（`ROADMAP.md` 的 D15）。zx-im 的对话索引跳过其他版本的会话：这样的对话下次被回答时新建会话。
+- 头部记格式版本、会话 ID、开始时间与工作目录，创建后不变；可选的 `labels`（宿主给会话的标签）与 `forkedFrom`（复制分支时的来源会话）。模型可以中途更换，每次请求用的在 `request_config` 里。
 - 每次模型请求前记录 `request_started`（配置变化时先记 `request_config`），可还原当时的请求；`source.kind` 是 `task` 或 `summary`。不记录 API key、URL 与 HTTP 头。
 - 用户消息与工具结果可以带 `images`（`mimeType` 与 base64 的 `data`）；用户消息可以带 `actor`（谁发的，由接入方给出，不发给模型）。
 - 有副作用的工具调用执行前记录 `tool_call_started`。被取消的运行为整批调用写下结果；运行没能写下结果时（进程崩溃、宿主丢弃 `Run`、会话写入失败）与失败或被取消的回答里的调用，由下一次运行补写错误结果，不重放，并发出 `tool_call_recovered`：`started`（结果未知，先核对再重试）、`not_started`、`read_only`（只读工具，可重新调用）、`start_unknown`（当前未配置该工具）。
 - 摘要记录为 `compaction_started`、`compaction` 与 `compaction_failed`：开始记录写明保留部分的第一条记录（`firstKeptEntryId`）与摘要由谁产出（内核请求模型时为 `request`，宿主的摘要器为 `summarizer`），后两者经 `compactionId` 指向它。摘要的每条事实必须引用读过的条目；引用只证明出处可定位，不证明陈述正确。
-- 扩展的记录：`custom`（状态，不进入模型上下文）与 `custom_message`（投影为一条用户消息）。会话名称：`session_info` 的 `name`，以文件中最后一条为准，不进入模型上下文。
+- 扩展的记录：`custom`（状态，不进入模型上下文）与 `custom_message`（投影为一条用户消息）。会话名称：`name` 记录的 `name`，以文件中最后一条为准，不进入模型上下文。
 
 ---
 
-REFERENCE.md · v0.56 · 2026年12月
+REFERENCE.md · v0.57 · 2026年12月

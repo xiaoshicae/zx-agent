@@ -276,7 +276,7 @@ async fn sessions_lists_a_named_session_by_its_latest_name() {
         .iter()
         .enumerate()
         .map(|(n, name)| {
-            json!({"type": "session_info", "id": format!("aaaa0001-{}", n + 2),
+            json!({"type": "name", "id": format!("aaaa0001-{}", n + 2),
                 "parentId": format!("aaaa0001-{}", n + 1), "timestamp": 1_001 + n, "name": name})
             .to_string()
         })

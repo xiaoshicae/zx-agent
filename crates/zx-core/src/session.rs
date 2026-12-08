@@ -27,7 +27,7 @@ use crate::policy::{ApprovalDecision, ApprovalGate};
 use crate::runner::{LoopConfig, RunLink, Runner, Start};
 use crate::sync::lock;
 use crate::tools::ActiveTools;
-use crate::transcript::{CustomMessage, CustomType, SessionName, Transcript};
+use crate::transcript::{CustomMessage, CustomType, Transcript, TranscriptName};
 
 /// What a new session starts with.
 #[derive(Clone, Debug)]
@@ -68,8 +68,8 @@ pub enum SessionError {
     /// The entry a branch switch names is not in the session.
     #[error("no entry with that ID in the session")]
     EntryNotFound,
-    /// The session could not record an entry. When its storage failed, the session closes
-    /// itself once this operation ends, and the agent opens it again from its storage; an
+    /// The session could not record an entry. When its store failed, the session closes
+    /// itself once this operation ends, and the agent opens it again from its store; an
     /// entry it refuses before writing, such as a custom record whose data is nested too deep
     /// to be read back, leaves it open.
     #[error("cannot write the session: {0}")]
@@ -80,7 +80,7 @@ pub enum SessionError {
     UnknownApproval,
     /// The session is closed: the agent closed it
     /// ([`Agent::close_session`](crate::Agent::close_session)), or it closed itself because
-    /// its record could no longer be written. Its record stays in the storage, where the
+    /// its record could no longer be written. Its record stays in the store, where the
     /// agent opens it again ([`Agent::open_session`](crate::Agent::open_session)).
     #[error("session is closed; the agent opens it again from its storage")]
     Closed,
@@ -124,7 +124,7 @@ impl State {
 ///
 /// A session whose record can no longer be written closes itself when the operation that
 /// met it ends: a write failed or timed out, or its caller dropped the run while a record
-/// was on its way, so that nobody knows whether the storage has it. The storage holds what
+/// was on its way, so that nobody knows whether the store has it. The store holds what
 /// was recorded, and the agent opens the session again from there.
 ///
 /// ```no_run
@@ -287,10 +287,10 @@ impl Session {
 
     /// Name the session while idle (pi: `setSessionName`): listings show the name instead of
     /// the first prompt, and the model never sees it. The latest name counts, whichever branch
-    /// it was given on; `with_transcript` with [`Transcript::session_name`] reads it. Returns
+    /// it was given on; `with_transcript` with [`Transcript::name`] reads it. Returns
     /// the entry's ID. A run returns Busy; a write failure returns WriteFailed.
-    pub async fn set_name(&self, name: SessionName) -> Result<String, SessionError> {
-        self.append_idle(async |runner| runner.transcript_mut().append_session_name(name).await)
+    pub async fn set_name(&self, name: TranscriptName) -> Result<String, SessionError> {
+        self.append_idle(async |runner| runner.transcript_mut().append_name(name).await)
             .await
     }
 
@@ -356,7 +356,7 @@ impl Session {
         };
         match previous {
             State::Leased(Some(cancel)) => cancel.cancel(),
-            // The Runner is dropped here, without the state lock: closing a storage and
+            // The Runner is dropped here, without the state lock: closing a store and
             // dropping the tools and hooks is host code.
             State::Idle(_) | State::Leased(None) | State::Closing | State::Closed => {}
         }
@@ -425,20 +425,16 @@ impl Session {
     /// branch records those calls as interrupted, as after a crash: one that started there
     /// is reported as started with an unknown result, since going back undoes nothing it
     /// did, and the others as not executed. Nothing is written
-    /// until the next append, so a session opened again from its storage continues where
+    /// until the next append, so a session opened again from its store continues where
     /// its records end. A run returns Busy; an ID that is not in the session returns
     /// EntryNotFound, and the position does not change.
     pub fn branch(&self, entry_id: Option<&str>) -> Result<(), SessionError> {
-        self.idle(|runner| match entry_id {
+        self.idle(|runner| {
             // The transcript's only error is an unknown ID, which the variant names.
-            Some(id) => runner
+            runner
                 .transcript_mut()
-                .branch(id)
-                .map_err(|_| SessionError::EntryNotFound),
-            None => {
-                runner.transcript_mut().reset_leaf();
-                Ok(())
-            }
+                .branch(entry_id)
+                .map_err(|_| SessionError::EntryNotFound)
         })?
     }
 
@@ -513,9 +509,9 @@ impl Drop for Lease {
             .runner
             .take()
             .expect("an active lease returns its Runner exactly once");
-        // A session that no longer agrees with its log cannot record another entry. Closing
-        // it lets the agent open it again from the storage, which holds what was recorded.
-        let unwritable = runner.transcript().lost_its_log();
+        // A session that no longer agrees with its store cannot record another entry. Closing
+        // it lets the agent open it again from the store, which holds what was recorded.
+        let unwritable = runner.transcript().lost_its_store();
         let mut state = lock(&self.shared.state);
         let released = match &*state {
             State::Leased(_) if !unwritable => {
@@ -531,7 +527,7 @@ impl Drop for Lease {
             }
         };
         drop(state);
-        // Without the state lock: closing a storage and dropping tools and hooks is host code.
+        // Without the state lock: closing a store and dropping tools and hooks is host code.
         drop(released);
     }
 }
