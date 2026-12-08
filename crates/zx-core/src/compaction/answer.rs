@@ -1,5 +1,4 @@
-//! The model's answer to a summary request: bounded as it streams and parsed into a
-//! summary.
+//! 模型对摘要请求的回答：流式接收时限制大小，再解析成摘要。
 
 use std::collections::HashSet;
 
@@ -8,12 +7,11 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::ai::{AssistantMessage, ContentBlock, Delta, StopReason, ToolCall};
 use crate::transcript::{CompactionSummary, MAX_SUMMARY_BYTES};
 
-/// Reasoning a summary response may carry before its answer. Reasoning is not part of the
-/// summary, so it does not count toward `MAX_SUMMARY_BYTES`; this separate, larger bound only
-/// stops reasoning that does not end.
+/// 摘要响应在回答之前可以带的推理。推理不属于摘要，所以不计入 `MAX_SUMMARY_BYTES`；这个单独的、
+/// 更大的界限只用来截停不结束的推理。
 const MAX_SUMMARY_REASONING_BYTES: usize = 1024 * 1024;
 
-/// The model's answer as a summary of the records `sources`, or why it is not one.
+/// 把模型的回答当作记录 `sources` 的摘要，或说明它为什么不是。
 pub(super) fn parse_answer(message: &AssistantMessage, sources: &[String]) -> Result<CompactionSummary> {
     let mut summary = match message.stop_reason {
         StopReason::Stop if message.tool_calls().next().is_none() => {
@@ -28,10 +26,9 @@ pub(super) fn parse_answer(message: &AssistantMessage, sources: &[String]) -> Re
     Ok(summary)
 }
 
-/// A fact that cites a record of `sources` keeps only its references to `sources`. A model
-/// copies the IDs by hand and can mistype one beside the right one, which would otherwise
-/// throw away the whole summary. A fact that cites none of them is left as it is, for the
-/// check of the summary to reject: nothing shows where it came from.
+/// 引用了 `sources` 中记录的事实，只保留它对 `sources` 的引用。模型是手抄 ID 的，
+/// 可能在正确的 ID 旁边抄错一个，不这样做就会让整份摘要作废。一条都没引用的事实原样留下，
+/// 交给摘要的检查去拒绝：看不出它从哪里来。
 fn drop_mistyped_references(summary: &mut CompactionSummary, sources: &[String]) {
     let sources: HashSet<&str> = sources.iter().map(String::as_str).collect();
     for fact in &mut summary.facts {
@@ -41,11 +38,9 @@ fn drop_mistyped_references(summary: &mut CompactionSummary, sources: &[String])
     }
 }
 
-/// What a summary response holds, counted the way its limits are stated: the answer's text,
-/// with any tool call or error message, toward `MAX_SUMMARY_BYTES`, and the reasoning toward
-/// `MAX_SUMMARY_REASONING_BYTES`. The encoding that carries them is not counted: a server
-/// that streams about a token per event would otherwise reach the limit with a fraction of
-/// the text.
+/// 摘要响应包含的内容，按上限的口径计数：回答的文本连同任何工具调用或错误消息计入
+/// `MAX_SUMMARY_BYTES`，推理计入 `MAX_SUMMARY_REASONING_BYTES`。承载它们的编码不计：
+/// 否则每个事件大约流式发送一个 token 的服务器，只发出一小部分文本就会达到上限。
 #[derive(Default)]
 pub(super) struct ResponseBytes {
     answer: usize,
@@ -53,7 +48,7 @@ pub(super) struct ResponseBytes {
 }
 
 impl ResponseBytes {
-    /// Count a streamed delta; fails once a limit is exceeded.
+    /// 计入一个流式增量；超出上限时失败。
     pub(super) fn add(&mut self, delta: &Delta) -> Result<()> {
         match delta {
             Delta::Text { text } | Delta::ToolCallArgs { text, .. } => {
@@ -67,7 +62,7 @@ impl ResponseBytes {
         self.validate()
     }
 
-    /// Count the content of a final message.
+    /// 计入最终消息的内容。
     pub(super) fn of(message: &AssistantMessage) -> Self {
         let mut bytes = Self::default();
         for block in &message.content {
@@ -87,14 +82,14 @@ impl ResponseBytes {
                 }
             }
         }
-        // A failed response is recorded with its error message.
+        // 失败的响应连同它的错误消息一起记录。
         if let Some(error) = &message.error_message {
             bytes.answer = bytes.answer.saturating_add(error.len());
         }
         bytes
     }
 
-    /// Fails when a count is over its limit.
+    /// 有计数超出上限时失败。
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.answer <= MAX_SUMMARY_BYTES,

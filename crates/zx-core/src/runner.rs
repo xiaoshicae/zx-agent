@@ -1,23 +1,18 @@
-//! Run-level control around the loop (a small subset of pi's coding-agent AgentSession).
+//! 循环外的运行级控制（pi 的 coding-agent AgentSession 的一个小子集）。
 //!
-//! The loop stops at the first provider error; this layer decides whether to retry, keeps
-//! the session as the source of model context, and enforces request, time and token limits.
-//! A [`Session`](crate::session::Session) owns the Runner and lends it to one run at a time.
+//! 循环在第一个 provider 错误处停止；这一层决定是否重试，以会话作为模型上下文的来源，并执行请求数、
+//! 时间与 token 的上限。[`Session`](crate::session::Session) 持有运行器，每次借给一个运行。
 //!
-//! - `step_loop`: the loop a run runs once per attempt, and what it runs with (`LoopConfig`,
-//!   which the agent assembles for each session)
-//! - `accounting`: what a run spends across its attempts, and its budgets; the loop of each
-//!   attempt counts into it
-//! - `trace`: one run's identity and event numbering, and where its events go: the run's
-//!   reader, then the hooks that observe them
-//! - `run_scope`: what one run works with across its attempts, which the loop and the
-//!   compactor work through, how a run opens, and when its context is summarized
-//! - `failure`: what follows a provider failure: a retry, or one recovery from a context
-//!   the model rejected as too long
-//! - `interrupted`: results for the tool calls an interrupted run left unfinished
-//! - `final_answer`: the answer, joined from the parts that continue a cut-off one
-//! - `tests`, compiled for tests only: how a session that cannot be written stops a run
-//!   before it acts
+//! - `step_loop`：运行每次尝试运行一次的循环，以及它运行所用的内容（`LoopConfig`，
+//!   由 agent 为每个会话装配）
+//! - `accounting`：一次运行跨各次尝试的花费与预算；每次尝试的循环向它计入
+//! - `trace`：一次运行的身份与事件编号，以及它的事件去往哪里：先到运行的读取方，再到观察它们的钩子
+//! - `run_scope`：一次运行跨各次尝试所用的内容（循环与 `compactor` 经由它工作）、运行怎样开启，
+//!   以及何时摘要它的上下文
+//! - `failure`：provider 失败之后怎么做：重试，或从模型以过长为由拒绝的上下文中恢复一次
+//! - `interrupted`：为中断的运行留下的未完成工具调用补上结果
+//! - `final_answer`：回答，由续写被截断回答的各部分拼接而成
+//! - `tests`，只在测试时编译：无法写入的会话怎样在运行行动之前停止它
 
 mod accounting;
 mod failure;
@@ -48,48 +43,43 @@ use crate::policy::ApprovalGate;
 use crate::sync::AbortOnDrop;
 use crate::transcript::Transcript;
 
-/// Bounds for one run. The defaults impose no request limit, time limit or budget.
+/// 一次运行的界限。默认没有请求数上限、时间上限或预算。
 #[derive(Clone, Debug, Default)]
 pub struct RunLimits {
-    /// Model requests per run, failed attempts included. `None` disables the limit;
-    /// `Some(0)` prevents any model request.
+    /// 每次运行的模型请求数，包括失败的尝试。`None` 关闭这个上限；`Some(0)` 禁止任何模型请求。
     pub max_model_requests: Option<u32>,
-    /// Wall-clock limit for the whole run; `None` disables it.
+    /// 整次运行的墙钟时间上限；`None` 关闭它。
     pub timeout: Option<Duration>,
-    /// Tokens the run may use: input plus output of all its model requests as the provider
-    /// reports them, summary requests and failed attempts included. Checked before each
-    /// request, so the last one may go over. `None` disables the budget.
+    /// 运行可以使用的 token：按 provider 的报告，它所有模型请求的输入加输出，
+    /// 包括摘要请求与失败的尝试。每次请求之前检查，所以最后一次可能超出。`None` 关闭这个预算。
     pub token_budget: Option<u64>,
-    /// What the run may spend, in the unit of the configured prices (any currency, as long as
-    /// every price uses it): the cost of all its model requests by those prices
-    /// ([`AgentConfig::models`](crate::AgentConfig::models)), summary requests and
-    /// failed attempts included. Checked before each request, so the last one may go over.
-    /// With a budget, every request's final model must have prices; a missing price fails
-    /// the run before dispatch. Tool usage is not counted. `None` disables the budget.
+    /// 运行可以花费的金额，单位与配置的价格相同（任何币种都行，只要所有价格都用它）：
+    /// 按这些价格（[`AgentConfig::models`](crate::AgentConfig::models)）计算的所有模型请求的费用，
+    /// 包括摘要请求与失败的尝试。每次请求之前检查，所以最后一次可能超出。设置了预算时，
+    /// 每个请求最终使用的模型都必须有价格；缺少价格时，运行在发送之前失败。工具的用量不计入。
+    /// `None` 关闭这个预算。
     pub cost_budget: Option<f64>,
 }
 
-/// What links a run to its reader: the run's ID, the token that cancels it, and the sender
-/// of the events the reader takes.
+/// 把运行与它的读取方连起来的东西：运行的 ID、取消它的令牌，以及读取方所取事件的发送端。
 pub(crate) struct RunLink {
     pub(crate) id: String,
     pub(crate) cancel: CancellationToken,
     pub(crate) sender: mpsc::Sender<Event>,
 }
 
-/// Runs prompts against one session, adding retries, limits, and persistence to the loop.
-/// One Runner owns one conversation, and `&mut self` keeps its runs from overlapping.
+/// 在一个会话上运行提示，为循环加上重试、上限与持久化。一个运行器持有一段对话，
+/// `&mut self` 让它的运行不会重叠。
 pub(crate) struct Runner {
     config: LoopConfig,
     transcript: Transcript,
-    /// Shared with the session's handles, which answer the requests that wait there.
+    /// 与会话的句柄共享，句柄回答在这里等待的请求。
     approvals: Arc<ApprovalGate>,
     pause: CompactionPause,
 }
 
 impl Runner {
-    /// Create a runner. Each step of a run is recorded in `transcript` before it takes
-    /// effect; its events follow.
+    /// 创建运行器。运行的每一步在生效之前都记录到 `transcript` 中；它的事件随后发出。
     pub(crate) fn new(config: LoopConfig, transcript: Transcript) -> Self {
         Self {
             config,
@@ -99,12 +89,10 @@ impl Runner {
         }
     }
 
-    /// Summarize the old prefix without executing a task or tools, as the run `link` names.
-    /// Cancellation and future drop cancel only this operation.
+    /// 不执行任务或工具，只摘要旧的前缀，作为 `link` 指定的运行。取消与丢弃 future 只取消这个操作。
     pub(crate) async fn compact(&mut self, link: &RunLink) -> compaction::Report {
-        // The scope is built as `run` builds it. Each keeps its own copy: the target borrows
-        // the trace, which must outlive the scope, and `run` also lends the Runner's other
-        // fields to the run.
+        // 范围按 `run` 的方式构建。各自保留自己的副本：目标借用追踪，追踪必须比范围活得久，
+        // 而 `run` 还会把运行器的其他字段借给运行。
         let child = link.cancel.child_token();
         let _cancel_on_drop = child.drop_guard_ref();
         let trace = self.config.trace(&self.transcript, link.id.clone(), child.clone());
@@ -124,18 +112,18 @@ impl Runner {
         scope.compact(Initiative::Manual, 1).await.into()
     }
 
-    /// The loop configuration.
+    /// 循环的配置。
     pub(crate) fn config(&self) -> &LoopConfig {
         &self.config
     }
 
-    /// Where the calls of this conversation wait for approval.
+    /// 这段对话的调用在哪里等待审批。
     pub(crate) fn approvals(&self) -> &Arc<ApprovalGate> {
         &self.approvals
     }
 
     pub(crate) fn replace_model(&mut self, provider: Arc<dyn Provider>, model: String) -> (Arc<dyn Provider>, String) {
-        // Another model may produce a valid summary where the previous one failed.
+        // 换一个模型，可能在上一个失败的地方做出有效的摘要。
         self.pause.clear();
         (
             std::mem::replace(&mut self.config.provider, provider),
@@ -143,30 +131,27 @@ impl Runner {
         )
     }
 
-    /// Ask later task requests for `reasoning`; `None` leaves the server's default.
+    /// 让之后的任务请求使用 `reasoning`；`None` 时沿用服务器的默认值。
     pub(crate) fn set_reasoning(&mut self, reasoning: Option<Reasoning>) {
         self.config.reasoning = reasoning;
     }
 
-    /// The session the runner records in.
+    /// 运行器记录所用的会话。
     pub(crate) fn transcript(&self) -> &Transcript {
         &self.transcript
     }
 
-    /// The session, for what a host does to it between runs: a branch switch, or a record
-    /// of its own, such as an extension's state.
+    /// 会话，供宿主在运行之间对它操作：切换分支，或写入它自己的记录（例如扩展的状态）。
     pub(crate) fn transcript_mut(&mut self) -> &mut Transcript {
         &mut self.transcript
     }
 
-    /// Run from `start` to completion, as the run `link` names: a prompt, or the session as
-    /// it is ([`Session::continue_run`](crate::session::Session::continue_run) says what is
-    /// then answered). Never panics on provider or tool failures; the report says how the
-    /// run ended.
+    /// 从 `start` 运行到结束，作为 `link` 指定的运行：一条提示，或会话现在的样子（此时回答什么，
+    /// 见 [`Session::continue_run`](crate::session::Session::continue_run)）。
+    /// provider 或工具失败时从不 panic；报告说明运行怎样结束。
     pub(crate) async fn run(&mut self, start: Start, link: &RunLink) -> RunReport {
         let run_cancel = link.cancel.child_token();
-        // Dropping this future must cancel background providers even when the session
-        // keeps the run's token alive.
+        // 丢弃这个 future 必须取消后台的 provider，即使会话让运行的取消令牌继续存活。
         let _cancel_on_drop = run_cancel.drop_guard_ref();
         let timer = RunTimer::start(self.config.limits.timeout, &run_cancel);
         let Self {
@@ -181,8 +166,8 @@ impl Runner {
             trace: &trace,
             hooks: &config.hooks,
         };
-        // The run's answer is what it adds after the entries the session has now. Counted in
-        // entries, whose IDs remain stable even when hooks omit messages from earlier runs.
+        // 运行的回答是它在会话现有条目之后添加的内容。按条目计数：即使钩子省略了更早运行的消息，
+        // 条目的 ID 也保持稳定。
         let run_start = transcript.entries().len();
         let running = Running {
             scope: RunScope {
@@ -201,19 +186,19 @@ impl Runner {
     }
 }
 
-/// One run in progress: the scope it records through, what else it borrows from the
-/// Runner, and what its attempts have spent so far.
+/// 进行中的一次运行：它记录所经由的范围、它从运行器借来的其他东西，
+/// 以及它的各次尝试到目前为止的花费。
 struct Running<'a> {
     scope: RunScope<'a>,
     approvals: &'a ApprovalGate,
     accounting: RunAccounting,
-    /// A context overflow was recovered from once already.
+    /// 已经从上下文溢出中恢复过一次。
     overflow_recovered: bool,
     timer: RunTimer,
 }
 
 impl Running<'_> {
-    /// Open the run from `start`, run its attempts, and report how it ended.
+    /// 从 `start` 开启运行，运行它的各次尝试，并报告它怎样结束。
     async fn run(mut self, start: Start) -> RunReport {
         let stop = match self.scope.open(start).await {
             Ok(first) => self.attempts(first).await,
@@ -222,9 +207,8 @@ impl Running<'_> {
         self.close(stop).await
     }
 
-    /// Make an attempt that starts with `first`, then retry or recover from a context
-    /// overflow as long as the budget and the retry policy allow, until an attempt ends the
-    /// run. An attempt after the first starts with the conversation as it is.
+    /// 进行一次以 `first` 开始的尝试，然后只要预算与重试策略允许，就重试或从上下文溢出中恢复，
+    /// 直到某次尝试结束运行。第一次之后的尝试以对话现在的样子开始。
     async fn attempts(&mut self, mut first: FirstInput) -> RunStop {
         loop {
             let steps_before = self.accounting.task_steps;
@@ -233,8 +217,7 @@ impl Running<'_> {
                 .await
             {
                 Halt::Ended(ending) => break RunStop::Ended(ending),
-                // Hook and recording failures are distinct from failed provider responses and
-                // are not retried.
+                // 钩子与记录的失败不同于失败的 provider 响应，不会重试。
                 Halt::Failed(error) => break RunStop::Failed(error),
                 Halt::Unrecorded(error) => break RunStop::Failed(format!("{error:#}")),
                 Halt::ProviderFailed { message, entry_id } => (message, entry_id),
@@ -246,23 +229,19 @@ impl Running<'_> {
         }
     }
 
-    /// Make one attempt: run the loop, which counts what it spends into the run's
-    /// accounting and checks the run's budgets. Returns why the loop stopped.
+    /// 进行一次尝试：运行循环，循环把花费计入运行的账目并检查运行的预算。返回循环停止的原因。
     async fn attempt(&mut self, first: FirstInput) -> Halt {
         self.accounting.attempts = self.accounting.attempts.saturating_add(1);
-        // The scope borrowed again for this attempt alone, so that the loop's borrow of the
-        // scope and the scope's borrow of the Runner end together.
+        // 只为这次尝试再次借用范围，这样循环对范围的借用与范围对运行器的借用一起结束。
         StepLoop::new(self.scope.reborrow(), self.approvals, &mut self.accounting)
             .run(first)
             .await
     }
 
-    /// Close the run: keep the state hooks asked to record, then report how the run ended
-    /// and the answer it added.
+    /// 关闭运行：保存钩子要求记录的状态，然后报告运行怎样结束以及它添加的回答。
     async fn close(mut self, stop: RunStop) -> RunReport {
-        // State that hooks asked to record during the last events is kept before the run is
-        // reported, so a host reading the session afterwards finds it. Failing to record it
-        // fails the run, after any failure it had already.
+        // 钩子在最后几个事件期间要求记录的状态，在报告运行之前保存，
+        // 这样之后读取会话的宿主能找到它。记录失败会让运行失败，排在它已有的任何失败之后。
         let stop = match (self.scope.record_pending_entries().await, stop) {
             (Ok(()), stop) => stop,
             (Err(error), RunStop::Failed(reason)) => RunStop::Failed(format!("{reason}; then {error:#}")),
@@ -292,8 +271,8 @@ impl Running<'_> {
         report
     }
 
-    /// How the run ended, as the report states it; `truncated` says whether its last answer
-    /// was cut off at the output token limit.
+    /// 运行怎样结束，与报告所述一致；`truncated` 说明它的最后一个回答是否在输出 token
+    /// 上限处被截断。
     fn conclude(&self, stop: RunStop, truncated: bool) -> (RunOutcome, Option<String>) {
         const TRUNCATED: &str = "the answer was cut off at the output token limit";
         let ending = match stop {
@@ -305,8 +284,7 @@ impl Running<'_> {
             Ending::Truncated => Some(TRUNCATED.to_string()),
             Ending::BudgetExhausted(exhausted) if truncated => Some(format!("{exhausted}; {TRUNCATED}")),
             Ending::BudgetExhausted(exhausted) => Some(exhausted.to_string()),
-            // The time limit cancels the attempt, and only the timer tells that cancellation
-            // from the caller's.
+            // 时间上限会取消尝试，只有计时器能把这种取消与调用方的取消区分开。
             Ending::Cancelled => match self.timer.reached() {
                 Some(limit) => {
                     return (
@@ -321,22 +299,20 @@ impl Running<'_> {
     }
 }
 
-/// How an attempt, and with it the run, ends when nothing failed. A failure is not among
-/// these: it comes with its reason ([`Halt::Failed`], [`RunStop::Failed`]). Nor is the time
-/// limit: it cancels the run, and the run's timer tells that from the caller's cancellation.
+/// 没有失败时，一次尝试（以及随之的运行）怎样结束。失败不在其中：它带着原因（[`Halt::Failed`]、
+/// [`RunStop::Failed`]）。时间上限也不在其中：它取消运行，由运行的计时器把它与调用方的取消区分开。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Ending {
     Completed,
-    /// The answer was cut off at the output token limit.
+    /// 回答在输出 token 上限处被截断。
     Truncated,
-    /// A budget left no room for another request.
+    /// 某个预算不再给下一个请求留出余量。
     BudgetExhausted(Exhausted),
     Cancelled,
 }
 
 impl Ending {
-    /// The outcome as events and reports name it; `truncated` says whether the run's last
-    /// answer was cut off at the output token limit.
+    /// 事件与报告中的结果名称；`truncated` 说明运行的最后一个回答是否在输出 token 上限处被截断。
     pub(crate) fn outcome(self, truncated: bool) -> RunOutcome {
         match self {
             Self::Completed => RunOutcome::Completed,
@@ -350,15 +326,15 @@ impl Ending {
     }
 }
 
-/// What a run starts from.
+/// 一次运行从什么开始。
 pub(crate) enum Start {
-    /// The person's text, or a message from an extension, with the host's hold.
+    /// 人的文本，或来自扩展的消息，带着宿主的占位。
     Message(PendingInput),
-    /// The session as it is.
+    /// 会话现在的样子。
     Continue,
 }
 
-/// Cancels the run when its wall-clock limit passes, and remembers that it did.
+/// 运行的墙钟时间上限一过就取消运行，并记住这件事。
 struct RunTimer {
     limit: Option<Duration>,
     timed_out: Arc<AtomicBool>,
@@ -384,7 +360,7 @@ impl RunTimer {
         }
     }
 
-    /// The limit, once it has passed and cancelled the run.
+    /// 上限已经过去并取消了运行时，返回这个上限。
     fn reached(&self) -> Option<Duration> {
         self.limit.filter(|_| self.timed_out.load(Ordering::SeqCst))
     }

@@ -1,4 +1,4 @@
-//! Context updates and their ordered session records.
+//! 上下文的更新，以及它们在会话中的有序记录。
 
 use anyhow::{Context, Result, anyhow};
 
@@ -11,10 +11,9 @@ use crate::runner::run_scope::PERSIST_FAILED;
 use crate::transcript::{CustomMessage, Entry};
 
 impl StepLoop<'_> {
-    /// Record a finished message, whose start the stream reported, then report its end.
-    /// Returns its entry ID.
+    /// 记录一条完成的消息（它的开始已由流报告），然后报告它的结束。返回它的条目 ID。
     pub(super) async fn record_finished_message(&mut self, message: Message) -> Result<String, Halt> {
-        // The event that reports the message owns it, so the session stores a copy.
+        // 报告消息的事件持有它，所以会话存一份副本。
         let id = self
             .scope
             .transcript
@@ -31,7 +30,7 @@ impl StepLoop<'_> {
         Ok(id)
     }
 
-    /// Append a message that arrives whole: report its start, record it, then report its end.
+    /// 追加一条整条到达的消息：报告它的开始，记录它，再报告它的结束。
     pub(super) async fn append(&mut self, message: Message) -> Result<String, Halt> {
         self.scope
             .append_from(message, None, None)
@@ -39,10 +38,9 @@ impl StepLoop<'_> {
             .map_err(Halt::Unrecorded)
     }
 
-    /// Append a message from an extension (pi: a `custom` message): recorded as a
-    /// `custom_message` entry, without input hooks, and seen by the model as a user message.
-    /// A message from a queue (`queued`: the queue, and the message as queued there) leaves
-    /// it once recorded.
+    /// 追加一条来自扩展的消息（pi: `custom` 消息）：记录为 `custom_message` 条目，不经过输入钩子，
+    /// 模型把它看作用户消息。来自队列的消息（`queued`：队列，以及它在队列中的样子）
+    /// 在记录之后离开队列。
     async fn record_custom_message(
         &mut self,
         message: CustomMessage,
@@ -75,12 +73,10 @@ impl StepLoop<'_> {
         Ok(())
     }
 
-    /// Record `edits`, the plan of the context hooks, made over a context whose messages are
-    /// the entries `target_ids`. An index names a message of that context as the plan's earlier
-    /// edits left it, which the session's projection may no longer show once an edit ends a
-    /// summary: so the targets follow the plan, and a message it appends joins them once
-    /// recorded. The chain applied the plan to a copy of the same context, so every index is
-    /// in bounds.
+    /// 记录 `edits`，即上下文钩子的计划，它基于一个消息为条目 `target_ids` 的上下文制定。
+    /// 索引指的是计划中更早的修正之后那个上下文里的消息，一旦某个修正让某份摘要失效，
+    /// 会话的投影可能不再显示它：所以目标跟随计划，计划追加的消息在记录之后加入目标。
+    /// 链已把计划应用到同一上下文的副本上，所以每个索引都在范围内。
     pub(super) async fn record_plan(
         &mut self,
         mut target_ids: Vec<String>,
@@ -106,8 +102,8 @@ impl StepLoop<'_> {
         Ok(())
     }
 
-    /// Record an edit of the entry `target_id`, at `index` of the context the edit was planned
-    /// over: its text replaced by `replacement`, or, with `None`, the message omitted.
+    /// 记录对条目 `target_id` 的修正，位于修正所基于的上下文的 `index` 处：
+    /// 把它的文本替换为 `replacement`，或者为 `None` 时省略这条消息。
     async fn edit_entry(&mut self, target_id: &str, index: usize, replacement: Option<String>) -> Result<(), Halt> {
         let edit_id = self
             .scope
@@ -125,14 +121,12 @@ impl StepLoop<'_> {
         Ok(())
     }
 
-    /// Pass user input through the input hooks, then record it, with `actor` when a person
-    /// the host names sent it. The original text is kept for auditing: a rewrite or a
-    /// rejection is recorded as an edit after it. A cancelled hook decided nothing, so
-    /// nothing is recorded. Input from a queue (`queued`: the queue, and the input as queued
-    /// there) leaves it only once recorded, so a cancelled or dropped run leaves it for the
-    /// next run.
+    /// 让用户输入经过输入钩子，再记录它；宿主写明了发送者时带上 `actor`。原文保留以供审计：
+    /// 改写或拒绝记录为它之后的一次修正。被取消的钩子什么也没决定，所以什么都不记录。
+    /// 来自队列的输入（`queued`：队列，以及它在队列中的样子）只在记录之后才离开队列，
+    /// 所以被取消或丢弃的运行会把它留给下一次运行。
     ///
-    /// From a prompt on, the hooks and the policies are told that the run answers `actor`.
+    /// 从一条提示起，钩子与策略得知运行回应的是 `actor`。
     pub(super) async fn record_user_input(
         &mut self,
         message: Message,
@@ -166,21 +160,21 @@ impl StepLoop<'_> {
             .append_from(message, actor, queued)
             .await
             .map_err(Halt::Unrecorded)?;
-        // The input is the last message of the projection now.
+        // 输入现在是投影的最后一条消息。
         let index = self.scope.transcript.messages().len() - 1;
         match transformed {
             Ok(replacement) if replacement != text => self.edit_entry(&id, index, Some(replacement)).await,
             Ok(_) => Ok(()),
             Err(error) => {
-                // A rejected input remains in the audit log but is omitted from requests.
+                // 被拒绝的输入留在审计记录中，但在请求中省略。
                 self.edit_entry(&id, index, None).await?;
                 Err(self.hook_failed(error).await)
             }
         }
     }
 
-    /// Record a queued message of either kind: see [`StepLoop::record_user_input`] and
-    /// [`StepLoop::record_custom_message`].
+    /// 记录任一种排队的消息：
+    /// 见 [`StepLoop::record_user_input`] 与 [`StepLoop::record_custom_message`]。
     pub(super) async fn record_input(&mut self, message: Input, queue: Option<Queue>) -> Result<(), Halt> {
         let queued = queue.map(|queue| (queue, message.clone()));
         match message {
@@ -192,8 +186,7 @@ impl StepLoop<'_> {
         }
     }
 
-    /// Drain one queue in order, or only its oldest message in one-at-a-time mode; input
-    /// removes each item only after it is recorded.
+    /// 按顺序清空一个队列，在一次一条模式下只取最早的一条；输入只在记录之后才移除各项。
     pub(super) async fn drain_queue(&mut self, queue: Queue) -> Result<(), Halt> {
         let mode = self.scope.config.queues.mode();
         while let Some(message) = self.scope.config.queues.front(queue) {

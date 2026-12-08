@@ -1,10 +1,10 @@
-//! What the unit tests of several of the kernel's modules share.
+//! 内核几个模块的单元测试共用的东西。
 
 use serde_json::Value;
 
 use crate::ai::ToolCall;
 
-/// The call `c` of the tool `name` with `arguments`.
+/// 以 `arguments` 调用工具 `name` 的调用 `c`。
 pub(crate) fn tool_call(name: &str, arguments: Value) -> ToolCall {
     ToolCall {
         id: "c".into(),

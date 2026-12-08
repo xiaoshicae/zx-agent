@@ -1,9 +1,8 @@
-//! Assemble the final answer from recorded continuation fragments, and tell whether it was
-//! cut off.
+//! 把记录下来的续写片段拼成最终回答，并判断它是否被截断。
 
 use crate::ai::{Message, StopReason, UserMessage, UserMessageKind};
 
-/// Whether the last answer in `messages` was cut off at the output token limit.
+/// `messages` 中的最后一个回答是否在输出 token 上限处被截断。
 pub(super) fn is_truncated(messages: &[Message]) -> bool {
     messages
         .iter()
@@ -15,10 +14,10 @@ pub(super) fn is_truncated(messages: &[Message]) -> bool {
         .is_some_and(|answer| answer.stop_reason == StopReason::Length)
 }
 
-/// The last answer in `messages`, joined with the answers it continues: each is preceded by
-/// a request to continue the one before it. System prompt updates in between are ignored.
+/// `messages` 中的最后一个回答，与它所续写的回答拼接：每个前面都有一条续写上一个回答的请求。
+/// 中间的系统提示词更新被忽略。
 pub(super) fn final_answer(messages: &[Message]) -> String {
-    // Walked backwards: the last answer first, then what precedes it.
+    // 倒着走：先是最后一个回答，再是它之前的内容。
     let mut earlier = messages
         .iter()
         .rev()
@@ -44,20 +43,20 @@ pub(super) fn final_answer(messages: &[Message]) -> String {
     parts.reverse();
     let mut joined = String::new();
     for part in &parts {
-        // Models often restart the cut-off line instead of continuing it.
+        // 模型常常重写被截断的那一行，而不是接着写。
         let repeated = overlap(&joined, part);
         joined.push_str(&part[repeated..]);
     }
     joined
 }
 
-/// The shortest overlap taken for a repeat: a shorter match is coincidence.
+/// 视为重复的最短重叠：更短的匹配只是巧合。
 const MIN_OVERLAP_BYTES: usize = 8;
-/// The longest overlap looked for, which bounds the search.
+/// 查找的最长重叠，它限制了搜索范围。
 const MAX_OVERLAP_BYTES: usize = 1000;
 
-/// Length in bytes of the longest end of `previous` that `next` starts with, from
-/// [`MIN_OVERLAP_BYTES`] to [`MAX_OVERLAP_BYTES`]; 0 when there is none.
+/// `next` 开头所含的 `previous` 末尾的最长部分的字节长度，
+/// 在 [`MIN_OVERLAP_BYTES`] 到 [`MAX_OVERLAP_BYTES`] 之间；没有时为 0。
 fn overlap(previous: &str, next: &str) -> usize {
     let longest = previous.len().min(next.len()).min(MAX_OVERLAP_BYTES);
     (MIN_OVERLAP_BYTES..=longest)
@@ -107,7 +106,7 @@ mod tests {
 
     #[test]
     fn overlaps_are_measured_in_bytes_on_char_boundaries() {
-        // "端口错误" is 12 bytes, so it counts even though it is only 4 characters.
+        // "端口错误" 是 12 个字节，所以虽然只有 4 个字符，也算数。
         assert_eq!(overlap("数据库端口错误", "端口错误: 5433"), "端口错误".len());
     }
 }

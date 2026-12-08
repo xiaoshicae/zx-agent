@@ -1,5 +1,5 @@
-//! The trace of one run: what its hooks are told, the sequence that stamps its events, and
-//! where those events go: to the run's reader, then to the hooks that observe them.
+//! 一次运行的追踪：它的钩子得知什么、给事件编号的序列，以及这些事件去往哪里：先到运行的读取方，
+//! 再到观察它们的钩子。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,26 +15,24 @@ use crate::policy::PolicyContext;
 use crate::sync::lock;
 use crate::time::now_ms;
 
-/// One run's context: what its hooks and policies are told and what stamps its events, with
-/// the next sequence number.
+/// 一次运行的上下文：它的钩子与策略得知什么、给事件盖戳的信息，以及下一个序号。
 pub(crate) struct RunTrace {
     session_id: String,
     run_id: String,
     cancel: CancellationToken,
-    /// Replaced, not changed, when the run takes the input of another person: a call that is
-    /// under way keeps what it was told.
+    /// 运行接收另一个人的输入时整个替换，而不是修改：进行中的调用保留它得知的内容。
     told: Mutex<Told>,
     seq: AtomicU64,
 }
 
-/// What the hooks and the policies of a run are told: the same run, as each kind sees it.
+/// 一次运行的钩子与策略得知什么：同一个运行，各自所见的样子。
 struct Told {
     hook_context: Arc<HookContext>,
     policy_context: Arc<PolicyContext>,
 }
 
 impl Told {
-    /// What `hook_context` tells the hooks, and the same for the policies.
+    /// `hook_context` 告诉钩子的内容，以及给策略的同样内容。
     fn of(hook_context: HookContext) -> Self {
         let policy_context = PolicyContext {
             session_id: hook_context.session_id.clone(),
@@ -52,9 +50,8 @@ impl Told {
 }
 
 impl RunTrace {
-    /// The run that `context` describes to its hooks: its session and its ID, the directory
-    /// and the labels, whose input it answers at its start, and the loop's queues and tool
-    /// set.
+    /// `context` 向钩子描述的运行：它的会话与 ID、目录与标签、它开始时回应的是谁的输入，
+    /// 以及循环的队列与工具集。
     pub(crate) fn new(context: HookContext) -> Self {
         Self {
             session_id: context.session_id.clone(),
@@ -65,18 +62,17 @@ impl RunTrace {
         }
     }
 
-    /// What every hook of this run is told, as of now.
+    /// 这次运行的每个钩子此刻得知的内容。
     pub(crate) fn hook_context(&self) -> Arc<HookContext> {
         Arc::clone(&lock(&self.told).hook_context)
     }
 
-    /// What every policy of this run is told: the same run as the hooks'.
+    /// 这次运行的每个策略得知的内容：与钩子的是同一个运行。
     pub(crate) fn policy_context(&self) -> Arc<PolicyContext> {
         Arc::clone(&lock(&self.told).policy_context)
     }
 
-    /// The run takes an input that `actor` sent: its hooks and policies are told so from here
-    /// on.
+    /// 运行接收 `actor` 发送的输入：从这里起，它的钩子与策略得知这一点。
     pub(crate) fn set_actor(&self, actor: Option<&str>) {
         let mut told = lock(&self.told);
         if told.hook_context.actor.as_deref() == actor {
@@ -89,14 +85,13 @@ impl RunTrace {
         *told = Told::of(hook_context);
     }
 
-    /// The run's cancellation.
+    /// 运行的取消。
     pub(crate) fn cancel(&self) -> &CancellationToken {
         &self.cancel
     }
 
-    /// The event with the next sequence number. An event is stamped once it has its place
-    /// among the events the reader takes, so the reader gets them in the order of their
-    /// numbers.
+    /// 带下一个序号的事件。事件在读取方取出的事件中有了位置之后才盖戳，
+    /// 所以读取方按序号顺序拿到它们。
     pub(crate) fn stamp(&self, event: EventKind) -> Event {
         Event {
             schema_version: EVENT_SCHEMA_VERSION,
@@ -109,8 +104,8 @@ impl RunTrace {
     }
 }
 
-/// Where the events of a run go: stamped by `trace`, queued for the run's reader through
-/// `sender`, then handed to the `hooks` that observe them.
+/// 一次运行的事件去往哪里：由 `trace` 盖戳，经 `sender` 排入运行读取方的队列，
+/// 再交给观察它们的 `hooks`。
 #[derive(Clone, Copy)]
 pub(crate) struct EventTarget<'a> {
     pub(crate) sender: &'a mpsc::Sender<Event>,
@@ -119,12 +114,11 @@ pub(crate) struct EventTarget<'a> {
 }
 
 impl EventTarget<'_> {
-    /// Stamp `event`, queue it for the reader, then hand it to the hooks that observe it. A
-    /// hook that fails to observe it is reported and does not stop the run. Waits while the
-    /// reader is as far behind as the run may get ahead.
+    /// 给 `event` 盖戳，排入读取方的队列，再交给观察它的钩子。观察失败的钩子会被报告，
+    /// 不会停止运行。读取方落后到运行能领先的最大距离时，等待。
     pub(crate) async fn emit(self, event: EventKind) {
-        // What the event reports is already recorded; it is queued for the reader before
-        // observers see it, so the report of an observer's failure follows it.
+        // 事件报告的内容已经记录；它在观察者看到之前排入读取方的队列，
+        // 所以观察者失败的报告排在它之后。
         let Some(event) = self.queue(event).await else {
             return;
         };
@@ -133,25 +127,21 @@ impl EventTarget<'_> {
         }
     }
 
-    /// Stamp `event` and queue it for the reader. Returns a copy for the hooks, when there
-    /// are any to observe it.
+    /// 给 `event` 盖戳并排入读取方的队列。有钩子要观察它时，返回一份副本给钩子。
     async fn queue(self, event: EventKind) -> Option<Event> {
-        // The place first, then the number: tools that emit at the same time still reach
-        // the reader in the order of their numbers.
+        // 先占位，再编号：同时发出事件的工具，仍按序号顺序到达读取方。
         let place = self.sender.reserve().await;
         let event = self.trace.stamp(event);
         let observed = (!self.hooks.is_empty()).then(|| event.clone());
-        // Without a place the reader is gone, and with it the run: nobody takes its events
-        // any more.
+        // 没有位置说明读取方已经不在了，运行也随之结束：再也没有人取它的事件。
         if let Ok(place) = place {
             place.send(event);
         }
         observed
     }
 
-    /// Report a hook failure as a `hook_failed` event, which the hooks observe like any
-    /// other; nothing is reported for a hook that the run's cancellation stopped
-    /// ([`HookError::is_cancelled`]). Returns its description.
+    /// 以 `hook_failed` 事件报告钩子失败，钩子像观察其他事件一样观察它；
+    /// 被运行的取消停下的钩子不报告（[`HookError::is_cancelled`]）。返回它的描述。
     pub(crate) async fn report_failure(self, error: HookError) -> String {
         let text = error.to_string();
         if error.is_cancelled() {
@@ -163,8 +153,7 @@ impl EventTarget<'_> {
             error: text.clone(),
         };
         if let Some(report) = self.queue(report).await {
-            // A hook that fails to observe the report is not reported in turn: it would
-            // fail on that report as well, without end.
+            // 观察这份报告失败的钩子不再被报告：它在那份报告上同样会失败，没完没了。
             drop(self.hooks.on_event(&report, &self.trace.hook_context()).await);
         }
         text
@@ -174,7 +163,7 @@ impl EventTarget<'_> {
 #[async_trait]
 impl Emit for EventTarget<'_> {
     async fn emit(&self, event: EventKind) {
-        // The inherent method, which takes the target by value.
+        // 固有方法，它按值接收目标。
         EventTarget::emit(*self, event).await;
     }
 }

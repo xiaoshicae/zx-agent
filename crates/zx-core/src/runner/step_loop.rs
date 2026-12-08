@@ -1,17 +1,15 @@
-//! The agent loop: a [`StepLoop`] runs steps over a session until the model stops, a budget
-//! runs out or the run is cancelled. A run runs it once per attempt: the first, and one more
-//! for each retry or recovery from a context overflow. Extension behavior is supplied through
-//! bounded, ordered hooks.
+//! agent 循环：[`StepLoop`] 在会话上逐步运行，直到模型停止、预算用完或运行被取消。
+//! 运行每次尝试运行它一次：第一次，以及每次重试或从上下文溢出中恢复各一次。扩展行为通过有界、
+//! 有序的钩子提供。
 //!
-//! The loop keeps no copy of the conversation. It records every step in the session its
-//! run lends it before acting on it, and reads the session's projection whenever it needs
-//! the context, so what the model sees is always what the session holds.
+//! 循环不保存对话的副本。它在据以行动之前，把每一步记录到运行借给它的会话中；
+//! 需要上下文时就读取会话的投影，所以模型看到的始终是会话保存的内容。
 //!
-//! - `config`: what a loop runs with: [`LoopConfig`]
-//! - `context`: input, queued messages and context edits, recorded before the loop uses them
-//! - `model`: recording a task request and streaming its response
-//! - `tools`: checking, approving, running and recording the calls of a response
-//! - `step`: what follows a step: the finish hooks' decision and the queued input
+//! - `config`：循环运行所用的内容：[`LoopConfig`]
+//! - `context`：输入、排队的消息与上下文修正，在循环使用之前记录
+//! - `model`：记录任务请求，并流式接收它的响应
+//! - `tools`：检查、审批、运行并记录一次响应的调用
+//! - `step`：一步之后怎么做：结束钩子的决定与排队的输入
 
 mod config;
 mod context;
@@ -33,33 +31,28 @@ use crate::runner::run_scope::RunScope;
 use crate::runner::{Ending, EventTarget, RunAccounting, RunOutcome};
 use crate::time::now_ms;
 
-/// Why the loop stops. Every part of a step returns it as its error, so `?` ends the attempt
-/// wherever a step stops it, and [`StepLoop::run`] returns the one that did. What the
-/// attempt spent is in the run's accounting.
+/// 循环为什么停止。一步的每个部分都以它为错误返回，所以无论哪里停止了这一步，`?` 都会结束尝试，
+/// [`StepLoop::run`] 返回造成停止的那个。尝试的花费在运行的账目中。
 pub(crate) enum Halt {
-    /// The attempt ends without a failure: the model finished, a budget ran out, or the run
-    /// was cancelled.
+    /// 尝试在没有失败的情况下结束：模型完成、预算用完，或运行被取消。
     Ended(Ending),
-    /// The provider's response failed. Only this failure qualifies for a retry. The response
-    /// is carried as it arrived: accounting follows actual responses, so context edits
-    /// cannot change usage or retries. Boxed so that the other variants do not reserve space
-    /// for a full response.
+    /// provider 的响应失败。只有这种失败可以重试。响应按到达时的样子携带：记账依据实际的响应，
+    /// 所以上下文修正不能改变用量或重试。装箱，这样其他变体不必为完整的响应预留空间。
     ProviderFailed {
         message: Box<AssistantMessage>,
-        /// The response's session entry.
+        /// 响应的会话条目。
         entry_id: String,
     },
-    /// A hook or context preparation failed, or a cost budget found no price for the model
-    /// a request asks. When the run was cancelled, the attempt was aborted instead, and
-    /// [`StepLoop::run`] returns `Ended` with that outcome.
+    /// 钩子或上下文准备失败，或费用预算找不到请求所问模型的价格。运行被取消时，尝试改为中止，
+    /// [`StepLoop::run`] 返回带这个结果的 `Ended`。
     Failed(String),
-    /// The session could not record a step, so the loop must not act on it.
+    /// 会话无法记录一步，所以循环不能据此行动。
     Unrecorded(anyhow::Error),
 }
 
 impl Halt {
-    /// The halt as the attempt reports it: a failure after cancellation is an abort; a step
-    /// the session could not record is an error even then, as the audit trail is incomplete.
+    /// 尝试所报告的停止方式：取消之后的失败算中止；会话无法记录的一步即便如此也算错误，
+    /// 因为审计记录不完整。
     fn aborted_if_cancelled(self, cancel: &CancellationToken) -> Self {
         match self {
             Self::Failed(_) if cancel.is_cancelled() => Self::Ended(Ending::Cancelled),
@@ -67,8 +60,8 @@ impl Halt {
         }
     }
 
-    /// The outcome of the attempt, as its `attempt_end` event reports it; `truncated` says
-    /// whether the run's last answer was cut off at the output token limit.
+    /// 尝试的结果，与它的 `attempt_end` 事件报告的一致；
+    /// `truncated` 说明运行的最后一个回答是否在输出 token 上限处被截断。
     fn outcome(&self, truncated: bool) -> RunOutcome {
         match self {
             Self::Ended(ending) => ending.outcome(truncated),
@@ -77,42 +70,38 @@ impl Halt {
     }
 }
 
-/// The loop over a session in one attempt of a run: prompts in, steps until the model stops,
-/// a budget runs out or the run is cancelled. Each step is recorded in the session before the
-/// loop acts on it, and the model is sent the session's projection.
+/// 运行的一次尝试中在会话上的循环：输入提示，逐步运行，直到模型停止、预算用完或运行被取消。
+/// 每一步都在循环据以行动之前记录到会话中，发给模型的是会话的投影。
 ///
-/// The Runner builds one per attempt with [`StepLoop::new`] and [`StepLoop::run`]s it;
-/// retries, the time limit and recovery stay with the run.
+/// 运行器为每次尝试用 [`StepLoop::new`] 构建一个，并调用 [`StepLoop::run`] 运行它；重试、
+/// 时间上限与恢复留在运行中。
 pub(crate) struct StepLoop<'a> {
-    /// The scope of the run, for this attempt: the session that records each step before the
-    /// loop acts on it and holds the context, the configuration, where the run's events go
-    /// and the run's trace, which carries the cancellation.
+    /// 这次尝试所用的运行范围：在循环据以行动之前记录每一步、并保存上下文的会话，配置，
+    /// 运行的事件去往哪里，以及携带取消的运行追踪。
     scope: RunScope<'a>,
-    /// Where a call waits for the host's approval, and what the session was granted.
+    /// 调用在哪里等待宿主审批，以及会话获得了哪些授权。
     approvals: &'a ApprovalGate,
-    /// What the run has spent and may spend: the loop counts into it as it goes and checks
-    /// its budgets before each request, so the totals span the run's attempts.
+    /// 运行已经花了多少、还能花多少：循环边进行边计入，并在每次请求之前检查预算，
+    /// 所以总数跨越运行的各次尝试。
     accounting: &'a mut RunAccounting,
-    /// The number of the step in progress, between its `step_start` and `step_end`.
+    /// 进行中步骤的编号，在它的 `step_start` 与 `step_end` 之间。
     step: Option<u32>,
 }
 
-/// What an attempt starts with.
+/// 一次尝试以什么开始。
 pub(crate) enum FirstInput {
-    /// The message the run starts with, recorded before the first request; its hold ends
-    /// once it is.
+    /// 运行开始时的消息，在第一次请求之前记录；记录之后它的占位结束。
     Message(PendingInput),
-    /// Nothing new: the attempt answers the conversation as it is, as a retry does.
+    /// 没有新内容：尝试按对话现在的样子回答，与重试一样。
     Conversation,
-    /// The follow-ups that wait in the queue, taken as they are between steps: as many at
-    /// a time as the queue says, and each only once the session has recorded it.
+    /// 队列中等待的后续消息，像在步骤之间那样取出：每次取队列所说的条数，
+    /// 且每条只在会话记录它之后才取走。
     QueuedFollowUps,
 }
 
 impl<'a> StepLoop<'a> {
-    /// The loop for the attempt in progress of the run whose scope is `scope`, spending against
-    /// `accounting`; the run's cancellation is its trace's. Calls wait for approval at
-    /// `approvals`, which keeps the session's grants.
+    /// 作用范围为 `scope` 的运行中、正在进行的这次尝试的循环，花费计入 `accounting`；
+    /// 运行的取消就是它追踪中的取消。调用在 `approvals` 等待审批，它保存会话的授权。
     pub(super) fn new(scope: RunScope<'a>, approvals: &'a ApprovalGate, accounting: &'a mut RunAccounting) -> Self {
         Self {
             scope,
@@ -122,16 +111,15 @@ impl<'a> StepLoop<'a> {
         }
     }
 
-    /// Take what the attempt starts with and run steps until the model stops, a budget runs
-    /// out or the run is cancelled. Never panics on provider or tool failures; the halt says
-    /// how the attempt ended.
+    /// 取出尝试开始时的内容，逐步运行，直到模型停止、预算用完或运行被取消。
+    /// provider 或工具失败时从不 panic；停止方式说明尝试怎样结束。
     pub(crate) async fn run(mut self, first: FirstInput) -> Halt {
         let attempt = self.accounting.attempts;
         self.emit(EventKind::AttemptStart { attempt }).await;
 
         let halt = self.run_steps(first).await.aborted_if_cancelled(self.scope.cancel());
 
-        // A step that stopped before its request finished still ends, so step events pair up.
+        // 在请求完成之前就停止的一步仍会结束，这样步骤事件成对出现。
         self.end_step().await;
         let truncated = is_truncated(&self.scope.transcript.messages_since(self.scope.run_start));
         self.emit(EventKind::AttemptEnd {
@@ -141,8 +129,7 @@ impl<'a> StepLoop<'a> {
         halt
     }
 
-    /// Record what the attempt starts with, then run steps until a step stops the loop.
-    /// Returns why it did.
+    /// 记录尝试开始时的内容，然后逐步运行，直到某一步停止循环。返回停止的原因。
     async fn run_steps(&mut self, first: FirstInput) -> Halt {
         let (message, mut next) = match first {
             FirstInput::Message(message) => (Some(message), NextInput::None),
@@ -160,8 +147,7 @@ impl<'a> StepLoop<'a> {
         }
     }
 
-    /// One step: prepare it with `next`, request the model, handle the response, and decide
-    /// what the next step starts with.
+    /// 一步：用 `next` 准备它，请求模型，处理响应，并决定下一步以什么开始。
     async fn run_step(&mut self, next: NextInput) -> Result<NextInput, Halt> {
         let step = self.prepare_step(next).await?;
         let message = self.request_model(step).await?;
@@ -169,8 +155,8 @@ impl<'a> StepLoop<'a> {
         self.decide_next_step(response).await
     }
 
-    /// Where this attempt's events go. The target borrows the run, not the loop, so that the
-    /// loop can record in its run's session while it holds one.
+    /// 这次尝试的事件去往哪里。目标借用的是运行而不是循环，
+    /// 这样循环在持有它时仍能记录到运行的会话中。
     fn target(&self) -> EventTarget<'a> {
         self.scope.target
     }
@@ -179,18 +165,17 @@ impl<'a> StepLoop<'a> {
         self.target().emit(event).await;
     }
 
-    /// Report a hook failure as a `hook_failed` event. Returns its description.
+    /// 以 `hook_failed` 事件报告钩子失败。返回它的描述。
     async fn report_hook_failure(&self, error: HookError) -> String {
         self.target().report_failure(error).await
     }
 
-    /// A hook failure that ends the attempt, reported as a `hook_failed` event.
+    /// 结束尝试的钩子失败，以 `hook_failed` 事件报告。
     async fn hook_failed(&self, error: HookError) -> Halt {
         Halt::Failed(self.report_hook_failure(error).await)
     }
 
-    /// Start the next task step unless one is in progress. Returns the number of the step
-    /// in progress.
+    /// 除非已有进行中的任务步骤，否则开始下一个。返回进行中步骤的编号。
     async fn start_step(&mut self) -> u32 {
         if let Some(step) = self.step {
             return step;
@@ -202,15 +187,15 @@ impl<'a> StepLoop<'a> {
         step
     }
 
-    /// End the step in progress, if there is one.
+    /// 结束进行中的步骤（如果有）。
     async fn end_step(&mut self) {
         if let Some(step) = self.step.take() {
             self.emit(EventKind::StepEnd { step }).await;
         }
     }
 
-    /// Record the system prompt's changes and the message the run starts with, if there is
-    /// one. The message's hold ends once it is recorded, or failed to be.
+    /// 记录系统提示词的变化，以及运行开始时的消息（如果有）。消息的占位在它记录之后、
+    /// 或记录失败之后结束。
     async fn initialize(&mut self, first: Option<PendingInput>) -> Result<(), Halt> {
         let config = self.scope.config;
         self.start_step().await;
@@ -222,7 +207,7 @@ impl<'a> StepLoop<'a> {
             }))
             .await?;
         }
-        // State an extension recorded before the run precedes the input it may refer to.
+        // 扩展在运行之前记录的状态，排在它可能提到的输入之前。
         self.scope.record_pending_entries().await.map_err(Halt::Unrecorded)?;
         if let Some(first) = first {
             let (message, _hold) = first.into_parts();
@@ -231,24 +216,22 @@ impl<'a> StepLoop<'a> {
         Ok(())
     }
 
-    /// Gather input, starting with `next`, and prepare the context before a task request.
-    /// Returns the step that is ready for its request.
+    /// 从 `next` 开始收集输入，并在任务请求之前准备上下文。返回已准备好发出请求的一步。
     async fn prepare_step(&mut self, mut next: NextInput) -> Result<u32, Halt> {
         loop {
-            // A step exists to make a request: without budget, or once cancelled, none is
-            // made, and queued input stays queued for the next run. Checked before taking
-            // input as well, because a summary request can use the budget inside the step.
+            // 一步就是为了发出请求：没有预算或已被取消时不发请求，
+            // 排队的输入留在队列中给下一次运行。取输入之前也要检查，
+            // 因为摘要请求可能在一步之内用掉预算。
             self.ensure_can_request()?;
             let step = self.start_step().await;
-            // State an extension asked to record is written before the input it may refer to.
+            // 扩展要求记录的状态，写在它可能提到的输入之前。
             self.scope.record_pending_entries().await.map_err(Halt::Unrecorded)?;
-            // Queued input is taken one message at a time, so a rejected message or a stopped
-            // run leaves the rest of the queue for the next run.
+            // 排队的输入一次取一条，这样被拒绝的消息或被停止的运行会把队列中其余的留给下一次运行。
             self.drain_queue(Queue::Steering).await?;
             match std::mem::take(&mut next) {
                 NextInput::None => {}
                 NextInput::FollowUps => self.drain_queue(Queue::FollowUp).await?,
-                // A hook asked for it: nobody sent it.
+                // 由钩子要求：没有人发送它。
                 NextInput::Requested(message) => self.record_user_input(*message, None, None).await?,
             }
             self.ensure_can_request()?;
@@ -271,23 +254,20 @@ impl<'a> StepLoop<'a> {
             };
             self.record_plan(target_ids, edits).await?;
             self.ensure_can_request()?;
-            // Summary requests count against the budget but are reported as a compaction,
-            // not as steps of their own.
+            // 摘要请求计入预算，但作为摘要报告，而不算作单独的步骤。
             let compacted = self.scope.prepare_context(self.accounting).await?;
             self.ensure_can_request()?;
             if !compacted {
                 return Ok(step);
             }
-            // Preparation is a request boundary too: take newly arrived steering and run the
-            // context hooks again before the task request.
+            // 准备也是请求的边界：在任务请求之前，取出新到的引导消息，并再次运行上下文钩子。
         }
     }
 
-    /// Record the response of step `step`, execute its tool calls, and close the step.
-    /// Returns the response for the decision that follows.
+    /// 记录步骤 `step` 的响应，执行它的工具调用，并结束这一步。返回响应，供随后的决定使用。
     async fn handle_response(&mut self, step: u32, message: AssistantMessage) -> Result<StepResponse, Halt> {
         let stop = message.stop_reason;
-        // The event takes a copy of the response; this one stays for the decision or the failure.
+        // 事件拿走响应的一份副本；这一份留给决定或失败使用。
         let entry_id = self
             .record_finished_message(Message::Assistant(message.clone()))
             .await?;
@@ -323,8 +303,7 @@ impl<'a> StepLoop<'a> {
         })
     }
 
-    /// End the attempt unless another request may be made: the run is not cancelled and
-    /// every budget has room for one.
+    /// 除非还能发出下一个请求（运行没有被取消，且每个预算都还有余量），否则结束尝试。
     fn ensure_can_request(&self) -> Result<(), Halt> {
         self.ensure_not_cancelled()?;
         match self.accounting.exhausted() {
@@ -333,7 +312,7 @@ impl<'a> StepLoop<'a> {
         }
     }
 
-    /// End the attempt if the run was cancelled.
+    /// 运行被取消时结束尝试。
     fn ensure_not_cancelled(&self) -> Result<(), Halt> {
         if self.scope.is_cancelled() {
             return Err(Halt::Ended(Ending::Cancelled));

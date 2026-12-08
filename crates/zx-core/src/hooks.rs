@@ -1,8 +1,7 @@
-//! Ordered, bounded extension points around the loop. Hooks observe and transform; only
-//! policies decide whether a tool call runs, so no hook, failing or not, lets one run.
+//! 循环周围有序、有界的扩展点。钩子负责观察与变换；只有策略决定工具调用能否运行，所以任何钩子，
+//! 无论失败与否，都不会让调用得以运行。
 //!
-//! - `chain`: [`HookChain`], which runs the registered hooks in stage order, each call
-//!   bounded by its timeout and the run's cancellation
+//! - `chain`：[`HookChain`]，按层级顺序运行已注册的钩子，每次调用受它的超时与运行的取消约束
 
 mod chain;
 
@@ -23,52 +22,49 @@ use crate::input::InputQueues;
 use crate::tools::{ActiveTools, ToolOutput};
 use crate::transcript::{context_edit_refusal, replace_text};
 
-/// Default bound for each individual hook invocation.
+/// 每次钩子调用的默认时间界限。
 pub const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Callback errors are supplied as text; the chain adds the hook, phase and failure kind.
+/// 回调的错误以文本给出；链会加上钩子、阶段与失败种类。
 pub type HookResult<T> = Result<T, String>;
 
-/// What every hook call knows about the run it belongs to. Fields are only ever added, so
-/// the struct is `#[non_exhaustive]`: read its fields, and outside the crate build one with
-/// [`HookContext::new`]. In JSON the cancellation signal, the queues and the tool set are
-/// left out.
+/// 每次钩子调用知道的、关于它所属运行的信息。字段只会增加，所以这个结构体是 `#[non_exhaustive]`：
+/// 读取它的字段，在 crate 外用 [`HookContext::new`] 构造。在 JSON 中略去取消信号、队列与工具集。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct HookContext {
-    /// The ID of the session the run belongs to.
+    /// 运行所属会话的 ID。
     pub session_id: String,
-    /// The run: one prompt or one manual compaction, as in the events' `runId`.
+    /// 运行：一次提示或一次手动摘要，与事件中的 `runId` 相同。
     pub run_id: String,
-    /// The tools' working directory.
+    /// 工具的工作目录。
     pub cwd: PathBuf,
-    /// The session's labels: what its host said about it when it was created, such as its
-    /// tenant or the chat it belongs to. Left out of the JSON when there are none.
+    /// 会话的标签：宿主在创建会话时对它的说明，例如它的租户或所属的聊天。没有标签时不写入 JSON。
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
-    /// Who sent the input the run is answering: the actor of the latest prompt of the
-    /// session ([`Input::User`](crate::input::Input::User)); `None` when the host named
-    /// nobody, and after a `finish_step` hook asked for a follow-up, which nobody sent. In
-    /// `on_input` it is the sender of that input. Left out of the JSON when there is none.
+    /// 运行正在回应的输入由谁发送：
+    /// 会话最近一条提示的发送者（[`Input::User`](crate::input::Input::User)）；宿主没有写明发送者，
+    /// 以及 `finish_step` 钩子要求了后续消息（没有人发送）之后，为 `None`。
+    /// 在 `on_input` 中是那条输入的发送者。没有时不写入 JSON。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
-    /// Set when the run is cancelled; the chain then stops waiting for the hook.
+    /// 运行被取消时置位；此时链不再等待钩子。
     #[serde(skip)]
     pub cancel: CancelSignal,
-    /// The run's queues: a hook sends the model a message with `steer` or `follow_up` (pi:
-    /// `sendMessage`) and records state with `append_custom_entry` (pi:
-    /// `appendEntry`). In a context built with [`HookContext::new`] they belong to no loop.
+    /// 运行的队列：钩子用 `steer` 或 `follow_up` 给模型发消息（pi: `sendMessage`），
+    /// 用 `append_custom_entry` 记录状态（pi: `appendEntry`）。
+    /// 在用 [`HookContext::new`] 构造的上下文中，它们不属于任何循环。
     #[serde(skip)]
     pub queues: Arc<InputQueues>,
-    /// The tools the next request offers (pi: `setActiveTools`), shared with the run.
+    /// 下一次请求提供的工具（pi: `setActiveTools`），与运行共享。
     #[serde(skip)]
     pub active_tools: Arc<ActiveTools>,
 }
 
 impl HookContext {
-    /// A context for a new run of session `session_id` with a fresh ID, cancelled with
-    /// `cancel`, with queues and a tool set of its own, no labels and no actor.
+    /// 会话 `session_id` 的一次新运行的上下文：带新的 ID，随 `cancel` 取消，有自己的队列与工具集，
+    /// 没有标签，也没有发送者。
     pub fn new(session_id: String, cwd: PathBuf, cancel: CancellationToken) -> Self {
         Self {
             session_id,
@@ -83,14 +79,12 @@ impl HookContext {
     }
 }
 
-/// Audit-friendly changes, applied in order against the current projection.
+/// 便于审计的修改，按顺序应用到当前投影上。
 ///
-/// Indexes refer to the projection after preceding edits. System messages cannot be
-/// appended, edited or omitted: the system prompt comes from the configuration, and a section
-/// it does not have would be removed again when the next attempt starts. Replacing assistant
-/// text must not erase tool calls. Context summaries (`UserMessageKind::Summary`) are built
-/// by the session, so they can be neither edited, omitted nor appended; editing one of their
-/// sources invalidates the summary instead.
+/// 索引指的是应用了前面修正之后的投影。system 消息不能追加、修改或省略：系统提示词来自配置，
+/// 配置里没有的段落会在下一次尝试开始时再次被去掉。替换助手文本时不能抹掉工具调用。
+/// 上下文摘要（`UserMessageKind::Summary`）由会话构建，所以既不能修改、省略，也不能追加；
+/// 修改它的某个来源会让这份摘要失效。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "edit", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[expect(
@@ -104,8 +98,8 @@ pub enum ContextEdit {
 }
 
 impl ContextEdit {
-    /// Apply the edit to `messages`, or say why it is refused. The chain applies a whole
-    /// plan to a copy of the context this way, before any of its edits is recorded.
+    /// 把修正应用到 `messages`，或说明为什么拒绝。链用这种方式把整份计划应用到上下文的副本上，
+    /// 然后才记录其中的任何修正。
     pub(crate) fn apply(&self, messages: &mut Vec<Message>) -> Result<(), String> {
         match self {
             Self::Append { message } => {
@@ -129,9 +123,8 @@ impl ContextEdit {
     }
 }
 
-/// The message at `index`, if an edit may change it to `replacement`, or omit it when that is
-/// `None`: it exists, is not a summary, which only the session builds, and is one the session
-/// accepts the edit for ([`context_edit_refusal`]).
+/// 位于 `index` 的消息，前提是修正可以把它改成 `replacement`（为 `None` 时省略它）：它存在，
+/// 不是摘要（摘要只由会话构建），并且会话接受对它的修正（[`context_edit_refusal`]）。
 fn editable<'m>(
     messages: &'m mut [Message],
     index: usize,
@@ -147,14 +140,13 @@ fn editable<'m>(
     }
 }
 
-/// Why an edit of the context at `index` cannot be made: the context has no such message.
+/// 为什么不能修正上下文中 `index` 处的消息：上下文中没有这条消息。
 pub(crate) fn out_of_bounds(index: usize) -> String {
     format!("context index {index} is out of bounds")
 }
 
-/// The settings of one task request that [`Hook::prepare_request`] may change: the model,
-/// with the same provider, and the reasoning level. The context is not among them: what the
-/// model sees is always the session projection.
+/// [`Hook::prepare_request`] 可以修改的一次任务请求的设置：模型（provider 不变）与推理强度。
+/// 上下文不在其中：模型看到的始终是会话投影。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestSettings {
@@ -163,92 +155,82 @@ pub struct RequestSettings {
     pub reasoning: Option<Reasoning>,
 }
 
-/// What [`Hook::prepare_request`] sees of the request about to be sent.
+/// [`Hook::prepare_request`] 看到的、即将发送的请求。
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestPlan<'a> {
-    /// The context the request sends, as recorded in the session.
+    /// 请求发送的上下文，与会话中记录的一致。
     pub messages: &'a [Message],
     pub step: u32,
-    /// The settings so far: the configured ones, as changed by earlier hooks.
+    /// 到目前为止的设置：配置的设置，经前面的钩子修改。
     pub settings: &'a RequestSettings,
 }
 
-/// What the loop does after a step if no finish hook decides otherwise.
+/// 没有结束钩子另作决定时，循环在一步之后做什么。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepDisposition {
-    /// Another step follows: tool results await the model, or input is queued.
+    /// 接着还有一步：工具结果等待模型，或有排队的输入。
     Continue,
-    /// The attempt ends: the response called no tool and no input is queued.
+    /// 尝试结束：响应没有调用工具，也没有排队的输入。
     Stop,
-    /// The attempt ends because every call of the response asked to end it
-    /// ([`ToolOutput::terminate`]), and no input is queued.
+    /// 尝试结束，因为响应的每个调用都要求结束（[`ToolOutput::terminate`]），且没有排队的输入。
     Terminated,
 }
 
-/// A successful model step, after its tool results have been processed, as
-/// [`Hook::finish_step`] sees it.
+/// 一次成功的模型步骤，在处理完它的工具结果之后，按 [`Hook::finish_step`] 看到的样子。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FinishedStep<'a> {
     pub response: &'a AssistantMessage,
     pub messages: &'a [Message],
     pub step: u32,
-    /// Answer continuations already scheduled in this run.
+    /// 这次运行中已经安排的回答续写次数。
     pub answer_continuations: u32,
-    /// Model requests the run may still make; `None` is unlimited. A decision that needs a
-    /// request no budget leaves ends the run as out of that budget.
+    /// 运行还能发出的模型请求数；`None` 表示不限。需要一个预算已不允许的请求的决定，
+    /// 会让运行以超出该预算结束。
     pub remaining_model_requests: Option<u32>,
     pub disposition: StepDisposition,
 }
 
-/// What a finish hook asks for after a step; [`Hook::finish_step`] says how the decisions
-/// of several hooks combine. Input queued while the hooks ran takes precedence over
-/// `ContinueAnswer` and `FollowUp`, and either of them ends the attempt instead when a
-/// budget leaves no room for the request it needs.
+/// 结束钩子在一步之后要求什么；[`Hook::finish_step`] 说明了多个钩子的决定怎样合并。
+/// 钩子运行期间排队的输入优先于 `ContinueAnswer` 与 `FollowUp`；
+/// 预算不再给它们所需的请求留出余量时，这两者改为结束尝试。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", content = "text", rename_all = "snake_case")]
 pub enum StepDecision {
-    /// Leave it to the loop, which does what the step's [`StepDisposition`] says.
+    /// 交给循环，按这一步的 [`StepDisposition`] 去做。
     Default,
-    /// End the attempt now, even when tool results await the model. Queued input stays
-    /// queued for the next run.
+    /// 立即结束尝试，即使有工具结果在等待模型。排队的输入留给下一次运行。
     Stop,
-    /// Continue the same answer, with this text as the next input; the final report joins
-    /// adjacent answer fragments. Honoured only when the loop would stop
-    /// ([`StepDisposition::Stop`]).
+    /// 续写同一个回答，以这段文本作为下一条输入；最终报告会拼接相邻的回答片段。
+    /// 只在循环本会停止时（[`StepDisposition::Stop`]）生效。
     ContinueAnswer(String),
-    /// Request a new answer, with this text as the next input, without joining the preceding
-    /// answer. Honoured unless another step follows anyway ([`StepDisposition::Continue`]).
+    /// 请求一个新回答，以这段文本作为下一条输入，不与之前的回答拼接。
+    /// 除非本来就还有下一步（[`StepDisposition::Continue`]），否则生效。
     FollowUp(String),
 }
 
-/// Where a hook runs among the others. Every hook method runs the stages in this order;
-/// within a stage, hooks run in the order they were registered. A hook declares its stage
-/// with [`Hook::stage`], so the guarantees below hold however a host registers it.
+/// 钩子在其他钩子之间的位置。每个钩子方法都按这个顺序运行各层级；同一层级内，钩子按注册顺序运行。
+/// 钩子用 [`Hook::stage`] 声明自己的层级，所以无论宿主怎样注册，下面的保证都成立。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HookStage {
-    /// Every hook that declares no other stage.
+    /// 没有声明其他层级的所有钩子。
     Default,
-    /// Removes known secrets from tool output, after every hook of the default stage has
-    /// changed it.
+    /// 在默认层级的所有钩子修改过工具输出之后，从中去掉已知的密钥。
     Redaction,
-    /// Saves long tool output, after redaction.
+    /// 在脱敏之后，保存过长的工具输出。
     Storage,
 }
 
-/// The callbacks an extension runs at the loop's extension points. Every method has a no-op
-/// default, so implementers override only what they use.
+/// 扩展在循环的扩展点上运行的回调。每个方法都有什么也不做的默认实现，所以实现者只需覆盖用到的。
 ///
-/// A hook must yield while waiting: blocking work prevents cooperative timeouts. Hooks run
-/// in stage order, then registration order. Operational callbacks are bounded by their
-/// configured timeout and cancellation; observer failures are reported as diagnostics.
+/// 钩子在等待时必须让出执行权：阻塞的工作会让协作式超时失效。钩子先按层级、再按注册顺序运行。
+/// 非观察者的回调受配置的超时与取消约束；观察者的失败作为诊断报告。
 ///
-/// # Example
+/// # 示例
 ///
-/// A hook that logs every tool call and masks an internal host name in tool output before
-/// the model reads it:
+/// 记录每个工具调用、并在模型读取之前遮掉工具输出中一个内部主机名的钩子：
 ///
 /// ```
 /// use std::sync::Arc;
@@ -277,34 +259,30 @@ pub enum HookStage {
 ///     }
 /// }
 ///
-/// // Hooks that keep state for one session come from a `SessionSetup` instead.
+/// // 为单个会话保存状态的钩子改由 `SessionSetup` 提供。
 /// fn add_to(config: &mut AgentConfig) {
 ///     config.hooks.push("audit", Arc::new(Audit));
 /// }
 /// ```
 #[async_trait]
 pub trait Hook: Send + Sync {
-    /// Transform prompt text before it enters the model context. Transformations chain in
-    /// order. The original is recorded, and a rewrite is recorded as an edit of it.
-    /// A failure rejects the input and stops the attempt; cancellation records no input.
+    /// 在提示文本进入模型上下文之前变换它。变换按顺序串联。原文会被记录，改写则记录为对它的修正。
+    /// 失败会拒绝这条输入并停止尝试；取消时不记录输入。
     async fn on_input(&self, text: String, _ctx: &HookContext) -> HookResult<String> {
         Ok(text)
     }
 
-    /// Propose ordered edits before a task request. Each hook sees preceding edits; the full
-    /// plan is validated before it is applied. Edits are recorded and change the session's
-    /// projection. Called again when the step's preparation compacted the context, before
-    /// the same request: a hook that appends a message on every call appends it each time.
-    /// Failure stops the attempt before the request.
+    /// 在任务请求之前提出有序的修正。每个钩子看到前面的修正；完整的计划在应用之前先校验。
+    /// 修正会被记录，并改变会话的投影。这一步的准备工作摘要了上下文时，会在同一次请求之前再次调用：
+    /// 每次调用都追加一条消息的钩子，每次都会追加。失败会在请求之前停止尝试。
     async fn transform_context(&self, _messages: &[Message], _ctx: &HookContext) -> HookResult<Vec<ContextEdit>> {
         Ok(Vec::new())
     }
 
-    /// Change the model or reasoning level of the next task request ([`RequestSettings`]),
-    /// for example to use a cheaper model for a simple step. Return `None` to keep the
-    /// settings. Changes chain in hook order and last for this request only; the request
-    /// audit records the settings each request used. An empty model and a failure both stop
-    /// the attempt before the request; summary requests do not call this hook.
+    /// 修改下一次任务请求的模型或推理强度（[`RequestSettings`]），例如简单的步骤用更便宜的模型。
+    /// 返回 `None` 保持设置不变。修改按钩子顺序串联，只对这一次请求有效；
+    /// 请求审计记录每次请求所用的设置。模型为空与失败都会在请求之前停止尝试；
+    /// 摘要请求不调用这个钩子。
     async fn prepare_request(
         &self,
         _plan: &RequestPlan<'_>,
@@ -313,64 +291,58 @@ pub trait Hook: Send + Sync {
         Ok(None)
     }
 
-    /// Transform a tool's result before it is delivered and recorded. Results chain in hook
-    /// order, including results for blocked calls. Failure withholds the raw output and yields
-    /// an error result; it cannot undo effects of a tool that has already run. Not called for
-    /// a call that the run's cancellation kept from starting or interrupted: its result is
-    /// the kernel's own words.
+    /// 在工具结果交付与记录之前变换它。结果按钩子顺序串联，包括被阻止的调用的结果。
+    /// 失败会扣下原始输出，并产生一个错误结果；它无法撤销已经运行的工具的效果。
+    /// 运行的取消使调用没能开始或被中断时不调用：这时结果是内核自己的说明。
     async fn after_tool(&self, _call: &ToolCall, output: ToolOutput, _ctx: &HookContext) -> HookResult<ToolOutput> {
         Ok(output)
     }
 
-    /// Decide what follows a successful task response, after tool results and `StepEnd`.
-    /// Stop wins; otherwise the first non-default decision wins. A failure stops the attempt.
-    /// There is no corresponding decision hook at step start; observe `StepStart` in `on_event`.
+    /// 决定成功的任务响应之后怎么做，在工具结果与 `StepEnd` 之后调用。停止优先；
+    /// 否则第一个非默认的决定生效。失败会停止尝试。步骤开始时没有对应的决定钩子；
+    /// 在 `on_event` 中观察 `StepStart`。
     async fn finish_step(&self, _finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
         Ok(StepDecision::Default)
     }
 
-    /// Read-only observation of the events this hook [`observes`](Hook::observes), once
-    /// what they report is recorded and they are queued for the run's reader. A hook's
-    /// failure is itself an event, `hook_failed`, which the hooks observe too; a failure to
-    /// observe that one is not reported again.
+    /// 只读地观察这个钩子 [`observes`](Hook::observes) 的事件，时机是事件报告的内容已经记录、
+    /// 事件已排入运行读取方的队列之后。钩子的失败本身也是一个事件 `hook_failed`，钩子同样会观察它；
+    /// 观察这个事件时的失败不再报告。
     ///
-    /// Each call is awaited before the run goes on, in stage and registration order. While
-    /// tools run in parallel, their events arrive concurrently, so calls of one hook can
-    /// overlap and finish out of `seq` order. Once the run is cancelled, a call that is
-    /// still pending is stopped, so an observer can miss the remaining events, `run_end`
-    /// among them. An exporter that needs every event, in order, reads them from the
-    /// [`Run`](crate::session::Run).
+    /// 每次调用都要等它完成，运行才继续，按层级与注册顺序。工具并行运行时，它们的事件同时到达，
+    /// 所以同一个钩子的调用可能重叠，并且不按 `seq` 顺序完成。运行被取消后，
+    /// 仍未完成的调用会被停止，所以观察者可能错过剩下的事件，包括 `run_end`。
+    /// 需要按顺序拿到每个事件的导出器，从 [`Run`](crate::session::Run) 读取。
     async fn on_event(&self, _event: &Event, _ctx: &HookContext) -> HookResult<()> {
         Ok(())
     }
 
-    /// Whether `on_event` receives `event`. Every call of `on_event` is awaited, so the
-    /// default skips the frequent streaming deltas (`message_update`); override to see them.
-    /// A panic here counts as not observing the event and is reported as a hook failure.
+    /// `on_event` 是否接收 `event`。每次 `on_event` 调用都要等待完成，
+    /// 所以默认跳过频繁的流式增量（`message_update`）；要看到它们就覆盖这个方法。
+    /// 这里 panic 算作不观察这个事件，并报告为钩子失败。
     fn observes(&self, event: &EventKind) -> bool {
         !matches!(event, EventKind::MessageUpdate { .. })
     }
 
-    /// The stage this hook runs in. Only secret redaction and output storage, which live in
-    /// the zx-builtin crate, declare a stage other than [`HookStage::Default`].
+    /// 这个钩子所在的层级。只有位于 zx-builtin crate 的密钥脱敏与输出存储声明了
+    /// [`HookStage::Default`] 之外的层级。
     fn stage(&self) -> HookStage {
         HookStage::Default
     }
 }
 
-/// How one callback failed.
+/// 一个回调怎样失败。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum HookFailure {
-    /// The callback returned this error.
+    /// 回调返回了这个错误。
     #[error("failed: {0}")]
     Rejected(String),
-    /// The callback gave no value: it timed out or panicked, or the run was cancelled while
-    /// it ran.
+    /// 回调没有给出值：它超时或 panic 了，或者它运行期间运行被取消。
     #[error("{0}")]
     Stopped(Stopped),
 }
 
-/// The failure of one callback, as the chain reports it in a `hook_failed` event.
+/// 一个回调的失败，链在 `hook_failed` 事件中这样报告。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{hook} {phase} {failure}")]
 pub(crate) struct HookError {
@@ -380,9 +352,8 @@ pub(crate) struct HookError {
 }
 
 impl HookError {
-    /// Whether the callback gave no value because the run was cancelled. That is a normal
-    /// shutdown: it ends what the hook was asked for, and nobody reports it as the hook's
-    /// failure.
+    /// 回调是否因为运行被取消而没有给出值。这是正常的停止：它结束了钩子被要求做的事，
+    /// 没有人把它报告为钩子的失败。
     pub(crate) fn is_cancelled(&self) -> bool {
         self.failure == HookFailure::Stopped(Stopped::Cancelled)
     }

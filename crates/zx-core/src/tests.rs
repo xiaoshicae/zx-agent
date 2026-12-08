@@ -1,6 +1,5 @@
-//! The layering the module list of the crate's documentation states, checked against the
-//! source: the `crate::` paths of each module's production code, outside comments, tests and
-//! the files compiled for tests only.
+//! crate 文档中模块列表所声明的分层，对照源码检查：每个模块生产代码中的 `crate::` 路径，不含注释、
+//! 测试与只在测试时编译的文件。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,9 +13,8 @@ fn lib() -> String {
     fs::read_to_string(source().join("lib.rs")).unwrap()
 }
 
-/// The modules of the list in `lib.rs`, in its order, each with the modules it may use: those
-/// in brackets, every one before it for "all of the above", none without brackets. The
-/// modules compiled for tests only are left out.
+/// `lib.rs` 中列表列出的模块，按列表顺序，各带它可以使用的模块：括号里的那些；
+/// 括号里写“以上全部”时是它之前的每一个；没有括号时没有。只在测试时编译的模块略去。
 fn stated_layers(lib: &str) -> Vec<(String, BTreeSet<String>)> {
     let mut layers: Vec<(String, BTreeSet<String>)> = Vec::new();
     for line in lib.lines() {
@@ -28,11 +26,11 @@ fn stated_layers(lib: &str) -> Vec<(String, BTreeSet<String>)> {
             continue;
         };
         let rest = rest.strip_prefix(']').unwrap_or(rest);
-        let uses = match rest.strip_prefix(" (").and_then(|rest| rest.split_once(')')) {
-            Some(("all of the above", _)) => layers.iter().map(|(name, _)| name.clone()).collect(),
-            Some((names, _)) => names.split(", ").map(str::to_string).collect(),
-            None if rest.starts_with(':') => BTreeSet::new(),
-            // Written "`name`, compiled for tests only".
+        let uses = match rest.strip_prefix('（').and_then(|rest| rest.split_once('）')) {
+            Some(("以上全部", _)) => layers.iter().map(|(name, _)| name.clone()).collect(),
+            Some((names, _)) => names.split('、').map(str::to_string).collect(),
+            None if rest.starts_with('：') => BTreeSet::new(),
+            // 写作“`name`，只在测试时编译”。
             None => continue,
         };
         layers.push((name.to_string(), uses));
@@ -40,7 +38,7 @@ fn stated_layers(lib: &str) -> Vec<(String, BTreeSet<String>)> {
     layers
 }
 
-/// The items the crate root re-exports, by name, with the module each comes from.
+/// crate 根再导出的项，按名字，各带它来自的模块。
 fn reexports(lib: &str) -> BTreeMap<String, String> {
     let mut items = BTreeMap::new();
     for line in lib.lines() {
@@ -57,7 +55,7 @@ fn reexports(lib: &str) -> BTreeMap<String, String> {
     items
 }
 
-/// The modules `lib.rs` declares, but for those compiled for tests only.
+/// `lib.rs` 声明的模块，只在测试时编译的除外。
 fn declared_modules(lib: &str) -> BTreeSet<String> {
     let mut modules = BTreeSet::new();
     let mut for_tests = false;
@@ -73,8 +71,8 @@ fn declared_modules(lib: &str) -> BTreeSet<String> {
     modules
 }
 
-/// The lines of the production code of module `name`: its file and those of its submodules,
-/// without comments, inline test modules and the files compiled for tests only.
+/// 模块 `name` 生产代码的各行：它的文件及其子模块的文件，不含注释、
+/// 内联的测试模块与只在测试时编译的文件。
 fn production_lines(name: &str) -> Vec<String> {
     let mut files = vec![source().join(format!("{name}.rs"))];
     let mut directories = vec![source().join(name)];
@@ -109,11 +107,11 @@ fn production_lines(name: &str) -> Vec<String> {
     lines
 }
 
-/// What follows each `crate::` on `line`: a module, an item the crate root re-exports, named
-/// by its module, or another name of the crate root.
+/// `line` 上每个 `crate::` 后面的内容：一个模块、crate 根再导出的项（以它的模块称呼），
+/// 或 crate 根的其他名字。
 fn crate_paths<'a>(line: &'a str, reexports: &'a BTreeMap<String, String>) -> impl Iterator<Item = &'a str> {
     line.match_indices("crate::").filter_map(move |(at, prefix)| {
-        // Part of a longer name, such as `zx_crate::`.
+        // 更长名字的一部分，例如 `zx_crate::`。
         if line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
             return None;
         }

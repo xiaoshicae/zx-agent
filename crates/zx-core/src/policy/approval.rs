@@ -1,5 +1,4 @@
-//! Approval of a tool call that a policy asks about: who answers, what the answer is, and
-//! the gate where the call waits for it and the session keeps what it was granted.
+//! 对策略询问的工具调用的审批：谁回答、回答是什么，以及调用等待回答的关口与会话保存的授权。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,25 +12,24 @@ use tokio_util::sync::CancellationToken;
 use crate::ai::ToolCall;
 use crate::sync::lock;
 
-/// Why a call is denied when nobody answers approvals ([`ApprovalMode::Deny`]).
+/// 没有人回答审批时（[`ApprovalMode::Deny`]），调用被拒绝的原因。
 pub(crate) const NO_HUMAN: &str = "no human is available to approve this call";
 
-/// Who answers when a policy asks about a tool call.
+/// 策略询问一个工具调用时由谁回答。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ApprovalMode {
-    /// Nobody: the call is denied at once. The default, for runs without a person.
+    /// 没有人：调用立即被拒绝。默认值，用于无人值守的运行。
     #[default]
     Deny,
-    /// The host: the run emits `approval_requested` with the request's ID and waits this
-    /// long for [`Session::resolve_approval`](crate::Session::resolve_approval). A request
-    /// that nobody answers in time, or whose run is cancelled, is denied. The wait is longer
-    /// than zero: no agent is made with one that no host could answer within.
+    /// 宿主：运行发出带请求 ID 的 `approval_requested`，并等待这么久，
+    /// 等 [`Session::resolve_approval`](crate::Session::resolve_approval) 的回答。没有人及时回答、
+    /// 或所属运行被取消的请求会被拒绝。等待时间大于零：不能用任何宿主都来不及回答的等待时间创建
+    /// agent。
     Wait(Duration),
 }
 
-/// A host's answer to an approval request. A session grant covers only the exact tool name
-/// and arguments. In JSON: `{"approval":"allow_once"}`, `allow_session`, or `deny` with a
-/// `reason`.
+/// 宿主对审批请求的回答。会话级授权只涵盖完全相同的工具名与参数。在 JSON 中：
+/// `{"approval":"allow_once"}`、`allow_session`，或带 `reason` 的 `deny`。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "approval", content = "reason", rename_all = "snake_case")]
 pub enum ApprovalDecision {
@@ -40,9 +38,8 @@ pub enum ApprovalDecision {
     Deny(String),
 }
 
-/// The approvals of one session: the requests that wait for the host's answer, and the
-/// calls the host allowed for the rest of the session. In memory only, never recorded; the
-/// session's handles and its run share it, so a host answers from whatever task it is in.
+/// 一个会话的审批：等待宿主回答的请求，以及宿主允许在会话剩余时间内运行的调用。只在内存中，
+/// 从不记录；会话的句柄与它的运行共用它，所以宿主可以从任何任务中回答。
 #[derive(Default)]
 pub(crate) struct ApprovalGate {
     state: Mutex<State>,
@@ -50,19 +47,19 @@ pub(crate) struct ApprovalGate {
 
 #[derive(Default)]
 struct State {
-    /// The requests that wait, by ID, with where the answer of each goes.
+    /// 等待中的请求，按 ID，以及每个请求的回答发往哪里。
     waiting: HashMap<String, oneshot::Sender<ApprovalDecision>>,
-    /// The calls allowed for the session: exact tool names and arguments.
+    /// 会话允许的调用：完全相同的工具名与参数。
     granted: Vec<(String, Value)>,
 }
 
 impl ApprovalGate {
-    /// Whether the host allowed this exact call for the session.
+    /// 宿主是否为会话允许了这个完全相同的调用。
     pub(crate) fn allows(&self, call: &ToolCall) -> bool {
         granted(&lock(&self.state).granted, call)
     }
 
-    /// Allow this exact call for the rest of the session.
+    /// 在会话剩余时间内允许这个完全相同的调用。
     pub(crate) fn remember(&self, call: &ToolCall) {
         let mut state = lock(&self.state);
         if !granted(&state.granted, call) {
@@ -70,7 +67,7 @@ impl ApprovalGate {
         }
     }
 
-    /// Open a request for the host to answer, with an ID of its own ([`new_approval_id`]).
+    /// 开启一个等宿主回答的请求，带它自己的 ID（[`new_approval_id`]）。
     pub(crate) fn open(&self) -> Waiting<'_> {
         let id = new_approval_id();
         let (decide, answer) = oneshot::channel();
@@ -78,20 +75,18 @@ impl ApprovalGate {
         Waiting { gate: self, id, answer }
     }
 
-    /// Give `decision` to the request `id`. False when no such request waits: it was
-    /// answered already, it timed out, or its run's cancellation ended the wait. A
-    /// cancellation counts even when an answer reached the request as well.
+    /// 把 `decision` 交给请求 `id`。没有这样的请求在等待时返回 false：它已经被回答、已经超时，
+    /// 或所属运行的取消结束了等待。即使回答也到达了请求，取消仍然算数。
     pub(crate) fn resolve(&self, id: &str, decision: ApprovalDecision) -> bool {
         let Some(decide) = lock(&self.state).waiting.remove(id) else {
             return false;
         };
-        // The request may stop waiting just now; then nobody takes the answer.
+        // 请求可能恰好在此时停止等待；那样就没有人接收这个回答。
         decide.send(decision).is_ok()
     }
 }
 
-/// A new ID for an approval request: the model chooses the IDs of its calls and may repeat
-/// one, and a late answer must not reach another request.
+/// 审批请求的新 ID：模型自己选择调用的 ID，可能重复，而迟到的回答不能送到另一个请求。
 pub(crate) fn new_approval_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -102,18 +97,17 @@ fn granted(calls: &[(String, Value)], call: &ToolCall) -> bool {
         .any(|(name, arguments)| name == &call.name && arguments == &call.arguments)
 }
 
-/// How a request ended.
+/// 一个请求怎样结束。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ApprovalEnd {
     Decided(ApprovalDecision),
-    /// Nobody answered within this time.
+    /// 在这段时间内没有人回答。
     TimedOut(Duration),
-    /// The run was cancelled while the request waited.
+    /// 请求等待期间运行被取消。
     Cancelled,
 }
 
-/// A request that waits for the host's answer. Dropping it withdraws the request, so an
-/// answer that comes later finds none.
+/// 等待宿主回答的请求。丢弃它就撤回了请求，所以之后到来的回答找不到它。
 pub(crate) struct Waiting<'a> {
     gate: &'a ApprovalGate,
     id: String,
@@ -121,21 +115,20 @@ pub(crate) struct Waiting<'a> {
 }
 
 impl Waiting<'_> {
-    /// The request's ID, which the host answers with.
+    /// 请求的 ID，宿主用它回答。
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
 
-    /// Wait for the host's answer, at most `timeout` and until `cancel` is cancelled. A
-    /// request that times out is withdrawn at once, and an answer that took it just before,
-    /// which [`ApprovalGate::resolve`] reported as taken, is what it ends with.
+    /// 等待宿主的回答，最多 `timeout`，直到 `cancel` 被取消为止。超时的请求立即撤回；
+    /// 如果恰在此前有回答取走了它（[`ApprovalGate::resolve`] 报告为已取走），就以那个回答结束。
     pub(crate) async fn wait(&mut self, timeout: Duration, cancel: &CancellationToken) -> ApprovalEnd {
         let end = tokio::select! {
             biased;
             () = cancel.cancelled() => ApprovalEnd::Cancelled,
             decision = &mut self.answer => match decision {
                 Ok(decision) => ApprovalEnd::Decided(decision),
-                // Only this request's own withdrawal drops the sender unanswered.
+                // 只有这个请求自己的撤回，会让发送端不作回答就被丢弃。
                 Err(_) => ApprovalEnd::Cancelled,
             },
             () = tokio::time::sleep(timeout) => ApprovalEnd::TimedOut(timeout),
@@ -147,7 +140,7 @@ impl Waiting<'_> {
         if withdrawn {
             return end;
         }
-        // The answer that took the request is sent right after it does.
+        // 取走请求的回答在取走之后立即发送。
         match (&mut self.answer).await {
             Ok(decision) => ApprovalEnd::Decided(decision),
             Err(_) => end,
@@ -193,8 +186,7 @@ mod tests {
         let end = request.wait(brief, &CancellationToken::new()).await;
 
         assert_eq!(end, ApprovalEnd::TimedOut(brief));
-        // Withdrawn as it timed out, before the request itself goes: the host learns that the
-        // call was denied.
+        // 在超时时撤回，早于请求本身离开：宿主得知调用被拒绝了。
         assert!(!gate.resolve(request.id(), ApprovalDecision::AllowOnce));
     }
 
@@ -211,7 +203,7 @@ mod tests {
         let mut request = gate.open();
         let cancel = CancellationToken::new();
         cancel.cancel();
-        // Cancellation counts even when an answer has arrived as well.
+        // 即使回答也已到达，取消仍然算数。
         assert!(gate.resolve(request.id(), ApprovalDecision::AllowOnce));
         assert_eq!(request.wait(LONG, &cancel).await, ApprovalEnd::Cancelled);
     }

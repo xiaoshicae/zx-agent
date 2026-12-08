@@ -1,4 +1,4 @@
-//! One run of a session as its caller holds it: the events it emits, and its result.
+//! 调用方持有的一次会话运行：它发出的事件，以及它的结果。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -9,22 +9,19 @@ use tokio::sync::mpsc;
 
 use crate::events::{Event, RunReport};
 
-/// How many events a run may emit ahead of its reader. A run that is further ahead waits,
-/// so a slow reader slows the run down instead of filling memory.
+/// 一次运行最多可以领先读取方多少个事件。领先更多的运行会等待，所以慢的读取方会拖慢运行，
+/// 而不是占满内存。
 pub(crate) const EVENT_BUFFER: usize = 64;
 
-/// A prompt, a continuation or a compaction in progress: the stream of its events, and its
-/// result, `T`.
+/// 进行中的一次提示、续跑或摘要：它的事件流，以及它的结果 `T`。
 ///
-/// The run makes progress only while it is read: [`Run::next`], [`Run::wait`] or polling it
-/// as a [`Stream`] is what runs it. Its events arrive in the order of their `seq`. Dropping
-/// it cancels the run and releases the session at once; a host that wants the run to go on
-/// after its caller has left moves it into a task of its own.
+/// 运行只在被读取时才推进：驱动它的是 [`Run::next`]、[`Run::wait`]，或把它当作 [`Stream`] 轮询。
+/// 它的事件按 `seq` 顺序到达。丢弃它会取消运行并立即释放会话；想让运行在调用方离开后继续的宿主，
+/// 把它移到自己的任务中。
 ///
-/// A run that is dropped while it records an entry leaves the session closed, because
-/// whether the store got that entry is unknown: [`Session`](super::Session) says how it is
-/// opened again. A host that cancels with [`Session::cancel`](super::Session::cancel) and
-/// reads the run to its end never meets this.
+/// 在记录条目时被丢弃的运行会让会话关闭，因为不知道存储是否收到了那个条目：
+/// 怎样再次打开见 [`Session`](super::Session)。用 [`Session::cancel`](super::Session::cancel)
+/// 取消、并把运行读到结束的宿主不会遇到这种情况。
 ///
 /// ```no_run
 /// use zx_core::session::{Session, SessionError};
@@ -46,20 +43,19 @@ pub struct Run<T = RunReport> {
     progress: Progress<T>,
 }
 
-/// How far a run is.
+/// 运行进行到哪一步。
 enum Progress<T> {
-    /// The run itself, which holds the session until it ends or is dropped, and the only
-    /// sender of its events.
+    /// 运行本身，它在结束或被丢弃之前持有会话，也是它事件的唯一发送端。
     Running(Pin<Box<dyn Future<Output = T> + Send>>),
     Ended(T),
 }
 
-// The result is only ever moved, never pinned in place.
+// 结果只会被移动，从不被固定在原处（pin）。
 impl<T> Unpin for Run<T> {}
 
 impl<T> Run<T> {
-    /// The run `id` whose events arrive at `receiver` while `work` runs. `work` holds the only
-    /// sender, so the events end when it does.
+    /// `work` 运行期间，事件到达 `receiver` 的运行 `id`。`work` 持有唯一的发送端，
+    /// 所以 `work` 结束时事件也就结束了。
     pub(crate) fn new(
         id: String,
         receiver: mpsc::Receiver<Event>,
@@ -72,25 +68,23 @@ impl<T> Run<T> {
         }
     }
 
-    /// The run's ID, as in the `runId` of its events.
+    /// 运行的 ID，与它的事件中的 `runId` 相同。
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The next event; `None` once the run has ended and its events are all read. Reading
-    /// is what runs the run. An event is taken only when it is returned, so dropping this
-    /// future, as `select!` does, loses none.
+    /// 下一个事件；运行已经结束、事件也都读完时为 `None`。读取就是在驱动运行。
+    /// 事件只在返回时才被取出，所以丢弃这个 future（如 `select!` 那样）不会丢失任何事件。
     pub async fn next(&mut self) -> Option<Event> {
         std::future::poll_fn(|cx| Pin::new(&mut *self).poll_next(cx)).await
     }
 
-    /// Run to the end and return the result. Events not read before are dropped.
+    /// 运行到结束并返回结果。之前没有读取的事件被丢弃。
     pub async fn wait(mut self) -> T {
         while self.next().await.is_some() {}
         match self.progress {
             Progress::Ended(result) => result,
-            // Not reached: the events end only once the run has. Waiting for it is right
-            // all the same.
+            // 到不了这里：事件只在运行结束后才结束。尽管如此，等待它仍是对的。
             Progress::Running(work) => work.await,
         }
     }
@@ -102,8 +96,8 @@ impl<T> Stream for Run<T> {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
         let run = self.get_mut();
         loop {
-            // What the run has emitted comes first: the run waits for its reader, and the
-            // events end once the run has, when its sender is gone.
+            // 运行已经发出的内容排在前面：运行会等它的读取方，而事件在运行结束、
+            // 发送端消失时才结束。
             if let Poll::Ready(next) = run.receiver.poll_recv(cx) {
                 return Poll::Ready(next);
             }
@@ -111,10 +105,9 @@ impl<T> Stream for Run<T> {
                 return Poll::Pending;
             };
             match work.as_mut().poll(cx) {
-                // Dropping the run's future here closes the events, which the next round
-                // reads to their end.
+                // 在这里丢弃运行的 future 会关闭事件流，下一轮会把它读到结束。
                 Poll::Ready(result) => run.progress = Progress::Ended(result),
-                // The run may have emitted events before it had to wait.
+                // 运行在不得不等待之前可能已经发出了事件。
                 Poll::Pending => return run.receiver.poll_recv(cx),
             }
         }
@@ -142,7 +135,7 @@ mod tests {
         }
     }
 
-    /// A run that emits `count` events and returns how many it emitted.
+    /// 发出 `count` 个事件、并返回它发出了多少个的运行。
     fn emitting(count: u64, emitted: Arc<AtomicUsize>) -> Run<u64> {
         let (sender, receiver) = mpsc::channel(EVENT_BUFFER);
         Run::new("run".into(), receiver, async move {
@@ -186,7 +179,7 @@ mod tests {
         let mut run = emitting(total, emitted.clone());
 
         assert_eq!(run.next().await.map(|event| event.seq), Some(1));
-        // One read lets the run fill the buffer again, and no more.
+        // 读一次让运行再次填满缓冲区，仅此而已。
         assert!(emitted.load(Ordering::SeqCst) <= EVENT_BUFFER + 1);
 
         let mut read = 1;

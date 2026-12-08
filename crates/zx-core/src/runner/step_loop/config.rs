@@ -1,5 +1,4 @@
-//! What a session's runs run with: the model, the tools, the host's hooks and policies, and
-//! the bounds, retries and compaction of each run.
+//! 一个会话的运行所用的内容：模型、工具、宿主的钩子与策略，以及每次运行的界限、重试与摘要。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,28 +17,27 @@ use crate::runner::{RunLimits, RunTrace};
 use crate::tools::{ActiveTools, Toolbox};
 use crate::transcript::Transcript;
 
-/// What the runs of one session run with, as the agent assembled it for the session. Every
-/// field but `cwd`, `queues` and `active_tools` is the [`AgentConfig`](crate::AgentConfig)
-/// field of that name, with the session's own tools, hooks and prompt sections added
-/// ([`SessionParts`](crate::agent::SessionParts)); `model` and `reasoning` follow
-/// [`Session::set_model`](crate::Session::set_model) and
-/// [`Session::set_reasoning`](crate::Session::set_reasoning).
+/// 一个会话的运行所用的内容，由 agent 为该会话装配。除 `cwd`、
+/// `queues` 与 `active_tools` 之外的每个字段，都是 [`AgentConfig`](crate::AgentConfig)
+/// 中同名的字段，加上会话自己的工具、
+/// 钩子与提示词段落（[`SessionParts`](crate::agent::SessionParts)）；
+/// `model` 与 `reasoning` 随 [`Session::set_model`](crate::Session::set_model) 与
+/// [`Session::set_reasoning`](crate::Session::set_reasoning) 变化。
 pub(crate) struct LoopConfig {
     pub(crate) provider: Arc<dyn Provider>,
     pub(crate) model: String,
     pub(crate) system_prompt: SystemPrompt,
     pub(crate) tools: Toolbox,
-    /// The working directory of tools and hooks: the session's.
+    /// 工具与钩子的工作目录：会话的工作目录。
     pub(crate) cwd: PathBuf,
     pub(crate) max_tokens: Option<u32>,
     pub(crate) reasoning: Option<Reasoning>,
     pub(crate) hooks: HookChain,
     pub(crate) policies: PolicyChain,
     pub(crate) approval_mode: ApprovalMode,
-    /// The session's queues. Shared, because frontends and hooks change them while a run
-    /// borrows this configuration.
+    /// 会话的队列。共享，因为运行借用这份配置期间，前端与钩子会修改它们。
     pub(crate) queues: Arc<InputQueues>,
-    /// Which of `tools` the requests offer; every one by default. Shared, as `queues` is.
+    /// 请求提供 `tools` 中的哪些；默认全部。与 `queues` 一样共享。
     pub(crate) active_tools: Arc<ActiveTools>,
     pub(crate) models: HashMap<String, ModelMeta>,
     pub(crate) summarizer: Option<Arc<dyn Summarizer>>,
@@ -49,9 +47,8 @@ pub(crate) struct LoopConfig {
 }
 
 impl LoopConfig {
-    /// A loop that asks `model` of `provider`, with no system prompt, no tool, no hook, no
-    /// human to approve calls and no limit, in the current directory, retrying as the
-    /// default retries.
+    /// 向 `provider` 请求 `model` 的循环：没有系统提示词、没有工具、没有钩子、没有人审批调用、
+    /// 没有上限，在当前目录中，按默认的重试策略重试。
     #[cfg(test)]
     pub(crate) fn new(provider: Arc<dyn Provider>, model: impl Into<String>) -> Self {
         Self {
@@ -75,9 +72,8 @@ impl LoopConfig {
         }
     }
 
-    /// The trace of the run `run_id` of `transcript`, cancelled by `cancel`: its hooks and
-    /// policies are told the session's labels and who sent its latest input, and its hooks
-    /// reach this configuration's queues and tool set.
+    /// `transcript` 的运行 `run_id` 的追踪，由 `cancel` 取消：
+    /// 它的钩子与策略得知会话的标签与最近输入的发送者，它的钩子能访问这份配置的队列与工具集。
     pub(crate) fn trace(&self, transcript: &Transcript, run_id: String, cancel: CancellationToken) -> RunTrace {
         let header = transcript.header();
         RunTrace::new(HookContext {

@@ -1,11 +1,10 @@
-//! Events emitted while the agent runs, and the envelope that places each one in a trace.
-//! The run numbers and delivers them (`runner/trace.rs`), and its reader takes them from the
-//! [`Run`](crate::session::Run); this module holds what they are.
+//! agent 运行时发出的事件，以及把每个事件放进追踪的信封。
+//! 运行为它们编号并投递（`runner/trace.rs`），运行的读取方从 [`Run`](crate::session::Run)
+//! 取得它们；这个模块定义它们是什么。
 //!
-//! - `report`: what a run produced and how it ended, as `run_end` and `attempt_end` carry it
+//! - `report`：一次运行产出了什么、怎样结束，即 `run_end` 与 `attempt_end` 携带的内容
 
-/// `Serialize` for an enum without data, as the string its `name()` gives, so that each
-/// name is written once.
+/// 无数据枚举的 `Serialize`，序列化为它的 `name()` 给出的字符串，这样每个名字只写一次。
 macro_rules! serialize_by_name {
     ($($kind:ty),* $(,)?) => {$(
         impl serde::Serialize for $kind {
@@ -26,51 +25,48 @@ pub use self::report::{Budget, RunOutcome, RunReport};
 use crate::ai::{Delta, Message, Role, Usage};
 use crate::policy::PolicyDecision;
 
-/// Where the events of a run go, for the kernel's own objects below the run, such as the
-/// compactor: the run implements it, stamping each event, handing it to the run's reader and
-/// then to the hooks that observe it.
+/// 一次运行的事件发往哪里，供运行之下的内核自有对象（例如 `compactor`）使用：由运行实现，
+/// 为每个事件填上信封字段，交给运行的读取方，再交给观察它的钩子。
 #[async_trait]
 pub(crate) trait Emit: Send + Sync {
     async fn emit(&self, event: EventKind);
 }
 
-/// Version of the event JSON, envelope and event types together. Raised when an event or a
-/// field is removed or renamed, or changes meaning; a new event type or field leaves it as
-/// it is, so a reader skips the types and fields it does not know.
+/// 事件 JSON 的版本，信封与事件类型一起算。删除或改名一个事件或字段、或改变其含义时提高；
+/// 新增事件类型或字段不改变它，所以读取方会跳过它不认识的类型与字段。
 pub const EVENT_SCHEMA_VERSION: u32 = 7;
 
-/// One event, with what a trace needs to place it. In JSON the envelope fields and the
-/// event's own fields share one object, and `type` names the event.
+/// 一个事件，带有追踪定位它所需的信息。在 JSON 中，信封字段与事件自己的字段在同一个对象里，
+/// `type` 写明事件。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
-    /// [`EVENT_SCHEMA_VERSION`] when the event was emitted.
+    /// 事件发出时的 [`EVENT_SCHEMA_VERSION`]。
     pub schema_version: u32,
-    /// Position within the run, from 1. A reader of the run sees no gap; a gap in what a
-    /// frontend passes on means that it left events out, such as streaming deltas
-    /// (`message_update`) that it does not show.
+    /// 在运行中的位置，从 1 开始。运行的读取方看到的序号没有空缺；前端转发的内容有空缺，
+    /// 说明它略去了一些事件，例如它不显示的流式增量（`message_update`）。
     pub seq: u64,
-    /// When the event was emitted, in milliseconds since the Unix epoch.
+    /// 事件发出的时间，自 Unix 纪元起的毫秒数。
     pub at_ms: u64,
-    /// The ID of the session the run belongs to.
+    /// 运行所属会话的 ID。
     pub session_id: String,
-    /// The run that emitted the event: one prompt, or one manual compaction.
+    /// 发出事件的运行：一次提示，或一次手动摘要。
     pub run_id: String,
     #[serde(flatten)]
     pub event: EventKind,
 }
 
-/// Which model request a `request_start` announces.
+/// `request_start` 宣告的是哪一次模型请求。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestKind {
-    /// A request for the task: the conversation so far.
+    /// 任务请求：到目前为止的对话。
     Task,
-    /// A summary request of a compaction.
+    /// 一次摘要的摘要请求。
     Summary,
 }
 
 impl RequestKind {
-    /// The kind as JSON names it: `task` or `summary`.
+    /// JSON 中的种类名称：`task` 或 `summary`。
     pub fn name(self) -> &'static str {
         match self {
             Self::Task => "task",
@@ -79,24 +75,24 @@ impl RequestKind {
     }
 }
 
-/// How an approval ended.
+/// 一次审批怎样结束。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalResult {
-    /// Allowed for this call.
+    /// 允许这一次调用。
     AllowOnce,
-    /// Allowed for this call and identical later calls in the session.
+    /// 允许这一次调用，以及会话中之后完全相同的调用。
     AllowSession,
-    /// An earlier `AllowSession` covered this exact call, so nobody was asked.
+    /// 之前的 `AllowSession` 涵盖了这个完全相同的调用，所以没有询问任何人。
     Remembered,
     Denied,
-    /// Nobody answered in time; the call does not run.
+    /// 没有人及时回答；调用不运行。
     TimedOut,
-    /// The run was cancelled while waiting; the call does not run.
+    /// 等待期间运行被取消；调用不运行。
     Cancelled,
 }
 
 impl ApprovalResult {
-    /// The result as JSON names it, such as `allow_once` or `timed_out`.
+    /// JSON 中的结果名称，例如 `allow_once` 或 `timed_out`。
     pub fn name(self) -> &'static str {
         match self {
             Self::AllowOnce => "allow_once",
@@ -109,24 +105,23 @@ impl ApprovalResult {
     }
 }
 
-/// What is known about a tool call that an interrupted run left without a result. The
-/// result recorded during recovery tells the model the same thing.
+/// 关于中断的运行留下的、没有结果的工具调用所知道的情况。恢复时记录的结果把同样的信息告诉模型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interruption {
-    /// The call started and may have changed state; its outcome is unknown.
+    /// 调用已经开始，可能已改变状态；结果未知。
     Started,
-    /// Whether the call started is unknown: the tool is no longer configured, so whether it
-    /// has side effects, whose starts are recorded, is unknown too. Treated like `Started`.
+    /// 不知道调用是否开始：这个工具已不在配置中，
+    /// 所以也不知道它是否有副作用（有副作用的调用才记录开始）。按 `Started` 处理。
     StartUnknown,
-    /// A call that never started, so it had no effect: one with side effects and no start
-    /// record, or any call of an answer that failed or was cancelled, whose calls never run.
+    /// 从未开始、因而没有效果的调用：没有开始记录的有副作用调用，
+    /// 或者失败或被取消的回答中的任何调用（这种回答的调用从不运行）。
     NotStarted,
-    /// A read-only call: it changed nothing, whether or not it ran.
+    /// 只读调用：不论是否运行过，它都没有改变任何东西。
     ReadOnly,
 }
 
 impl Interruption {
-    /// The state as JSON names it, such as `start_unknown`.
+    /// JSON 中的状态名称，例如 `start_unknown`。
     pub fn name(self) -> &'static str {
         match self {
             Self::Started => "started",
@@ -137,9 +132,9 @@ impl Interruption {
     }
 }
 
-/// Which phase of the loop a hook call is in: one per [`Hook`](crate::hooks::Hook) method.
-/// [`HookStage`](crate::hooks::HookStage) is something else: the order of hooks in the same
-/// phase. In JSON, the name [`HookPhase::name`] gives.
+/// 钩子调用处于循环的哪个阶段：每个 [`Hook`](crate::hooks::Hook) 方法一个。
+/// [`HookStage`](crate::hooks::HookStage) 是另一回事：同一阶段中钩子的先后层级。
+/// 在 JSON 中是 [`HookPhase::name`] 给出的名字。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookPhase {
     OnInput,
@@ -151,7 +146,7 @@ pub enum HookPhase {
 }
 
 impl HookPhase {
-    /// The phase as JSON names it: the name of the hook method, such as `after_tool`.
+    /// JSON 中的阶段名称：钩子方法的名字，例如 `after_tool`。
     pub fn name(self) -> &'static str {
         match self {
             Self::OnInput => "on_input",
@@ -172,14 +167,13 @@ impl std::fmt::Display for HookPhase {
 
 serialize_by_name!(RequestKind, ApprovalResult, Interruption, HookPhase);
 
-/// Events emitted while the agent runs.
+/// agent 运行时发出的事件。
 ///
-/// A run of a prompt, or of a continuation, is `run_start`, then one attempt per try
-/// (`attempt_start` to `attempt_end`; a retry or a recovery from context overflow starts
-/// another), then `run_end`; a compaction's run has only the events of its compaction. A step is one
-/// task request plus its tool calls. Summary requests of an automatic compaction belong to
-/// the step they precede but are not steps themselves, although they count against the same
-/// request budget; those of an overflow recovery come between two attempts.
+/// 一次提示或一次续跑的运行，先是 `run_start`，然后每次尝试一组事件（`attempt_start` 到
+/// `attempt_end`；重试或从上下文溢出中恢复会开始新的一次），最后是 `run_end`；
+/// 摘要的运行只有这次摘要的事件。一步是一次任务请求加上它的工具调用。
+/// 自动摘要的摘要请求属于紧随其后的那一步，但本身不算步，尽管它们计入同一个请求预算；
+/// 溢出恢复的摘要请求出现在两次尝试之间。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
 #[expect(
@@ -187,28 +181,26 @@ serialize_by_name!(RequestKind, ApprovalResult, Interruption, HookPhase);
     reason = "a message_end carries the whole message; events are built once and handed on, and boxing the message would put a Box in every match on it"
 )]
 pub enum EventKind {
-    /// The first event of a run.
+    /// 一次运行的第一个事件。
     RunStart {
         model: String,
         provider: String,
     },
-    /// The last event of a run, with the report that [`Run::wait`](crate::Run::wait) gives.
+    /// 一次运行的最后一个事件，带有 [`Run::wait`](crate::Run::wait) 给出的报告。
     RunEnd {
         report: Box<RunReport>,
     },
-    /// Start of one attempt; `attempt` is 1 for the first and grows with each retry or
-    /// recovery from context overflow.
+    /// 一次尝试的开始；第一次的 `attempt` 为 1，每次重试或从上下文溢出中恢复都会增加。
     AttemptStart {
         attempt: u32,
     },
     StepStart {
         step: u32,
     },
-    /// A model request is about to be sent. Requests that fail before any response, such
-    /// as on an HTTP error, start here too.
+    /// 一个模型请求即将发送。在得到任何响应之前就失败的请求（例如 HTTP 错误）也从这里开始。
     RequestStart {
         kind: RequestKind,
-        /// The `request_started` record in the session.
+        /// 会话中的 `request_started` 记录。
         entry_id: String,
         model: String,
         attempt: u32,
@@ -216,53 +208,49 @@ pub enum EventKind {
     MessageStart {
         role: Role,
     },
-    /// Streaming output of the assistant message in progress.
+    /// 正在生成的助手消息的流式输出。
     MessageUpdate {
         delta: Delta,
     },
-    /// A finished message, already recorded in the session.
+    /// 一条完成的消息，已记录在会话中。
     MessageEnd {
         message: Message,
-        /// The message's session entry.
+        /// 这条消息的会话条目。
         entry_id: String,
-        /// Present when the message came from an extension: what its `custom_message`
-        /// record holds besides the content the model sees.
+        /// 消息来自扩展时才有：它的 `custom_message` 记录中除模型看到的内容之外的部分。
         #[serde(skip_serializing_if = "Option::is_none")]
         custom: Option<CustomMessageInfo>,
     },
-    /// An extension recorded state in the session (pi: `entry_appended` for a `custom`
-    /// entry).
+    /// 扩展在会话中记录了状态（pi: `custom` 条目的 `entry_appended`）。
     CustomEntry {
         entry_id: String,
         custom_type: String,
     },
-    /// Processing of a tool call begins: validation, policy and approval come before it
-    /// runs, so `duration_ms` at the end covers only the execution.
+    /// 开始处理一个工具调用：校验、策略与审批都在运行之前，所以结束时的 `duration_ms` 只涵盖执行。
     ToolExecutionStart {
         tool_call_id: String,
         tool_name: String,
         args: Value,
     },
-    /// A filtered, transient progress update from a running tool.
+    /// 运行中的工具发出的、经过筛选的临时进度更新。
     ToolExecutionUpdate {
         tool_call_id: String,
         tool_name: String,
         content: String,
     },
-    /// The decision of the tool policies on a call, in JSON its `decision` and, for a denial or
-    /// a question, its `reason`. A policy that panics, runs past its timeout or is cut short
-    /// by cancellation denies the call, and the reason names it.
+    /// 工具策略对一个调用的决定，在 JSON 中是它的 `decision`，拒绝或询问时还有 `reason`。panic、
+    /// 超时或被取消打断的策略会拒绝这个调用，原因中写明它。
     ToolDecision {
         tool_call_id: String,
         tool_name: String,
         #[serde(flatten)]
         decision: PolicyDecision,
     },
-    /// A policy asked about a call, which now waits for the host's approval: the host
-    /// answers `approval_id` with [`Session::resolve_approval`](crate::Session::resolve_approval).
-    /// `args` are the arguments the call would run with. When nobody answers approvals
-    /// ([`ApprovalMode::Deny`](crate::policy::ApprovalMode::Deny)), the request is denied at
-    /// once.
+    /// 策略询问了一个调用，调用现在等待宿主审批：
+    /// 宿主用 [`Session::resolve_approval`](crate::Session::resolve_approval) 回答 `approval_id`。
+    /// `args` 是调用将要使用的参数。
+    /// 没有人回答审批时（[`ApprovalMode::Deny`](crate::policy::ApprovalMode::Deny)），
+    /// 请求立即被拒绝。
     ApprovalRequested {
         approval_id: String,
         tool_call_id: String,
@@ -270,8 +258,7 @@ pub enum EventKind {
         args: Value,
         reason: String,
     },
-    /// An approval ended. `remembered` follows no request, so it has no `approval_id`:
-    /// nobody was asked.
+    /// 一次审批结束。`remembered` 不跟在请求之后，所以没有 `approval_id`：没有询问任何人。
     ApprovalResolved {
         #[serde(skip_serializing_if = "Option::is_none")]
         approval_id: Option<String>,
@@ -288,63 +275,59 @@ pub enum EventKind {
         is_error: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
-        /// The tool's `ToolOutput::details` after the `after_tool` hooks, as recorded with the
-        /// result; absent when the tool gave none or they exceeded `MAX_DETAILS_BYTES`.
+        /// 经过 `after_tool` 钩子之后、随结果记录的工具 `ToolOutput::details`；工具没有给出，
+        /// 或超过 `MAX_DETAILS_BYTES` 时没有。
         #[serde(skip_serializing_if = "Option::is_none")]
         details: Option<Value>,
-        /// What the tool spent on work of its own (`ToolOutput::usage`), as recorded with the
-        /// result; absent when the tool reported none.
+        /// 工具为自己的工作花费的用量（`ToolOutput::usage`），随结果记录；工具没有报告时没有。
         #[serde(skip_serializing_if = "Option::is_none")]
         usage: Option<Usage>,
     },
     StepEnd {
         step: u32,
     },
-    /// End of one attempt. The runner may still retry afterwards. The time limit cancels the
-    /// attempt, so it ends `cancelled` here and `timed_out` in `run_end`.
+    /// 一次尝试的结束。运行器之后仍可能重试。时间上限会取消这次尝试，
+    /// 所以它在这里以 `cancelled` 结束，在 `run_end` 中是 `timed_out`。
     AttemptEnd {
         #[serde(flatten)]
         outcome: RunOutcome,
     },
-    /// Emitted by the runner before waiting to retry a failed response. `retry` is 1 for the
-    /// first retry, up to `max_retries`; the attempt the retry starts has its own number in
-    /// `attempt_start`, which recoveries from context overflow raise too.
+    /// 运行器在等待重试失败的响应之前发出。第一次重试时 `retry` 为 1，最多到 `max_retries`；
+    /// 重试开始的尝试在 `attempt_start` 中有它自己的序号，从上下文溢出中恢复也会让这个序号增加。
     RetryScheduled {
         retry: u32,
         max_retries: u32,
         delay_ms: u64,
         error: String,
     },
-    /// Emitted by the runner when the model rejected a request as too long for its context
-    /// and automatic compaction is enabled. The failed answer is omitted from the context, a
-    /// compaction follows (`compaction_start` with `automatic`), and a new attempt continues
-    /// from the compacted context. Once per run until an answer succeeds again.
+    /// 模型以超出上下文为由拒绝了请求、且开启了自动摘要时，由运行器发出。失败的回答从上下文中省略，
+    /// 随后进行一次摘要（带 `automatic` 的 `compaction_start`），新的尝试从摘要后的上下文继续。
+    /// 每次运行一次，直到再次有回答成功。
     ContextOverflow {
         error: String,
     },
-    /// A recorded change to an existing model-visible message.
+    /// 对一条已有的、模型可见的消息记录的修改。
     ContextEdited {
-        /// The message's position in the context before the change.
+        /// 修改之前这条消息在上下文中的位置。
         index: usize,
-        /// The message's new text; `None` when the message was omitted from the context.
+        /// 消息的新文本；消息从上下文中省略时为 `None`。
         replacement: Option<String>,
-        /// The `context_edit` session entry.
+        /// `context_edit` 会话条目。
         entry_id: String,
     },
-    /// A hook failure. Observer failures produce diagnostics without stopping the run. A hook
-    /// that the run's cancellation stopped did not fail, and is not reported.
+    /// 钩子失败。观察者的失败只产生诊断，不停止运行。被运行的取消停下的钩子不算失败，也不报告。
     HookFailed {
         hook: String,
-        /// Where the hook was called.
+        /// 钩子在哪里被调用。
         phase: HookPhase,
         error: String,
     },
-    /// A compaction's start and its summary request are recorded; the model is asked next.
+    /// 一次摘要的开始与它的摘要请求已经记录；接下来请求模型。
     CompactionStart {
         input_bytes: usize,
         automatic: bool,
     },
-    /// The summary was validated and persisted before changing model context.
+    /// 摘要在改变模型上下文之前已经校验并持久化。
     CompactionEnd {
         entry_id: String,
         input_bytes: usize,
@@ -352,15 +335,14 @@ pub enum EventKind {
         usage: Usage,
         automatic: bool,
     },
-    /// A compaction failed; the preceding projection is kept.
+    /// 一次摘要失败；之前的投影保持不变。
     CompactionFailed {
         error: String,
         automatic: bool,
     },
-    /// Before the next request, recovery recorded an error result, reported by the
-    /// `message_end` just before this event, for a tool call that an interrupted run left
-    /// without one or that a failed or cancelled answer never ran. The call is never
-    /// executed again.
+    /// 在下一次请求之前，恢复为一个工具调用记录了错误结果（由紧接在这个事件之前的 `message_end`
+    /// 报告）：这个调用要么是中断的运行留下的、没有结果的调用，
+    /// 要么是失败或被取消的回答中从未运行的调用。这个调用永远不会再执行。
     ToolCallRecovered {
         tool_call_id: String,
         tool_name: String,
@@ -369,7 +351,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    /// The serialized `type` name, such as `step_start`.
+    /// 序列化后的 `type` 名称，例如 `step_start`。
     pub fn kind(&self) -> &'static str {
         match self {
             Self::RunStart { .. } => "run_start",
@@ -401,8 +383,7 @@ impl EventKind {
     }
 }
 
-/// What a `custom_message` record holds besides the content the model sees; see
-/// [`crate::transcript::CustomMessage`].
+/// `custom_message` 记录中除模型看到的内容之外的部分；见 [`crate::transcript::CustomMessage`]。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomMessageInfo {
@@ -421,7 +402,7 @@ mod tests {
     #[test]
     #[expect(clippy::too_many_lines, reason = "one event of every variant")]
     fn kind_matches_the_serialized_type() {
-        // One event of every variant; add new variants here.
+        // 每种变体一个事件；新增变体时加在这里。
         let events = [
             EventKind::RunStart {
                 model: "m".into(),
@@ -636,7 +617,7 @@ mod tests {
 
     #[test]
     fn event_fields_are_camel_case() {
-        // Readers of the events as JSON, such as frontends that pass them on, read these names.
+        // 以 JSON 读取事件的一方（例如转发事件的前端）读的是这些名字。
         let event = EventKind::ToolExecutionEnd {
             tool_call_id: "c".into(),
             tool_name: "bash".into(),

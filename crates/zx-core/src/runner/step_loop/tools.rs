@@ -1,4 +1,4 @@
-//! Tool validation, approval, execution and result recording.
+//! 工具的校验、审批、执行与结果记录。
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -20,16 +20,16 @@ use crate::time::{duration_ms, now_ms};
 use crate::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, MAX_QUEUED_PROGRESS, Tool, ToolContext, ToolOutput};
 
 impl StepLoop<'_> {
-    /// The tool the model calls `name`, and what it declared it changes.
+    /// 模型称为 `name` 的工具，以及它声明自己会改变什么。
     fn find_tool(&self, name: &str) -> Option<(Arc<dyn Tool>, Effects)> {
         let declared = self.scope.config.tools.declared(name)?;
         Some((Arc::clone(&declared.tool), declared.effects))
     }
 
-    /// Resolve `call` and check its arguments, then run the policy and ask for approval
-    /// when needed. A blocked call carries the result the model sees instead.
+    /// 解析 `call` 并检查它的参数，然后运行策略，需要时请求审批。
+    /// 被阻止的调用改为携带模型看到的结果。
     async fn check<'c>(&mut self, call: &'c ToolCall) -> Checked<'c> {
-        // Resolve and validate before running policy or asking the host.
+        // 先解析与校验，再运行策略或询问宿主。
         let Some((tool, effects)) = self.find_tool(&call.name) else {
             return Checked::blocked(not_executed(format_args!(
                 "there is no tool {:?}. Call one of the tools offered.",
@@ -62,8 +62,7 @@ impl StepLoop<'_> {
             return Checked::blocked(text);
         }
         let authorized = self.authorize(&prepared).await;
-        // Cancelled while the policies ran or the call waited for approval: the call does not
-        // start, whatever their answer came to, and nobody denied it.
+        // 策略运行期间或调用等待审批期间被取消：不论它们的回答如何，调用都不开始，也没有人拒绝它。
         if self.scope.is_cancelled() {
             return Checked::Ended(CallEnd::not_started());
         }
@@ -78,10 +77,9 @@ impl StepLoop<'_> {
         })
     }
 
-    /// Check `call` as the next call of an answer whose calls so far have the IDs `seen`.
-    /// One that repeats an ID is blocked without being checked: its start record and its
-    /// result could not be told from the first call's. A cancelled run starts no call, and
-    /// asks no tool, no policy and no person about one.
+    /// 把 `call` 作为一个回答的下一个调用来检查，这个回答到目前为止的调用 ID 为 `seen`。
+    /// ID 重复的调用不经检查就被阻止：它的开始记录与结果无法与第一个调用的区分开。
+    /// 被取消的运行不开始任何调用，也不就调用询问任何工具、策略或人。
     async fn check_next<'c>(&mut self, call: &'c ToolCall, seen: &mut HashSet<&'c str>) -> Checked<'c> {
         if self.scope.is_cancelled() {
             return Checked::Ended(CallEnd::not_started());
@@ -95,8 +93,8 @@ impl StepLoop<'_> {
         )))
     }
 
-    /// Check the arguments `call` runs with: a JSON object that fits the tool's declared
-    /// schema and passes the tool's own validation. An error is the text of the blocked result.
+    /// 检查 `call` 运行时用的参数：一个符合工具声明的 schema、并通过工具自己校验的 JSON 对象。
+    /// 错误是被阻止结果的文本。
     fn validate_arguments(&self, tool: &dyn Tool, call: &ToolCall) -> Result<(), String> {
         if !call.arguments.is_object() {
             return Err(invalid_arguments(call, "expected a JSON object"));
@@ -114,8 +112,7 @@ impl StepLoop<'_> {
         }
     }
 
-    /// Run the policy on `call`, then ask for the host's approval when it says so. An error
-    /// is the text of the result of a call that may not run.
+    /// 对 `call` 运行策略，策略要求时再请求宿主审批。错误是不能运行的调用的结果文本。
     async fn authorize(&mut self, call: &ToolCall) -> Result<(), String> {
         let decision = self
             .scope
@@ -129,7 +126,7 @@ impl StepLoop<'_> {
             PolicyDecision::Deny(reason) => return Err(blocked_by_policy(&reason)),
             PolicyDecision::Ask(reason) => {
                 if self.approvals.allows(call) {
-                    // A session grant covered the call: nobody was asked.
+                    // 会话级授权涵盖了这个调用：没有询问任何人。
                     self.emit(EventKind::ApprovalResolved {
                         approval_id: None,
                         tool_call_id: call.id.clone(),
@@ -147,9 +144,8 @@ impl StepLoop<'_> {
         Ok(())
     }
 
-    /// Ask for the host's approval of `call`: announce the request, then wait at the gate
-    /// for its answer. Without a person to ask, the request is denied at once and never
-    /// waits at the gate, so no answer reaches it. Returns why the call may not run.
+    /// 请求宿主审批 `call`：发布请求，然后在关口等它的回答。没有人可问时，请求立即被拒绝，
+    /// 从不在关口等待，所以不会有回答到达。返回调用为什么不能运行。
     async fn ask(&mut self, call: &ToolCall, reason: String) -> Result<(), String> {
         let waiting = match self.scope.config.approval_mode {
             ApprovalMode::Deny => None,
@@ -169,8 +165,7 @@ impl StepLoop<'_> {
         let asked = Instant::now();
         let answer = match waiting {
             None => ApprovalEnd::Decided(ApprovalDecision::Deny(NO_HUMAN.into())),
-            // Withdrawn as this arm ends, before it is reported: an answer that comes later
-            // finds no request.
+            // 在这个 select 分支结束时撤回，早于报告：之后到来的回答找不到请求。
             Some((mut request, timeout)) => request.wait(timeout, self.scope.cancel()).await,
         };
         let (approval, denial) = match answer {
@@ -201,7 +196,7 @@ impl StepLoop<'_> {
         denial.map_or(Ok(()), Err)
     }
 
-    /// Report the policies' decision on `call`.
+    /// 报告策略对 `call` 的决定。
     async fn report_decision(&self, call: &ToolCall, decision: PolicyDecision) {
         self.emit(EventKind::ToolDecision {
             tool_call_id: call.id.clone(),
@@ -211,14 +206,12 @@ impl StepLoop<'_> {
         .await;
     }
 
-    /// Check, run and record the calls of one response. Each call's start is recorded before
-    /// it runs, and the two orders keep that true differently: in sequence,
-    /// each call is checked, started and run before the next is checked; in parallel, every
-    /// call is checked, approvals included, before any start is recorded, so that a crash
-    /// while one call waits for approval leaves no start for calls that never ran. Every call
-    /// gets its result here, in a cancelled run too: the calls it did not reach are recorded
-    /// as not started, so that only a run that died leaves calls for the next one to answer.
-    /// Returns whether every call asked to end the attempt; `calls` is not empty.
+    /// 检查、运行并记录一次响应的调用。每个调用都在运行之前记录开始，两种顺序以不同方式保证这一点：
+    /// 串行时，每个调用在检查下一个之前完成检查、开始与运行；并行时，所有调用（包括审批）
+    /// 都检查完之后才记录任何开始，这样在某个调用等待审批时崩溃，不会给从未运行的调用留下开始记录。
+    /// 每个调用都在这里得到结果，被取消的运行也一样：没轮到的调用记录为未开始，
+    /// 这样只有死掉的运行才会留下需要下一次运行回答的调用。返回是否每个调用都要求结束尝试；
+    /// `calls` 不为空。
     pub(super) async fn execute_tools(&mut self, calls: &[&ToolCall]) -> Result<bool, Halt> {
         let sequential = calls.iter().any(|call| {
             self.scope
@@ -250,8 +243,7 @@ impl StepLoop<'_> {
     }
 
     async fn parallel(&mut self, calls: &[&ToolCall]) -> Result<bool, Halt> {
-        // Phase 1: check every call in order. Approvals borrow the loop mutably, so all of
-        // them are settled here, before any call runs.
+        // 阶段 1：按顺序检查每个调用。审批会可变借用循环，所以都在这里、在任何调用运行之前处理完。
         let mut slots = Vec::new();
         let mut seen = HashSet::new();
         for &call in calls {
@@ -259,9 +251,9 @@ impl StepLoop<'_> {
             let checked = self.check_next(call, &mut seen).await;
             slots.push((call, checked));
         }
-        // Record starts in call order before any call runs, so that recovery after a crash
-        // can tell the calls that began from those that never did. A run cancelled during
-        // the checks starts none of them.
+        // 在任何调用运行之前按调用顺序记录开始，
+        // 这样崩溃之后的恢复能区分开始过的调用与从未开始的调用。
+        // 在检查期间被取消的运行一个都不开始。
         if !self.scope.is_cancelled() {
             for (_, checked) in &slots {
                 if let Checked::Ready(runnable) = checked {
@@ -269,8 +261,8 @@ impl StepLoop<'_> {
                 }
             }
         }
-        // Phase 2: the calls run concurrently on one shared borrow of the loop; the futures
-        // need neither spawn nor shared mutable state.
+        // 阶段 2：调用在对循环的同一个共享借用上并发运行；这些 future 既不需要 spawn，
+        // 也不需要共享的可变状态。
         let this = &*self;
         let outcomes = join_all(
             slots
@@ -278,7 +270,7 @@ impl StepLoop<'_> {
                 .map(|(call, checked)| async move { (call, this.execute_checked(call, checked).await) }),
         )
         .await;
-        // Phase 3: record results in model call order, regardless of completion order.
+        // 阶段 3：按模型给出的调用顺序记录结果，不论完成顺序。
         let mut all_terminate = true;
         for (call, outcome) in outcomes {
             all_terminate &= self.record_result(call, outcome).await?;
@@ -286,8 +278,7 @@ impl StepLoop<'_> {
         Ok(all_terminate)
     }
 
-    /// Record the start of a call with side effects; an error means it must not run.
-    /// Read-only calls are not recorded.
+    /// 记录一个有副作用调用的开始；返回错误表示它不能运行。只读调用不记录。
     async fn record_start(&mut self, runnable: &Runnable<'_>) -> Result<(), Halt> {
         let call = &runnable.call;
         match runnable.effects {
@@ -303,10 +294,9 @@ impl StepLoop<'_> {
         }
     }
 
-    /// Run a checked call, or take the result of one that does not run, then pass the result
-    /// through the output hooks and report the call's end. The hooks see the call as it ran,
-    /// with the arguments `Tool::prepare_arguments` rewrote; what the kernel says of a call
-    /// that the run's cancellation kept from starting or interrupted goes past them.
+    /// 运行一个已检查的调用，或取得不运行的调用的结果，然后让结果经过输出钩子，并报告调用结束。
+    /// 钩子看到的是调用运行时的样子，带着 `Tool::prepare_arguments` 改写过的参数；
+    /// 运行的取消使调用没能开始或被中断时，内核对它的说明绕过这些钩子。
     async fn execute_checked<'c>(&self, call: &'c ToolCall, checked: Checked<'c>) -> CallOutput {
         let (prepared, ended) = match checked {
             Checked::Ended(ended) => (Cow::Borrowed(call), ended),
@@ -327,9 +317,8 @@ impl StepLoop<'_> {
         outcome
     }
 
-    /// Run `tool`, which declared it has `effects`, on `call` until it finishes or the run is
-    /// cancelled, reporting its progress on the way. A failure or a panic of the tool becomes
-    /// an error result.
+    /// 对 `call` 运行 `tool`（它声明自己有 `effects`），直到完成或运行被取消，途中报告进度。
+    /// 工具的失败或 panic 变成错误结果。
     async fn execute(&self, tool: &dyn Tool, effects: Effects, call: &ToolCall) -> CallEnd {
         let cancel = self.scope.cancel();
         if cancel.is_cancelled() {
@@ -338,8 +327,8 @@ impl StepLoop<'_> {
         let (progress, mut updates) = tokio::sync::mpsc::channel(MAX_QUEUED_PROGRESS);
         let ctx = ToolContext {
             cwd: self.scope.config.cwd.clone(),
-            // A token of the call's own: cancelled with the run, while a tool that cancels it
-            // to stop work of its own does not stop the run.
+            // 这个调用自己的取消令牌：随运行一起取消，而工具为停止自己的工作取消它时，
+            // 不会停止运行。
             cancel: cancel.child_token(),
             tool_call_id: Some(call.id.clone()),
             progress: Some(progress),
@@ -379,7 +368,7 @@ impl StepLoop<'_> {
         })
     }
 
-    /// Pass one progress update of `call` through the redaction hooks, then report it.
+    /// 让 `call` 的一条进度更新经过脱敏钩子，然后报告它。
     async fn emit_progress(&self, call: &ToolCall, text: String) {
         match self
             .scope
@@ -397,14 +386,13 @@ impl StepLoop<'_> {
                 .await;
             }
             Err(error) => {
-                // The update is withheld; the failure is reported, not the update's text.
+                // 扣下这条更新；报告的是失败，而不是更新的文本。
                 self.report_hook_failure(error).await;
             }
         }
     }
 
-    /// Record the result of `call`, then report it and count what the tool spent. Returns
-    /// whether the tool asked to end the attempt.
+    /// 记录 `call` 的结果，然后报告它并计入工具的花费。返回工具是否要求结束尝试。
     async fn record_result(&mut self, call: &ToolCall, outcome: CallOutput) -> Result<bool, Halt> {
         let terminate = outcome.output.terminate;
         let usage = outcome.output.usage.clone();
@@ -424,7 +412,7 @@ impl StepLoop<'_> {
             .await
         {
             Ok(output) => output,
-            // Discard the raw output on every failure, including cancellation.
+            // 任何失败（包括取消）都丢弃原始输出。
             Err(error) => {
                 let failure = self.report_hook_failure(error).await;
                 ToolOutput::error(format!(
@@ -432,7 +420,7 @@ impl StepLoop<'_> {
                 ))
             }
         };
-        // Bounded here, after every hook, so that the event and the record carry the same.
+        // 在所有钩子之后在这里截断，这样事件与记录携带相同的内容。
         output.details = output.details.filter(details_fit);
         CallOutput {
             output,
@@ -440,9 +428,8 @@ impl StepLoop<'_> {
         }
     }
 
-    /// Answer every call of a response cut off at the output token limit without running it:
-    /// its arguments may be cut off too. These calls never ran, so they cannot end the
-    /// attempt, whatever an output hook sets on their results.
+    /// 不运行地回答一个在输出 token 上限处被截断的响应中的每个调用：它们的参数也可能被截断了。
+    /// 这些调用从未运行，所以无论输出钩子在它们的结果上设置了什么，它们都不能结束尝试。
     pub(super) async fn reject_truncated_tools(&mut self, calls: &[&ToolCall]) -> Result<(), Halt> {
         for &call in calls {
             self.tool_start(call).await;
@@ -477,7 +464,7 @@ impl StepLoop<'_> {
     }
 }
 
-/// What one call produced, before it becomes a result message.
+/// 一个调用产出了什么，在它成为结果消息之前。
 struct CallOutput {
     output: ToolOutput,
     duration_ms: Option<u64>,
@@ -492,45 +479,41 @@ impl CallOutput {
     }
 }
 
-/// The result text of a call that did not run, and why. A result the kernel writes opens with
-/// what became of the call: it was not executed, it was interrupted, it failed, or its output
-/// was withheld.
+/// 没有运行的调用的结果文本，以及原因。内核写的结果开头说明调用的下场：没有执行、被中断、失败了，
+/// 或者输出被扣下。
 fn not_executed(why: impl Display) -> String {
     format!("Not executed: {why}")
 }
 
-/// The result text of a call whose arguments are not valid for its tool.
+/// 参数对其工具无效的调用的结果文本。
 fn invalid_arguments(call: &ToolCall, reason: impl Display) -> String {
     not_executed(format_args!("the arguments of {:?} are invalid: {reason}", call.name))
 }
 
-/// The result text of a call the policy denied.
+/// 被策略拒绝的调用的结果文本。
 fn blocked_by_policy(reason: &str) -> String {
     not_executed(format_args!("a policy denied it: {reason}"))
 }
 
-/// What a call came to, before the output hooks.
+/// 一个调用的结局，在输出钩子之前。
 enum CallEnd {
-    /// The tool's result, or the result of a blocked call: the output hooks see it, and one
-    /// that fails withholds it.
+    /// 工具的结果，或被阻止调用的结果：输出钩子会看到它，失败的钩子会扣下它。
     Output(CallOutput),
-    /// The run was cancelled before the call started or while it ran. The result is the
-    /// kernel's own words, with nothing of the tool's in them to withhold, and no hook sees
-    /// it: a cancelled run waits for none.
+    /// 运行在调用开始之前或运行期间被取消。结果是内核自己的说明，其中没有工具的内容需要扣下，
+    /// 也没有钩子看到它：被取消的运行不等待任何钩子。
     Cancelled(CallOutput),
 }
 
 impl CallEnd {
-    /// The end of a call that never started because the run was cancelled first.
+    /// 因运行先被取消而从未开始的调用的结束。
     fn not_started() -> Self {
         Self::Cancelled(CallOutput::blocked(not_executed(CANCELLED_FIRST)))
     }
 }
 
-/// A call after its checks.
+/// 经过检查的调用。
 enum Checked<'c> {
-    /// The call does not run: blocked by a check, or kept from starting by the run's
-    /// cancellation. This is how it ends.
+    /// 调用不运行：被某项检查阻止，或运行的取消使它没能开始。这就是它的结束方式。
     Ended(CallEnd),
     Ready(Runnable<'c>),
 }
@@ -541,24 +524,23 @@ impl Checked<'_> {
     }
 }
 
-/// A call that may run: its tool and what the tool declared it changes, and the call as it
-/// runs, owned when `Tool::prepare_arguments` rewrote its arguments.
+/// 可以运行的调用：它的工具、工具声明会改变什么，以及调用运行时的样子；
+/// `Tool::prepare_arguments` 改写了参数时持有所有权。
 struct Runnable<'c> {
     tool: Arc<dyn Tool>,
     effects: Effects,
     call: Cow<'c, ToolCall>,
 }
 
-/// Whether `details` fit in an event. A value that cannot be measured is dropped too.
+/// `details` 能否放进事件。无法度量的值也丢弃。
 fn details_fit(details: &Value) -> bool {
     serde_json::to_string(details).is_ok_and(|json| json.len() <= MAX_DETAILS_BYTES)
 }
 
-/// Why a call never started when the run was cancelled first.
+/// 运行先被取消时，调用为什么从未开始。
 const CANCELLED_FIRST: &str = "the run was cancelled before this call started, so it had no effect.";
 
-/// The result of a call that the cancellation interrupted. Like a call that a crash
-/// interrupted, one with side effects may have changed state before it stopped.
+/// 被取消打断的调用的结果。与被崩溃打断的调用一样，有副作用的调用在停止之前可能已改变了状态。
 fn interrupted(effects: Effects) -> &'static str {
     match effects {
         Effects::SideEffects => {
@@ -573,7 +555,7 @@ fn interrupted(effects: Effects) -> &'static str {
 fn to_result(call: &ToolCall, outcome: CallOutput) -> ToolResultMessage {
     let CallOutput { output, duration_ms } = outcome;
     let content = match (output.content.is_empty(), output.is_error) {
-        // The images are the output: providers say so where a text is required.
+        // 图片就是输出：在要求文本的地方，provider 会这样说明。
         (true, _) if !output.images.is_empty() => output.content,
         (false, _) => output.content,
         (true, true) => "(tool failed without output)".to_string(),

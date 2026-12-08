@@ -1,7 +1,5 @@
-//! What a run spends across its attempts, and the budgets it spends against. The run owns
-//! the accounting and lends it to the loop of each attempt, which counts every request,
-//! response and tool call as it happens and checks the budgets before each request; the
-//! run reads the totals for its report.
+//! 一次运行在各次尝试中花费了什么，以及据以计算的预算。运行持有这份账目，并借给每次尝试的循环：
+//! 循环在每个请求、响应与工具调用发生时计数，并在每次请求之前检查预算；运行读取总数写进报告。
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -11,39 +9,34 @@ use crate::ai::{ModelMeta, Usage};
 use crate::events::Budget;
 use crate::text::amount;
 
-/// What a run has spent so far, over all its attempts, and its budgets.
+/// 一次运行到目前为止在所有尝试中花费了什么，以及它的预算。
 #[derive(Default)]
 pub(crate) struct RunAccounting {
-    /// The bounds of the run. The accounting checks the request limit and the budgets; the
-    /// time limit is the run's timer's.
+    /// 运行的界限。账目检查请求上限与预算；时间上限归运行的计时器管。
     limits: RunLimits,
-    /// Attempts started: the first, retries and recoveries from context overflow. The
-    /// attempt in progress is the last one.
+    /// 已开始的尝试：第一次、重试，以及从上下文溢出中的恢复。进行中的尝试是最后一次。
     pub(crate) attempts: u32,
-    /// Task steps started; the step in progress is the last one, so step numbers go on
-    /// across attempts.
+    /// 已开始的任务步骤；进行中的步骤是最后一个，所以步骤编号跨尝试延续。
     pub(crate) task_steps: u32,
-    /// Model requests made, summary requests included: what the request budget counts.
+    /// 发出的模型请求，包括摘要请求：请求预算计的就是它。
     pub(crate) model_requests: u32,
     pub(crate) retries: u32,
-    /// Answer continuations scheduled.
+    /// 已安排的回答续写次数。
     pub(crate) answer_continuations: u32,
-    /// Usage of every response, failed ones and summary responses included: what the token
-    /// and cost budgets count.
+    /// 每个响应的用量，包括失败的与摘要的响应：token 与费用预算计的就是它。
     pub(crate) usage: Usage,
-    /// What the tools spent on work of their own, by tool name: the `usage` of their
-    /// results. Not part of `usage`, which the token budget counts.
+    /// 工具为自己的工作花费的用量，按工具名：它们结果中的 `usage`。
+    /// 不计入 token 预算所计的 `usage`。
     pub(crate) tool_usage: BTreeMap<String, Usage>,
-    /// Tool calls that a policy or an approval denied.
+    /// 被策略或审批拒绝的工具调用。
     pub(crate) denied_calls: u32,
-    /// Whether an automatic compaction before a request left the context over its trigger,
-    /// failed or with nothing to summarize: after one, the run goes on with its context as it
-    /// is and does not compact before its later requests.
+    /// 请求之前的一次自动摘要是否让上下文仍高于触发条件、是否失败或没有可摘要的内容：出现一次之后，
+    /// 运行按原样继续它的上下文，之后的请求之前不再摘要。
     pub(crate) automatic_compaction_failed: bool,
 }
 
-/// Refuse a request to `model` whose cost `cost_budget` could not count: with a budget, every
-/// model a run asks, for a task or a summary, has prices in `models`.
+/// 拒绝对 `model` 的、`cost_budget` 无法计费的请求：设置了预算时，运行请求的每个模型，
+/// 无论用于任务还是摘要，在 `models` 中都要有价格。
 pub(super) fn check_priced(
     models: &HashMap<String, ModelMeta>,
     model: &str,
@@ -57,19 +50,19 @@ pub(super) fn check_priced(
     Ok(())
 }
 
-/// A budget that leaves no room for another request, with what the run spent against it.
+/// 不再给下一个请求留出余量的预算，以及运行在它上面花了多少。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Exhausted {
-    /// The run made `max_model_requests` requests.
+    /// 运行发出了 `max_model_requests` 个请求。
     ModelRequests { max_model_requests: u32 },
-    /// The run used `used` tokens of `token_budget`.
+    /// 运行用了 `token_budget` 中的 `used` 个 token。
     Tokens { used: u64, token_budget: u64 },
-    /// The run spent `spent` of `cost_budget`.
+    /// 运行花了 `cost_budget` 中的 `spent`。
     Cost { spent: f64, cost_budget: f64 },
 }
 
 impl Exhausted {
-    /// The budget, as events and reports name it.
+    /// 事件与报告中的预算名称。
     pub(crate) fn budget(self) -> Budget {
         match self {
             Self::ModelRequests { .. } => Budget::ModelRequests,
@@ -100,7 +93,7 @@ impl fmt::Display for Exhausted {
 }
 
 impl RunAccounting {
-    /// Nothing spent yet, against the budgets of `limits`.
+    /// 还没有任何花费，按 `limits` 的预算。
     pub(crate) fn new(limits: &RunLimits) -> Self {
         Self {
             limits: limits.clone(),
@@ -108,27 +101,26 @@ impl RunAccounting {
         }
     }
 
-    /// Count `requests` model requests and the usage of their responses.
+    /// 计入 `requests` 个模型请求及其响应的用量。
     pub(crate) fn count_requests(&mut self, requests: u32, usage: &Usage) {
         self.model_requests = self.model_requests.saturating_add(requests);
         self.usage.add(usage);
     }
 
-    /// Count `usage`, which the tool called `tool` reported with a result.
+    /// 计入名为 `tool` 的工具随结果报告的 `usage`。
     pub(crate) fn count_tool_usage(&mut self, tool: &str, usage: &Usage) {
         self.tool_usage.entry(tool.to_string()).or_default().add(usage);
     }
 
-    /// Model requests the run may still make; `None` is unlimited.
+    /// 运行还能发出的模型请求数；`None` 表示不限。
     pub(crate) fn remaining_model_requests(&self) -> Option<u32> {
         self.limits
             .max_model_requests
             .map(|limit| limit.saturating_sub(self.model_requests))
     }
 
-    /// The budget that leaves no room for another request, if one does: requests first, then
-    /// tokens, then cost. Checked before each request, so the last one may go over the token
-    /// or the cost budget.
+    /// 不再给下一个请求留出余量的预算（如果有）：先看请求数，再看 token，再看费用。
+    /// 在每次请求之前检查，所以最后一次请求可能超出 token 或费用预算。
     pub(crate) fn exhausted(&self) -> Option<Exhausted> {
         if let Some(max_model_requests) = self.limits.max_model_requests
             && self.model_requests >= max_model_requests
@@ -141,7 +133,7 @@ impl RunAccounting {
         {
             return Some(Exhausted::Tokens { used, token_budget });
         }
-        // Nothing priced yet is nothing spent.
+        // 还没有计价的，就是还没有花费。
         let spent = self.usage.total_cost.unwrap_or(0.0);
         if let Some(cost_budget) = self.limits.cost_budget
             && spent >= cost_budget

@@ -1,5 +1,4 @@
-//! The compactor: one compaction over a session, from choosing what to summarize to recording
-//! the result or the failure.
+//! 执行一次摘要：从选择要摘要的内容，到记录结果或失败。
 
 use std::collections::HashMap;
 
@@ -31,42 +30,39 @@ const SUMMARY_INSTRUCTIONS: &str = "Summarize the supplied conversation records.
     Preserve task goals, constraints, unresolved work, and artifact IDs/paths needed to continue. \
     Be concise.";
 
-/// What a cancelled compaction reports.
+/// 被取消的摘要报告什么。
 const CANCELLED: &str = "compaction cancelled";
 
-/// Runs one compaction over a session: chooses what to summarize, records its start, asks
-/// for the summary, checks it and records the result or the failure.
+/// 对会话执行一次摘要：选择要摘要的内容、记录开始、请求摘要、检查它，再记录结果或失败。
 pub(crate) struct Compactor<'a> {
     pub(crate) transcript: &'a mut Transcript,
-    /// The model that summarizes when no summarizer does: the one the run asks.
+    /// 没有摘要器时做摘要的模型：运行所请求的那个。
     pub(crate) provider: &'a dyn Provider,
     pub(crate) model: &'a str,
-    /// What is known about models, for the price of the summary.
+    /// 已知的模型信息，用于给摘要计价。
     pub(crate) models: &'a HashMap<String, ModelMeta>,
-    /// The host's summarizer, which makes the summary in place of a request to the model.
+    /// 宿主的摘要器，代替向模型的请求来做出摘要。
     pub(crate) summarizer: Option<&'a dyn Summarizer>,
     pub(crate) compaction: &'a Config,
-    /// Where the compaction's events go.
+    /// 摘要的事件发往哪里。
     pub(crate) events: &'a dyn Emit,
-    /// The run's cancellation, which is the compaction's.
+    /// 运行的取消，也就是摘要的取消。
     pub(crate) cancel: &'a CancellationToken,
     pub(crate) initiative: Initiative,
-    /// The attempt of the run that compacts; 1 for a manual compaction.
+    /// 执行摘要的那次运行的尝试序号；手动摘要为 1。
     pub(crate) attempt: u32,
 }
 
-/// The context after a summary, except the summary itself: what is kept of the records
-/// before the boundary, then the messages after it.
+/// 摘要之后的上下文（摘要本身除外）：边界之前的记录中保留下来的部分，再加上边界之后的消息。
 struct Kept {
     messages: Vec<Message>,
-    /// How many of `messages` are from before the boundary: the system messages there, and
-    /// the input the compaction keeps when its boundary falls after the latest input.
+    /// `messages` 中有多少条来自边界之前：那里的 system 消息，
+    /// 以及边界落在最新输入之后时摘要保留的输入。
     before_boundary: usize,
 }
 
 impl Kept {
-    /// What a summary that keeps `raw[cut..]`, and the input `raw[kept_input_index]` before it,
-    /// leaves in the context.
+    /// 保留 `raw[cut..]` 及其之前的输入 `raw[kept_input_index]` 的摘要，在上下文中留下什么。
     fn of(raw: &[ProjectedMessage], cut: usize, kept_input_index: Option<usize>) -> Self {
         let before = raw[..cut]
             .iter()
@@ -79,8 +75,8 @@ impl Kept {
         }
     }
 
-    /// The context with `summary` in its place: after what is kept of the records before the
-    /// boundary, before the messages after it. The session's projection orders them the same way.
+    /// 放入 `summary` 后的上下文：在边界之前的记录中保留下来的部分之后、边界之后的消息之前。
+    /// 会话的投影按同样的顺序排列它们。
     fn with_summary(&self, summary: Message) -> Vec<Message> {
         let (before, kept) = self.messages.split_at(self.before_boundary);
         before
@@ -92,50 +88,50 @@ impl Kept {
     }
 }
 
-/// What a summary would read and keep, chosen from the current projection.
+/// 一份摘要会读取与保留什么，从当前投影中选出。
 struct Candidate<'s> {
     first_kept_entry_id: String,
-    /// The latest input, when the boundary is after it: it is kept in the context as it is.
+    /// 边界在最新输入之后时的最新输入：它按原样保留在上下文中。
     kept_input_entry_id: Option<String>,
-    /// The records before the boundary, which the summary stands for and its facts may cite.
+    /// 边界之前的记录：摘要代替它们，事实可以引用它们。
     source_ids: Vec<String>,
     source: Source<'s>,
     kept: Kept,
 }
 
-/// What a summary reads, as whoever makes it takes it.
+/// 摘要读取的内容，按做摘要的一方接收的形式。
 enum Source<'s> {
-    /// For the kernel's request to the model: its content, the messages as JSON.
+    /// 用于内核对模型的请求：它的内容，即 JSON 形式的消息。
     Text(String),
-    /// For the host's summarizer.
+    /// 用于宿主的摘要器。
     Records(&'s dyn Summarizer, Vec<ProjectedMessage>),
 }
 
-/// What an open compaction asks for its summary.
+/// 进行中的摘要请求摘要时所用的内容。
 enum Ask<'s> {
-    /// The model, with the request recorded for it.
+    /// 模型，以及为它记录的请求。
     Model(Request),
-    /// The host's summarizer, with the records it reads.
+    /// 宿主的摘要器，以及它读取的记录。
     Summarizer(&'s dyn Summarizer, Vec<ProjectedMessage>),
 }
 
-/// A compaction whose start is recorded in the session, waiting for its summary.
+/// 开始已记录在会话中、正在等待摘要的一次摘要。
 struct OpenCompaction {
     id: String,
     source_ids: Vec<String>,
     kept: Kept,
 }
 
-/// What an open compaction got back.
+/// 进行中的摘要拿回了什么。
 enum Made {
-    /// The model's answer to the kernel's request.
+    /// 模型对内核请求的回答。
     Answer(AssistantMessage),
-    /// What the host's summarizer made.
+    /// 宿主的摘要器做出的内容。
     Summary(Summarized),
 }
 
 impl Made {
-    /// What making it used.
+    /// 做出它的用量。
     fn usage(&self) -> &Usage {
         match self {
             Self::Answer(message) => &message.usage,
@@ -143,8 +139,7 @@ impl Made {
         }
     }
 
-    /// Whether the request was answered: a response that ended with an error or was
-    /// aborted is no answer.
+    /// 请求是否得到了回答：以错误结束或被中止的响应不算回答。
     fn is_answer(&self) -> bool {
         match self {
             Self::Answer(message) => !matches!(message.stop_reason, StopReason::Error | StopReason::Aborted),
@@ -153,18 +148,17 @@ impl Made {
     }
 }
 
-/// Why an open compaction did not complete.
+/// 进行中的摘要为什么没有完成。
 enum Cause {
-    /// The request failed, or its answer was not a valid summary.
+    /// 请求失败，或它的回答不是有效的摘要。
     Rejected(anyhow::Error),
-    /// The session could not record the result.
+    /// 会话无法记录结果。
     Unrecorded(anyhow::Error),
 }
 
 impl<'a> Compactor<'a> {
-    /// Run one compaction: choose what to summarize, record its start, ask for the summary,
-    /// check it, then record the result or the failure. When it ends `Completed`, the
-    /// session's projection is the new context.
+    /// 执行一次摘要：选择要摘要的内容、记录开始、请求摘要、检查它，再记录结果或失败。
+    /// 以 `Completed` 结束时，会话的投影就是新的上下文。
     pub(crate) async fn run(mut self) -> Compacted {
         let input_bytes = match context_bytes(&self.transcript.messages()) {
             Ok(bytes) => bytes,
@@ -200,15 +194,13 @@ impl<'a> Compactor<'a> {
         }
     }
 
-    /// Whether the compaction runs on the run's initiative, as the `automatic` field of its
-    /// events says.
+    /// 摘要是否由运行主动发起，与它的事件的 `automatic` 字段一致。
     fn automatic(&self) -> bool {
         self.initiative == Initiative::Automatic
     }
 
-    /// Where the kept tail starts: the most recent messages within the recent-bytes
-    /// budget, and never between a call and its result. It may be after the latest input:
-    /// work of many tool calls since the latest input is summarized up to its recent ones.
+    /// 保留的尾部从哪里开始：在近期字节预算之内的最近消息，且从不落在调用与其结果之间。
+    /// 它可以在最新输入之后：最新输入以来有很多次工具调用的工作，会被摘要到只剩最近的几次。
     fn cut(&self, raw: &[ProjectedMessage]) -> Result<usize> {
         let mut bytes = 0usize;
         let mut cut = raw.len();
@@ -217,8 +209,7 @@ impl<'a> Compactor<'a> {
                 continue;
             }
             let next_bytes = bytes.saturating_add(message_bytes(&item.message)?);
-            // An oversized old message belongs in the source, rather than forcing
-            // the entire prefix into the kept tail. Always keep at least one.
+            // 过大的旧消息归入摘要的来源，而不是迫使整个前缀都进入保留的尾部。始终至少保留一条。
             if cut < raw.len() && next_bytes > self.compaction.keep_recent_bytes {
                 break;
             }
@@ -234,28 +225,27 @@ impl<'a> Compactor<'a> {
         Ok(cut)
     }
 
-    /// What a summary would read and keep. `None` when there is nothing old enough to
-    /// summarize, or the latest summary already covers it; an error when what it would read
-    /// or keep is out of bounds.
+    /// 一份摘要会读取与保留什么。没有足够旧的内容可摘要，或最近的摘要已经涵盖时为 `None`；
+    /// 要读取或保留的内容超出界限时返回错误。
     fn candidate(&self) -> Result<Option<Candidate<'a>>> {
         let transcript = &*self.transcript;
         let raw = transcript.raw_projection();
         let Some(last_user) = raw.iter().rposition(|item| matches!(item.message, Message::User(_))) else {
             return Ok(None);
         };
-        // There is an input, so the tail keeps at least one message and `raw[cut]` exists.
+        // 有输入，所以尾部至少保留一条消息，`raw[cut]` 存在。
         let cut = self.cut(&raw)?;
-        // The input of work summarized in its middle is kept as it was sent.
+        // 在中间被摘要的工作，其输入按发送时的样子保留。
         let kept_input_index = (cut > last_user).then_some(last_user);
         let source = &raw[..cut];
-        // Nothing to summarize when all that is before the boundary is kept in the context.
+        // 边界之前的全部内容都保留在上下文中时，没有可摘要的。
         let summarized = |(index, item): (usize, &ProjectedMessage)| {
             !matches!(item.message, Message::System(_)) && Some(index) != kept_input_index
         };
         if !source.iter().enumerate().any(summarized) {
             return Ok(None);
         }
-        // In record order: a later edit may omit the message at the latest summary's boundary.
+        // 按记录顺序：之后的修正可能省略最近摘要边界处的消息。
         if let Some(previous) = transcript.latest_compaction_boundary() {
             let path = transcript.branch_path();
             let position = |id: &str| path.iter().position(|entry| entry.id() == id);
@@ -265,7 +255,7 @@ impl<'a> Compactor<'a> {
         }
         let first_kept = &raw[cut].entry_id;
         let reading = transcript.summary_reading(transcript.leaf_id(), first_kept)?;
-        // The bound is on what a request would send, whoever summarizes.
+        // 界限针对的是请求会发送的内容，不论由谁做摘要。
         let input = summary_input(&reading)?;
         ensure!(
             input.len() <= MAX_SOURCE_BYTES,
@@ -282,8 +272,7 @@ impl<'a> Compactor<'a> {
             kept: Kept::of(&raw, cut, kept_input_index),
         };
         if self.automatic() {
-            // What a summary keeps is already over a trigger: no summary could help, so none
-            // is asked for.
+            // 摘要保留的内容已经超过触发条件：没有摘要能帮上忙，所以不请求摘要。
             let kept = context_bytes(&candidate.kept.messages)?;
             ensure!(
                 self.compaction.trigger_bytes.is_none_or(|limit| kept < limit),
@@ -297,14 +286,13 @@ impl<'a> Compactor<'a> {
         Ok(Some(candidate))
     }
 
-    /// The token trigger for the model that is asked, if one applies to it.
+    /// 适用于所请求模型的 token 触发条件（如果有）。
     fn token_trigger(&self) -> Option<u64> {
         self.compaction.trigger_tokens_for(self.models, self.model)
     }
 
-    /// Who makes the summary of `source`, as the start records it. Of a request it records
-    /// the instructions: the request's own records hold the provider, the model and the
-    /// output limit ([`Self::record_request`]).
+    /// 由谁为 `source` 做摘要，按开始记录写下的样子。对请求只记录说明：provider、
+    /// 模型与输出上限在请求自己的记录里（[`Self::record_request`]）。
     fn summarized_by(source: &Source<'_>) -> SummarizedBy {
         match source {
             Source::Records(summarizer, _) => SummarizedBy::Summarizer(summarizer.name().to_string()),
@@ -314,14 +302,13 @@ impl<'a> Compactor<'a> {
         }
     }
 
-    /// Record the start in the session and, when the model makes the summary, the request
-    /// for it; then announce them. Returns the open compaction and what it asks for its
-    /// summary. An error means the session could not record.
+    /// 在会话中记录开始，由模型做摘要时还记录给它的请求；然后发出它们的事件。返回进行中的摘要，
+    /// 以及它请求摘要时所用的内容。返回错误表示会话无法记录。
     async fn open<'s>(&mut self, candidate: Candidate<'s>, input_bytes: usize) -> Result<(OpenCompaction, Ask<'s>)> {
         let plan = CompactionPlan {
             first_kept_entry_id: candidate.first_kept_entry_id,
             kept_input_entry_id: candidate.kept_input_entry_id,
-            // A copy: the start records the sources, and the summary is checked against them.
+            // 复制一份：开始记录写下来源，摘要要对照它们检查。
             source_entry_ids: candidate.source_ids.clone(),
             by: Self::summarized_by(&candidate.source),
             input_bytes,
@@ -350,7 +337,7 @@ impl<'a> Compactor<'a> {
         Ok((open, ask))
     }
 
-    /// Ask for the summary as `ask` says. An error is why none was made.
+    /// 按 `ask` 所说请求摘要。错误说明为什么没有做出摘要。
     async fn ask(&self, ask: Ask<'_>) -> Result<Made> {
         match ask {
             Ask::Model(request) => self.request_summary(request).await.map(Made::Answer),
@@ -358,7 +345,7 @@ impl<'a> Compactor<'a> {
         }
     }
 
-    /// Announce a recorded start, then its request when the kernel makes one.
+    /// 发出已记录的开始的事件，内核发出请求时再发出请求的事件。
     async fn announce(&self, input_bytes: usize, request_entry_id: Option<String>) {
         self.events
             .emit(EventKind::CompactionStart {
@@ -378,11 +365,11 @@ impl<'a> Compactor<'a> {
         }
     }
 
-    /// Ask the host's `summarizer` for the summary of `records`, bounded as a summary request
-    /// is: by the compaction's timeout and the run's cancellation, and a panic is a failure.
+    /// 向宿主的 `summarizer` 请求 `records` 的摘要，像摘要请求一样受限：
+    /// 受摘要的超时与运行的取消约束，panic 算作失败。
     async fn ask_summarizer(&self, summarizer: &dyn Summarizer, records: &[ProjectedMessage]) -> Result<Summarized> {
-        // A token of the call's own, so that work the summarizer started hears that a
-        // summary that timed out is no longer wanted, without cancelling the run.
+        // 这个调用自己的取消令牌，这样摘要器启动的工作能得知一份超时的摘要已不再需要，
+        // 而不必取消运行。
         let child = self.cancel.child_token();
         let _cancel_on_drop = child.drop_guard_ref();
         let source = SummarySource {
@@ -401,13 +388,12 @@ impl<'a> Compactor<'a> {
         }
     }
 
-    /// Record the summary request of `compaction_id` as it will be sent. Returns the request
-    /// and the ID of its `request_started` entry; an error means the session could not
-    /// record.
+    /// 按将要发送的样子记录 `compaction_id` 的摘要请求。返回请求及其 `request_started` 条目的 ID；
+    /// 错误表示会话无法记录。
     async fn record_request(&mut self, compaction_id: &str, input: String) -> Result<(Request, String)> {
         let system_timestamp = now_ms();
         let user_timestamp = now_ms();
-        // No images: the records reach the summary as text, their images as their media types.
+        // 没有图片：记录以文本形式进入摘要，其中的图片以媒体类型表示。
         let messages = summary_messages(SUMMARY_INSTRUCTIONS, input, system_timestamp, user_timestamp);
         let request = Request {
             max_tokens: Some(self.compaction.max_summary_tokens),
@@ -427,10 +413,9 @@ impl<'a> Compactor<'a> {
         Ok((request, entry_id))
     }
 
-    /// Send the summary request and collect its response, bounded in size and time.
+    /// 发送摘要请求并收集它的响应，大小与时间都有界限。
     async fn request_summary(&self, request: Request) -> Result<AssistantMessage> {
-        // A token of the request's own, so that a summary that times out stops its stream
-        // without cancelling the run.
+        // 请求自己的取消令牌，这样超时的摘要会停掉它的流，而不取消运行。
         let child = self.cancel.child_token();
         let _cancel_on_drop = child.drop_guard_ref();
         let mut stream = self.provider.stream(request, child.clone());
@@ -446,7 +431,7 @@ impl<'a> Compactor<'a> {
                     Some(StreamEvent::Start) => {}
                     Some(StreamEvent::Delta(delta)) => streamed.add(&delta)?,
                     Some(StreamEvent::End(mut message)) => {
-                        // Also bounds a provider that delivers its content without deltas.
+                        // 也约束不经增量、直接给出内容的 provider。
                         ResponseBytes::of(&message).validate()?;
                         message.usage.price(self.models, self.model);
                         return Ok(*message);
@@ -461,10 +446,9 @@ impl<'a> Compactor<'a> {
         }
     }
 
-    /// Check what the open compaction got back and record the summary, or the failure.
-    /// Returns how the compaction ends.
+    /// 检查进行中的摘要拿回的内容，记录摘要或失败。返回摘要怎样结束。
     async fn finish(&mut self, open: &OpenCompaction, made: Result<Made>, input_bytes: usize, usage: &Usage) -> End {
-        // The model's final response is recorded with a failure, when one arrived.
+        // 模型的最终响应到达时，随失败一起记录。
         let (checked, response) = match made {
             Ok(Made::Answer(message)) => {
                 let parsed = parse_answer(&message, &open.source_ids);
@@ -499,9 +483,8 @@ impl<'a> Compactor<'a> {
         End::Completed { entry_id, output_bytes }
     }
 
-    /// `summary` checked against the start, whoever made it: it cites only what the
-    /// compaction read, fits the limits and shrinks the context. Returns it with the new
-    /// context's size; an error also when the run was cancelled meanwhile.
+    /// 对照开始记录检查 `summary`，不论由谁做出：它只引用摘要读过的内容、在上限之内，
+    /// 并且让上下文变小。返回它和新上下文的大小；运行在此期间被取消时也返回错误。
     fn check(
         &self,
         open: &OpenCompaction,
@@ -518,8 +501,8 @@ impl<'a> Compactor<'a> {
             !self.automatic() || self.compaction.trigger_bytes.is_none_or(|limit| output_bytes <= limit),
             "kept context still exceeds trigger_bytes; reduce the kept input or raise the trigger"
         );
-        // With no answer to measure it yet, the new context's tokens are estimated from its
-        // bytes, as the next request's trigger check estimates them.
+        // 还没有回答来测量它，所以新上下文的 token 数由字节数估算，
+        // 与下一次请求检查触发条件时的估算方式相同。
         ensure!(
             !self.automatic()
                 || self
@@ -533,9 +516,8 @@ impl<'a> Compactor<'a> {
         Ok((summary, output_bytes))
     }
 
-    /// Record that the open compaction failed and report it. Returns how the compaction ends:
-    /// cancelled when the run was cancelled, failed otherwise, and unrecorded when the session
-    /// could not record the result or this failure.
+    /// 记录进行中的摘要失败并报告。返回摘要怎样结束：运行被取消时为取消，否则为失败；
+    /// 会话无法记录结果或这次失败时为未记录。
     async fn fail(
         &mut self,
         open: &OpenCompaction,
