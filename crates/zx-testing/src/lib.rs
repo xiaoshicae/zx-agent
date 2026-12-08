@@ -15,7 +15,7 @@
 //! - `sessions`: where a test's session comes from ([`Start`], [`Seed`], [`seeded_session`]),
 //!   with the records only the kernel writes, such as a crash leaves them
 //!   ([`Seed::append_record`], [`Seed::record_tool_call_started`]), and where it is kept:
-//!   [`LogStorage`] with [`RefusingLog`], and session files
+//!   [`TestStore`] with [`refuse_every_record`], and session files
 //!   ([`create_session_file`], [`open_session_file`], [`read_session_file`], [`header`],
 //!   [`header_in`])
 //! - `runner` (sessions): driving a session: [`RunnerSetup`] with its defaults ([`config`],
@@ -42,7 +42,7 @@
 //!   evaluation and the regular tests
 //!
 //! Elsewhere: the scripted model `FauxProvider` (`crates/zx-ai/src/faux.rs`; how the tests
-//! turn it on is in `docs/TESTS.md`), `MemoryStorage` for session storage without files, what
+//! turn it on is in `docs/TESTS.md`), `MemoryStore` for session storage without files, what
 //! only the program's tests can have (`crates/zx-cli/tests/common/`: the compiled `zx-agent`,
 //! and a pseudo-terminal in `pty.rs`), running a chat channel
 //! (`crates/zx-im/tests/common/im.rs`), and the unit tests' own `test_support` modules:
@@ -78,7 +78,7 @@ pub use self::runner::{
     run_prompt_with, take_queued_inputs, test_limits,
 };
 pub use self::sessions::{
-    LogStorage, RefusingLog, Seed, Start, create_session_file, header, header_in, open_session_file, read_session_file,
-    seeded_session,
+    Seed, Start, TestStore, create_session_file, header, header_in, open_session_file, read_session_file,
+    refuse_every_record, seeded_session,
 };
 pub use self::stand_ins::{EchoTool, NotifyingProvider, hook_context, tool_context};

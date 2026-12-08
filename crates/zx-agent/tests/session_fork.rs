@@ -7,7 +7,7 @@ use serde_json::json;
 use zx_agent::ai::faux::{FauxProvider, FauxStep};
 use zx_agent::ai::{Message, ToolResultMessage};
 use zx_agent::events::RunOutcome;
-use zx_agent::transcript::{Entry, SESSION_VERSION, SessionHeader, StartRecord, Transcript};
+use zx_agent::transcript::{Entry, StartRecord, TRANSCRIPT_VERSION, Transcript, TranscriptHeader};
 use zx_testing::{RunnerSetup, Seed, config, header, read_lines, replayed_requests, tool_call_answer};
 
 fn ids(entries: &[&Entry]) -> Vec<String> {
@@ -22,7 +22,7 @@ async fn a_fork_copies_one_branch_unchanged_and_names_its_parent() {
     source.append_message(Message::user("question")).await.unwrap();
     let answer = source.append_message(Message::user("first answer")).await.unwrap();
     source.append_message(Message::user("abandoned")).await.unwrap();
-    source.branch(&answer).unwrap();
+    source.branch(Some(&answer)).unwrap();
     let kept = source.append_message(Message::user("kept")).await.unwrap();
     let fork_path = dir.path().join("fork.jsonl");
 
@@ -49,12 +49,12 @@ async fn a_fork_copies_one_branch_unchanged_and_names_its_parent() {
     );
     assert!(!fork_lines.contains(abandoned));
     let header = &fork_lines[0];
-    assert_eq!(header["parentSession"], source_lines[0]["id"]);
+    assert_eq!(header["forkedFrom"], source_lines[0]["id"]);
     assert_eq!(header["cwd"], dir.path().display().to_string());
     assert_ne!(header["id"], source_lines[0]["id"]);
     // What every header holds, and the parent: a fork's header names no model either.
     let fields: Vec<&str> = header.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(fields, ["type", "version", "id", "timestamp", "cwd", "parentSession"]);
+    assert_eq!(fields, ["type", "version", "id", "timestamp", "cwd", "forkedFrom"]);
     // The fork is an ordinary session: it reopens and takes new entries.
     drop(fork);
     let mut reopened = zx_testing::open_session_file(&fork_path).await.unwrap();
@@ -97,7 +97,7 @@ async fn requests_of_the_copied_branch_replay_from_the_fork() {
 }
 
 #[tokio::test]
-async fn a_branch_is_copied_only_into_an_empty_session() {
+async fn a_branch_is_copied_only_into_an_empty_transcript() {
     let mut source = Transcript::in_memory(header());
     let leaf = source.append_message(Message::user("q")).await.unwrap();
 
@@ -111,8 +111,8 @@ async fn a_branch_is_copied_only_into_an_empty_session() {
     assert!(error.to_string().contains("entry missing not found"), "{error}");
     assert!(fresh.entries().is_empty());
     // The parent is named by its ID, so a source that nothing stores has one too.
-    assert_eq!(fresh.header().parent_session, Some(source.header().id.clone()));
-    assert_eq!(fresh.header().version, SESSION_VERSION);
+    assert_eq!(fresh.header().forked_from, Some(source.header().id.clone()));
+    assert_eq!(fresh.header().version, TRANSCRIPT_VERSION);
 }
 
 /// The calls a session's branch ends with and has no results for, and what it knows of their
@@ -155,7 +155,7 @@ async fn a_fork_that_ends_at_an_answer_knows_which_of_its_calls_started() {
     // The start and the result follow the answer in the source, so neither is copied; the
     // fork says of the call what the source says once it goes back to the answer.
     assert_eq!(copied, 2);
-    source.branch(&answer).unwrap();
+    source.branch(Some(&answer)).unwrap();
     assert_eq!(unanswered(&source), [("c1".to_string(), StartRecord::Present)]);
     assert_eq!(unanswered(&fork), unanswered(&source));
 }
@@ -163,7 +163,7 @@ async fn a_fork_that_ends_at_an_answer_knows_which_of_its_calls_started() {
 #[test]
 fn a_fork_keeps_the_labels_of_its_source() {
     let labels = std::collections::BTreeMap::from([("tenant".to_string(), "acme".to_string())]);
-    let source = Transcript::in_memory(SessionHeader {
+    let source = Transcript::in_memory(TranscriptHeader {
         labels: labels.clone(),
         ..header()
     });
@@ -178,13 +178,13 @@ fn a_fork_keeps_the_labels_of_its_source() {
 fn headers_without_a_parent_keep_their_format() {
     let plain = header();
     let json = serde_json::to_value(&plain).unwrap();
-    assert!(json.get("parentSession").is_none(), "{json}");
-    // A header without parentSession reads back without a parent.
-    let old: SessionHeader = serde_json::from_value(json).unwrap();
-    assert_eq!(old.parent_session, None);
-    let forked = SessionHeader {
-        parent_session: Some("parent-id".into()),
+    assert!(json.get("forkedFrom").is_none(), "{json}");
+    // A header without forkedFrom reads back without a parent.
+    let old: TranscriptHeader = serde_json::from_value(json).unwrap();
+    assert_eq!(old.forked_from, None);
+    let forked = TranscriptHeader {
+        forked_from: Some("parent-id".into()),
         ..header()
     };
-    assert_eq!(serde_json::to_value(&forked).unwrap()["parentSession"], "parent-id");
+    assert_eq!(serde_json::to_value(&forked).unwrap()["forkedFrom"], "parent-id");
 }

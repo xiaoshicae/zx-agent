@@ -1,8 +1,8 @@
-//! Compaction in the session: what a summary holds and the limits it keeps, the records
+//! Compaction in the transcript: what a summary holds and the limits it keeps, the records
 //! of a compaction's start, result and failure, and the rules a new fact follows.
 //!
 //! - `records`: appending those records, and the checks each passes when it is appended
-//!   and when a session is loaded
+//!   and when a transcript is opened
 //! - `source`: what a summary reads, and the request messages it was sent
 //! - `tests`, compiled for tests only: the records of compactions, and what they do to the
 //!   projection
@@ -129,26 +129,19 @@ impl CompactionSummary {
     }
 }
 
-/// What a summary request says that no other record holds: its instructions. What it read is
-/// the context before the compaction's boundary at its start, and its provider, model and output limit
-/// are in the request configuration recorded for the request itself
-/// ([`RequestConfig`](crate::transcript::RequestConfig)); together they rebuild the request
-/// from the session ([`Transcript::replay_request`](crate::transcript::Transcript::replay_request)).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SummaryRequest {
-    pub instructions: String,
-}
-
 /// Who makes the summary of a compaction, as its start records it: in JSON either a
 /// `request` object or a `summarizer` name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SummarizedBy {
-    /// The kernel asks the model: the instructions of its request, which the session
-    /// rebuilds with the request's own records.
-    Request(SummaryRequest),
-    /// The host's summarizer, by its name. How it made the summary is not in the session.
+    /// The kernel asks the model. The request's instructions are all it records here: what
+    /// the request read is the context before the compaction's boundary at its start, and
+    /// its provider, model and output limit are in the request configuration recorded for
+    /// the request itself ([`RequestConfig`](crate::transcript::RequestConfig)); together
+    /// they rebuild the request from the transcript
+    /// ([`Transcript::replay_request`](crate::transcript::Transcript::replay_request)).
+    Request { instructions: String },
+    /// The host's summarizer, by its name. How it made the summary is not in the transcript.
     Summarizer(String),
 }
 
@@ -180,7 +173,7 @@ pub struct CompactionStartedEntry {
     pub input_bytes: usize,
 }
 
-/// A successful summary; the records it replaces in the context stay in the session. The
+/// A successful summary; the records it replaces in the context stay in the transcript. The
 /// boundary it keeps from is in the record of its start
 /// ([`CompactionStartedEntry::first_kept_entry_id`]), which `compaction_id` names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

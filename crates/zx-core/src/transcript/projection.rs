@@ -323,7 +323,7 @@ impl Transcript {
     /// message at or before it. The usage of an answer that a compaction kept, or that
     /// precedes an edit of earlier messages, counts a context that is no longer sent (pi:
     /// `estimateProjectedContextTokens`).
-    pub fn measured_context(&self) -> (Option<Usage>, Vec<Message>) {
+    pub(crate) fn measured_context(&self) -> (Option<Usage>, Vec<Message>) {
         let projection = self.projection();
         let measured = self.measuring_answer().and_then(|(id, usage)| {
             let index = projection.iter().position(|item| item.entry_id == id)?;
@@ -372,7 +372,7 @@ impl Transcript {
                 | Entry::ToolCallStarted(_)
                 | Entry::Custom(_)
                 | Entry::CustomMessage(_)
-                | Entry::SessionInfo(_) => {}
+                | Entry::Name(_) => {}
             }
         }
         None

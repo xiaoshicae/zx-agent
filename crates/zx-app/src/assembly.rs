@@ -37,7 +37,7 @@ use zx_agent::compaction::Summarizer;
 use zx_agent::hooks::Hook;
 use zx_agent::policy::ToolPolicy;
 use zx_agent::tools::Tool;
-use zx_agent::transcript::SessionHeader;
+use zx_agent::transcript::TranscriptHeader;
 use zx_util::registry::Registry;
 
 pub use self::agent::{Approvals, ConfiguredAgent};
@@ -52,7 +52,7 @@ use crate::otel::TraceHook;
 /// What the agents of a process share, read and connected once: the settings with what the
 /// host says over them, the MCP servers, the secret files to redact, the variables commands
 /// must not see and the trace export. It builds a [`ConfiguredAgent`] for each place sessions
-/// are kept in, the host's own storage among them ([`SessionPlace::from_storage`]); no
+/// are kept in, the host's own store among them ([`SessionPlace::from_store`]); no
 /// session is opened at startup.
 ///
 /// A host gives its own parts with three verbs: `add_*` adds one beside the assembly's
@@ -323,7 +323,7 @@ pub trait SessionTools: Send + Sync {
 
     /// The tools of the session `header` describes: some of those [`names`](Self::names)
     /// names, or none.
-    fn tools(&self, header: &SessionHeader) -> Vec<Arc<dyn Tool>>;
+    fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>>;
 }
 
 /// What a host says over config.toml and the agent when it starts, such as a program's

@@ -1,6 +1,6 @@
 //! Recording a compaction: its start before the request, then its result or its failure,
-//! and the rules each record follows, both when it is appended and when a session is
-//! loaded.
+//! and the rules each record follows, both when it is appended and when a transcript is
+//! opened.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
@@ -99,7 +99,7 @@ impl Transcript {
                 | Entry::ToolCallStarted(_)
                 | Entry::Custom(_)
                 | Entry::CustomMessage(_)
-                | Entry::SessionInfo(_) => false,
+                | Entry::Name(_) => false,
             }),
             "compaction {id} already finished"
         );
@@ -112,7 +112,7 @@ impl Transcript {
         match &start.by {
             // The model and the output limit of a request are in its request configuration,
             // which has its own rules.
-            SummarizedBy::Request(_) => {}
+            SummarizedBy::Request { .. } => {}
             SummarizedBy::Summarizer(name) => ensure!(
                 !name.trim().is_empty(),
                 "compaction {}: the summarizer has no name",

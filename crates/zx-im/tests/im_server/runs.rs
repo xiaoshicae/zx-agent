@@ -226,7 +226,7 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
     gate.release.cancel();
     while h.event().await != released {}
     let id = h.sessions.of(&key("slow-thread")).await.unwrap().remove(0);
-    let records = h.sessions.storage.read(&id).await.unwrap().records;
+    let records = h.sessions.store.read(&id).await.unwrap().records;
     assert!(
         records.iter().any(|record| record.contains("said meanwhile")),
         "{records:?}"

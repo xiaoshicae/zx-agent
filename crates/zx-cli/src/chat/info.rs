@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use zx_agent::Session;
 use zx_agent::builtin::tools::BASH;
-use zx_agent::transcript::ListedSession;
+use zx_agent::transcript::ListedTranscript;
 use zx_app::ConfiguredAgent;
 
 use super::output::{self, Output};
@@ -25,7 +25,7 @@ pub(super) struct About {
     pub(super) file: Option<PathBuf>,
     /// What a listing shows of the conversation the session file held already, when it held
     /// one.
-    pub(super) resumed: Option<ListedSession>,
+    pub(super) resumed: Option<ListedTranscript>,
 }
 
 impl About {
@@ -40,7 +40,7 @@ impl About {
             cwd: session.cwd().to_path_buf(),
             file,
             resumed: session.with_transcript(|transcript| {
-                (!transcript.entries().is_empty()).then(|| ListedSession::of(transcript))
+                (!transcript.entries().is_empty()).then(|| ListedTranscript::of(transcript))
             })?,
         })
     }

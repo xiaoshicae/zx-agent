@@ -24,7 +24,7 @@
 | `crates/zx-agent/tests/custom_records.rs` | `custom` 与 `custom_message` 记录 |
 | `crates/zx-agent/tests/session_branch.rs` | `Session::branch` 切换分支 |
 | `crates/zx-agent/tests/session_fork.rs` | 复制分支成新会话 |
-| `crates/zx-agent/tests/session_storage.rs` | 宿主自己实现的 `SessionStorage`：创建、按标签列出、另一个 `Agent` 续接、唯一键拦住第二个写入者 |
+| `crates/zx-agent/tests/session_storage.rs` | 宿主自己实现的 `TranscriptStore`：创建、按标签列出、另一个 `Agent` 续接、唯一键拦住第二个写入者 |
 | `crates/zx-agent/tests/session_compaction.rs` | 存储中的摘要记录与从摘要后续跑；记录本身与投影在 `zx-core` 的单元测试 |
 | `crates/zx-agent/tests/compaction.rs` | 手动与自动摘要：计费、引用的校验、失败与暂停、上限、超时与取消 |
 | `crates/zx-agent/tests/summarizer.rs` | 宿主自己的 `Summarizer`：不请求模型、开始记录写名字、失败、引用校验、超时、取消与 panic |
@@ -87,4 +87,4 @@ ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgre
 
 ---
 
-TESTS.md · v0.54 · 2026年11月
+TESTS.md · v0.55 · 2026年12月

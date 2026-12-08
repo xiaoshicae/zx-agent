@@ -2,24 +2,11 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use zx_core::transcript::{SESSION_VERSION, Transcript};
+use zx_core::transcript::{TRANSCRIPT_VERSION, Transcript};
 
 use super::*;
 use crate::ai::Message;
-use crate::jsonl::test_support::{assistant, header, texts};
-
-/// A new session in the file `path`.
-fn create(path: &Path) -> Result<Transcript> {
-    let header = header();
-    let file = JsonlFile::create(path, &header)?;
-    Ok(Transcript::with_log(header, Box::new(file)))
-}
-
-/// The session in the file `path`, loaded and open for appending.
-fn open(path: &Path) -> Result<Transcript> {
-    let (loaded, file) = JsonlFile::open(path)?;
-    Transcript::load(loaded, Box::new(file))
-}
+use crate::jsonl::test_support::{assistant, create_file, header, open_file, texts};
 
 /// A snapshot of the session in the file `path`.
 fn snapshot(path: &Path) -> Result<Transcript> {
@@ -29,7 +16,7 @@ fn snapshot(path: &Path) -> Result<Transcript> {
 /// A session file with a header followed by `entries`, one per line, unterminated.
 fn session_file(dir: &Path, entries: &[&str]) -> PathBuf {
     let path = dir.join("s.jsonl");
-    let header = format!(r#"{{"type":"session","version":{SESSION_VERSION},"id":"h","timestamp":1,"cwd":"/"}}"#);
+    let header = format!(r#"{{"type":"session","version":{TRANSCRIPT_VERSION},"id":"h","timestamp":1,"cwd":"/"}}"#);
     let lines: Vec<&str> = std::iter::once(header.as_str())
         .chain(entries.iter().copied())
         .collect();
@@ -48,15 +35,15 @@ fn user_entry(id: &str, parent: Option<&str>) -> String {
 async fn a_session_file_has_one_writer_at_a_time() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    let transcript = create(&path).unwrap();
+    let transcript = create_file(&path).await.unwrap();
 
-    let error = open(&path).err().unwrap().to_string();
+    let error = open_file(&path).await.err().unwrap().to_string();
     assert!(error.contains("is in use"), "{error}");
 
     drop(transcript);
-    let mut reopened = open(&path).unwrap();
+    let mut reopened = open_file(&path).await.unwrap();
     reopened.append_message(Message::user("q")).await.unwrap();
-    let error = open(&path).err().unwrap().to_string();
+    let error = open_file(&path).await.err().unwrap().to_string();
     assert!(error.contains("is in use"), "{error}");
 }
 
@@ -64,7 +51,7 @@ async fn a_session_file_has_one_writer_at_a_time() {
 async fn a_snapshot_reads_a_session_in_use_without_changing_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    let mut writer = create(&path).unwrap();
+    let mut writer = create_file(&path).await.unwrap();
     writer.append_message(Message::user("q")).await.unwrap();
     // A record the writer has not finished yet.
     OpenOptions::new()
@@ -82,7 +69,7 @@ async fn a_snapshot_reads_a_session_in_use_without_changing_it() {
     let error = snapshot.append_message(Message::user("x")).await.unwrap_err();
     assert!(error.to_string().contains("read-only"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert!(open(&path).is_err(), "the writer still holds the file");
+    assert!(open_file(&path).await.is_err(), "the writer still holds the file");
 }
 
 #[cfg(unix)]
@@ -92,7 +79,7 @@ fn a_dropped_session_file_can_be_reopened_while_this_process_starts_programs() {
     // so the lock of a transcript that was just dropped can outlive the transcript for a moment.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    drop(create(&path).unwrap());
+    drop(JsonlFile::create(&path, &header()).unwrap());
     let starting = std::sync::atomic::AtomicBool::new(true);
 
     let failures = std::thread::scope(|scope| {
@@ -102,7 +89,7 @@ fn a_dropped_session_file_can_be_reopened_while_this_process_starts_programs() {
             }
         });
         let failures: Vec<String> = (0..3000)
-            .filter_map(|_| open(&path).err().map(|error| error.to_string()))
+            .filter_map(|_| JsonlFile::open(&path).err().map(|error| error.to_string()))
             .collect();
         starting.store(false, std::sync::atomic::Ordering::Relaxed);
         failures
@@ -116,8 +103,8 @@ fn a_dropped_session_file_can_be_reopened_while_this_process_starts_programs() {
     );
 }
 
-#[test]
-fn a_newer_session_with_a_cut_short_tail_is_left_unchanged() {
+#[tokio::test]
+async fn a_newer_session_with_a_cut_short_tail_is_left_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("future.jsonl");
     std::fs::write(
@@ -127,33 +114,33 @@ fn a_newer_session_with_a_cut_short_tail_is_left_unchanged() {
     .unwrap();
     let original = std::fs::read(&path).unwrap();
 
-    assert!(open(&path).is_err());
+    assert!(open_file(&path).await.is_err());
 
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
-#[test]
-fn damage_before_the_last_line_is_an_error() {
+#[tokio::test]
+async fn damage_before_the_last_line_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = session_file(dir.path(), &["{broken", &user_entry("a", None)]);
-    assert!(open(&path).is_err());
+    assert!(open_file(&path).await.is_err());
 }
 
 #[tokio::test]
 async fn a_complete_last_line_without_newline_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = session_file(dir.path(), &[&user_entry("a", None)]);
-    let mut transcript = open(&path).unwrap();
+    let mut transcript = open_file(&path).await.unwrap();
     transcript.append_message(Message::user("b")).await.unwrap();
     drop(transcript);
-    assert_eq!(texts(&open(&path).unwrap()), ["a", "b"]);
+    assert_eq!(texts(&open_file(&path).await.unwrap()), ["a", "b"]);
 }
 
 #[tokio::test]
 async fn recovers_a_tail_cut_inside_a_utf8_character() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("utf8.jsonl");
-    let mut transcript = create(&path).unwrap();
+    let mut transcript = create_file(&path).await.unwrap();
     transcript.append_message(Message::user("keep")).await.unwrap();
     transcript.append_message(Message::user("中文")).await.unwrap();
     drop(transcript);
@@ -166,31 +153,31 @@ async fn recovers_a_tail_cut_inside_a_utf8_character() {
         .set_len(u64::try_from(cut).unwrap())
         .unwrap();
 
-    let reopened = open(&path);
+    let reopened = open_file(&path).await;
 
     assert!(reopened.is_ok(), "a partial UTF-8 tail was not repaired");
     assert_eq!(texts(&reopened.unwrap()), ["keep"]);
 }
 
-#[test]
-fn does_not_delete_a_corrupt_newline_terminated_record() {
+#[tokio::test]
+async fn does_not_delete_a_corrupt_newline_terminated_record() {
     let dir = tempfile::tempdir().unwrap();
     let path = session_file(dir.path(), &[&user_entry("a", None), "{broken}\n"]);
     let original = std::fs::read(&path).unwrap();
 
-    let result = open(&path);
+    let result = open_file(&path).await;
 
     assert!(result.is_err(), "a complete corrupt record was silently discarded");
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
-#[test]
-fn preserves_unknown_complete_records_even_without_a_newline() {
+#[tokio::test]
+async fn preserves_unknown_complete_records_even_without_a_newline() {
     let dir = tempfile::tempdir().unwrap();
     let path = session_file(dir.path(), &[&user_entry("a", None), r#"{"type":"future_kind"}"#]);
     let original = std::fs::read(&path).unwrap();
 
-    assert!(open(&path).is_err());
+    assert!(open_file(&path).await.is_err());
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
@@ -198,7 +185,7 @@ fn preserves_unknown_complete_records_even_without_a_newline() {
 async fn an_incomplete_utf8_suffix_does_not_hide_an_earlier_syntax_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("invalid.jsonl");
-    let mut transcript = create(&path).unwrap();
+    let mut transcript = create_file(&path).await.unwrap();
     transcript.append_message(Message::user("keep")).await.unwrap();
     drop(transcript);
     OpenOptions::new()
@@ -210,7 +197,7 @@ async fn an_incomplete_utf8_suffix_does_not_hide_an_earlier_syntax_error() {
     let original = std::fs::read(&path).unwrap();
 
     assert!(
-        open(&path).is_err(),
+        open_file(&path).await.is_err(),
         "invalid JSON was mistaken for an interrupted UTF-8 write"
     );
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -220,7 +207,7 @@ async fn an_incomplete_utf8_suffix_does_not_hide_an_earlier_syntax_error() {
 async fn opening_changes_nothing_and_the_first_append_cuts_off_an_incomplete_tail() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    let mut transcript = create(&path).unwrap();
+    let mut transcript = create_file(&path).await.unwrap();
     transcript.append_message(Message::user("kept")).await.unwrap();
     drop(transcript);
     let complete = std::fs::read(&path).unwrap();
@@ -233,7 +220,7 @@ async fn opening_changes_nothing_and_the_first_append_cuts_off_an_incomplete_tai
         .unwrap();
     let crashed = std::fs::read(&path).unwrap();
 
-    let mut reopened = open(&path).unwrap();
+    let mut reopened = open_file(&path).await.unwrap();
 
     assert_eq!(reopened.incomplete_tail_bytes(), cut_short.len());
     assert_eq!(std::fs::read(&path).unwrap(), crashed, "opening changed the file");
@@ -242,14 +229,14 @@ async fn opening_changes_nothing_and_the_first_append_cuts_off_an_incomplete_tai
     assert!(written.starts_with(&complete) && written.len() > complete.len());
     assert!(!written.windows(cut_short.len()).any(|bytes| bytes == cut_short));
     drop(reopened);
-    assert_eq!(texts(&open(&path).unwrap()), ["kept", "next"]);
+    assert_eq!(texts(&open_file(&path).await.unwrap()), ["kept", "next"]);
 }
 
 #[tokio::test]
 async fn a_header_is_read_without_the_records() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    let mut transcript = create(&path).unwrap();
+    let mut transcript = create_file(&path).await.unwrap();
     transcript.append_message(Message::user("q")).await.unwrap();
 
     // Also while the writer holds the file.
@@ -267,11 +254,11 @@ async fn a_header_is_read_without_the_records() {
     }
 }
 
-#[test]
-fn blank_lines_before_the_header_are_skipped_by_every_reader() {
+#[tokio::test]
+async fn blank_lines_before_the_header_are_skipped_by_every_reader() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    let header = create(&path).unwrap().header().clone();
+    let header = create_file(&path).await.unwrap().header().clone();
     let content = std::fs::read(&path).unwrap();
     std::fs::write(&path, [b"\n \n".as_slice(), &content].concat()).unwrap();
 
@@ -280,13 +267,13 @@ fn blank_lines_before_the_header_are_skipped_by_every_reader() {
 }
 
 #[cfg(unix)]
-#[test]
-fn new_session_files_are_private_to_the_owner() {
+#[tokio::test]
+async fn new_session_files_are_private_to_the_owner() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("private.jsonl");
-    create(&path).unwrap();
+    create_file(&path).await.unwrap();
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
@@ -295,23 +282,23 @@ fn new_session_files_are_private_to_the_owner() {
 async fn a_session_file_is_read_back_as_it_was_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    let mut transcript = create(&path).unwrap();
+    let mut transcript = create_file(&path).await.unwrap();
     transcript.append_message(Message::user("q")).await.unwrap();
     transcript.append_message(assistant("a")).await.unwrap();
     let written = transcript.header().clone();
     drop(transcript);
 
-    let reopened = open(&path).unwrap();
+    let reopened = open_file(&path).await.unwrap();
 
     assert_eq!(texts(&reopened), ["q", "a"]);
     assert_eq!(reopened.header(), &written);
 }
 
-#[test]
-fn creating_never_overwrites_a_session_file() {
+#[tokio::test]
+async fn creating_never_overwrites_a_session_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    drop(create(&path).unwrap());
+    drop(create_file(&path).await.unwrap());
 
-    assert!(create(&path).is_err());
+    assert!(create_file(&path).await.is_err());
 }

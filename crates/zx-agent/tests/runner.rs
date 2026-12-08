@@ -18,49 +18,34 @@ use zx_agent::events::{Budget, EVENT_SCHEMA_VERSION, EventKind, RequestKind, Run
 use zx_agent::hooks::{Hook, HookContext, HookResult};
 use zx_agent::input::Input;
 use zx_agent::policy::{PolicyContext, PolicyDecision, ToolPolicy};
-use zx_agent::transcript::{Entry, LoadedSession, LogRecord, SessionLog};
+use zx_agent::transcript::{Entry, LoadedTranscript};
 use zx_testing::{
-    EchoTool, LogStorage, NotifyingProvider, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines,
+    EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, TestStore, config, fast_retry, header, read_lines,
     request_ids, summarize, take_queued_inputs,
 };
 
-/// A stored record, as a database row would hold it.
-#[derive(Debug)]
-struct Row {
-    seq: u64,
-    id: String,
-    parent_id: Option<String>,
-    kind: String,
-    json: String,
+/// Stores records outside a file, like a database table that the test reads back: each
+/// record's `seq` and JSON go to `rows`.
+fn table(rows: mpsc::Sender<(u64, String)>) -> impl Fn(u64, &str) -> anyhow::Result<()> + Send + Sync + 'static {
+    move |seq, json| Ok(rows.send((seq, json.to_string()))?)
 }
 
-/// Stores records outside a file, like a database table that the test reads back.
-struct TableLog(mpsc::Sender<Row>);
-
-#[async_trait]
-impl SessionLog for TableLog {
-    async fn append(&mut self, record: &LogRecord<'_>) -> anyhow::Result<()> {
-        self.0.send(Row {
-            seq: record.seq,
-            id: record.id.into(),
-            parent_id: record.parent_id.map(String::from),
-            kind: record.kind.into(),
-            json: record.json.into(),
-        })?;
-        Ok(())
-    }
+/// The type of the record `json`.
+fn kind(json: &str) -> String {
+    let record: Value = serde_json::from_str(json).unwrap();
+    record["type"].as_str().unwrap().to_string()
 }
 
 #[tokio::test]
-async fn a_session_in_a_custom_log_reloads_and_continues_the_same_conversation() {
-    let (sender, table) = mpsc::channel();
+async fn a_session_in_a_custom_store_reloads_and_continues_the_same_conversation() {
+    let (sender, rows) = mpsc::channel();
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": "observed"})),
         FauxStep::text("done"),
     ]));
     let tool = Arc::new(EchoTool::new("echo"));
     let (runner, _) = RunnerSetup {
-        session: Start::with_log(TableLog(sender)),
+        session: Start::with_records(table(sender)),
         ..RunnerSetup::new(config(provider, vec![tool.clone()]))
     }
     .build()
@@ -70,26 +55,21 @@ async fn a_session_in_a_custom_log_reloads_and_continues_the_same_conversation()
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.session_id, runner.transcript().header().id);
-    let rows: Vec<Row> = table.try_iter().collect();
-    let seqs: Vec<u64> = rows.iter().map(|row| row.seq).collect();
+    let rows: Vec<(u64, String)> = rows.try_iter().collect();
+    let seqs: Vec<u64> = rows.iter().map(|(seq, _)| *seq).collect();
     assert_eq!(seqs, (1..=u64::try_from(rows.len()).unwrap()).collect::<Vec<_>>());
-    for row in &rows {
-        let value: Value = serde_json::from_str(&row.json).unwrap();
-        assert_eq!((&value["type"], &value["id"]), (&json!(row.kind), &json!(row.id)));
-        assert_eq!(value["parentId"], json!(row.parent_id));
-    }
-    let kinds: Vec<&str> = rows.iter().map(|row| row.kind.as_str()).collect();
-    assert!(kinds.contains(&"tool_call_started"), "{kinds:?}");
+    let kinds: Vec<String> = rows.iter().map(|(_, json)| kind(json)).collect();
+    assert!(kinds.iter().any(|kind| kind == "tool_call_started"), "{kinds:?}");
 
-    let loaded = LoadedSession {
+    let loaded = LoadedTranscript {
         header: runner.transcript().header().clone(),
-        records: rows.iter().map(|row| row.json.clone()).collect(),
+        records: rows.iter().map(|(_, json)| json.clone()).collect(),
         incomplete_tail_bytes: 0,
     };
     let (sender, more) = mpsc::channel();
     let reloaded = Start::Open {
         id: loaded.header.id.clone(),
-        storage: Arc::new(LogStorage::holding(loaded, TableLog(sender))),
+        store: Arc::new(TestStore::holding(loaded, table(sender))),
     };
     let entries = runner.transcript().entries().to_vec();
     let history = runner.transcript().messages();
@@ -106,7 +86,7 @@ async fn a_session_in_a_custom_log_reloads_and_continues_the_same_conversation()
     let mut expected = history;
     expected.push(Message::user("next"));
     assert_eq!(summarize(&next.requests()[0].messages), summarize(&expected));
-    let continued: Vec<u64> = more.try_iter().map(|row| row.seq).collect();
+    let continued: Vec<u64> = more.try_iter().map(|(seq, _)| seq).collect();
     assert_eq!(continued.first(), Some(&(u64::try_from(rows.len()).unwrap() + 1)));
 }
 
@@ -417,14 +397,9 @@ async fn retries_transient_errors_without_repeating_the_prompt() {
 }
 
 /// Keeps nothing and refuses context edits, like a table whose constraint rejects them.
-struct RefusingContextEdits;
-
-#[async_trait]
-impl SessionLog for RefusingContextEdits {
-    async fn append(&mut self, record: &LogRecord<'_>) -> anyhow::Result<()> {
-        anyhow::ensure!(record.kind != "context_edit", "context edits are refused");
-        Ok(())
-    }
+fn refuse_context_edits(_seq: u64, json: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(kind(json) != "context_edit", "context edits are refused");
+    Ok(())
 }
 
 #[tokio::test]
@@ -434,7 +409,7 @@ async fn a_retry_whose_edit_cannot_be_recorded_is_neither_counted_nor_announced(
         FauxStep::text("must not be requested"),
     ]);
     let (runner, sink) = RunnerSetup {
-        session: Start::with_log(RefusingContextEdits),
+        session: Start::with_records(refuse_context_edits),
         retry: fast_retry(3),
         limits: RunLimits::default(),
         ..setup(&provider)

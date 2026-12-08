@@ -24,7 +24,7 @@ pub struct ToolCallStartedEntry {
     pub tool_name: String,
 }
 
-/// What the session records about whether an interrupted call started.
+/// What the transcript records about whether an interrupted call started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartRecord {
     /// A `tool_call_started` entry exists: the call began and may have taken effect.
@@ -134,7 +134,7 @@ impl Transcript {
     }
 
     /// Whether a start of the call `call_id` of the answer `issuer_id` is recorded anywhere in
-    /// the session, also on a branch the conversation left. A call ID that a later answer
+    /// the transcript, also on a branch the conversation left. A call ID that a later answer
     /// used again belongs to that answer, as it does for a start record.
     fn started_off_branch(&self, issuer_id: &str, call_id: &str) -> bool {
         self.entries.iter().any(|entry| match entry {
@@ -196,10 +196,10 @@ mod tests {
 
     use super::*;
     use crate::ai::{AssistantMessage, ContentBlock, ToolCall, ToolResultMessage};
-    use crate::transcript::{CustomMessage, CustomType, SessionHeader};
+    use crate::transcript::{CustomMessage, CustomType, TranscriptHeader};
 
     fn transcript() -> Transcript {
-        Transcript::in_memory(SessionHeader::new(Path::new(".")))
+        Transcript::in_memory(TranscriptHeader::new(Path::new(".")))
     }
 
     fn answer(stop_reason: StopReason, calls: &[(&str, &str)]) -> Message {
@@ -333,7 +333,7 @@ mod tests {
             .unwrap();
         transcript.append_message(Message::user("later")).await.unwrap();
         assert!(transcript.interrupted_tool_calls().is_empty());
-        transcript.branch(&question).unwrap();
+        transcript.branch(Some(&question)).unwrap();
         assert!(transcript.interrupted_tool_calls().is_empty());
     }
 
@@ -350,7 +350,7 @@ mod tests {
         transcript.append_message(result("c2", "read_file")).await.unwrap();
 
         // Back to the answer: its calls have no results on the branch that starts here.
-        transcript.branch(&issuer).unwrap();
+        transcript.branch(Some(&issuer)).unwrap();
 
         assert_eq!(
             starts(&transcript),
@@ -373,7 +373,7 @@ mod tests {
         transcript.append_tool_call_started("call_0", "bash").await.unwrap();
 
         // The start is the later answer's: the first answer's call has none.
-        transcript.branch(&first).unwrap();
+        transcript.branch(Some(&first)).unwrap();
 
         assert_eq!(starts(&transcript), [("call_0".into(), StartRecord::Absent)]);
     }

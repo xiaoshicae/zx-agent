@@ -28,7 +28,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 是否放行工具调用 | `policy::ToolPolicy` | `AgentConfig::policies.push(名字, …)`；所有策略取最严的结论 | rustdoc 示例；`builtin::policy` |
 | 循环各处的观察与改写 | `hooks::Hook` | `AgentConfig::hooks.push(名字, …)`；按会话保存状态的钩子放 `SessionParts::hooks` | rustdoc 示例；`builtin::redact`、`builtin::continuation` |
 | 模型服务 | `ai::Provider` | `AgentConfig::new(provider, model)` | rustdoc 示例；`ai::openai`、`ai::anthropic` |
-| 会话存储 | `transcript::SessionStorage` 与 `SessionLog` | `AgentConfig::storage` | rustdoc 示例；`transcript::MemoryStorage`、`builtin::jsonl::JsonlStorage` |
+| 会话存储 | `transcript::TranscriptStore` | `AgentConfig::store` | rustdoc 示例；`transcript::MemoryStore`、`builtin::jsonl::JsonlStore` |
 | 摘要 | `compaction::Summarizer` | `AgentConfig::summarizer` | `crates/zx-agent/tests/summarizer.rs` |
 | 一个会话的工具、钩子与提示词段落 | `agent::SessionSetup` | `AgentConfig::session_setup` | `crates/zx-app/src/assembly/setup.rs` |
 | 内置工具执行命令、读写文件的地方 | `builtin::executor::Executor` | `builtin::tools::executor_tools` 建出跑在它上面的内置工具 | `builtin::executor` 的 `LocalExecutor`、`ContainerExecutor` |
@@ -57,7 +57,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 `zx_app::Application` 让别的 Rust 宿主（如 Web 服务）与命令行、`zx-im` 共用同一套装配：`config.toml`、agent 文件、执行环境与 MCP。它不打印，启动与收尾要说的都返回给宿主。用法见 `crates/zx-app/tests/application.rs`。
 
 - 入口：`Application::from_environment` 读主目录的 `config.toml`，模型取 `Overrides::model` > `ZX_MODEL` > `model`；`Application::from_config` 用宿主给的 `Config`，不读 `ZX_*` 变量，`${NAME}` 只在读文件时展开（`provider.api_key` 两条路都展开）。从值看不出来的凭据（取自哪些变量、哪个请求头带凭据）写进 `Config::credentials`，或经 `add_credentials` 给出。没有模型时的错误可以向下转型为 `NoModel`。
-- `build(名字, 模型, …)` 得到 `ConfiguredAgent`：名字指主目录的 `agents/<名字>.md`，没有这个文件时是同名的内置 agent（`unattended`、`assistant`）。会话放在哪里由 `SessionPlace` 选（宿主自己的存储用 `SessionPlace::from_storage`），谁回答审批由 `Approvals` 选。启动提示（`notices`，如 `[danger]`、`[mcp]`）由宿主输出。
+- `build(名字, 模型, …)` 得到 `ConfiguredAgent`：名字指主目录的 `agents/<名字>.md`，没有这个文件时是同名的内置 agent（`unattended`、`assistant`）。会话放在哪里由 `SessionPlace` 选（宿主自己的存储用 `SessionPlace::from_store`），谁回答审批由 `Approvals` 选。启动提示（`notices`，如 `[danger]`、`[mcp]`）由宿主输出。
 - 宿主的部件只用三个动词：`add_*` 在自带的旁边加一个（`add_tool`、`add_hook`、`add_policy`、`add_prompt_section`、`add_credentials`、`add_session_tools`），`set_*` 换掉唯一的那个（`set_summarizer`、`set_traces`），`register_*` 登记由配置按名字选用的实现（`register_provider` 对应 `provider.api`，`register_executor` 对应 `execution`）。它们与自带的同等对待：工具由 agent 文件的 `tools` 启用、受 `[permissions]` 约束，脱敏总在宿主的钩子之后，宿主的策略只能收紧；名字重复时 `build` 报错。
 - 只有 `ExecutorFactory::isolates` 返回 `true` 的执行环境允许 agent 设 `permissions.approveAll`。`Overrides::asking` 为 `Asking::Never` 时不询问任何审批，也不要求隔离；以 root 运行且执行环境不隔离时 `build` 报错。
 - 收尾用 `zx_app::shutdown`：`with_telemetry` 在环境变量给出 OTLP 地址时启动追踪导出，结束时导出剩下的部分；`spawn_signal_handler` 让 SIGINT 与 SIGTERM 取消一个 `CancellationToken`；`next_event` 读运行的下一个事件，取消后让运行停下。
@@ -78,4 +78,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.52 · 2026年12月
+LIBRARY.md · v0.53 · 2026年12月

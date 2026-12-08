@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use zx_agent::Agent;
 use zx_agent::ai::Usage;
-use zx_agent::transcript::SessionQuery;
+use zx_agent::transcript::TranscriptQuery;
 use zx_util::sync::lock;
 
 use super::access::Access;
@@ -34,7 +34,7 @@ const _: () = assert!(RATE_LIMIT_BUDGET.as_secs() < OUTBOUND_TIMEOUT.as_secs());
 pub(super) struct Shared {
     /// Makes the session of each conversation in a chat without an agent of its own, and
     /// keeps it open while the conversation holds it; finds the session of every
-    /// conversation, which every agent keeps in its storage.
+    /// conversation, which every agent keeps in its store.
     agent: Agent,
     /// Where new sessions work.
     pub(super) cwd: PathBuf,
@@ -63,7 +63,7 @@ pub(super) struct Shared {
     /// platform did not give. As many as there are people writing to the bot.
     names: Mutex<HashMap<(String, UserId), String>>,
     /// The session each conversation the bot took part in goes on in: its latest. Read from
-    /// the storage's headers once, at the start, and kept as the server makes sessions; only
+    /// the store's headers once, at the start, and kept as the server makes sessions; only
     /// this process makes sessions for these conversations. As many as there are
     /// conversations the bot ever took part in.
     sessions: Mutex<HashMap<SessionKey, String>>,
@@ -121,12 +121,12 @@ impl Shared {
         }
     }
 
-    /// Find the session of each conversation the storage holds: the most recently started
+    /// Find the session of each conversation the store holds: the most recently started
     /// of those with its labels. Run once, before any message is routed.
     pub(super) async fn index_sessions(&self) -> Result<(), ImError> {
         let headers = self
             .agent
-            .session_headers(&SessionQuery::default())
+            .session_headers(&TranscriptQuery::default())
             .await
             .map_err(|error| ImError::Config(format!("cannot read the sessions of the conversations: {error:#}")))?;
         let mut sessions = lock(&self.sessions);

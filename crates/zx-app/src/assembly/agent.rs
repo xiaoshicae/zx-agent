@@ -146,7 +146,7 @@ impl ConfiguredAgent {
             retry: config.provider.retry.clone(),
             compaction,
             summarizer: app.summarizer.clone(),
-            storage: place.storage(),
+            store: place.store(),
             session_setup: Some(Arc::new(PerSession {
                 enabled_tools: enabled,
                 context,

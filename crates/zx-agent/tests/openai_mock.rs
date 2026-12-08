@@ -14,7 +14,7 @@ use zx_agent::ai::{
 use zx_agent::builtin::tools::BashTool;
 use zx_agent::compaction::Config;
 use zx_agent::events::{Event, EventKind, RunOutcome};
-use zx_agent::transcript::SessionHeader;
+use zx_agent::transcript::TranscriptHeader;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::{RunnerSetup, Seed, Start, config, fast_retry, request_ids};
 
@@ -758,7 +758,7 @@ async fn the_output_limit_is_sent_in_the_field_the_provider_is_told_to_use() {
 
 /// A new session in memory whose ID is `session-42`.
 async fn session_42() -> Start {
-    let seed = Seed::in_memory(SessionHeader {
+    let seed = Seed::in_memory(TranscriptHeader {
         id: "session-42".into(),
         ..zx_testing::header()
     })

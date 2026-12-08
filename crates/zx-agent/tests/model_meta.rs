@@ -18,7 +18,7 @@ use zx_agent::ai::{
 use zx_agent::compaction::{self, Config, TokenTrigger};
 use zx_agent::events::RunOutcome;
 use zx_agent::hooks::{ContextEdit, Hook, HookContext, HookResult};
-use zx_agent::transcript::{Entry, SessionHeader, Transcript};
+use zx_agent::transcript::{Entry, Transcript, TranscriptHeader};
 use zx_testing::{
     EchoTool, RunnerSetup, Seed, answer_reporting, config, header, read_lines, seeded_session, summary_json,
 };
@@ -457,7 +457,7 @@ async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
     let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let config = config(provider.clone(), vec![]);
-    let header = SessionHeader {
+    let header = TranscriptHeader {
         id: "session-7".into(),
         ..header()
     };

@@ -1,4 +1,4 @@
-//! The records of a session: the header, the entries of the tree, and what each contributes
+//! The records of a transcript: the header, the entries of the tree, and what each contributes
 //! to the model's context.
 
 use std::borrow::Cow;
@@ -9,56 +9,57 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, RequestConfigEntry, RequestStartedEntry,
-    SESSION_VERSION, SessionInfoEntry, ToolCallStartedEntry,
+    CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, NameEntry, RequestConfigEntry, RequestStartedEntry,
+    TRANSCRIPT_VERSION, ToolCallStartedEntry,
 };
 use crate::ai::{Message, UserMessage, UserMessageKind};
 use crate::time::now_ms;
 
-/// What a session starts with, and never changes: when and where it started, and what its
-/// host says about it. A storage keeps it before the records, as the first line of a session
-/// file.
+/// What a transcript starts with, and never changes: when and where it started, and what its
+/// host says about it. A store keeps it before the records, as the first line of a
+/// transcript file.
 ///
-/// It names no model: a session's model can change between requests, and each request's is
+/// It names no model: the model can change between requests, and each request's is
 /// in the request configuration recorded for it
 /// ([`RequestConfig::model`](super::RequestConfig::model)).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionHeader {
-    /// The session format, [`SESSION_VERSION`]; a session of any other version is refused.
+pub struct TranscriptHeader {
+    /// The transcript format, [`TRANSCRIPT_VERSION`]; a transcript of any other version is
+    /// refused.
     pub version: u32,
     pub id: String,
     pub timestamp: u64,
     pub cwd: String,
-    /// The ID of the session this one was forked from; absent otherwise.
+    /// The ID of the transcript whose branch this one continues; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_session: Option<String>,
-    /// What the host says about the session, such as its tenant or the chat it belongs to.
-    /// The kernel only keeps them: a listing can ask for the sessions with given labels
-    /// ([`SessionQuery`](super::SessionQuery)).
+    pub forked_from: Option<String>,
+    /// What the host says about the transcript, such as its tenant or the chat it belongs
+    /// to. The kernel only keeps them: a listing can ask for the transcripts with given labels
+    /// ([`TranscriptQuery`](super::TranscriptQuery)).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
 }
 
-impl SessionHeader {
-    /// A header for a new session in `cwd`, with a fresh id and no labels.
+impl TranscriptHeader {
+    /// A header for a new transcript in `cwd`, with a fresh id and no labels.
     pub fn new(cwd: &Path) -> Self {
         Self {
-            version: SESSION_VERSION,
+            version: TRANSCRIPT_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
             timestamp: now_ms(),
             cwd: cwd.display().to_string(),
-            parent_session: None,
+            forked_from: None,
             labels: BTreeMap::new(),
         }
     }
 
-    /// Fails for a session of another format than [`SESSION_VERSION`], which is neither read
-    /// nor written: a storage refuses to create one, and loading refuses to read one.
+    /// Fails for a transcript of another format than [`TRANSCRIPT_VERSION`], which is neither
+    /// read nor written: a store refuses to create one, and opening refuses to read one.
     pub fn check_version(&self) -> Result<()> {
         ensure!(
-            self.version == SESSION_VERSION,
-            "session format version {} is not supported; only version {SESSION_VERSION} can be read or written",
+            self.version == TRANSCRIPT_VERSION,
+            "session format version {} is not supported; only version {TRANSCRIPT_VERSION} can be read or written",
             self.version
         );
         Ok(())
@@ -114,7 +115,7 @@ impl CustomType {
 impl TryFrom<String> for CustomType {
     type Error = &'static str;
 
-    // A stored type must be one that `new` could have made, so a loaded session holds no
+    // A stored type must be one that `new` could have made, so a loaded transcript holds no
     // custom record that could not have been appended.
     fn try_from(text: String) -> Result<Self, Self::Error> {
         Self::new(text).ok_or("a custom record needs a customType that is not blank")
@@ -142,7 +143,7 @@ pub struct CustomMessage {
     pub details: Option<serde_json::Value>,
 }
 
-/// State an extension keeps in the session (pi: `appendEntry`). Never in model context.
+/// State an extension keeps in the transcript (pi: `appendEntry`). Never in model context.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomEntry {
@@ -178,7 +179,7 @@ impl CustomMessageEntry {
     }
 }
 
-/// One record of a session after the header: one line of a session file.
+/// One record of a transcript after the header: one line of a transcript file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Entry {
@@ -192,7 +193,7 @@ pub enum Entry {
     ToolCallStarted(ToolCallStartedEntry),
     Custom(CustomEntry),
     CustomMessage(CustomMessageEntry),
-    SessionInfo(SessionInfoEntry),
+    Name(NameEntry),
 }
 
 impl Entry {
@@ -209,7 +210,7 @@ impl Entry {
             Self::ToolCallStarted(entry) => &entry.id,
             Self::Custom(entry) => &entry.id,
             Self::CustomMessage(entry) => &entry.id,
-            Self::SessionInfo(entry) => &entry.id,
+            Self::Name(entry) => &entry.id,
         }
     }
 
@@ -226,7 +227,7 @@ impl Entry {
             Self::ToolCallStarted(entry) => entry.parent_id.as_deref(),
             Self::Custom(entry) => entry.parent_id.as_deref(),
             Self::CustomMessage(entry) => entry.parent_id.as_deref(),
-            Self::SessionInfo(entry) => entry.parent_id.as_deref(),
+            Self::Name(entry) => entry.parent_id.as_deref(),
         }
     }
 
@@ -243,7 +244,7 @@ impl Entry {
             Self::ToolCallStarted(_) => "tool_call_started",
             Self::Custom(_) => "custom",
             Self::CustomMessage(_) => "custom_message",
-            Self::SessionInfo(_) => "session_info",
+            Self::Name(_) => "name",
         }
     }
 
@@ -262,7 +263,7 @@ impl Entry {
             | Self::RequestStarted(_)
             | Self::ToolCallStarted(_)
             | Self::Custom(_)
-            | Self::SessionInfo(_) => None,
+            | Self::Name(_) => None,
         }
     }
 
@@ -279,7 +280,7 @@ impl Entry {
             Self::ToolCallStarted(entry) => entry.timestamp,
             Self::Custom(entry) => entry.timestamp,
             Self::CustomMessage(entry) => entry.timestamp,
-            Self::SessionInfo(entry) => entry.timestamp,
+            Self::Name(entry) => entry.timestamp,
         }
     }
 }
@@ -294,29 +295,29 @@ mod tests {
 
     #[test]
     fn a_header_records_its_format_its_start_and_its_directory_and_no_model() {
-        let header = SessionHeader {
+        let header = TranscriptHeader {
             id: "h".into(),
             timestamp: 1,
-            ..SessionHeader::new(Path::new("/w"))
+            ..TranscriptHeader::new(Path::new("/w"))
         };
 
         assert_eq!(
             serde_json::to_string(&header).unwrap(),
-            r#"{"version":17,"id":"h","timestamp":1,"cwd":"/w"}"#
+            r#"{"version":18,"id":"h","timestamp":1,"cwd":"/w"}"#
         );
     }
 
     #[test]
-    fn a_header_of_version_15_is_refused_as_a_session_of_any_other_version_is() {
-        // As version 15 wrote it, with the model the session started with.
-        let stored = json!({"version": 15, "id": "h", "timestamp": 1, "cwd": "/w", "model": "m"});
-        let header: SessionHeader = serde_json::from_value(stored).unwrap();
+    fn a_header_of_version_17_is_refused_as_a_transcript_of_any_other_version_is() {
+        // As version 17 wrote it, with the session it was forked from.
+        let stored = json!({"version": 17, "id": "h", "timestamp": 1, "cwd": "/w", "parentSession": "p"});
+        let header: TranscriptHeader = serde_json::from_value(stored).unwrap();
 
         let error = Transcript::snapshot(loaded(header, Vec::new())).err().unwrap();
 
         assert_eq!(
             error.to_string(),
-            "session format version 15 is not supported; only version 17 can be read or written"
+            "session format version 17 is not supported; only version 18 can be read or written"
         );
     }
 

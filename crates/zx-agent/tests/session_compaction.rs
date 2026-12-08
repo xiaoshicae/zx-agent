@@ -11,8 +11,7 @@ use zx_agent::ai::{AssistantMessage, Message, StopReason, ToolResultMessage, Usa
 use zx_agent::events::RunOutcome;
 use zx_agent::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_agent::transcript::{
-    CompactionEntry, CompactionStartedEntry, CompactionSummary, Entry, SESSION_VERSION, SummarizedBy, SummaryFact,
-    SummaryRequest,
+    CompactionEntry, CompactionStartedEntry, CompactionSummary, Entry, SummarizedBy, SummaryFact, TRANSCRIPT_VERSION,
 };
 use zx_testing::{RunnerSetup, Seed, config, header, summarize};
 use zx_util::time::now_ms;
@@ -45,7 +44,7 @@ async fn duplicate_ids_and_unknown_records_are_rejected_without_modifying_the_fi
     for bad in [
         json!({"type":"context_edit","id":id,"parentId":id,"timestamp":0,"targetId":id,"replacement":null}),
         // The upgrade record of formats before the current one.
-        json!({"type":"format_upgrade","id":"upgrade","parentId":id,"timestamp":0,"version":SESSION_VERSION}),
+        json!({"type":"format_upgrade","id":"upgrade","parentId":id,"timestamp":0,"version":TRANSCRIPT_VERSION}),
     ] {
         let content = format!("{prefix}{bad}\n");
         std::fs::write(&path, &content).unwrap();
@@ -107,9 +106,9 @@ async fn record_compaction(seed: &mut Seed, first_kept: &str, kept_input: &str, 
         first_kept_entry_id: first_kept.into(),
         kept_input_entry_id: Some(kept_input.into()),
         source_entry_ids,
-        by: SummarizedBy::Request(SummaryRequest {
+        by: SummarizedBy::Request {
             instructions: "Summarize".into(),
-        }),
+        },
         input_bytes: 1000,
     });
     seed.append_record(started).await.unwrap();

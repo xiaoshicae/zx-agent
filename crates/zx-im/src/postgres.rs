@@ -6,14 +6,14 @@
 //!
 //! - `schema`: the tables, made at the version this program knows
 //! - `leader`: who leads, and until when
-//! - `sessions`: the sessions of the conversations ([`SessionStorage`])
+//! - `sessions`: the sessions of the conversations ([`TranscriptStore`])
 //! - `backlog`: each message until it is handled ([`Backlog`])
 //! - `statuses`: the statuses of runs in progress ([`StatusStore`])
 //! - `usage`: what the work of each day used ([`UsageStore`])
 //! - `test_support`, compiled for tests only: a database for each test, in a schema of its
 //!   own
 //!
-//! [`SessionStorage`]: zx_agent::transcript::SessionStorage
+//! [`TranscriptStore`]: zx_agent::transcript::TranscriptStore
 //! [`Backlog`]: crate::Backlog
 //! [`StatusStore`]: crate::StatusStore
 //! [`UsageStore`]: crate::UsageStore

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use zx_agent::ai::Usage;
 use zx_agent::events::{RunOutcome, RunReport};
-use zx_agent::transcript::ListedSession;
+use zx_agent::transcript::ListedTranscript;
 
 /// The report of a run that ended with `outcome` after one model request, without text,
 /// usage or an error.
@@ -23,8 +23,8 @@ pub(crate) fn report(outcome: RunOutcome) -> RunReport {
 }
 
 /// A listed session `id`, with nothing else: no directory, times, messages or name.
-pub(crate) fn session(id: &str) -> ListedSession {
-    ListedSession {
+pub(crate) fn session(id: &str) -> ListedTranscript {
+    ListedTranscript {
         id: id.into(),
         cwd: String::new(),
         started_ms: 0,
