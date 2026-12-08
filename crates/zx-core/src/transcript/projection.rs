@@ -1,6 +1,5 @@
-//! What a branch projects for the model: the messages after context edits, with the latest
-//! summary that still holds standing in for the records it replaced; and how much of that
-//! context an answer's reported usage still measures.
+//! 一条分支投影给模型的内容：经过上下文修正的消息，其中仍然有效的最新摘要代替它所替换的记录；
+//! 以及回答报告的用量还覆盖这段上下文的多少。
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -10,7 +9,7 @@ use serde::Serialize;
 use super::{CompactionEntry, CompactionStartedEntry, Entry, Transcript};
 use crate::ai::{ContentBlock, Image, Message, ToolResultMessage, Usage, UserMessage};
 
-/// A model-visible message and the entry it came from.
+/// 模型可见的一条消息，以及它来自的条目。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectedMessage {
@@ -18,11 +17,11 @@ pub struct ProjectedMessage {
     pub message: Message,
 }
 
-/// What carries a message: a message itself, or a projected one with its entry.
+/// 承载消息的东西：消息本身，或带着条目的投影消息。
 pub(crate) trait HasMessage {
     fn message(&self) -> &Message;
     fn message_mut(&mut self) -> &mut Message;
-    /// A copy of the carrier with `message` in place of its own.
+    /// 承载者的副本，用 `message` 代替它自己的消息。
     fn with_message(&self, message: Message) -> Self;
 }
 
@@ -57,7 +56,7 @@ impl HasMessage for ProjectedMessage {
     }
 }
 
-/// Whether `message` carries tool result details or usage, which are for observers only.
+/// `message` 是否带有工具结果的细节或用量，这些只给观察者看。
 fn has_details(message: &Message) -> bool {
     matches!(message, Message::ToolResult(result) if result.details.is_some() || result.usage.is_some())
 }
@@ -69,9 +68,8 @@ fn drop_details(message: &mut Message) {
     }
 }
 
-/// `items` as a model may see them: without tool result details and usage. Summary requests
-/// and context sizes use this, since providers never send either. Copies only when a
-/// message has them.
+/// 模型能看到的 `items`：不带工具结果的细节与用量。摘要请求与上下文大小用它，
+/// 因为 provider 从不发送这两样。只有消息带有它们时才复制。
 pub(crate) fn without_details<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]> {
     if !items.iter().any(|item| has_details(item.message())) {
         return Cow::Borrowed(items);
@@ -81,7 +79,7 @@ pub(crate) fn without_details<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]
     Cow::Owned(copy)
 }
 
-/// The images of `message`: those of a user message or a tool result.
+/// `message` 的图片：用户消息或工具结果的图片。
 fn images_of(message: &Message) -> &[Image] {
     match message {
         Message::User(UserMessage { images, .. }) => images,
@@ -90,14 +88,13 @@ fn images_of(message: &Message) -> &[Image] {
     }
 }
 
-/// How many images `items` hold.
+/// `items` 共有多少张图片。
 pub(crate) fn image_count<T: HasMessage>(items: &[T]) -> usize {
     items.iter().map(|item| images_of(item.message()).len()).sum()
 }
 
-/// `items` as a text of the conversation carries them, such as a summary request or a size
-/// estimate: [`without_details`], and with the data of their images left out, their media
-/// types kept. Copies only when an item has details or images, and never an image's data.
+/// 对话文本携带的 `items`，例如摘要请求或大小估算用的：经过 [`without_details`]，并略去图片数据、
+/// 保留其媒体类型。只有某项带有细节或图片时才复制，且从不复制图片数据。
 pub(crate) fn as_text<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]> {
     let plain = |item: &T| !has_details(item.message()) && images_of(item.message()).is_empty();
     if items.iter().all(plain) {
@@ -113,8 +110,7 @@ pub(crate) fn as_text<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]> {
     Cow::Owned(copy.collect())
 }
 
-/// A copy of `message` without tool result details and usage and without the data of its
-/// images, built field by field so that the data is not copied only to be cleared.
+/// 不带工具结果细节和用量、也不带图片数据的 `message` 副本；逐个字段构造，免得先复制数据再清掉。
 fn text_copy(message: &Message) -> Message {
     let blank = |images: &[Image]| {
         images
@@ -162,11 +158,9 @@ fn text_copy(message: &Message) -> Message {
     }
 }
 
-/// Replace the text of `message` with `text`, as a context edit's replacement does: the
-/// content of a user message or a tool result, whose images stay, or the blocks of an
-/// assistant message, which become one text block. A system message keeps its sections:
-/// prompt changes are appended, never edited. Callers change a copy for the model, never the
-/// record.
+/// 像上下文修正的替换那样，把 `message` 的文本换成 `text`：用户消息或工具结果的内容（图片保留），
+/// 或助手消息的各个块（变成一个文本块）。system 消息保留它的段落：提示词的变化只追加、从不修正。
+/// 调用方修改的是给模型的副本，从不修改记录。
 pub(crate) fn replace_text(message: &mut Message, text: &str) {
     match message {
         Message::System(_) => {}
@@ -176,7 +170,7 @@ pub(crate) fn replace_text(message: &mut Message, text: &str) {
     }
 }
 
-/// Later edits of a target win, including edits of messages kept beside a summary.
+/// 同一目标上，后来的修正生效，包括对摘要旁保留的消息的修正。
 fn edits_on<'a>(path: &[&'a Entry]) -> HashMap<&'a str, &'a Option<String>> {
     path.iter()
         .filter_map(|entry| match entry {
@@ -204,7 +198,7 @@ fn project(entry: &Entry, edits: &HashMap<&str, &Option<String>>) -> Option<Proj
 }
 
 impl Transcript {
-    /// The model-visible messages of the current branch.
+    /// 当前分支上模型可见的消息。
     pub fn messages(&self) -> Vec<Message> {
         self.projection()
             .into_iter()
@@ -212,8 +206,8 @@ impl Transcript {
             .collect()
     }
 
-    /// The projected messages whose entries were appended at position `from` or later, so
-    /// that a run reports only its own answer and not an earlier run's.
+    /// 当前分支上，条目追加在位置 `from` 或之后的投影消息，这样一次运行只报告自己的回答，
+    /// 不报告更早运行的。
     pub(crate) fn messages_since(&self, from: usize) -> Vec<Message> {
         let added: HashSet<&str> = self.entries[from..]
             .iter()
@@ -227,37 +221,35 @@ impl Transcript {
             .collect()
     }
 
-    /// The projected messages of the current branch before any summary: context edits
-    /// applied, summaries ignored.
+    /// 当前分支在任何摘要之前的投影消息：应用了上下文修正，不计摘要。
     pub fn raw_projection(&self) -> Vec<ProjectedMessage> {
         Self::raw_projection_from(&self.branch_path())
     }
 
-    /// The messages `path` projects before any summary: context edits applied, summaries
-    /// ignored.
+    /// `path` 在任何摘要之前投影出的消息：应用了上下文修正，不计摘要。
     pub(super) fn raw_projection_from(path: &[&Entry]) -> Vec<ProjectedMessage> {
         let edits = edits_on(path);
         path.iter().filter_map(|entry| project(entry, &edits)).collect()
     }
 
-    /// The model-visible messages of the current branch, with their source entries.
+    /// 当前分支上模型可见的消息，以及它们的来源条目。
     pub fn projection(&self) -> Vec<ProjectedMessage> {
         self.projection_at(self.leaf.as_deref())
     }
 
-    /// The model-visible messages of the branch to `leaf`, with their source entries.
+    /// 到 `leaf` 为止的分支上模型可见的消息，以及它们的来源条目。
     pub(super) fn projection_at(&self, leaf: Option<&str>) -> Vec<ProjectedMessage> {
         let path = self.branch_path_from(leaf);
         let Some((compaction, started)) = Self::compaction_in_effect_on(&path) else {
             return Self::raw_projection_from(&path);
         };
-        // The boundary is in record order even when a later edit omits that message.
+        // 边界按记录顺序确定，即使后来的修正省略了那条消息。
         let Some(cut) = path.iter().position(|entry| entry.id() == started.first_kept_entry_id) else {
             return Self::raw_projection_from(&path);
         };
         let edits = edits_on(&path);
         let kept_input_id = started.kept_input_entry_id.as_deref();
-        // Inspect entry types before projecting: summarized tool bodies are never cloned.
+        // 投影之前先看条目类型：被摘要的工具内容从不克隆。
         let mut projected: Vec<_> = path[..cut]
             .iter()
             .filter(|entry| {
@@ -274,21 +266,20 @@ impl Transcript {
         projected
     }
 
-    /// The latest compaction on the current branch that succeeded and still holds.
+    /// 当前分支上最近一次成功且仍然有效的摘要。
     pub fn latest_compaction(&self) -> Option<&CompactionEntry> {
         Self::compaction_in_effect_on(&self.branch_path()).map(|(compaction, _)| compaction)
     }
 
-    /// The boundary of [`Self::latest_compaction`]: the ID of the first entry it keeps, which
-    /// the record of its start holds. `None` without such a compaction.
+    /// [`Self::latest_compaction`] 的边界：它保留的第一个条目的 ID，记在它的开始记录里。
+    /// 没有这样的摘要时为 `None`。
     pub(crate) fn latest_compaction_boundary(&self) -> Option<&str> {
         Self::compaction_in_effect_on(&self.branch_path()).map(|(_, started)| started.first_kept_entry_id.as_str())
     }
 
-    /// The latest compaction on `path` that succeeded and still holds, with the record of its
-    /// start. Invalid or incomplete control records never hide original evidence, and a
-    /// correction of a summary's evidence invalidates it as a whole: the projection falls
-    /// back to the originals.
+    /// `path` 上最近一次成功且仍然有效的摘要，以及它的开始记录。
+    /// 无效或不完整的控制记录从不遮住原始依据；更正了摘要依据的修正会让这份摘要整体失效：
+    /// 投影退回到原始记录。
     fn compaction_in_effect_on<'s>(path: &[&'s Entry]) -> Option<(&'s CompactionEntry, &'s CompactionStartedEntry)> {
         let (position, compaction) = path.iter().enumerate().rev().find_map(|(index, entry)| {
             if let Entry::Compaction(entry) = entry {
@@ -297,7 +288,7 @@ impl Transcript {
                 None
             }
         })?;
-        // A result whose start is not before it on the branch is such an invalid record.
+        // 在同一分支上，开始记录不在它之前的结果，就是这样的无效记录。
         let (_, started) = Self::compaction_start_on(&path[..position], &compaction.compaction_id).ok()?;
         if Self::corrected_source(&path[position + 1..], &started.source_entry_ids).is_some() {
             return None;
@@ -305,8 +296,8 @@ impl Transcript {
         Some((compaction, started))
     }
 
-    /// The first of `sources` that a context edit on `path` targets, in edit order: a summary
-    /// that read it no longer describes the branch.
+    /// `sources` 中第一条被 `path` 上的上下文修正指向的记录，按修正的顺序：
+    /// 读过它的摘要已不再描述这条分支。
     pub(super) fn corrected_source<'p>(path: &[&'p Entry], sources: &[String]) -> Option<&'p str> {
         path.iter().find_map(|entry| match entry {
             Entry::ContextEdit(edit) if sources.contains(&edit.target_id) => Some(edit.target_id.as_str()),
@@ -314,15 +305,13 @@ impl Transcript {
         })
     }
 
-    /// The context split at its last measurement: the usage reported by the last answer that
-    /// still measures the context up to it, and the messages after that answer. Without such
-    /// an answer, no usage and every message.
+    /// 在最后一次测量处切开的上下文：最后一个仍能测量到它为止的上下文的回答所报告的用量，
+    /// 以及这个回答之后的消息。没有这样的回答时，没有用量，返回所有消息。
     ///
-    /// An answer measures the context when it finished and reported usage, and nothing
-    /// recorded after it changed the messages up to it: no compaction, and no edit of a
-    /// message at or before it. The usage of an answer that a compaction kept, or that
-    /// precedes an edit of earlier messages, counts a context that is no longer sent (pi:
-    /// `estimateProjectedContextTokens`).
+    /// 一个回答测量了上下文，指它结束并报告了用量，且之后记录的内容都没有改变到它为止的消息：
+    /// 没有摘要，也没有对它或它之前消息的修正。被摘要保留的回答，
+    /// 或位于对更早消息的修正之前的回答，
+    /// 其用量计的是一段已不再发送的上下文（pi: `estimateProjectedContextTokens`）。
     pub(crate) fn measured_context(&self) -> (Option<Usage>, Vec<Message>) {
         let projection = self.projection();
         let measured = self.measuring_answer().and_then(|(id, usage)| {
@@ -341,21 +330,18 @@ impl Transcript {
         (usage, rest)
     }
 
-    /// The last answer on the branch whose reported usage still measures the context up to
-    /// it, as its entry ID and that usage.
+    /// 分支上最后一个报告的用量仍能测量到它为止的上下文的回答，返回它的条目 ID 与这份用量。
     fn measuring_answer(&self) -> Option<(&str, &Usage)> {
-        // Entries are stored in the order they were appended, so on one branch a smaller
-        // position is an earlier entry.
+        // 条目按追加顺序存储，所以在同一分支上，位置较小的是较早的条目。
         let position = |id: &str| self.index.get(id).copied();
-        // Walking back from the leaf: the earliest entry that an edit met so far targets. An
-        // answer at or after it was sent messages that an edit has changed since.
+        // 从叶子往回走：到目前为止遇到的修正所指向的最早条目。在它处或之后的回答，
+        // 收到的消息此后已被修正改过。
         let mut edited_from = usize::MAX;
         for entry in self.ancestors(self.leaf.as_deref()) {
             match entry {
-                // Every earlier answer was sent what this compaction replaced.
+                // 更早的每个回答收到的都是这次摘要替换掉的内容。
                 Entry::Compaction(_) => return None,
-                // An edit's target is on its branch. A missing one counts as the first entry,
-                // so that no answer is trusted.
+                // 修正的目标在它的分支上。找不到的目标算作第一个条目，这样就不信任任何回答。
                 Entry::ContextEdit(edit) => edited_from = edited_from.min(position(&edit.target_id).unwrap_or(0)),
                 Entry::Message(recorded) => {
                     if let Message::Assistant(answer) = &recorded.message
@@ -387,7 +373,7 @@ mod tests {
     use crate::ai::{AssistantMessage, StopReason, UserMessageKind};
     use crate::transcript::test_support::{header, plan, result_with_details, seeded, summary};
 
-    /// An answer that reported `input` prompt tokens and 10 output tokens.
+    /// 报告了 `input` 个提示 token 与 10 个输出 token 的回答。
     fn answer_reporting(input: u64) -> Message {
         let mut answer = AssistantMessage::new(
             "p",
@@ -434,7 +420,7 @@ mod tests {
             .await
             .unwrap();
 
-        // The kept answer was sent the context from before the compaction.
+        // 保留的回答收到的是摘要之前的上下文。
         let (usage, rest) = transcript.measured_context();
         assert_eq!(usage, None);
         assert_eq!(rest, transcript.messages());
@@ -462,8 +448,7 @@ mod tests {
         assert_eq!(rest, [later]);
     }
 
-    /// An old message, an answer that reported 900 prompt tokens, and a later input; returns
-    /// the three entry IDs.
+    /// 一条旧消息、一个报告了 900 个提示 token 的回答，以及之后的一条输入；返回这三个条目的 ID。
     async fn measured(transcript: &mut Transcript) -> [String; 3] {
         let earlier = transcript.append_message(Message::user("old evidence")).await.unwrap();
         let answer = transcript.append_message(answer_reporting(900)).await.unwrap();
@@ -476,7 +461,7 @@ mod tests {
         let mut transcript = Transcript::in_memory(header());
         let [_, _, later] = measured(&mut transcript).await;
 
-        // What the answer was sent is as it was.
+        // 回答收到的内容保持原样。
         transcript
             .append_context_edit(&later, Some("rewritten".into()))
             .await
@@ -527,8 +512,8 @@ mod tests {
 
     #[test]
     fn details_are_dropped_from_what_a_model_may_see_and_nothing_else() {
-        // One user message for both sides: each `Message::user` takes the current time, and two
-        // calls a millisecond apart would differ (seen once in CI).
+        // 两边用同一条用户消息：每次 `Message::user` 都取当前时间，
+        // 两次调用相差一毫秒就会不同（在 CI 里出现过一次）。
         let prompt = Message::user("go");
         let messages = vec![
             prompt.clone(),

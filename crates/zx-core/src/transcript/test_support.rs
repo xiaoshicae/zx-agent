@@ -1,7 +1,6 @@
-//! What the unit tests of the transcript's modules share: a header, messages, the texts a
-//! transcript projects, a compaction's plan and summary, a store whose records go where the
-//! test says, and a sink that always fails. The rest of the crate's tests reach
-//! [`FailingSink`] and [`TestStore`] as `crate::transcript::...`.
+//! 会话记录各模块的单元测试共用的东西：一个头部、消息、会话记录投影出的文本、
+//! 一次摘要的计划与摘要、记录去向由测试决定的存储，以及总是失败的 sink。
+//! crate 中其余的测试经 `crate::transcript::...` 使用 [`FailingSink`] 与 [`TestStore`]。
 
 use std::io::Write;
 use std::path::Path;
@@ -17,19 +16,18 @@ use super::{
 use crate::ai::{AssistantMessage, ContentBlock, Message, StopReason, UserMessage};
 use crate::sync::lock;
 
-/// Where the records of a [`TestStore`] go.
+/// [`TestStore`] 的记录去往哪里。
 enum Destination {
-    /// Each record and its newline, written to a sink on a blocking thread as a file would be.
+    /// 每条记录及其换行，像文件那样在阻塞线程上写入一个 sink。
     Sink(Mutex<Option<Box<dyn Write + Send + Sync>>>),
-    /// Each record's `seq` and JSON.
+    /// 每条记录的 `seq` 与 JSON。
     Channel(mpsc::Sender<(u64, String)>),
-    /// Nowhere: no append answers.
+    /// 哪里都不去：追加都得不到应答。
     Unresponsive,
 }
 
-/// A store of one transcript for tests, whose records go where the test says: to a sink, to a
-/// channel, or nowhere. It opens the transcript it holds, if any, once, and reads and lists
-/// nothing.
+/// 测试用的、只存一份会话记录的存储，记录去向由测试决定：去往一个 sink、一个 channel，或哪里都不
+/// 去。它持有会话记录时只打开一次，不读取也不列出任何东西。
 pub(crate) struct TestStore {
     destination: Destination,
     held: Mutex<Option<LoadedTranscript>>,
@@ -43,23 +41,23 @@ impl TestStore {
         }
     }
 
-    /// A store whose records go to `sink`: a sink that fails or blocks makes the append fail
-    /// or time out. An append whose future is dropped keeps the sink, so later appends fail.
+    /// 记录去往 `sink` 的存储：失败或阻塞的 sink 让追加失败或超时。
+    /// future 被丢弃的追加不归还 sink，所以之后的追加都失败。
     pub(crate) fn sink(sink: Box<dyn Write + Send + Sync>) -> Self {
         Self::to(Destination::Sink(Mutex::new(Some(sink))))
     }
 
-    /// A store that sends each record's `seq` and JSON to `sender`.
+    /// 把每条记录的 `seq` 与 JSON 发给 `sender` 的存储。
     pub(crate) fn channel(sender: mpsc::Sender<(u64, String)>) -> Self {
         Self::to(Destination::Channel(sender))
     }
 
-    /// A store whose appends never answer, like a database that stopped responding.
+    /// 追加从不应答的存储，像一个停止响应的数据库。
     pub(crate) fn unresponsive() -> Self {
         Self::to(Destination::Unresponsive)
     }
 
-    /// This store, holding `loaded` to open once.
+    /// 这个存储，持有 `loaded` 供打开一次。
     pub(crate) fn holding(self, loaded: LoadedTranscript) -> Self {
         Self {
             held: Mutex::new(Some(loaded)),
@@ -109,8 +107,7 @@ impl TranscriptStore for TestStore {
     }
 }
 
-/// The transcript `header` with `records`, each a record's JSON, as a store would read it
-/// back, for opening or a snapshot.
+/// 带有 `records`（每项是一条记录的 JSON）的会话记录 `header`，像存储读回的那样，供打开或快照使用。
 pub(super) fn loaded(header: TranscriptHeader, records: Vec<String>) -> LoadedTranscript {
     LoadedTranscript {
         header,
@@ -119,7 +116,7 @@ pub(super) fn loaded(header: TranscriptHeader, records: Vec<String>) -> LoadedTr
     }
 }
 
-/// The records of `transcript`, each as its store was given it.
+/// `transcript` 的各条记录，每条都与它的存储收到的一样。
 pub(super) fn records_of(transcript: &Transcript) -> Vec<String> {
     transcript
         .entries()
@@ -128,7 +125,7 @@ pub(super) fn records_of(transcript: &Transcript) -> Vec<String> {
         .collect()
 }
 
-/// A sink whose every write fails, like a full disk.
+/// 每次写入都失败的 sink，像写满的磁盘。
 pub(crate) struct FailingSink;
 
 impl std::io::Write for FailingSink {
@@ -169,14 +166,14 @@ pub(super) fn assistant(text: &str) -> Message {
     Message::Assistant(message)
 }
 
-/// An old message and the latest input, appended to `transcript`; returns their entry IDs.
+/// 追加到 `transcript` 的一条旧消息与最新输入；返回它们的条目 ID。
 pub(super) async fn seeded(transcript: &mut Transcript) -> (String, String) {
     let old = transcript.append_message(Message::user("old evidence")).await.unwrap();
     let kept = transcript.append_message(Message::user("latest input")).await.unwrap();
     (old, kept)
 }
 
-/// A summary whose one fact cites the record `id`.
+/// 唯一一条事实引用记录 `id` 的摘要。
 pub(super) fn summary(id: &str) -> CompactionSummary {
     CompactionSummary {
         facts: vec![SummaryFact {
@@ -188,8 +185,7 @@ pub(super) fn summary(id: &str) -> CompactionSummary {
     }
 }
 
-/// A compaction of `transcript` that the model summarizes, keeping from `first_kept` and reading
-/// every record before it.
+/// 由模型来做的 `transcript` 的一次摘要，从 `first_kept` 起保留，读取它之前的每条记录。
 pub(super) fn plan(transcript: &Transcript, first_kept: &str) -> CompactionPlan {
     let source_entry_ids = transcript
         .raw_projection()

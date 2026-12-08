@@ -1,14 +1,12 @@
-//! What a summary reads: the context before its boundary; the records before the boundary,
-//! which its facts may cite; and the two messages of its request, built the same way when it
-//! is sent and when it is replayed from the transcript.
+//! 摘要读什么：边界之前的上下文；边界之前的记录，它的事实可以引用这些记录；
+//! 以及摘要请求的两条消息，发送时与从会话记录还原时用同样的方式构造。
 
 use anyhow::{Result, anyhow, ensure};
 
 use crate::ai::{Message, SystemMessage, SystemPrompt, UserMessage, UserMessageKind};
 use crate::transcript::{ProjectedMessage, Transcript, as_text};
 
-/// The two messages of a summary request: `instructions` as the system prompt, `input` as
-/// the user message.
+/// 摘要请求的两条消息：`instructions` 作为系统提示词，`input` 作为用户消息。
 pub(crate) fn summary_messages(
     instructions: &str,
     input: String,
@@ -29,17 +27,15 @@ pub(crate) fn summary_messages(
     ]
 }
 
-/// The content of a summary request: what it reads, without tool result details and without
-/// the data of images, which a text cannot show.
+/// 摘要请求的内容：它读的内容，不带工具结果的细节，也不带图片数据，文本表达不了图片。
 pub(crate) fn summary_input(records: &[ProjectedMessage]) -> Result<String> {
     Ok(serde_json::to_string(&as_text(records))?)
 }
 
 impl Transcript {
-    /// What a compaction reads when it starts after `parent` and keeps from `first_kept`: the
-    /// context of the branch before `first_kept`, where a summary in effect stands for the
-    /// records it replaced, so that a summary carries the previous one forward instead of
-    /// reading those records again. An error when `first_kept` is not in that context.
+    /// 在 `parent` 之后开始、从 `first_kept` 起保留的摘要读什么：
+    /// 分支上 `first_kept` 之前的上下文，其中生效的摘要代替它替换掉的记录，这样新摘要沿用上一份摘
+    /// 要，而不是重新读那些记录。`first_kept` 不在这段上下文中时报错。
     pub(crate) fn summary_reading(&self, parent: Option<&str>, first_kept: &str) -> Result<Vec<ProjectedMessage>> {
         let mut context = self.projection_at(parent);
         let cut = context
@@ -50,10 +46,10 @@ impl Transcript {
         Ok(context)
     }
 
-    /// The records before the boundary of a compaction that starts after `parent` and keeps
-    /// from `first_kept`: what the branch projects before `first_kept`, summaries ignored. The
-    /// summary stands for them, and its facts may cite any of them. An error when `first_kept`
-    /// is not a message of the branch, is a system message, or would split a tool exchange.
+    /// 在 `parent` 之后开始、从 `first_kept` 起保留的摘要，其边界之前的记录：
+    /// 分支在 `first_kept` 之前投影出的内容，不计摘要。摘要代替这些记录，
+    /// 它的事实可以引用其中任何一条。`first_kept` 不是这条分支上的消息、是 system 消息，
+    /// 或会拆开一次工具交互时报错。
     pub(in crate::transcript) fn compaction_source(
         &self,
         parent: Option<&str>,

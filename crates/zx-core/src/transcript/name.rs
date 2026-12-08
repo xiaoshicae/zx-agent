@@ -1,6 +1,6 @@
-//! The transcript's name (pi: `SessionInfoEntry`, `appendSessionInfo`, `getSessionName`):
-//! a `name` record names the transcript, and the latest one counts, whichever branch it was
-//! given on. Listings show the name instead of the first prompt; the model never sees it.
+//! 会话记录的名称（pi: `SessionInfoEntry`、`appendSessionInfo`、`getSessionName`）：
+//! `name` 记录为会话记录命名，以最近的一条为准，无论它是在哪条分支上给出的。
+//! 列表显示名称而不是第一条提示；模型从不看到名称。
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -8,14 +8,14 @@ use serde::{Deserialize, Serialize};
 use super::{Entry, Transcript};
 use crate::time::now_ms;
 
-/// What a transcript is called: one line, without surrounding whitespace, never empty.
+/// 会话记录的叫法：一行文字，首尾没有空白，不为空。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TranscriptName(String);
 
 impl TranscriptName {
-    /// `text` as a name: each run of line breaks and other control characters becomes one
-    /// space, and the whitespace around the result goes. `None` when nothing is left.
+    /// 把 `text` 作为名称：每段连续的换行与其他控制字符变成一个空格，再去掉首尾空白。
+    /// 什么都不剩时为 `None`。
     pub fn new(text: &str) -> Option<Self> {
         let line = text
             .split(breaks_line)
@@ -26,14 +26,13 @@ impl TranscriptName {
         (!name.is_empty()).then(|| Self(name.to_string()))
     }
 
-    /// The name as text.
+    /// 名称的文本。
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// Control characters, line breaks among them, and the Unicode line and paragraph
-/// separators, which are not control characters but end a line all the same.
+/// 控制字符（包括换行），以及 Unicode 的行分隔符与段分隔符：它们不是控制字符，但同样会结束一行。
 fn breaks_line(character: char) -> bool {
     character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
@@ -41,8 +40,7 @@ fn breaks_line(character: char) -> bool {
 impl TryFrom<String> for TranscriptName {
     type Error = &'static str;
 
-    // A stored name must be one that `new` could have made, so a loaded transcript holds no
-    // name that could not have been given.
+    // 存储的名称必须是 `new` 能产生的，这样加载的会话记录里不会有无法给出的名称。
     fn try_from(text: String) -> Result<Self, Self::Error> {
         match Self::new(&text) {
             Some(name) if name.0 == text => Ok(name),
@@ -57,7 +55,7 @@ impl From<TranscriptName> for String {
     }
 }
 
-/// A `name` record: a name given to the transcript.
+/// `name` 记录：给会话记录起的名称。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NameEntry {
@@ -68,8 +66,8 @@ pub struct NameEntry {
 }
 
 impl Transcript {
-    /// Name the transcript. Like every record, this one is a child of the leaf, so a copied
-    /// branch takes it along; it never reaches the model. Returns the entry's ID.
+    /// 给会话记录命名。与每条记录一样，它是叶子的子条目，所以复制分支时会一起带走；
+    /// 它从不到达模型。返回条目的 ID。
     pub async fn append_name(&mut self, name: TranscriptName) -> Result<String> {
         let entry = Entry::Name(NameEntry {
             id: self.new_id(),
@@ -80,7 +78,7 @@ impl Transcript {
         self.append(entry).await
     }
 
-    /// The transcript's name: the latest one recorded, on any branch; `None` until one is given.
+    /// 会话记录的名称：最近记录的那个，在任一分支上；给出名称之前为 `None`。
     pub fn name(&self) -> Option<&TranscriptName> {
         self.entries.iter().rev().find_map(|entry| {
             if let Entry::Name(NameEntry { name, .. }) = entry {
@@ -126,7 +124,7 @@ mod tests {
         let answer = transcript.append_message(assistant("a")).await.unwrap();
         let first = transcript.append_name(name("first")).await.unwrap();
         assert_eq!(transcript.get(&first).and_then(Entry::parent_id), Some(answer.as_str()));
-        // Named again on another branch, then back on the first one.
+        // 在另一条分支上重新命名，再回到第一条分支。
         transcript.branch(Some(&question)).unwrap();
         transcript.append_name(name("second")).await.unwrap();
         transcript.branch(Some(&first)).unwrap();

@@ -161,6 +161,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
 在仓库根目录运行时覆盖全部 12 个 crate；加 `-p <crate>` 只处理一个。每个测试文件在哪、覆盖什么见 [docs/TESTS.md](docs/TESTS.md)。`crates/zx-agent/tests/real_api.rs` 会产生费用：每个测试都标为 `#[ignore]`，没有设置 `ZX_E2E_AUTHORIZED=1` 时在发出请求前失败，运行方式见该文件开头的注释。
 
+代码注释（含 rustdoc）用中文写，代码、标识符与字符串保持英文；细则见 `.claude/rules/01-code-style.md` 的“注释用中文”。
+
 ## CI 与发布
 
 `Rust` 工作流在 `main` 的 push、PR 和手动运行时检查格式、clippy、Rustdoc、actionlint、shellcheck 与依赖（cargo-deny 查安全公告、许可证、禁用项与来源，规则在 `deny.toml`），并在 Linux 与 macOS 上构建和测试（含 `zx-core`、`zx-builtin`、`zx-im` 关掉默认 feature 时的测试），另用 Rust 1.88 编译和测试。

@@ -1,4 +1,4 @@
-//! Transcripts kept in memory: for a host that stores nothing, and for tests.
+//! 保存在内存里的会话记录：供什么都不存储的宿主和测试使用。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -9,33 +9,32 @@ use async_trait::async_trait;
 use super::{LoadedTranscript, TranscriptHeader, TranscriptList, TranscriptQuery, TranscriptStore, check_seq};
 use crate::sync::lock;
 
-/// Transcripts kept in memory, gone with the store: what a host uses when it stores nothing,
-/// such as for conversations that are not to outlast the process. Within the process a
-/// transcript can still be listed, read, and opened again once its writer lets go; a store
-/// made with [`MemoryStore::forgetting`] drops the transcript then instead. Listing requires
-/// a Tokio runtime: record replay runs on its blocking threads.
+/// 保存在内存里的会话记录，随存储一起消失：宿主什么都不存储时用它，
+/// 例如对话不需要比进程活得更久时。在进程内，会话记录仍可以列出、读取，
+/// 写入者放开后也可以再次打开；用 [`MemoryStore::forgetting`] 建的存储则在那时丢掉会话记录。
+/// 列出需要 Tokio 运行时：记录在它的阻塞线程上回放。
 #[derive(Default)]
 pub struct MemoryStore {
     transcripts: Mutex<HashMap<String, Stored>>,
-    /// What becomes of a transcript whose writer lets go.
+    /// 写入者放开后，会话记录怎样处理。
     closed: Closed,
 }
 
-/// What a memory store does with a transcript once its writer lets go.
+/// 写入者放开后，内存存储怎样处理会话记录。
 #[derive(Clone, Copy, Default)]
 enum Closed {
-    /// It stays, to be listed, read and opened again.
+    /// 保留，可以再列出、读取和打开。
     #[default]
     Kept,
-    /// It is gone, with its records.
+    /// 连同各条记录一起删掉。
     Forgotten,
 }
 
 struct Stored {
     header: TranscriptHeader,
-    /// Every record's JSON, in `seq` order.
+    /// 每条记录的 JSON，按 `seq` 排序。
     records: Vec<String>,
-    /// Whether the transcript has a writer, its one writer.
+    /// 会话记录是否有写入者（它唯一的写入者）。
     writing: bool,
 }
 
@@ -50,10 +49,9 @@ impl Stored {
 }
 
 impl MemoryStore {
-    /// A store that keeps a transcript only while it is open: once its writer lets go, as
-    /// when the agent closes its session, its records are dropped, and it is neither listed
-    /// nor opened again. For a host that never opens a transcript a second time and runs for
-    /// long, so that it does not keep every conversation it ever had.
+    /// 只在会话记录打开期间保存它的存储：写入者一放开（例如 agent 关闭会话时），
+    /// 它的各条记录就被丢掉，之后既不会被列出，也不会被再次打开。适合从不第二次打开会话记录、
+    /// 又长期运行的宿主，免得保存它有过的每一次对话。
     pub fn forgetting() -> Self {
         Self {
             transcripts: Mutex::default(),
@@ -130,7 +128,7 @@ impl TranscriptStore for MemoryStore {
     }
 
     async fn list(&self, query: &TranscriptQuery) -> Result<TranscriptList> {
-        // Copied out under the lock, replayed without it.
+        // 在锁内复制出来，在锁外回放。
         let matching: Vec<LoadedTranscript> = lock(&self.transcripts)
             .values()
             .filter(|stored| query.matches(&stored.header))
@@ -190,7 +188,7 @@ mod tests {
         );
         let error = store.open(&header.id).await.err().unwrap().to_string();
         assert!(error.contains("no session"), "{error}");
-        // Its ID is free again, as that of a transcript that never was.
+        // 它的 ID 又可以用了，就像从没有过这份会话记录。
         store.create(&header).await.unwrap();
     }
 
@@ -219,7 +217,7 @@ mod tests {
         let error = format!("{:#}", Transcript::open(store.clone(), &header.id).await.err().unwrap());
 
         assert!(error.contains("record 1"), "{error}");
-        // Not left in use: opening it again reaches the same record instead.
+        // 没有留下占用：再次打开时报的仍是同一条记录的错，而不是占用中。
         let again = format!("{:#}", Transcript::open(store.clone(), &header.id).await.err().unwrap());
         assert!(again.contains("record 1"), "{again}");
     }
