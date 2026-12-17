@@ -6,18 +6,17 @@
 //! 某个事实陈述了它却没有陈述替换的事实（对之前发生之事的叙述也算）。这个会话是合成的：
 //! 它代替一份录制的会话。
 
-use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::json;
-use zx_agent::ai::{
+use zx_ai::{
     AssistantMessage, ContentBlock, Message, Provider, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
 };
-use zx_agent::compaction::{Config, Outcome};
-use zx_agent::transcript::{Entry, RequestSource, Transcript};
+use zx_core::compaction::{Config, Outcome};
+use zx_core::transcript::{Entry, RequestSource, Transcript};
 use zx_util::time::now_ms;
 
-use crate::{RunnerSetup, config, header};
+use crate::{RunnerSetup, Seed, config};
 
 /// 编排会话的轮数；每一轮之后做一次摘要。
 pub const ROUNDS: usize = 8;
@@ -832,18 +831,17 @@ impl Evaluation {
     }
 }
 
-/// 在 `dir` 中写入编排会话，每一轮之后用 `provider` 与 `model` 在 `budget` 的预算下对它做摘要；
-/// 为每次摘要打分。无论 `budget` 保留多少，只有用户的下一个请求不进入摘要。
-/// 会话无法写入或最后无法重新加载时 panic。
-pub async fn evaluate(provider: Arc<dyn Provider>, model: &str, budget: Config, dir: &Path) -> Evaluation {
-    let path = dir.join("summaries.jsonl");
-    let mut seed = crate::create_session_file(&path, header()).await.unwrap();
+/// 在新会话 `seed`（在内存里，或在留给人读的会话文件里）中写入编排会话，每一轮之后用 `provider`
+/// 与 `model` 在 `budget` 的预算下对它做摘要；为每次摘要打分。无论 `budget` 保留多少，只有用户的
+/// 下一个请求不进入摘要。会话无法写入或最后无法重新加载时 panic。
+pub async fn evaluate(provider: Arc<dyn Provider>, model: &str, budget: Config, mut seed: Seed) -> Evaluation {
     seed.append_message(Message::user(TASK)).await.unwrap();
+    let stored = seed.stored();
     drop(seed);
     let mut rounds = Vec::new();
     let mut facts = Vec::new();
     for n in 1..=ROUNDS {
-        let mut seed = crate::open_session_file(&path).await.unwrap();
+        let mut seed = stored.open().await.unwrap();
         for message in round(n) {
             seed.append_message(message).await.unwrap();
         }
@@ -892,7 +890,7 @@ pub async fn evaluate(provider: Arc<dyn Provider>, model: &str, budget: Config, 
         });
     }
     // 会话（包括模型的回答）重新加载时通过所有检查。
-    crate::read_session_file(&path).unwrap();
+    stored.snapshot().await;
     Evaluation { rounds, facts }
 }
 

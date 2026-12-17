@@ -1,5 +1,5 @@
 //! agent 的 `[permissions]`：哪些工具要询问，哪些调用不经询问就执行，哪些被拒绝。这里只有语法；
-//! 决定由 [`zx_agent::builtin::policy`] 中的策略做出：`CommandPolicy` 负责被拒绝的命令，
+//! 决定由 [`crate::builtin::policy`] 中的策略做出：`CommandPolicy` 负责被拒绝的命令，
 //! `RulePolicy` 负责要询问或被拒绝的工具，`AutoApprove` 负责允许的命令。
 //!
 //! 条目是一个工具名（内置工具或 MCP 工具 `<server>__<tool>`），或 `bash(<text>)`。`allow` 中的
@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
-use zx_agent::builtin::policy::{AutoApprove, ProgramOptions};
+
+use crate::builtin::policy::{AutoApprove, ProgramOptions};
 
 /// `allow` 或 `deny` 中的一个条目。
 #[derive(Clone, Debug, PartialEq, Eq)]

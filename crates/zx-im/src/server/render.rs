@@ -1,7 +1,7 @@
 //! 对话的工作结束后替换运行状态消息的文字。
 
-use zx_agent::compaction;
-use zx_agent::events::{Budget, RunOutcome, RunReport};
+use zx_core::compaction;
+use zx_core::events::{Budget, RunOutcome, RunReport};
 
 use super::Replies;
 use super::outlet::Finished;
@@ -81,7 +81,7 @@ fn failure(error: Option<&str>, replies: &Replies) -> String {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::ai::Usage;
+    use zx_ai::Usage;
 
     use super::*;
 

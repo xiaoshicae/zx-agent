@@ -1,6 +1,6 @@
 [package]
 name = "zx-app"
-description = "The application layer of zx-agent: config.toml, agent files, agents assembled from them, trace export and shutdown, for the programs built on it"
+description = "The application layer of zx-agent: the built-in tools, executors, policies and session files, config.toml, agent files, agents assembled from them, trace export and shutdown"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,36 +11,44 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-zx-agent.workspace = true
-# The checks of `[proxy]`, and the proxies of the trace export's client.
-zx-ai-http.workspace = true
+# The providers that `provider.api` names, and the HTTP client of `[proxy]`'s checks, of the MCP
+# client and of the trace export.
+zx-ai = { workspace = true, features = ["anthropic", "openai"] }
+# Every agent it assembles checks tool arguments against their schemas.
+zx-core = { workspace = true, features = ["json-schema"] }
 zx-util.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 futures.workspace = true
+image.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
 # The trace export's client when it sends through `[proxy]`: the blocking one the exporter
 # would make itself (opentelemetry-otlp's `reqwest-blocking-client`), with the proxies.
 reqwest = { workspace = true, features = ["blocking"] }
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "signal", "sync"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "signal", "sync", "time"] }
 tokio-util.workspace = true
 toml.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
-# The tests script the model with `ai::faux::FauxProvider`.
-zx-agent = { workspace = true, features = ["testing"] }
-zx-testing.workspace = true
+# The tests script the model with `faux::FauxProvider`.
+zx-ai = { workspace = true, features = ["testing"] }
+zx-testing = { workspace = true, features = ["jsonl"] }
 
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
-tempfile.workspace = true
 proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
 
-# A second signal ends the process by that signal (`shutdown`).
+# A second signal ends the process by that signal (`shutdown`); the built-in parts open files
+# without waiting on a FIFO, lock session files and end the process groups of their commands.
 [target."cfg(unix)".dependencies]
 libc.workspace = true

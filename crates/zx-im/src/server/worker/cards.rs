@@ -1,7 +1,7 @@
 //! 对话的审批卡片：每个审批请求发一张卡片，审批人点击后决定请求，运行报告审批如何结束时关闭卡片。
 
-use zx_agent::policy::ApprovalDecision;
-use zx_agent::session::SessionError;
+use zx_core::policy::ApprovalDecision;
+use zx_core::session::SessionError;
 
 use super::{Phase, Worker};
 use crate::server::approval::ApprovalUpdate;

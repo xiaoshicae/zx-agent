@@ -3,9 +3,9 @@ use std::time::UNIX_EPOCH;
 use opentelemetry::trace::{SpanId, TracerProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 use serde_json::json;
-use zx_agent::ai::{AssistantMessage, ContentBlock, Message, ToolCall};
-use zx_agent::events::{EventKind, RunReport};
-use zx_agent::policy::PolicyDecision;
+use zx_ai::{AssistantMessage, ContentBlock, Message, ToolCall};
+use zx_core::events::{EventKind, RunReport};
+use zx_core::policy::PolicyDecision;
 
 use super::*;
 use crate::otel::TraceParent;

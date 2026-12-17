@@ -1,9 +1,9 @@
 //! 子命令所依托的应用，每个进程读取与连接一次；以及它的 agent 的会话，打开时要说的话写到 stderr。
 
 use anyhow::Result;
-use zx_agent::Session;
-use zx_agent::transcript::Transcript;
 use zx_app::{Application, ConfiguredAgent, NoModel, Overrides};
+use zx_core::Session;
+use zx_core::transcript::Transcript;
 use zx_util::stdio::eprint_line;
 
 use crate::render::visible;

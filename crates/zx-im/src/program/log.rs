@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use zx_agent::events::RunOutcome;
+use zx_core::events::RunOutcome;
 use zx_util::stdio::print_line;
 use zx_util::time::now_ms;
 
@@ -154,9 +154,9 @@ impl ServerSink for Log {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::ai::Usage;
-    use zx_agent::compaction;
-    use zx_agent::events::Budget;
+    use zx_ai::Usage;
+    use zx_core::compaction;
+    use zx_core::events::Budget;
 
     use super::*;
     use crate::ThreadId;

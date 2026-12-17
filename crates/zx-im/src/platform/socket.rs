@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::{Request, Response};
 use tokio_tungstenite::tungstenite::{self, Error};
-use zx_agent::ai::{Proxies, Proxy};
+use zx_ai::{Proxies, Proxy};
 
 use super::Socket;
 

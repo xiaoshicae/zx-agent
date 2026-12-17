@@ -106,25 +106,21 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ## 架构
 
-一个 Cargo workspace，12 个 crate，依赖只能自上而下，由编译器保证：
+一个 Cargo workspace，7 个 crate，依赖只能自上而下，由编译器保证：
 
 ```
 zx-cli      程序 zx-agent（run、chat、acp、sessions）
 zx-im       程序 zx-im：IM 服务与 Slack、飞书平台
-  ├─ zx-app       应用层：config.toml 与 agent 的装配、追踪导出与收尾
-  └─ zx-agent     SDK：把下面五个 crate 再导出成一个库
-       ├─ zx-builtin       附带的实现：内置工具、执行环境、策略、钩子、会话文件、MCP 客户端
-       ├─ zx-core          内核：Agent、会话与运行，循环，会话记录，摘要，扩展接口
-       │    └─ zx-ai       消息类型、流式事件、provider 契约
-       ├─ zx-ai-openai     OpenAI 兼容 provider
-       └─ zx-ai-anthropic  Anthropic Messages API provider
+  └─ zx-app       应用层：附带的实现（内置工具、执行环境、策略、钩子、会话文件、MCP 客户端），
+       │          config.toml 与 agent 的装配、追踪导出与收尾
+       └─ zx-core      内核：Agent、会话与运行，循环，会话记录，摘要，扩展接口
+            └─ zx-ai   模型层：消息类型、流式事件、provider 契约，OpenAI 兼容与 Anthropic 两个 provider
 
-zx-ai-http  两个 provider 共用的 HTTP 部分，不属于 API
 zx-util     各 crate 共用的小工具，不属于 API
 zx-testing  集成测试共用的测试设施，只作测试依赖
 ```
 
-只嵌入内核（`zx-core` 与 `zx-ai`）的程序不编译 HTTP 客户端。循环语义与系统提示词的组成见[参考手册](docs/REFERENCE.md#语义)。
+内核不打开 `zx-ai` 的 provider，只嵌入内核（`zx-core` 与不带 provider 的 `zx-ai`）的程序不编译 HTTP 客户端。循环语义与系统提示词的组成见[参考手册](docs/REFERENCE.md#语义)。
 
 ## 安全模型
 
@@ -132,7 +128,7 @@ zx-testing  集成测试共用的测试设施，只作测试依赖
 
 ## 作为库使用
 
-库 `zx-agent` 再导出内核、模型层与附带的实现；默认不限上限、没有钩子、会话只在内存里，安全相关的设置也要宿主给出。扩展点与用法见 [docs/LIBRARY.md](docs/LIBRARY.md)，接口与契约见 rustdoc（`cargo doc --no-deps --open`）。
+库由内核 `zx-core`、模型层 `zx-ai` 与应用层 `zx-app`（含附带的实现）组成；默认不限上限、没有钩子、会话只在内存里，安全相关的设置也要宿主给出。扩展点与用法见 [docs/LIBRARY.md](docs/LIBRARY.md)，接口与契约见 rustdoc（`cargo doc --no-deps --open`）。
 
 ## 文档
 
@@ -153,19 +149,19 @@ zx-testing  集成测试共用的测试设施，只作测试依赖
 cargo test                                   # 不需要网络和 API key；付费的真实 API 测试默认跳过
 cargo clippy --all-targets -- -D warnings
 cargo clippy -p zx-core --no-default-features --all-targets -- -D warnings   # 不带 json-schema 的内核
-cargo clippy -p zx-builtin --no-default-features --all-targets -- -D warnings  # 不带 MCP 客户端的 zx-builtin
+cargo clippy -p zx-ai --no-default-features --all-targets -- -D warnings     # 不带 provider 与 HTTP 客户端的模型层
 cargo clippy -p zx-im --no-default-features --all-targets -- -D warnings      # 不带飞书平台与 Postgres 存储的 zx-im
 cargo fmt --check -- --config group_imports=StdExternalCrate   # 导入按规则 01 分组
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-在仓库根目录运行时覆盖全部 12 个 crate；加 `-p <crate>` 只处理一个。每个测试文件在哪、覆盖什么见 [docs/TESTS.md](docs/TESTS.md)。`crates/zx-agent/tests/real_api.rs` 会产生费用：每个测试都标为 `#[ignore]`，没有设置 `ZX_E2E_AUTHORIZED=1` 时在发出请求前失败，运行方式见该文件开头的注释。
+在仓库根目录运行时覆盖全部 crate；加 `-p <crate>` 只处理一个。每个测试文件在哪、覆盖什么见 [docs/TESTS.md](docs/TESTS.md)。`crates/zx-app/tests/real_api.rs` 会产生费用：每个测试都标为 `#[ignore]`，没有设置 `ZX_E2E_AUTHORIZED=1` 时在发出请求前失败，运行方式见该文件开头的注释。
 
 代码注释（含 rustdoc）用中文写，代码、标识符与字符串保持英文；细则见 `.claude/rules/01-code-style.md` 的“注释用中文”。
 
 ## CI 与发布
 
-`Rust` 工作流在 `main` 的 push、PR 和手动运行时检查格式、clippy、Rustdoc、actionlint、shellcheck 与依赖（cargo-deny 查安全公告、许可证、禁用项与来源，规则在 `deny.toml`），并在 Linux 与 macOS 上构建和测试（含 `zx-core`、`zx-builtin`、`zx-im` 关掉默认 feature 时的测试），另用 Rust 1.88 编译和测试。
+`Rust` 工作流在 `main` 的 push、PR 和手动运行时检查格式、clippy、Rustdoc、actionlint、shellcheck 与依赖（cargo-deny 查安全公告、许可证、禁用项与来源，规则在 `deny.toml`），并在 Linux 与 macOS 上构建和测试（含 `zx-core`、`zx-ai`、`zx-im` 关掉默认 feature 时的测试），另用 Rust 1.88 编译和测试。
 
 `Release` 工作流在推送 `v*` tag 时构建 release 草稿；tag 必须与 `Cargo.toml` 中 `[workspace.package]` 的版本一致。发布包含两个二进制（`zx-agent` 与 `zx-im`）、README、`docs/` 和 MIT 许可证，支持 `x86_64-unknown-linux-gnu` 与 `aarch64-apple-darwin`，附 `SHA256SUMS` 与 [GitHub 来源证明](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)。验证：
 

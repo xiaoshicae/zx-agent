@@ -7,20 +7,20 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use zx_agent::SessionOptions;
-use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{Provider, ToolCall, ToolDef};
-use zx_agent::builtin::executor::{Executor, LocalExecutor};
-use zx_agent::compaction::{Summarized, Summarizer, SummarySource};
-use zx_agent::hooks::{Hook, HookContext, HookResult};
-use zx_agent::policy::{PolicyContext, PolicyDecision, ToolPolicy};
-use zx_agent::tools::{Tool, ToolContext, ToolOutput};
-use zx_agent::transcript::{TranscriptHeader, TranscriptName, TranscriptQuery};
+use zx_ai::faux::{FauxProvider, FauxStep};
+use zx_ai::{Provider, ToolCall, ToolDef};
+use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::config::{Config, ContainerSettings, Credentials, McpServerSettings};
 use zx_app::{
     Application, Approvals, Asking, ExecutorFactory, ExecutorSession, Overrides, ProviderFactory, ProviderInput,
     SessionPlace, SessionTools,
 };
+use zx_core::SessionOptions;
+use zx_core::compaction::{Summarized, Summarizer, SummarySource};
+use zx_core::hooks::{Hook, HookContext, HookResult};
+use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::tools::{Tool, ToolContext, ToolOutput};
+use zx_core::transcript::{TranscriptHeader, TranscriptName, TranscriptQuery};
 use zx_testing::EchoTool;
 use zx_testing::fake_mcp::{self, Era, FakeMcp};
 use zx_testing::mock_server::{Captured, MockServer, Reply};

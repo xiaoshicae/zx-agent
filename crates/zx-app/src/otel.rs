@@ -34,8 +34,8 @@ use opentelemetry_sdk::trace::SdkTracerProvider;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::Proxy;
-use zx_ai_http::client::routed;
+use zx_ai::Proxy;
+use zx_ai::http::client::routed;
 
 use self::signal::Signal;
 pub use self::signal::TraceHook;

@@ -37,17 +37,17 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use zx_agent::Agent;
-use zx_agent::agent::{SessionParts, SessionSetup};
-use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::ai::{Message, StopReason, Usage};
-use zx_agent::builtin::policy::{Rule, RuleMatcher, RulePolicy};
-use zx_agent::compaction::{Summarized, Summarizer, SummarySource};
-use zx_agent::events::{ApprovalResult, Event, EventKind, RunOutcome};
-use zx_agent::hooks::{Hook, HookContext, HookResult};
-use zx_agent::policy::{ApprovalMode, PolicyDecision};
-use zx_agent::tools::Tool;
-use zx_agent::transcript::{
+use zx_ai::faux::{FauxProvider, FauxStep};
+use zx_ai::{Message, StopReason, Usage};
+use zx_app::builtin::policy::{Rule, RuleMatcher, RulePolicy};
+use zx_core::Agent;
+use zx_core::agent::{SessionParts, SessionSetup};
+use zx_core::compaction::{Summarized, Summarizer, SummarySource};
+use zx_core::events::{ApprovalResult, Event, EventKind, RunOutcome};
+use zx_core::hooks::{Hook, HookContext, HookResult};
+use zx_core::policy::{ApprovalMode, PolicyDecision};
+use zx_core::tools::Tool;
+use zx_core::transcript::{
     CompactionSummary, Entry, LoadedTranscript, MemoryStore, SummaryFact, Transcript, TranscriptHeader, TranscriptList,
     TranscriptQuery, TranscriptStore,
 };

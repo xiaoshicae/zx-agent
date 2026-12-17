@@ -7,13 +7,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use zx_agent::compaction;
-use zx_agent::events::{ApprovalResult, Event, EventKind, RunReport};
-use zx_agent::input::{Input, PendingInput};
-use zx_agent::policy::ApprovalDecision;
-use zx_agent::session::SessionError;
-use zx_agent::{Run, Session};
 use zx_app::shutdown::{Interrupt, Signals};
+use zx_core::events::{ApprovalResult, Event, EventKind, RunReport};
+use zx_core::input::{Input, PendingInput};
+use zx_core::policy::ApprovalDecision;
+use zx_core::session::SessionError;
+use zx_core::{Run, Session, compaction};
 
 use super::commands::{self, Command};
 use super::info::help;

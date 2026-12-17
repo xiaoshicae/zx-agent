@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use zx_agent::builtin::jsonl::JsonlStore;
-use zx_agent::transcript::{MemoryStore, TranscriptList, TranscriptQuery, TranscriptStore};
+use zx_core::transcript::{MemoryStore, TranscriptList, TranscriptQuery, TranscriptStore};
 
-use crate::config::{self, HOME_ENV};
+use crate::builtin::jsonl::JsonlStore;
+use crate::config;
+use crate::config::HOME_ENV;
 
 /// 在 zx-agent 主目录下：所有工作目录的会话。
 const SESSIONS_DIR: &str = "sessions";
@@ -115,8 +116,8 @@ impl SessionPlace {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::ai::Message;
-    use zx_agent::transcript::{Transcript, TranscriptHeader};
+    use zx_ai::Message;
+    use zx_core::transcript::{Transcript, TranscriptHeader};
 
     use super::*;
 

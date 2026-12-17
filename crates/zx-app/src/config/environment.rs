@@ -7,17 +7,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use zx_agent::ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
-use zx_agent::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
-use zx_agent::builtin::mcp::ServerConfig;
-use zx_agent::builtin::output_store::{
-    InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig,
-};
-use zx_ai_http::client::check_proxy;
+use zx_ai::http::client::check_proxy;
+use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
 use super::{parsed, read_text};
+use crate::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
+use crate::builtin::mcp::ServerConfig;
+use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig};
 
 /// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：相对于每个会话的工作目录。
 const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = ".zx-agent/outputs";

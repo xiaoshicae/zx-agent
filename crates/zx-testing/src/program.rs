@@ -137,7 +137,7 @@ pub fn session_dir(home: &Path, cwd: &Path) -> PathBuf {
 /// 测试用这种方式得到一个已知年龄的会话，不受时钟影响，程序会把它当作自己的会话读取。
 pub fn write_session_file(dir: &Path, id: &str, cwd: &Path, at_ms: u64, prompt: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
-    let header = serde_json::json!({"type": "session", "version": zx_agent::transcript::TRANSCRIPT_VERSION, "id": id,
+    let header = serde_json::json!({"type": "session", "version": zx_core::transcript::TRANSCRIPT_VERSION, "id": id,
         "timestamp": at_ms - 1, "cwd": cwd.display().to_string()});
     let message = serde_json::json!({"type": "message", "id": format!("{id}-1"), "parentId": null,
         "timestamp": at_ms, "message": {"role": "user", "content": prompt, "timestamp": at_ms}});

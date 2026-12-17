@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use zx_agent::ai::openai::{MaxTokensField, ReasoningFormat, SystemUpdates};
+use zx_ai::openai::{MaxTokensField, ReasoningFormat, SystemUpdates};
 
 use super::*;
 use crate::config::provider::{OPENAI, openai_config};

@@ -5,7 +5,7 @@
 //! 用最小权限的用户、在容器或虚拟机中运行 agent。
 //!
 //! 只有策略做决定；钩子负责观察与变换。zx-agent 附带的策略在内核之外，
-//! 位于 zx-builtin crate（`zx_agent::builtin::policy`）。
+//! 位于 zx-app（`zx_app::builtin::policy`）。
 //!
 //! - `chain`：一个循环的策略，以及它们的决定怎样合并
 //! - `approval`：策略询问时谁回答、回答是什么，以及调用等待回答的关口

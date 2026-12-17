@@ -1,8 +1,8 @@
 //! `zx-agent sessions`：为一个工作目录保存的会话（chat 与 acp 的），每个一行，最近的在前。
 
 use anyhow::Result;
-use zx_agent::transcript::{ListedTranscript, TranscriptList};
 use zx_app::{SessionPlace, resolve_cwd};
+use zx_core::transcript::{ListedTranscript, TranscriptList};
 use zx_util::stdio::{eprint_line, print_line};
 
 use crate::cli::SessionsArgs;
@@ -64,7 +64,7 @@ fn preview(session: &ListedTranscript) -> String {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::transcript::TranscriptName;
+    use zx_core::transcript::TranscriptName;
 
     use super::*;
     use crate::test_support;

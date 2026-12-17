@@ -8,9 +8,9 @@ use anyhow::Result;
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::Proxy;
-use zx_agent::events::Event;
-use zx_agent::{Run, Session};
+use zx_ai::Proxy;
+use zx_core::events::Event;
+use zx_core::{Run, Session};
 
 use crate::otel::Telemetry;
 

@@ -12,8 +12,9 @@
 //! - `sessions`：测试的会话从哪里来（[`Start`]、[`Seed`]、[`seeded_session`]），
 //!   包括只有内核才会写的记录，例如崩溃留下的那些（[`Seed::append_record`]、
 //!   [`Seed::record_tool_call_started`]），以及会话保存在哪里：[`TestStore`] 与
-//!   [`refuse_every_record`]，以及会话文件（[`create_session_file`]、[`open_session_file`]、
-//!   [`read_session_file`]、[`header`]、[`header_in`]）
+//!   [`refuse_every_record`]；测试读回存储中的会话（[`StoredSession`]）；以及会话文件（feature
+//!   `jsonl` 下的 `create_session_file`、`open_session_file`，与 [`read_session_file`]）和头部
+//!   （[`header`]、[`header_in`]）
 //! - `runner`（sessions）：驱动会话：带默认值（[`config`]、[`test_limits`]、[`fast_retry`]）的
 //!   [`RunnerSetup`] 给出 [`Driven`]，它把每次运行读到结束、收集事件（[`Collect`]），并由
 //!   [`Approver`] 回答运行询问（[`Asked`]）的内容；简写 [`run_prompt`]、[`run_prompt_with`]、
@@ -36,8 +37,8 @@
 //! `docs/TESTS.md`）；不用文件的会话存储 `MemoryStore`；
 //! 只有程序的测试才能有的东西（`crates/zx-cli/tests/common/`：编译出的 `zx-agent`，以及 `pty.rs`
 //! 中的伪终端）；运行聊天通道（`crates/zx-im/tests/common/im.rs`）；以及单元测试自己的
-//! `test_support` 模块：`zx-core` 的在 `transcript` 里，`zx-builtin` 的在其根模块（FIFO）以及
-//! `jsonl` 与 `policy` 里。
+//! `test_support` 模块：`zx-core` 的在 `transcript` 里，`zx-app` 的在 `builtin` 模块（FIFO）以及
+//! `builtin::jsonl` 与 `builtin::policy` 里。
 
 pub mod fake_feishu;
 pub mod fake_mcp;
@@ -68,7 +69,8 @@ pub use self::runner::{
     run_prompt_with, take_queued_inputs, test_limits,
 };
 pub use self::sessions::{
-    Seed, Start, TestStore, create_session_file, header, header_in, open_session_file, read_session_file,
-    refuse_every_record, seeded_session,
+    Seed, Start, StoredSession, TestStore, header, header_in, read_session_file, refuse_every_record, seeded_session,
 };
+#[cfg(feature = "jsonl")]
+pub use self::sessions::{create_session_file, open_session_file};
 pub use self::stand_ins::{EchoTool, NotifyingProvider, hook_context, tool_context};

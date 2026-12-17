@@ -15,14 +15,14 @@ use agent_client_protocol::v1::schema::{
     ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use serde_json::Value;
-use zx_agent::ai::{
+use zx_ai::{
     AssistantMessage, ContentBlock as MessageBlock, Delta, Image, Message, Role, ToolCall as MessageCall,
     ToolResultMessage, UserMessage, UserMessageKind,
 };
-use zx_agent::builtin::tools::{EDIT_FILE, READ_FILE, WRITE_FILE};
-use zx_agent::events::{ApprovalResult, Event, EventKind};
-use zx_agent::policy::PolicyDecision;
-use zx_agent::transcript::{Entry, ProjectedMessage, Transcript};
+use zx_app::builtin::tools::{EDIT_FILE, READ_FILE, WRITE_FILE};
+use zx_core::events::{ApprovalResult, Event, EventKind};
+use zx_core::policy::PolicyDecision;
+use zx_core::transcript::{Entry, ProjectedMessage, Transcript};
 use zx_util::stdio::eprint_line;
 
 use self::shown::{result_content, text_content};

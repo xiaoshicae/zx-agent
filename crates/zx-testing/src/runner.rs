@@ -11,17 +11,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use zx_agent::agent::RunLimits;
-use zx_agent::ai::retry::RetryPolicy;
-use zx_agent::ai::{Message, Provider, ProviderError};
-use zx_agent::compaction;
-use zx_agent::events::{Event, EventKind, RunReport};
-use zx_agent::input::{Input, PendingInput};
-use zx_agent::policy::{ApprovalDecision, ApprovalMode};
-use zx_agent::session::SessionError;
-use zx_agent::tools::Tool;
-use zx_agent::transcript::{LoadedTranscript, Transcript};
-use zx_agent::{Agent, AgentConfig, Run, Session};
+use zx_ai::retry::RetryPolicy;
+use zx_ai::{Message, Provider, ProviderError};
+use zx_core::agent::RunLimits;
+use zx_core::events::{Event, EventKind, RunReport};
+use zx_core::input::{Input, PendingInput};
+use zx_core::policy::{ApprovalDecision, ApprovalMode};
+use zx_core::session::SessionError;
+use zx_core::tools::Tool;
+use zx_core::transcript::{LoadedTranscript, Transcript};
+use zx_core::{Agent, AgentConfig, Run, Session, compaction};
 
 use crate::sessions::{Seed, Start, header};
 

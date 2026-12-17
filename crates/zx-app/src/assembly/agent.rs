@@ -13,15 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use zx_agent::ai::{PREAMBLE, Provider, SystemPrompt};
-use zx_agent::builtin::continuation::ContinueOnLength;
-use zx_agent::builtin::policy::{AutoApprove, CommandPolicy, Rule, RuleMatcher, RulePolicy};
-use zx_agent::builtin::redact::RedactSecrets;
-use zx_agent::builtin::tools::BASH;
-use zx_agent::hooks::HookChain;
-use zx_agent::policy::{ApprovalMode, PolicyChain, PolicyDecision};
-use zx_agent::tools::Tool;
-use zx_agent::{Agent, AgentConfig, Session, SessionOptions};
+use zx_ai::{PREAMBLE, Provider, SystemPrompt};
+use zx_core::hooks::HookChain;
+use zx_core::policy::{ApprovalMode, PolicyChain, PolicyDecision};
+use zx_core::tools::Tool;
+use zx_core::{Agent, AgentConfig, Session, SessionOptions};
 
 use self::approvals::{APPROVALS, Asked, Offered};
 use super::execution::ExecutorFactory;
@@ -29,6 +25,10 @@ use super::provider::ProviderInput;
 use super::setup::{self, PerSession, SPILL_OUTPUTS};
 use super::skills::ReadSkillTool;
 use super::{Application, Asking, Overrides, SessionPlace, resolve_cwd};
+use crate::builtin::continuation::ContinueOnLength;
+use crate::builtin::policy::{AutoApprove, CommandPolicy, Rule, RuleMatcher, RulePolicy};
+use crate::builtin::redact::RedactSecrets;
+use crate::builtin::tools::BASH;
 use crate::config::{
     AgentDefinition, Credentials, HostTools, ModelRequestLimit, Permissions, READ_SKILL, RawLimits, Skill,
     Unexpandable, env_value, expand, known_tool, variables,
@@ -527,7 +527,7 @@ fn rules_policy(permissions: &Permissions, asked: &Asked, auto_approve: AutoAppr
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use zx_agent::ai::ToolCall;
+    use zx_ai::ToolCall;
 
     use super::super::execution::built_in;
     use super::*;

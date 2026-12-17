@@ -1,8 +1,8 @@
 # 作为库使用
 
-库 `zx-agent` 再导出内核 `zx-core`（按域分模块：`zx_agent::agent`、`tools`、`policy`、`hooks`、`transcript` 等）、模型层 `zx_agent::ai`（含 provider `ai::openai` 与 `ai::anthropic`）与附带的实现 `zx_agent::builtin`。`config.toml`、agent 文件、追踪导出与进程的收尾在应用层 `zx-app`（见[与命令行共用配置](#与命令行共用配置)），命令行与 IM 服务是建在库上的程序。各 crate 都不发布到 crates.io。
+库分三层：内核 `zx-core`（按域分模块：`agent`、`tools`、`policy`、`hooks`、`transcript` 等）、模型层 `zx-ai`（含 provider `zx_ai::openai` 与 `zx_ai::anthropic`），以及应用层 `zx-app`：附带的实现 `zx_app::builtin`，以及 `config.toml`、agent 文件、追踪导出与进程的收尾（见[与命令行共用配置](#与命令行共用配置)）。命令行与 IM 服务是建在库上的程序。各 crate 都不发布到 crates.io。
 
-只要内核时可以只依赖 `zx-core` 与 `zx-ai`，按需加 `zx-ai-openai` 或 `zx-ai-anthropic`。两个默认开启的 feature 可以关掉：`zx-core` 的 `json-schema`（按 JSON Schema 校验工具参数；关掉时只检查参数是 JSON 对象）与 `zx-builtin` 的 `mcp`（MCP 客户端；关掉时不编译 HTTP 客户端与 MCP SDK）。测试用的脚本化 provider `ai::faux::FauxProvider` 在默认关闭的 feature `testing` 后，宿主的测试在 `[dev-dependencies]` 里打开它。
+只要内核时可以只依赖 `zx-core` 与 `zx-ai`；`zx-ai` 的 provider 各在一个默认开启的 feature 后（`openai`、`anthropic`），以 `default-features = false` 依赖它时不编译 HTTP 客户端，按需再打开其中一个。`zx-core` 默认开启的 feature `json-schema`（按 JSON Schema 校验工具参数）可以关掉，关掉时只检查参数是 JSON 对象。用到内置工具、执行环境、策略或 JSONL 会话文件时依赖 `zx-app`。测试用的脚本化 provider `zx_ai::faux::FauxProvider` 在默认关闭的 feature `testing` 后，宿主的测试在 `[dev-dependencies]` 里打开它。
 
 ```rust
 let mut config = AgentConfig { system_prompt, tools, ..AgentConfig::new(provider, model) };
@@ -16,11 +16,11 @@ while let Some(event) = run.next().await {
 let report = run.wait().await;                // 只要结果时直接 session.send(..)?.wait().await
 ```
 
-库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。完整的组装见 `crates/zx-agent/examples/library.rs`（`cargo build --example library`），这些它都做了。
+库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。完整的组装见 `crates/zx-app/examples/library.rs`（`cargo build --example library`），这些它都做了。
 
 ## 扩展点
 
-能换的部件都是 `AgentConfig` 的字段，接口在各自的模块里；只属于一个会话的部件由 `SessionSetup` 给出，随会话释放。签名、出错条件与是否响应取消以 rustdoc 为准（`cargo doc --open`）。rustdoc 的示例按 crate 名写：`zx_core::tools::Tool` 在 SDK 中是 `zx_agent::tools::Tool`，`zx_ai` 是 `zx_agent::ai`。
+能换的部件都是 `AgentConfig` 的字段，接口在各自的模块里；只属于一个会话的部件由 `SessionSetup` 给出，随会话释放。签名、出错条件与是否响应取消以 rustdoc 为准（`cargo doc --open`）。下表不带 crate 名的路径在 `zx_core` 中，`ai::` 指 `zx_ai`，`builtin::` 指 `zx_app::builtin`。
 
 | 部件 | 实现 | 放进 | 参照 |
 |---|---|---|---|
@@ -29,7 +29,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 循环各处的观察与改写 | `hooks::Hook` | `AgentConfig::hooks.push(名字, …)`；按会话保存状态的钩子放 `SessionParts::hooks` | rustdoc 示例；`builtin::redact`、`builtin::continuation` |
 | 模型服务 | `ai::Provider` | `AgentConfig::new(provider, model)` | rustdoc 示例；`ai::openai`、`ai::anthropic` |
 | 会话存储 | `transcript::TranscriptStore` | `AgentConfig::store` | rustdoc 示例；`transcript::MemoryStore`、`builtin::jsonl::JsonlStore` |
-| 摘要 | `compaction::Summarizer` | `AgentConfig::summarizer` | `crates/zx-agent/tests/summarizer.rs` |
+| 摘要 | `compaction::Summarizer` | `AgentConfig::summarizer` | `crates/zx-core/tests/summarizer.rs` |
 | 一个会话的工具、钩子与提示词段落 | `agent::SessionSetup` | `AgentConfig::session_setup` | `crates/zx-app/src/assembly/setup.rs` |
 | 内置工具执行命令、读写文件的地方 | `builtin::executor::Executor` | `builtin::tools::executor_tools` 建出跑在它上面的内置工具 | `builtin::executor` 的 `LocalExecutor`、`ContainerExecutor` |
 

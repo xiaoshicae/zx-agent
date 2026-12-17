@@ -1,7 +1,7 @@
 //! 经 Socket Mode 到达的内容（消息与按钮点击）、线程的历史，以及通道发出的转义后的文本与 block。
 
 use serde_json::{Value, json};
-use zx_agent::events::ApprovalResult;
+use zx_core::events::ApprovalResult;
 
 use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
 use crate::platform::split_text;

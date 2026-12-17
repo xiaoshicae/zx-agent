@@ -118,7 +118,7 @@ impl Drop for InputPermit {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::input::{Input, InputQueues, PendingInput};
+    use zx_core::input::{Input, InputQueues, PendingInput};
 
     use super::*;
 

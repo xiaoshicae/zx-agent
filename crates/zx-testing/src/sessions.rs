@@ -1,6 +1,7 @@
 //! 测试的会话从哪里来、保存在哪里。每个测试会话都由 agent 创建或打开，
 //! 与宿主的会话一样（[`Start`]）；有历史的会话是一个 [`Seed`]，
-//! 由测试先通过保存它的存储写入（在内存里或会话文件里），包括只有内核才会在运行中写的记录。
+//! 由测试先通过保存它的存储写入（在内存里，或 feature `jsonl` 打开时在会话文件里），包括只有内核
+//! 才会在运行中写的记录；测试经 [`StoredSession`] 读回存储中的会话。
 //! [`TestStore`] 把会话的记录交给测试选定的函数，例如 [`refuse_every_record`]。
 
 use std::ops::{Deref, DerefMut};
@@ -9,10 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use zx_agent::SessionOptions;
-use zx_agent::ai::Message;
-use zx_agent::builtin::jsonl::JsonlStore;
-use zx_agent::transcript::{
+use serde_json::Value;
+use zx_ai::Message;
+#[cfg(feature = "jsonl")]
+use zx_app::builtin::jsonl::JsonlStore;
+use zx_core::SessionOptions;
+use zx_core::transcript::{
     Entry, LoadedTranscript, MemoryStore, ToolCallStartedEntry, Transcript, TranscriptHeader, TranscriptList,
     TranscriptQuery, TranscriptStore,
 };
@@ -119,6 +122,14 @@ impl Seed {
         Ok(())
     }
 
+    /// 这个会话在它的存储中的位置：交给 agent 之后，测试经它读回记录或再次打开会话。
+    pub fn stored(&self) -> StoredSession {
+        StoredSession {
+            store: Arc::clone(&self.store),
+            id: self.transcript.header().id.clone(),
+        }
+    }
+
     /// 追加一条足够长、值得摘要的消息，就像长对话中较早的一个回合；返回它的条目 ID，摘要会引用它。
     pub async fn append_old_observation(&mut self) -> String {
         self.transcript
@@ -164,12 +175,57 @@ pub async fn seeded_session() -> (Seed, String) {
     (seed, old)
 }
 
+/// 存储中的一个会话，由 [`Seed::stored`] 给出：测试读回它保存的内容，或再次打开它。
+#[derive(Clone)]
+pub struct StoredSession {
+    store: Arc<dyn TranscriptStore>,
+    id: String,
+}
+
+impl StoredSession {
+    /// 会话的 ID。
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// 存储此刻保存的每条记录，已解析，不含头部；会话仍在写入时也能读。
+    pub async fn records(&self) -> Vec<Value> {
+        self.loaded()
+            .await
+            .records
+            .iter()
+            .map(|record| serde_json::from_str(record).unwrap())
+            .collect()
+    }
+
+    /// 存储此刻保存的会话的快照，经过打开会话时的同样检查；会话仍在写入时也能读。
+    pub async fn snapshot(&self) -> Transcript {
+        Transcript::snapshot(self.loaded().await).unwrap()
+    }
+
+    /// 再次打开会话以追加。会话仍有写入者，或存储中的记录通不过检查时失败。
+    pub async fn open(&self) -> anyhow::Result<Seed> {
+        let transcript = Transcript::open(Arc::clone(&self.store), &self.id).await?;
+        Ok(Seed {
+            store: Arc::clone(&self.store),
+            transcript,
+        })
+    }
+
+    /// 存储此刻保存的头部与记录。
+    async fn loaded(&self) -> LoadedTranscript {
+        self.store.read(&self.id).await.unwrap()
+    }
+}
+
 /// 在文件 `path` 中、头部为 `header` 的新会话，通过只管这一个文件的存储创建。
+#[cfg(feature = "jsonl")]
 pub async fn create_session_file(path: &Path, header: TranscriptHeader) -> anyhow::Result<Seed> {
     Seed::create(Arc::new(JsonlStore::file(path)), header).await
 }
 
 /// 文件 `path` 中的会话，通过只管这一个文件的存储打开以追加。
+#[cfg(feature = "jsonl")]
 pub async fn open_session_file(path: &Path) -> anyhow::Result<Seed> {
     let id = read_session_file(path)?.header().id.clone();
     let store: Arc<dyn TranscriptStore> = Arc::new(JsonlStore::file(path));

@@ -2,50 +2,50 @@
 
 每个集成测试文件覆盖什么；具体行为见测试名。原则与放置位置见 `.claude/rules/06-testing.md`，测试设施的索引在 `crates/zx-testing/src/lib.rs` 的模块文档。会话文件与事件的 JSON 格式、`config.toml` 与 agent 文件的规则（含 `deploy/kubernetes/agents/*.md` 与 `examples/agents/review.md`）由各模块的单元测试覆盖。
 
-集成测试都可以在仓库根目录按文件名运行，如 `cargo test --test step_loop`。脚本化的模型 `FauxProvider` 只在 `zx-ai` 的 feature `testing` 打开时编译：`zx-core` 与 `zx-agent` 的测试依赖经 `zx-ai` 打开它，`zx-app`、`zx-cli` 与 `zx-im` 的经 `zx-agent`；`zx-testing` 不打开它，所以发布版里没有。`crates/zx-cli/tests/common/` 与 `crates/zx-im/tests/common/` 是只有本 crate 的测试用到的辅助，见两处 `mod.rs` 的模块文档。
+集成测试都可以在仓库根目录按文件名运行，如 `cargo test --test step_loop`。脚本化的模型 `FauxProvider` 只在 `zx-ai` 的 feature `testing` 打开时编译：`zx-core`、`zx-app`、`zx-cli` 与 `zx-im` 的测试依赖经 `zx-ai` 打开它；`zx-testing` 不打开它，所以发布版里没有。会话文件的辅助（`create_session_file`、`open_session_file`）在 `zx-testing` 的 feature `jsonl` 后，`zx-app` 与 `zx-cli` 的测试打开它；`zx-core` 的测试把会话放在内存里。`crates/zx-cli/tests/common/` 与 `crates/zx-im/tests/common/` 是只有本 crate 的测试用到的辅助，见两处 `mod.rs` 的模块文档。
 
-## 只用库：`crates/zx-agent/tests/`
+## 内核：`crates/zx-core/tests/`
 
-经库 `zx-agent` 的公开路径测内核、内置工具与 provider。
+经 `zx-core` 与 `zx-ai` 的公开接口测循环、运行、会话、摘要、钩子契约与请求的还原。
 
 | 文件 | 内容 |
 |---|---|
-| `crates/zx-agent/tests/step_loop.rs` | 循环语义：工具往返与顺序、失败、截断、上限、取消、队列；系统提示词的记录、参数预处理，工具的进度、详情与用量 |
-| `crates/zx-agent/tests/runner.rs` | 运行层：重试、上限与预算、续写、持久化、恢复会话；事件的编号与信封 |
-| `crates/zx-agent/tests/session.rs` | 共享会话：Busy、取消、`Run` 的读取与丢弃、hold 的释放、插话与后续消息、`take_queued`、经会话回答审批、切换模型与推理强度、起名、记录写不进去时自行关闭 |
-| `crates/zx-agent/tests/images.rs` | 提问与工具结果的图片到达模型并记入会话 |
-| `crates/zx-agent/tests/openai_mock.rs` | 真实 HTTP 下的 OpenAI 兼容 provider：SSE、失败的归类与重试、超时、取消、请求头、API key 的来源、缓存键与输出上限的字段 |
-| `crates/zx-agent/tests/anthropic_mock.rs` | 真实 HTTP 下的 Anthropic provider：带思考与签名的工具往返、请求头与请求体、含缓存的用量、思考块属于另一段对话时的失败、过载与拒绝的归类 |
-| `crates/zx-agent/tests/prepare_request.rs` | `Hook::prepare_request` 对单次请求的替换 |
-| `crates/zx-agent/tests/continue_run.rs` | 不加新输入的续跑 |
-| `crates/zx-agent/tests/overflow_recovery.rs` | 上下文过长后摘要并开始新的尝试 |
-| `crates/zx-agent/tests/model_meta.rs` | 单价、成本、token 阈值与缓存键；费用预算的单价校验 |
-| `crates/zx-agent/tests/extension_capabilities.rs` | 钩子与宿主在运行中发消息、记状态、改工具集；排队输入的取法 |
-| `crates/zx-agent/tests/custom_records.rs` | `custom` 与 `custom_message` 记录 |
-| `crates/zx-agent/tests/session_branch.rs` | `Session::branch` 切换分支 |
-| `crates/zx-agent/tests/session_fork.rs` | 复制分支成新会话 |
-| `crates/zx-agent/tests/session_storage.rs` | 宿主自己实现的 `TranscriptStore`：创建、按标签列出、另一个 `Agent` 续接、唯一键拦住第二个写入者 |
-| `crates/zx-agent/tests/session_compaction.rs` | 存储中的摘要记录与从摘要后续跑；记录本身与投影在 `zx-core` 的单元测试 |
-| `crates/zx-agent/tests/compaction.rs` | 手动与自动摘要：计费、引用的校验、失败与暂停、上限、超时与取消 |
-| `crates/zx-agent/tests/summarizer.rs` | 宿主自己的 `Summarizer`：不请求模型、开始记录写名字、失败、引用校验、超时、取消与 panic |
-| `crates/zx-agent/tests/actors.rs` | 会话标签与输入的 actor：策略与钩子看到什么、记入会话 |
-| `crates/zx-agent/tests/request_audit.rs` | 从会话文件还原请求（G3），含固定会话的逐字节比对 |
-| `crates/zx-agent/tests/executor.rs` | 工具只经执行器运行命令与读写文件；隐藏的变量；执行器描述自己 |
-| `crates/zx-agent/tests/search_tools.rs` | grep、find、ls |
-| `crates/zx-agent/tests/file_mutations.rs` | 共用队列协调同一文件的修改；调用被丢弃后文件锁到写完 |
-| `crates/zx-agent/tests/file_tools.rs` | edit_file 与 write_file；调用被丢弃时文件仍写完整 |
-| `crates/zx-agent/tests/output_store.rs` | 长结果先脱敏再落盘与分页；符号链接；过期结果的删除 |
-| `crates/zx-agent/tests/hooks.rs` | 钩子、审批、策略事件与脱敏；`Agent::new` 拒绝的工具 |
-| `crates/zx-agent/tests/hook_contract.rs` | 钩子输入输出的 JSON 契约 |
-| `crates/zx-agent/tests/mcp.rs` | MCP 客户端对假服务器：两代协议、工具的选择与命名、结果、错误与超时、放弃调用、停机与重新握手、请求头、只读标注 |
-| `crates/zx-agent/tests/real_api.rs` | 付费的真实模型 API，默认跳过（红线 9） |
+| `crates/zx-core/tests/step_loop.rs` | 循环语义：工具往返与顺序、失败、截断、上限、取消、队列；系统提示词的记录、参数预处理，工具的进度、详情与用量 |
+| `crates/zx-core/tests/session.rs` | 共享会话：Busy、取消、`Run` 的读取与丢弃、hold 的释放、插话与后续消息、`take_queued`、经会话回答审批、切换模型与推理强度、起名、记录写不进去时自行关闭 |
+| `crates/zx-core/tests/images.rs` | 提问与工具结果的图片到达模型并记入会话 |
+| `crates/zx-core/tests/prepare_request.rs` | `Hook::prepare_request` 对单次请求的替换 |
+| `crates/zx-core/tests/continue_run.rs` | 不加新输入的续跑 |
+| `crates/zx-core/tests/overflow_recovery.rs` | 上下文过长后摘要并开始新的尝试 |
+| `crates/zx-core/tests/model_meta.rs` | 单价、成本、token 阈值与缓存键；费用预算的单价校验 |
+| `crates/zx-core/tests/extension_capabilities.rs` | 钩子与宿主在运行中发消息、记状态、改工具集；排队输入的取法 |
+| `crates/zx-core/tests/custom_records.rs` | `custom` 与 `custom_message` 记录 |
+| `crates/zx-core/tests/session_branch.rs` | `Session::branch` 切换分支 |
+| `crates/zx-core/tests/session_fork.rs` | 复制分支成新会话 |
+| `crates/zx-core/tests/session_storage.rs` | 宿主自己实现的 `TranscriptStore`：创建、按标签列出、另一个 `Agent` 续接、唯一键拦住第二个写入者 |
+| `crates/zx-core/tests/session_compaction.rs` | 存储中的摘要记录与从摘要后续跑；记录本身与投影在 `zx-core` 的单元测试 |
+| `crates/zx-core/tests/compaction.rs` | 手动与自动摘要：计费、引用的校验、失败与暂停、上限、超时与取消 |
+| `crates/zx-core/tests/summarizer.rs` | 宿主自己的 `Summarizer`：不请求模型、开始记录写名字、失败、引用校验、超时、取消与 panic |
+| `crates/zx-core/tests/actors.rs` | 会话标签与输入的 actor：策略与钩子看到什么、记入会话 |
+| `crates/zx-core/tests/request_audit.rs` | 从会话记录还原请求（G3），含固定会话文件的逐字节比对 |
+| `crates/zx-core/tests/hook_contract.rs` | 钩子输入输出的 JSON 契约 |
 
 ## 应用层：`crates/zx-app/tests/`
 
-只经 `zx-app` 的公开接口测。
+经 `zx-app` 的公开接口测：需要附带实现（内置工具、执行环境、策略、钩子、MCP 客户端）或真实 HTTP provider 的运行，以及装配与追踪导出。
 
 | 文件 | 内容 |
 |---|---|
+| `crates/zx-app/tests/runner.rs` | 运行层：重试、上限与预算、续写、持久化、恢复会话；事件的编号与信封 |
+| `crates/zx-app/tests/openai_mock.rs` | 真实 HTTP 下的 OpenAI 兼容 provider：SSE、失败的归类与重试、超时、取消、请求头、API key 的来源、缓存键与输出上限的字段 |
+| `crates/zx-app/tests/anthropic_mock.rs` | 真实 HTTP 下的 Anthropic provider：带思考与签名的工具往返、请求头与请求体、含缓存的用量、思考块属于另一段对话时的失败、过载与拒绝的归类 |
+| `crates/zx-app/tests/executor.rs` | 工具只经执行器运行命令与读写文件；隐藏的变量；执行器描述自己 |
+| `crates/zx-app/tests/search_tools.rs` | grep、find、ls |
+| `crates/zx-app/tests/file_mutations.rs` | 共用队列协调同一文件的修改；调用被丢弃后文件锁到写完 |
+| `crates/zx-app/tests/file_tools.rs` | edit_file 与 write_file；调用被丢弃时文件仍写完整 |
+| `crates/zx-app/tests/output_store.rs` | 长结果先脱敏再落盘与分页；符号链接；过期结果的删除 |
+| `crates/zx-app/tests/hooks.rs` | 钩子、审批、策略事件与脱敏；`Agent::new` 拒绝的工具 |
+| `crates/zx-app/tests/mcp.rs` | MCP 客户端对假服务器：两代协议、工具的选择与命名、结果、错误与超时、放弃调用、停机与重新握手、请求头、只读标注 |
+| `crates/zx-app/tests/real_api.rs` | 付费的真实模型 API，默认跳过（红线 9） |
 | `crates/zx-app/tests/application.rs` | 宿主的显式配置装配与检查、会话的创建与续接、启动提示、凭据的隐藏与脱敏、宿主部件与自带的同等对待、`register_*` 的选用与名字冲突、`approveAll` 要求隔离、`Overrides::asking`、`add_session_tools` |
 | `crates/zx-app/tests/otel.rs` | OpenTelemetry 的 span 层级、属性与 traceparent |
 

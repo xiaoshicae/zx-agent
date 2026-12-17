@@ -28,7 +28,6 @@ mod skills;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
-use zx_agent::builtin::files::read_text_blocking;
 
 pub(crate) use self::agent_file::{ModelRequestLimit, RawLimits, cost_budget};
 pub(crate) use self::context::ProjectContext;
@@ -41,6 +40,7 @@ pub use self::placeholders::{Credentials, Holds, expand_table};
 pub use self::provider::{ANTHROPIC, OPENAI, ProviderSettings};
 pub(crate) use self::provider::{anthropic_config, openai_config};
 pub(crate) use self::skills::{READ_SKILL, Skill};
+use crate::builtin::files::read_text_blocking;
 
 /// 用来代替 `~/.zx-agent` 指定 zx-agent 主目录的变量。
 pub const HOME_ENV: &str = "ZX_AGENT_HOME";

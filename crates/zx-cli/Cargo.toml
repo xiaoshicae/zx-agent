@@ -10,16 +10,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The program keeps the project's name. It is not documented: its pages would take the place
-# of the library's of the same name (`zx_agent`, crates/zx-agent).
+# The program keeps the project's name. It is not documented: `main.rs` only calls the library.
 [[bin]]
 name = "zx-agent"
 path = "src/main.rs"
 doc = false
 
 [dependencies]
-zx-agent.workspace = true
+zx-ai.workspace = true
 zx-app.workspace = true
+zx-core.workspace = true
 zx-util.workspace = true
 
 agent-client-protocol.workspace = true
@@ -34,9 +34,9 @@ tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# The tests script the model with `ai::faux::FauxProvider`.
-zx-agent = { workspace = true, features = ["testing"] }
-zx-testing.workspace = true
+# The tests script the model with `faux::FauxProvider`.
+zx-ai = { workspace = true, features = ["testing"] }
+zx-testing = { workspace = true, features = ["jsonl"] }
 
 async-trait.workspace = true
 # Images for the tests of prompts that attach them.

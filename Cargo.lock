@@ -3861,79 +3861,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "zx-agent"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "futures",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "uuid",
- "zx-ai",
- "zx-ai-anthropic",
- "zx-ai-openai",
- "zx-builtin",
- "zx-core",
- "zx-testing",
- "zx-util",
-]
-
-[[package]]
 name = "zx-ai"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "futures",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "zx-util",
-]
-
-[[package]]
-name = "zx-ai-anthropic"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "zx-ai",
- "zx-ai-http",
- "zx-util",
-]
-
-[[package]]
-name = "zx-ai-http"
-version = "0.1.0"
-dependencies = [
- "anyhow",
  "proptest",
  "reqwest",
- "tokio",
- "zx-ai",
- "zx-util",
-]
-
-[[package]]
-name = "zx-ai-openai"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "reqwest",
  "serde",
  "serde_json",
  "tokio",
  "tokio-util",
- "zx-ai",
- "zx-ai-http",
  "zx-util",
 ]
 
@@ -3943,36 +3882,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "futures",
- "libc",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "proptest",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "toml",
- "zx-agent",
- "zx-ai-http",
- "zx-testing",
- "zx-util",
-]
-
-[[package]]
-name = "zx-builtin"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
  "base64 0.23.1",
  "futures",
  "image",
  "libc",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
  "proptest",
  "reqwest",
  "rmcp",
@@ -3982,10 +3898,11 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml",
  "uuid",
  "zx-ai",
- "zx-ai-http",
  "zx-core",
+ "zx-testing",
  "zx-util",
 ]
 
@@ -4006,8 +3923,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
- "zx-agent",
+ "zx-ai",
  "zx-app",
+ "zx-core",
  "zx-testing",
  "zx-util",
 ]
@@ -4022,12 +3940,12 @@ dependencies = [
  "jsonschema",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
  "uuid",
  "zx-ai",
+ "zx-testing",
  "zx-util",
 ]
 
@@ -4054,9 +3972,9 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "toml",
- "zx-agent",
- "zx-ai-http",
+ "zx-ai",
  "zx-app",
+ "zx-core",
  "zx-testing",
  "zx-util",
 ]
@@ -4073,7 +3991,9 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
- "zx-agent",
+ "zx-ai",
+ "zx-app",
+ "zx-core",
  "zx-util",
 ]
 

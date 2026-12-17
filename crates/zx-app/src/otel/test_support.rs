@@ -1,6 +1,6 @@
 //! 信号与 span 的测试共用的部分。
 
-use zx_agent::events::{EVENT_SCHEMA_VERSION, Event, EventKind};
+use zx_core::events::{EVENT_SCHEMA_VERSION, Event, EventKind};
 
 /// 测试事件所属的运行。
 pub(super) const RUN: &str = "6f1c2c4e-0000-4000-8000-000000000001";

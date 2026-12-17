@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::{Image, Usage};
-use zx_agent::builtin::images::fit;
-use zx_agent::events::{RunOutcome, RunReport};
-use zx_agent::input::{Input, PendingInput};
-use zx_agent::session::SessionError;
-use zx_agent::transcript::{CustomMessage, CustomType, TranscriptQuery};
-use zx_agent::{Agent, Session, SessionOptions, compaction};
+use zx_ai::{Image, Usage};
+use zx_app::builtin::images::fit;
 use zx_app::shutdown::next_event;
+use zx_core::events::{RunOutcome, RunReport};
+use zx_core::input::{Input, PendingInput};
+use zx_core::session::SessionError;
+use zx_core::transcript::{CustomMessage, CustomType, TranscriptQuery};
+use zx_core::{Agent, Session, SessionOptions, compaction};
 
 use super::progress::{RunEvents, RunUpdate};
 use super::render::Ending;

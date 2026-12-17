@@ -1,7 +1,7 @@
 //! 经长连接到达的内容（人们的消息与卡片点击），以及通道发出的文本与卡片。
 
 use serde_json::{Value, json};
-use zx_agent::events::ApprovalResult;
+use zx_core::events::ApprovalResult;
 use zx_util::sync::lock;
 
 use super::FeishuChannel;

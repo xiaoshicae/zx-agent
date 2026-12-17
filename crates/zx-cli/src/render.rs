@@ -2,9 +2,9 @@
 //! 参数与错误来自模型、工具与服务器，所以这里输出的任何内容都不能操控终端。
 
 use serde_json::Value;
-use zx_agent::ai::{AssistantMessage, StopReason};
-use zx_agent::builtin::tools::{EDIT_FILE, PATCH_DETAIL, WRITE_FILE};
-use zx_agent::events::{EventKind, Interruption};
+use zx_ai::{AssistantMessage, StopReason};
+use zx_app::builtin::tools::{EDIT_FILE, PATCH_DETAIL, WRITE_FILE};
+use zx_core::events::{EventKind, Interruption};
 use zx_util::text::clip;
 
 /// 审批中内联显示的参数字符串的字符数；更长或多行的字符串改为缩进的块。

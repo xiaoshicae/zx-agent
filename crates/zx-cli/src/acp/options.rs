@@ -9,9 +9,9 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{Error, ErrorCode};
 use anyhow::Result;
-use zx_agent::Session;
-use zx_agent::ai::{Provider, Reasoning};
-use zx_agent::session::SessionError;
+use zx_ai::{Provider, Reasoning};
+use zx_core::Session;
+use zx_core::session::SessionError;
 
 use super::models::Models;
 
@@ -113,7 +113,7 @@ mod tests {
     use std::collections::HashMap;
 
     use agent_client_protocol::v1::schema::{SessionConfigKind, SessionConfigSelectOptions};
-    use zx_agent::ai::ModelMeta;
+    use zx_ai::ModelMeta;
 
     use super::*;
 

@@ -5,11 +5,12 @@ use std::io::IsTerminal;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use zx_agent::ai::{
+use zx_ai::{
     AssistantMessage, ContentBlock, Delta, Message, Role, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
 };
-use zx_agent::compaction::{self, Outcome};
-use zx_agent::events::{Event, EventKind, RunReport};
+use zx_core::compaction;
+use zx_core::compaction::Outcome;
+use zx_core::events::{Event, EventKind, RunReport};
 use zx_util::sync::lock;
 use zx_util::text::{amount, clip};
 
@@ -368,8 +369,8 @@ fn tone(severity: Severity) -> Tone {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use zx_agent::builtin::tools::{EDIT_FILE, PATCH_DETAIL};
-    use zx_agent::events::RunOutcome;
+    use zx_app::builtin::tools::{EDIT_FILE, PATCH_DETAIL};
+    use zx_core::events::RunOutcome;
 
     use super::*;
     use crate::test_support;

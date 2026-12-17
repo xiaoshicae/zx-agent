@@ -38,7 +38,7 @@
 | D21 | 唯一入口是 `Agent`、`Session` 与由调用方读取的 `Run`；`Runner`、`StepLoop`、`LoopConfig` 与 `Toolbox` 是内核内部类型 |
 | D22 | 摘要功能统一叫 compaction：操作及其记录、模块、类型与 ID 都叫 compaction；summary 只指 compaction 产出的文本、它的限额与要这段文本的请求（`kind: summary`）；任务请求叫 task（`kind: task`） |
 | D23 | 领域词只有 Session、Run、Step、ToolCall 四层：一次任务请求及其工具调用叫 step，不叫 turn（turn 只指 ACP 与 chat 里一次提问到回答）。运行结果用过去分词：`completed`、`truncated`、`failed`、`cancelled`、`timed_out`；预算用完是 `budget_exhausted` 并写明哪一项，因为退出码与 IM 回复要逐个区分预算。会话的记录树叫 transcript |
-| D24 | 库与接入方式分开：SDK `zx-agent` 只再导出 `zx-core`、`zx-ai`、两个 provider 与 `zx-builtin`；命令行、IM 服务与新的接入方式是建在库上的独立 crate，要共用配置的经应用层 `zx-app`，它不依赖命令行解析、ACP 与 IM。`zx-util`（共用小工具）与 `zx-ai-http`（两个 provider 共用的 HTTP 部分）不属于 API；测试设施在只作测试依赖的 `zx-testing`，测试替身经 feature 打开、不进生产 API |
+| D24 | 库与接入方式分开（布局按 D62）：库是内核 `zx-core`、模型层 `zx-ai` 与应用层 `zx-app`；命令行、IM 服务与新的接入方式是建在库上的独立 crate，要共用配置的经 `zx-app`，它不依赖命令行解析、ACP 与 IM。`zx-util`（共用小工具）与 `zx_ai::http`（两个 provider 共用的 HTTP 部分）不属于 API；测试设施在只作测试依赖的 `zx-testing`，测试替身经 feature 打开、不进生产 API |
 | D25 | 会话写入失败、超时或写入中被丢弃后自行关闭，由 `Agent` 从存储重开。文件工具按路径排队修改，队列由宿主传入，一个进程的所有会话共用一个；取消调用不提前让出 |
 | D26 | 预算与计数按整次运行累计，重试与溢出恢复共用；续写是否还有预算由内核判断。配置费用预算后，任务请求在钩子选定最终模型后校验单价，摘要与溢出恢复也校验；无法计价时在发送前失败 |
 | D27 | IM 的路由只分派消息；运行、排队与空闲的会话数以及每个会话待处理消息的数量与字节都有上限。打开会话都要先取得运行名额；运行结束时没读到的插话留给下一次运行；第一次为对话建会话前先读它之前的消息（D16） |
@@ -46,7 +46,7 @@
 | D29 | 内核只留机制：内核定义记录格式与存储接口，自带的存储只有 `MemoryStore`；只有一个程序或一种存储用的代码不在内核；内核的文档与报错用 Rust 字段名，不提命令行参数与 agent 文件的键；只有内核写的审计记录（请求、摘要、工具调用的开始）没有公开的写入方法。`zx-app` 只放各程序都要的装配与收尾，不打印，要说的返回给宿主；只有一个程序用的行为留在那个程序里 |
 | D30 | 自动摘要只在请求得到回答、摘要却不可用时暂停（出错、断流或超时不暂停），上下文再增长两次成功摘要之间的那段后再试，同一个失败付费的频率不超过正常摘要；暂停不挡上下文溢出后的恢复（每次运行至多一次）：溢出的上下文只有摘要才放得下，挡住它会话就只能手动摘要或新建；token 阈值按会话当时的模型取窗口（同 pi 的 `shouldCompact`）。IM 的每个平台是 `zx-im` 的 `platform` 下的同层模块，互不引用，带着自己的 `im.toml` 段与 `PlatformFactory`（D34）；飞书在默认开启的 feature `feishu` 后 |
 | D31 | 模型请求的失败由 provider 归类：`zx-ai` 只定义中立的种类（`ProviderErrorKind`），重试与上下文溢出恢复只看种类，没有种类的失败不重试；HTTP 状态、错误码与措辞属于哪一类是协议与厂商的知识，只写在 provider 的 crate 里 |
-| D32 | `zx-builtin` 与内核同一规则（D29）：设置类型自己校验，文档与报错用自己的字段名，`zx-app` 把错误换成 `config.toml` 的键并给出程序的默认值；执行器自己决定 shell 并为提示词描述自己；命令策略的程序清单可以追加，续写的提示语可以替换，都不新增配置键 |
+| D32 | `zx-app` 的 `builtin` 与内核同一规则（D29）：设置类型自己校验，文档与报错用自己的字段名，`zx-app` 把错误换成 `config.toml` 的键并给出程序的默认值；执行器自己决定 shell 并为提示词描述自己；命令策略的程序清单可以追加，续写的提示语可以替换，都不新增配置键 |
 | D33 | IM 收到的每条消息先写入 backlog（trait `Backlog`）再确认投递，写入会话、已回复或有意丢弃之后才删除，去重也只由它做。消息的凭证与配额作为输入的 hold 交给内核（D28），写入会话后才释放。停止时没写入会话的消息留到下次启动、不再回复；崩溃落在写入会话与删除记录之间时重复处理一次，先接受，不为此改会话格式 |
 | D34 | 宿主经 `zx_app::Application` 给 agent 加部件只用三个动词：`add_*` 在自带的旁边加一个，`set_*` 换掉唯一的那个，`register_*` 登记由配置按名字选用的实现（`provider.api`、`execution`，IM 平台经 `Program::register_platform`）；会话存储是交给 `build` 的 `SessionPlace`。宿主的部件与自带的同等对待，名字重复时 `build` 报错；只有声明隔离的执行环境允许 `permissions.approveAll`。自建的 zx-im 经 `Program::customize` 用同样的动词。用法见 [LIBRARY.md](LIBRARY.md#与命令行共用配置) |
 | D35 | 被取消的运行为整批工具调用写下结果（未开始的记为未执行，执行中被打断的按有无副作用说明）；只有运行没能写下结果时（崩溃、宿主丢弃 `Run`、会话写入失败）与失败或被取消的回答里的调用，由下一次运行补写（不变量 10）。被取消打断的钩子回调不算钩子失败 |
@@ -62,7 +62,7 @@
 | D45 | 配置文件里的占位符：字符串值可以写 `${NAME}`、`${NAME:-默认值}`、`${NAME-默认值}`，`$$` 写字面的 `$`；写环境变量名的键都已去掉，改在值里引用。凭据也可以写字面值（同 pi），凭据引用的变量对命令隐藏，值都在工具输出中脱敏。不支持 pi 的 `$NAME`（与正文的 `$` 混淆，写了报错）与 `!命令`（从配置文件执行命令）。没用现成的库：`shellexpand` 与 `subst` 都会展开不带花括号的 `$NAME` |
 | D46 | 代理：`config.toml` 的 `[proxy]` 用于程序自己的全部出网连接（模型、MCP、IM 平台的 REST 与 WebSocket、追踪导出），写了就只用它；没写时 HTTP 请求读环境变量中的代理，长连接直连。只支持 `http://` 代理；agent 执行的命令不受影响。库中是 `ai::Proxy` |
 | D47 | 跳过审批：`run`、`chat`、`acp` 的 `--dangerously-skip-approvals` 让一次运行不询问任何审批（含 agent 的 `ask`），拒绝规则照旧；是 D17 的唯一例外，配置与项目文件都打不开它，zx-im 没有这个开关。不要求隔离，以 root 运行且执行环境不隔离时拒绝启动。默认不开：Claude Code、Gemini CLI 与 Codex CLI 跳过审批都要显式开启，不询问的默认只适合有隔离的部署（容器执行加 `approveAll`）。库中是 `Overrides::asking`（`Asking::Never`） |
-| D48 | 外部评审后的规则：① 自动放行没放行时，审批原因写明没满足哪一条；② `run` 没人回答审批、bash 不询问且执行环境不隔离时打印 `[bash]`，root 只在跳过审批时拒绝；③ 落盘的工具结果按 `toolOutput.maxAgeDays` 保留；④ `edit_file` 与 `write_file` 经同目录的新文件改名替换原文件，会改变文件身份时原地写。不做：错误类型全面换成枚举（规则 03）、MCP 的 stdio（D8）、把 `files` 移出 zx-builtin、让容器中的调用并发（每次约 3 次 `docker exec`，相对模型请求不大） |
+| D48 | 外部评审后的规则：① 自动放行没放行时，审批原因写明没满足哪一条；② `run` 没人回答审批、bash 不询问且执行环境不隔离时打印 `[bash]`，root 只在跳过审批时拒绝；③ 落盘的工具结果按 `toolOutput.maxAgeDays` 保留；④ `edit_file` 与 `write_file` 经同目录的新文件改名替换原文件，会改变文件身份时原地写。不做：错误类型全面换成枚举（规则 03）、MCP 的 stdio（D8）、把 `files` 移出 `builtin`、让容器中的调用并发（每次约 3 次 `docker exec`，相对模型请求不大） |
 | D49 | 第二轮外部评审后的规则：① 服务端要求的重试等待超过 60 秒时不再重试（同 pi）；② IM 平台调用的限流等待合计至多 20 秒，短于出站时限 30 秒，要求更久时立即以“被限流”失败；③ 传输错误只写服务地址的 origin；④ OpenAI 兼容服务的 usage 缺某个计数时保留原值；⑤ 错误措辞按具体短语判断；⑥ IM 审批只给一次性授权。不做：两个 provider 共用读流程、读个别服务商放在别处的 usage（用到时按 D10 显式开启）、拆 crate、细分 `ImError` 与配置错误、IM 的指标导出（D42）、Responses API（第 5 节） |
 | D50 | 第三轮外部评审后的规则：① 配置文件的表在读取处写出全部字段（规则 05）；② zx-core 的单元测试按 `lib.rs` 的模块清单检查模块引用；③ 事件流新增类型或字段时 `schemaVersion` 不变；④ `TranscriptStore::headers` 不给出其他格式的会话。不做：合并配置的三层表示、`Config` 字段私有化、notices 结构化、追踪导出放进 feature、一次报出全部校验错误、登记部件时就报名字冲突、合并运行层的文件、裁剪 `Session` 与公开 API、hold 换成具名 trait、为会话自行关闭另发事件 |
 | D51 | 内核不提供打包的接口与斜杠命令：部件只有两处给出，所有会话共用的进 `AgentConfig`，属于一个会话的由 `SessionSetup` 给出、随会话释放；一组部件一起交付时由宿主的注册代码完成，不重新编译的扩展走 MCP。理由：打包的接口只是建 agent 时取一次的几张清单，运行中的能力都在 `HookContext` 上；斜杠命令是各入口自己的输入约定。以后要按配置选用包或运行时加载，形状是安装函数，放在应用层 |
@@ -72,10 +72,11 @@
 | D55 | IM 服务与命令行的规则：① 聊天自己的设置只在建服务时核对一次（`Server::new` 返回 `Result`），换名单时不再核对；② 平台的地址在建 channel 时检查，错误里不写地址本身；③ `DailyLimit` 自己校验（`DailyLimit::new`）；④ 平台调用的出站时限是常量 30 秒；⑤ `--deltas` 须与 `--output jsonl` 同用 |
 | D56 | 重读名单不让聊天按别的设置开始服务：重读时比较文件给聊天的 `[[chats]]` 项与生效中的那一项，重读前不在名单里、两项不同的聊天等重启才服务，已在名单里的聊天仍用生效中的设置，都记 `deferred`。理由：否则本该用只读 agent、只让值班的人审批的聊天，会先按默认的 agent 与审批人服务，日志里看不出来。库的 `Access::replace` 不核对设置，由宿主决定 |
 | D57 | 会话格式版本 16：删去头部的 `model`、`compaction` 记录的 `firstKeptEntryId` 与摘要请求里重复的 provider、模型与输出上限，这些事实各有一处原本；版本 15 及更早的会话被拒绝，不写升级代码（还没有使用者）。此后的规则见 D15 |
-| D58 | 模型层的规则：① 流只以一个 `StreamEvent::End` 结束，成败看 `stop_reason`；② `AssistantMessage::tool_calls` 返回借用的迭代器；③ 空的 API key 不论怎样给出都不带凭据；④ 回答的 `provider` 与 `model` 须是 provider 的名字与请求的模型（推理内容按这两个字段回放，D10）；⑤ 类型按主题分模块，只有实现 provider 才用的项在 `zx_ai::provider`；⑥ 用户消息是具名的 `UserMessage`；⑦ 选项方法叫 `Provider::provider_options`；⑧ 结束流的共用件（`Failure`、`Answer`、`end`）在 `zx_ai::provider`，第三方 provider 不必依赖 `zx-ai-http` |
+| D58 | 模型层的规则：① 流只以一个 `StreamEvent::End` 结束，成败看 `stop_reason`；② `AssistantMessage::tool_calls` 返回借用的迭代器；③ 空的 API key 不论怎样给出都不带凭据；④ 回答的 `provider` 与 `model` 须是 provider 的名字与请求的模型（推理内容按这两个字段回放，D10）；⑤ 类型按主题分模块，只有实现 provider 才用的项在 `zx_ai::provider`；⑥ 用户消息是具名的 `UserMessage`；⑦ 选项方法叫 `Provider::provider_options`；⑧ 结束流的共用件（`Failure`、`Answer`、`end`）在 `zx_ai::provider`，第三方 provider 不必打开 `zx-ai` 的 feature `http` |
 | D59 | 毫秒时钟（`now_ms`、`duration_ms`）与 `create_private_dir` 在 `zx-util`：几个 crate 都用，与模型无关。不下沉：两个程序的 `connect` 与 `with_model_hint`、两个 `http_client`（依赖 reqwest）、两个 `exists`、过期文件的清理（按规则 08 保留重复）、只让属主读的文件权限 |
 | D60 | 增量摘要，会话格式版本 17：摘要读取边界之前的上下文，生效的摘要代替它替换的记录，不再每次读取全部原始记录（会话越长摘要请求越大，超过 2 MiB 后只能新建会话）。事实仍只能引用边界之前的原始记录，沿用上一份摘要的事实引用它方括号里的条目，不引用摘要本身；被纠正的记录照旧让读过它的摘要失效。由会话还原的摘要请求随之改变，按 D15 提高版本号；版本 16 的会话被拒绝，不写兼容代码（用户同意） |
 | D61 | 会话记录层只用 transcript 的词，存储只有一个接口：`TranscriptStore` 按会话 ID 创建、打开、追加（`append(id, seq, json)`）、关闭（同步的 `close`）、读取与列出，去掉每个会话一个的 `SessionLog` 与 `LogRecord`；`Transcript` 持有私有的写入守卫，丢弃时调用 `close`。契约：只有 `Transcript` 调用 `append` 与 `close`；每次成功的 `create` 或 `open` 恰好对应一次 `close`，失败或被丢弃的不调用，所以存储在最后一个 `.await` 之后才登记写入者；一次追加失败、超时或被丢弃后不再追加，JSONL 文件写入失败后也不再接受记录；格式版本由 `Transcript::create` 检查，存储不检查。会话不会分叉：已有的 `seq` 一律拒绝；内存与 JSONL（`flock` 与进程内的写入表）在打开时拒绝第二个写入者，数据库允许两个都打开，靠唯一键让后写入同一个 `seq` 的那个失败。`Session*` 改名为 `Transcript*`（如 `TranscriptHeader`、`LoadedTranscript`、`TranscriptQuery`、`TranscriptList`），存储的实现改名为 `MemoryStore` 与 `JsonlStore`，`AgentConfig::storage` 与 `SessionPlace::from_storage` 改名为 `store` 与 `from_store`；`Agent` 与 `Session` 的方法仍叫 session（`list_sessions`、`set_name`），收发记录层的类型（`TranscriptList`、`TranscriptName`）：运行中的叫 session，存下来的叫 transcript；报错仍说 session，不向用户暴露记录层的词。一并整理的记录层 API：`Transcript::branch(Option<&str>)` 代替 `branch` 与 `reset_leaf`，`SummarizedBy::Request` 直接带 `instructions`、去掉 `SummaryRequest`（JSON 不变），`session_name` 与 `append_session_name` 改名为 `name` 与 `append_name`，`measured_context` 收窄为 `pub(crate)`。会话格式版本 18：`session_info` 记录改名为 `name`，头部的 `parentSession` 改名为 `forkedFrom`，JSONL 头部行的标签仍是 `session`；版本 17 的会话被拒绝，不写兼容代码（用户同意）。理由：用户选定 Codex 的风格，一个按 ID 读写的接口比存储加写入日志两层好懂、好维护 |
+| D62 | crate 按功能合并（用户 2026-12-17 定），由 12 个减为 7 个：`zx-ai-openai`、`zx-ai-anthropic` 与 `zx-ai-http` 并进 `zx-ai`，provider 在默认开启的 feature `openai`、`anthropic` 后，二者都打开 `http`；工作区以 `default-features = false` 引用 `zx-ai`，内核不打开 provider，依赖中没有 HTTP 客户端。`zx-builtin` 并进 `zx-app` 的 `builtin` 模块，原来的 feature `mcp` 去掉（`zx-app` 一直需要 MCP 客户端）；代价是只要内核加内置工具的宿主也要依赖 `zx-app` 的配置与追踪导出。只做再导出的 `zx-agent` 删去，它的集成测试按规则 06 分开：测内核的移到 `crates/zx-core/tests/`，会话放在内存里；用到附带实现、会话文件或 HTTP provider 运行的移到 `crates/zx-app/tests/`。测试设施随之分层：工作区不默认打开 `zx-core` 的 `json-schema`（由 `zx-app` 打开），`zx-testing` 用到 `zx-app` 的会话文件辅助在 feature `jsonl` 后；否则内核的测试经 `zx-testing → zx-app` 绕回内核，`--no-default-features` 的检查会被重新打开的 feature 架空 |
 
 ## 4. 当前阶段
 
@@ -113,7 +114,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - MCP 工具的参数 schema 没有大小上限，原样交给模型。
 - JSONL 存储不缓存：`headers` 每次读取范围内每个会话文件的头部，`list` 每次回放匹配的会话；会话很多时再引入索引。
 - 每一步多次重建并复制整个投影；每开一个会话都重建所有会话共用的部分并重新编译工具参数的 JSON Schema。都没有量过耗时，会话或 IM 的会话多起来时再优化。
-- 两个 HTTP provider 发请求与读事件流的流程仍大体相同；再下沉到 `zx-ai-http` 涉及 D24 的分层，单独设计。
+- 两个 HTTP provider 发请求与读事件流的流程仍大体相同；再下沉到 `zx_ai::http` 要引入回调，单独设计。
 - ACP：运行中不显示扩展要求显示的消息（回放时显示）；不显示扩展记下的状态与恢复时补写的调用结果；通知队列无界（SDK 的 `send_notification` 不等待）；还没有用量中的花费、会话模式（会改变权限，按 D17 不由客户端决定）、计划、`session/fork` 与内嵌资源。
 - 图片每次请求都重发，图片多时请求体可能超出服务的上限（被归为上下文过长）；每张按约 1200 token 估算，不按尺寸。音频与视频不收。
 - IM 平台的连接刚建立就被断开时立即重连，退避每次重置；是否计入退避未定。

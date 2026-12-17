@@ -1,6 +1,6 @@
 [package]
 name = "zx-ai"
-description = "Model layer of zx-agent: message types, the streaming event protocol and the provider contract"
+description = "Model layer of zx-agent: message types, the streaming event protocol, the provider contract and the providers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,14 @@ publish.workspace = true
 workspace = true
 
 [features]
+default = ["openai", "anthropic"]
+# The OpenAI-compatible Chat Completions provider (`openai`).
+openai = ["http"]
+# The Anthropic Messages API provider (`anthropic`).
+anthropic = ["http"]
+# What the HTTP providers share, and the client the program's other HTTP clients send through
+# its proxies with (`http`); hidden, not part of the API.
+http = ["dep:anyhow", "dep:reqwest", "dep:tokio", "tokio/macros", "tokio/time"]
 # The scripted provider `faux::FauxProvider`, for the tests of the crates built on this one;
 # off in every other build. It streams its answers from Tokio tasks.
 testing = ["dep:tokio"]
@@ -18,13 +26,17 @@ testing = ["dep:tokio"]
 [dependencies]
 zx-util.workspace = true
 
+anyhow = { workspace = true, optional = true }
 async-trait.workspace = true
 futures.workspace = true
+reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt"], optional = true }
 tokio-util.workspace = true
 
 [dev-dependencies]
-# The scripted provider's own tests run on Tokio's test runtime.
+# The unit tests of the scripted provider, the providers and `http::request` run on Tokio's
+# test runtime.
 tokio = { workspace = true, features = ["macros", "rt"] }
+proptest.workspace = true

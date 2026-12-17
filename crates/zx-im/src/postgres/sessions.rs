@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use tokio_postgres::Row;
-use zx_agent::transcript::{
+use zx_core::transcript::{
     LoadedTranscript, TranscriptHeader, TranscriptList, TranscriptQuery, TranscriptStore, Unreadable,
 };
 
@@ -161,8 +161,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    use zx_agent::ai::Message;
-    use zx_agent::transcript::{TRANSCRIPT_VERSION, Transcript};
+    use zx_ai::Message;
+    use zx_core::transcript::{TRANSCRIPT_VERSION, Transcript};
 
     use super::super::test_support::leading;
     use super::*;

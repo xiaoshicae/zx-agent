@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use zx_agent::builtin::tools::BASH;
-use zx_agent::tools::{Effects, Tool};
+use zx_core::tools::{Effects, Tool};
 
 use super::Approvals;
 use crate::assembly::Asking;
 use crate::assembly::execution::ExecutorFactory;
+use crate::builtin::tools::BASH;
 use crate::config::Permissions;
 
 /// 说明哪些调用要询问的提示词段落的名字。
@@ -150,8 +150,8 @@ impl Asked {
 mod tests {
     use async_trait::async_trait;
     use serde_json::{Value, json};
-    use zx_agent::ai::ToolDef;
-    use zx_agent::tools::{ToolContext, ToolOutput};
+    use zx_ai::ToolDef;
+    use zx_core::tools::{ToolContext, ToolOutput};
 
     use super::*;
     use crate::assembly::execution::built_in;

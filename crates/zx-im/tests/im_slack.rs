@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use zx_agent::ai::{Proxies, Proxy};
-use zx_agent::events::ApprovalResult;
+use zx_ai::{Proxies, Proxy};
+use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, ImChannel, ImError, ImageRef,
     Inbound, MessageId, MessageRef, Post, Replacement, Said, SlackChannel, SlackConfig, UserId,

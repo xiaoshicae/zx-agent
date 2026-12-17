@@ -10,7 +10,7 @@
 //! - `usage`：每天的工作用量（[`UsageStore`]）
 //! - `test_support`（只在测试时编译）：每个测试一个数据库，各在自己的 schema 里
 //!
-//! [`TranscriptStore`]: zx_agent::transcript::TranscriptStore
+//! [`TranscriptStore`]: zx_core::transcript::TranscriptStore
 //! [`Backlog`]: crate::Backlog
 //! [`StatusStore`]: crate::StatusStore
 //! [`UsageStore`]: crate::UsageStore

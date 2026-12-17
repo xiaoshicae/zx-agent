@@ -23,8 +23,8 @@ use tokio::sync::{AcquireError, OwnedSemaphorePermit, TryAcquireError, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use zx_agent::session::SessionError;
-use zx_agent::transcript::CustomMessage;
+use zx_core::session::SessionError;
+use zx_core::transcript::CustomMessage;
 
 use self::cards::Card;
 pub(super) use self::commands::Command;

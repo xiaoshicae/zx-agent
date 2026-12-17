@@ -6,9 +6,9 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{ListSessionsRequest, LoadSessionRequest, SessionId, SessionInfo};
 use agent_client_protocol::{Client, Error, ErrorCode};
 use anyhow::{Context, Result};
-use zx_agent::Session;
-use zx_agent::transcript::ListedTranscript;
 use zx_app::{ConfiguredAgent, resolve_cwd};
+use zx_core::Session;
+use zx_core::transcript::ListedTranscript;
 use zx_util::stdio::eprint_line;
 
 use super::updates::{ClientSupport, Updates};

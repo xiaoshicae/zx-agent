@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use zx_agent::builtin::mcp::Server;
-use zx_agent::tools::{Effects, Tool};
+use zx_core::tools::{Effects, Tool};
 
+use crate::builtin::mcp::Server;
 use crate::config::{Config, Credentials, McpServerSettings};
 
 /// 连接 `config` 中的 MCP 服务器，每个都有自己的时限：返回它们的工具（按 `[[mcp]]` 的顺序），

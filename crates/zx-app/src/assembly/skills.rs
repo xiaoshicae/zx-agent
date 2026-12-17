@@ -4,12 +4,12 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_agent::ai::ToolDef;
-use zx_agent::builtin::tools::paging::{Links, Pager, read_text};
-use zx_agent::builtin::tools::truncate::MAX_BYTES;
-use zx_agent::builtin::tools::{READ_CANCELLED, parse_args, unless_cancelled};
-use zx_agent::tools::{Effects, Tool, ToolContext, ToolOutput};
+use zx_ai::ToolDef;
+use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 
+use crate::builtin::tools::paging::{Links, Pager, read_text};
+use crate::builtin::tools::truncate::MAX_BYTES;
+use crate::builtin::tools::{READ_CANCELLED, parse_args, unless_cancelled};
 use crate::config::{MAX_CONFIG_FILE_BYTES, READ_SKILL, Skill};
 
 /// read_skill 工具：读取 agent 某个 skill 的正文。它不执行任何东西，也不改变任何工具或策略。

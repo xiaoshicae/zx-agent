@@ -46,8 +46,8 @@ jobs:
         run: cargo +stable clippy --locked --all-targets -- -D warnings
       - name: Clippy for the kernel without its default features
         run: cargo +stable clippy --locked -p zx-core --no-default-features --all-targets -- -D warnings
-      - name: Clippy for zx-builtin without its default features
-        run: cargo +stable clippy --locked -p zx-builtin --no-default-features --all-targets -- -D warnings
+      - name: Clippy for the model layer without its providers
+        run: cargo +stable clippy --locked -p zx-ai --no-default-features --all-targets -- -D warnings
       - name: Clippy for zx-im without its default features
         run: cargo +stable clippy --locked -p zx-im --no-default-features --all-targets -- -D warnings
       - name: Build documentation
@@ -107,8 +107,8 @@ jobs:
       # workspace, where every feature is on.
       - name: Test the kernel without its default features
         run: cargo +stable test --locked -p zx-core --no-default-features
-      - name: Test zx-builtin without its default features
-        run: cargo +stable test --locked -p zx-builtin --no-default-features
+      - name: Test the model layer without its providers
+        run: cargo +stable test --locked -p zx-ai --no-default-features
       - name: Test zx-im without its default features
         run: cargo +stable test --locked -p zx-im --no-default-features
       - name: Run container tests against Docker

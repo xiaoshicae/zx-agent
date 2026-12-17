@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use opentelemetry::trace::SpanContext;
 use tokio::sync::mpsc;
-use zx_agent::ai::{Message, StopReason, Usage};
-use zx_agent::events::{ApprovalResult, Event, EventKind, Interruption, RequestKind, RunOutcome};
-use zx_agent::hooks::{Hook, HookContext, HookResult};
+use zx_ai::{Message, StopReason, Usage};
+use zx_core::events::{ApprovalResult, Event, EventKind, Interruption, RequestKind, RunOutcome};
+use zx_core::hooks::{Hook, HookContext, HookResult};
 
 /// 观察它所注册到的 agent 的运行，把 span 需要的事件传给导出任务。它从不等待、从不失败，
 /// 所以按顺序看到每个事件，包括被取消的运行的事件。由 [`Telemetry::hook`](super::Telemetry::hook)
@@ -253,7 +253,7 @@ impl Signal {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::ai::Role;
+    use zx_ai::Role;
 
     use super::*;
     use crate::otel::test_support::event;
