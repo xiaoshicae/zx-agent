@@ -1,6 +1,5 @@
-//! An HTTP proxy on this machine: it forwards a request written with an absolute URL to the
-//! server the URL names, and opens a tunnel for `CONNECT`, piping both ways; it records what
-//! each client asked for, with the credentials it sent.
+//! 本机上的 HTTP 代理：把以绝对 URL 写出的请求转发给 URL 指明的服务器，对 `CONNECT`
+//! 打开隧道并双向转发；记录每个客户端要求了什么，以及它发送的凭据。
 
 use std::sync::{Arc, Mutex};
 
@@ -9,30 +8,30 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::http::{Request, read_request};
 
-/// What a client asked the proxy for.
+/// 客户端向代理要求的内容。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyRequest {
-    /// `CONNECT host:port`, or the method and the absolute URL of a request it forwarded.
+    /// `CONNECT host:port`，或代理转发的请求的方法与绝对 URL。
     pub line: String,
-    /// The `Proxy-Authorization` the client sent.
+    /// 客户端发送的 `Proxy-Authorization`。
     pub authorization: Option<String>,
 }
 
-/// A running proxy, until the test's runtime ends.
+/// 运行中的代理，直到测试的运行时结束。
 pub struct FakeProxy {
-    /// Where it listens, `127.0.0.1:<port>`.
+    /// 它监听的地址，`127.0.0.1:<port>`。
     pub address: String,
     asked: Arc<Mutex<Vec<ProxyRequest>>>,
 }
 
 impl FakeProxy {
-    /// Start listening.
+    /// 开始监听。
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();
-        // Ends with the test's runtime, as do the connections it serves.
+        // 随测试的运行时一起结束，它服务的连接也一样。
         tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 tokio::spawn(serve(client, log.clone()));
@@ -41,8 +40,7 @@ impl FakeProxy {
         Self { address, asked }
     }
 
-    /// Its URL, `http://` with `user_info` (`user:password`, escaped as a URL writes it)
-    /// before the address when given.
+    /// 它的 URL：`http://`，给出 `user_info`（`user:password`，按 URL 的写法转义）时放在地址之前。
     pub fn url(&self, user_info: Option<&str>) -> String {
         match user_info {
             Some(user_info) => format!("http://{user_info}@{}", self.address),
@@ -50,13 +48,13 @@ impl FakeProxy {
         }
     }
 
-    /// What the clients have asked for so far, in order.
+    /// 到目前为止各客户端要求的内容，按顺序排列。
     pub fn asked(&self) -> Vec<ProxyRequest> {
         self.asked.lock().unwrap().clone()
     }
 }
 
-/// Serve one client: record its request, then tunnel or forward it.
+/// 服务一个客户端：记录它的请求，然后建立隧道或转发。
 async fn serve(mut client: TcpStream, asked: Arc<Mutex<Vec<ProxyRequest>>>) {
     let Some(request) = read_request(&mut client).await else {
         return;
@@ -72,7 +70,7 @@ async fn serve(mut client: TcpStream, asked: Arc<Mutex<Vec<ProxyRequest>>>) {
         (destination, Some(head))
     };
     let Ok(mut server) = TcpStream::connect(destination.as_str()).await else {
-        // The client may be gone.
+        // 客户端可能已经离开。
         client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await.ok();
         return;
     };
@@ -86,12 +84,12 @@ async fn serve(mut client: TcpStream, asked: Arc<Mutex<Vec<ProxyRequest>>>) {
             server.write_all(&request.body).await.unwrap();
         }
     }
-    // Ends when either side closes.
+    // 任一方关闭时结束。
     tokio::io::copy_bidirectional(&mut client, &mut server).await.ok();
 }
 
-/// The server a request with an absolute URL is for, `host:port`, and the request's head as
-/// that server takes it: the path alone, without the headers meant for the proxy.
+/// 带绝对 URL 的请求要发往的服务器 `host:port`，以及那个服务器接收的请求头部：只有路径，
+/// 不含发给代理的请求头。
 fn origin_form(request: &Request) -> (String, Vec<u8>) {
     let rest = request.path.strip_prefix("http://").unwrap();
     let (destination, path) = match rest.split_once('/') {

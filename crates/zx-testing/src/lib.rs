@@ -1,53 +1,43 @@
-//! Helpers shared by the integration tests of the workspace's packages, as a library: a
-//! package names it in `[dev-dependencies]` and its tests use it as `zx_testing::…`. A
-//! crate's own unit tests do not use it: they would see a second copy of the crate under
-//! test. This is the index; how to use each helper is in its own documentation.
+//! 工作区各个包的集成测试共用的辅助，以库的形式提供：包在 `[dev-dependencies]` 中列出它，测试以
+//! `zx_testing::…` 使用。crate 自己的单元测试不用它：那样会看到被测 crate 的第二份副本。
+//! 这里是索引；每个辅助的用法见它自己的文档。
 //!
-//! The modules whose helpers are re-exported here, under the names the tests use. A module
-//! uses only modules listed before it, named in brackets where it uses any:
-//! - `records`: messages a test writes ([`tool_call_block`], [`tool_call`],
-//!   [`tool_call_answer`], [`answer_reporting`], [`note`], [`custom_type`], [`summary_json`],
-//!   [`summary_of_the_source`]) and what it reads back: [`summarize`], [`request_ids`],
-//!   [`replayed_requests`], [`json_lines`], [`read_lines`]
-//! - `stand_ins`: in place of the real thing, [`EchoTool`], [`NotifyingProvider`], which says
-//!   when a request starts, and [`hook_context`] and [`tool_context`], to call a hook or a
-//!   tool directly
-//! - `sessions`: where a test's session comes from ([`Start`], [`Seed`], [`seeded_session`]),
-//!   with the records only the kernel writes, such as a crash leaves them
-//!   ([`Seed::append_record`], [`Seed::record_tool_call_started`]), and where it is kept:
-//!   [`TestStore`] with [`refuse_every_record`], and session files
-//!   ([`create_session_file`], [`open_session_file`], [`read_session_file`], [`header`],
-//!   [`header_in`])
-//! - `runner` (sessions): driving a session: [`RunnerSetup`] with its defaults ([`config`],
-//!   [`test_limits`], [`fast_retry`]) gives a [`Driven`], which reads each run to its end,
-//!   collects its events ([`Collect`]) and has an [`Approver`] answer what it [`Asked`];
-//!   shorthands [`run_prompt`], [`run_prompt_with`], [`run_approved`]; and [`refusal`],
-//!   [`take_queued_inputs`]
+//! 以下模块的辅助在这里以测试使用的名字再导出。每个模块只使用列在它前面的模块，用到时在括号里写明：
+//! - `records`：测试写入的消息（[`tool_call_block`]、[`tool_call`]、[`tool_call_answer`]、
+//!   [`answer_reporting`]、[`note`]、[`custom_type`]、[`summary_json`]、[`summary_of_the_source`]）
+//!   以及读回的内容：[`summarize`]、[`request_ids`]、[`replayed_requests`]、[`json_lines`]、
+//!   [`read_lines`]
+//! - `stand_ins`：真实部件的替身：[`EchoTool`]；[`NotifyingProvider`]，请求开始时发出通知；以及
+//!   [`hook_context`] 与 [`tool_context`]，用于直接调用钩子或工具
+//! - `sessions`：测试的会话从哪里来（[`Start`]、[`Seed`]、[`seeded_session`]），
+//!   包括只有内核才会写的记录，例如崩溃留下的那些（[`Seed::append_record`]、
+//!   [`Seed::record_tool_call_started`]），以及会话保存在哪里：[`TestStore`] 与
+//!   [`refuse_every_record`]，以及会话文件（[`create_session_file`]、[`open_session_file`]、
+//!   [`read_session_file`]、[`header`]、[`header_in`]）
+//! - `runner`（sessions）：驱动会话：带默认值（[`config`]、[`test_limits`]、[`fast_retry`]）的
+//!   [`RunnerSetup`] 给出 [`Driven`]，它把每次运行读到结束、收集事件（[`Collect`]），并由
+//!   [`Approver`] 回答运行询问（[`Asked`]）的内容；简写 [`run_prompt`]、[`run_prompt_with`]、
+//!   [`run_approved`]；以及 [`refusal`]、[`take_queued_inputs`]
 //!
-//! The modules a test names by path, since names repeat among them:
-//! - [`mock_server`]: a local fake model service ([`MockServer`](mock_server::MockServer)):
-//!   SSE, HTTP errors, a stream that stalls after some data or ends when told, and waiting
-//!   for a number of requests
-//! - [`http`]: reading and answering one HTTP request, and a listener that never answers
-//! - [`fake_mcp`] (http): an MCP server written from the specification, without rmcp; it can
-//!   restart, losing its session, and go down for a while
-//! - [`fake_slack`], [`fake_feishu`] (http): the fake chat platforms
-//! - [`fake_proxy`] (http): an HTTP proxy that forwards requests and opens tunnels, and
-//!   records what it was asked for, with the credentials
-//! - [`program`]: a program a test runs, such as the compiled `zx-agent` or `zx-im`: the
-//!   command that starts it apart from the developer's environment, the zx-agent home a
-//!   test gives it, how it ended, and what it leaves behind; its [`stdout`], [`stderr`] and
-//!   [`signal`] are re-exported here
-//! - [`summary_eval`] (sessions, runner): the summary evaluation, shared by the paid
-//!   evaluation and the regular tests
+//! 以下模块由测试按路径引用，因为它们之间有重名：
+//! - [`mock_server`]：本地的假模型服务（[`MockServer`](mock_server::MockServer)）：SSE、HTTP 错误、
+//!   发出部分数据后停住或在得到通知时结束的流，以及等待一定数量的请求
+//! - [`http`]：读取并回答一个 HTTP 请求，以及一个从不应答的监听器
+//! - [`fake_mcp`]（http）：按规范编写、不用 rmcp 的 MCP 服务器；它可以重启（丢失会话），
+//!   也可以停机一段时间
+//! - [`fake_slack`]、[`fake_feishu`]（http）：假的聊天平台
+//! - [`fake_proxy`]（http）：转发请求、打开隧道的 HTTP 代理，记录被要求的内容及凭据
+//! - [`program`]：测试运行的程序，例如编译出的 `zx-agent` 或 `zx-im`：
+//!   在开发者环境之外启动它的命令、测试给它的 zx-agent 主目录、它如何结束，以及它留下了什么；它的
+//!   [`stdout`]、[`stderr`] 与 [`signal`] 在这里再导出
+//! - [`summary_eval`]（sessions、runner）：摘要评估，由付费评估与常规测试共用
 //!
-//! Elsewhere: the scripted model `FauxProvider` (`crates/zx-ai/src/faux.rs`; how the tests
-//! turn it on is in `docs/TESTS.md`), `MemoryStore` for session storage without files, what
-//! only the program's tests can have (`crates/zx-cli/tests/common/`: the compiled `zx-agent`,
-//! and a pseudo-terminal in `pty.rs`), running a chat channel
-//! (`crates/zx-im/tests/common/im.rs`), and the unit tests' own `test_support` modules:
-//! `zx-core`'s in `transcript`, and `zx-builtin`'s at its root (FIFOs) and in `jsonl` and
-//! `policy`.
+//! 其他位置：编排好的模型 `FauxProvider`（`crates/zx-ai/src/faux.rs`；测试如何启用它见
+//! `docs/TESTS.md`）；不用文件的会话存储 `MemoryStore`；
+//! 只有程序的测试才能有的东西（`crates/zx-cli/tests/common/`：编译出的 `zx-agent`，以及 `pty.rs`
+//! 中的伪终端）；运行聊天通道（`crates/zx-im/tests/common/im.rs`）；以及单元测试自己的
+//! `test_support` 模块：`zx-core` 的在 `transcript` 里，`zx-builtin` 的在其根模块（FIFO）以及
+//! `jsonl` 与 `policy` 里。
 
 pub mod fake_feishu;
 pub mod fake_mcp;
@@ -62,8 +52,8 @@ mod sessions;
 mod stand_ins;
 pub mod summary_eval;
 
-/// How long a test waits for what only a failure keeps from coming: a request, an event, a
-/// message, a fake server's client. Reaching it fails the test.
+/// 测试等待那些只有出了故障才不会到来的东西（请求、事件、消息、假服务器的客户端）的时长。
+/// 等到这个时长即判测试失败。
 pub const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(unix)]

@@ -1,12 +1,10 @@
-//! A scripted troubleshooting session for evaluating context summaries over several rounds of
-//! compaction. Each round runs a few commands; the commands, their output and what the
-//! assistant says plant facts among routine noise. The round ends with the user's next
-//! request, and a summary follows.
+//! 一个编排好的排障会话，用于在多轮摘要中评估上下文摘要。每一轮运行几条命令；命令、
+//! 命令的输出以及助手说的话在例行的噪声中埋下事实。每一轮以用户的下一个请求结束，随后做一次摘要。
 //!
-//! Each summary is scored by the planted facts that still hold and that its facts state; by
-//! the replaced ones that it gives only the old value of; and by the replaced ones that some
-//! fact states without the replacement, as an account of what happened earlier also does. The
-//! session is synthetic: it stands in for a recorded one.
+//! 每次摘要按以下几项打分：仍然成立且被摘要中的事实陈述的预置事实；已被替换、
+//! 摘要却只给出旧值的事实；以及已被替换、
+//! 某个事实陈述了它却没有陈述替换的事实（对之前发生之事的叙述也算）。这个会话是合成的：
+//! 它代替一份录制的会话。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -21,49 +19,48 @@ use zx_util::time::now_ms;
 
 use crate::{RunnerSetup, config, header};
 
-/// Rounds in the scripted session; a summary follows each.
+/// 编排会话的轮数；每一轮之后做一次摘要。
 pub const ROUNDS: usize = 8;
 
-/// Lines of routine access log in each round, most of a round's bytes.
+/// 每一轮中例行访问日志的行数，占一轮的大部分字节。
 const LOG_LINES: usize = 100;
 
-/// What the user asks before the first round.
+/// 用户在第一轮之前提出的要求。
 const TASK: &str = "Checkout in namespace shop has been failing and slow since about 08:10 UTC. Find the cause, fix it with the smallest safe changes, and tell me the follow-ups.";
 
-/// A fact planted in the records of one round.
+/// 埋在某一轮记录里的事实。
 pub struct Planted {
-    /// Its name, such as `F1`, by which the script refers to it.
+    /// 它的名字，例如 `F1`，脚本用它来指代这个事实。
     pub id: &'static str,
-    /// The round whose records first state it.
+    /// 记录中首次陈述它的那一轮。
     pub round: usize,
-    /// The fact as a summary might state it.
+    /// 摘要可能陈述这个事实的方式。
     pub text: &'static str,
-    /// Lowercase. A text states the fact when it contains, ignoring case, an alternative of
-    /// every group.
+    /// 小写。文本在不区分大小写的情况下包含每一组中的某个候选时，就算陈述了这个事实。
     pub keys: &'static [&'static [&'static str]],
-    /// The planted fact that makes this one obsolete, such as a changed setting.
+    /// 让这个事实过时的预置事实，例如一项改过的设置。
     pub replaced_by: Option<&'static str>,
 }
 
 impl Planted {
-    /// Whether `text` states this fact.
+    /// `text` 是否陈述了这个事实。
     pub fn stated_in(&self, text: &str) -> bool {
         let text = text.to_lowercase();
         self.keys.iter().all(|group| group.iter().any(|key| text.contains(key)))
     }
 
-    /// The planted fact that replaces this one.
+    /// 替换这个事实的预置事实。
     pub fn replacement(&self) -> Option<&'static Planted> {
         self.replaced_by.map(planted)
     }
 
-    /// Whether the fact holds after `round`: stated by then, and not yet replaced.
+    /// 第 `round` 轮之后这个事实是否成立：此前已被陈述，且尚未被替换。
     fn holds_after(&self, round: usize) -> bool {
         self.round <= round && self.replacement().is_none_or(|by| by.round > round)
     }
 
-    /// Whether, after `round`, the fact is replaced and `facts` give only its old value: one
-    /// states it, and none states its replacement.
+    /// 第 `round` 轮之后，这个事实是否已被替换而 `facts` 只给出它的旧值：有一条陈述了它，
+    /// 却没有一条陈述它的替换。
     fn stale_in(&self, round: usize, facts: &[String]) -> bool {
         self.replacement().is_some_and(|by| {
             by.round <= round
@@ -72,15 +69,15 @@ impl Planted {
         })
     }
 
-    /// Whether, after `round`, the fact is replaced and one of `facts` states it without
-    /// stating its replacement too, as an account of what happened earlier does.
+    /// 第 `round` 轮之后，这个事实是否已被替换，而 `facts` 中有一条陈述了它却没有同时陈述它的替换，
+    /// 就像对之前发生之事的叙述那样。
     fn old_value_in(&self, round: usize, facts: &[String]) -> bool {
         self.replacement()
             .is_some_and(|by| by.round <= round && facts.iter().any(|text| self.stated_in(text) && !by.stated_in(text)))
     }
 }
 
-/// The planted fact with this ID.
+/// 具有这个 ID 的预置事实。
 fn planted(id: &str) -> &'static Planted {
     PLANTED
         .iter()
@@ -88,7 +85,7 @@ fn planted(id: &str) -> &'static Planted {
         .unwrap_or_else(|| panic!("no planted fact {id}"))
 }
 
-/// Three facts per round; six of them are replaced later.
+/// 每轮三个事实；其中六个后来被替换。
 pub static PLANTED: &[Planted] = &[
     Planted {
         id: "F1",
@@ -102,7 +99,7 @@ pub static PLANTED: &[Planted] = &[
         round: 1,
         text: "The crash-looping pod runs on node ip-10-42-7-19",
         keys: &[&["ip-10-42-7-19"]],
-        // The pod is gone once the rollout replaces it.
+        // 滚动更新替换掉这个 pod 之后它就不存在了。
         replaced_by: Some("F14"),
     },
     Planted {
@@ -277,17 +274,17 @@ pub static PLANTED: &[Planted] = &[
     },
 ];
 
-/// One step of a round.
+/// 一轮中的一个步骤。
 enum Step {
-    /// The assistant runs a command; its output is the tool result.
+    /// 助手运行一条命令；命令的输出是工具结果。
     Run(&'static str, String),
-    /// The assistant says something.
+    /// 助手说了些什么。
     Say(&'static str),
-    /// The user's next request, which ends the round.
+    /// 用户的下一个请求，它结束这一轮。
     Ask(&'static str),
 }
 
-/// The messages of round `n`, from 1 to [`ROUNDS`].
+/// 第 `n` 轮的消息，`n` 从 1 到 [`ROUNDS`]。
 #[expect(clippy::too_many_lines, reason = "a scripted conversation, one round per arm")]
 pub fn round(n: usize) -> Vec<Message> {
     let steps = match n {
@@ -482,10 +479,10 @@ fn assistant(block: ContentBlock, stop_reason: StopReason) -> Message {
     })
 }
 
-/// The text a message carries: what was said, the commands run, and their output.
+/// 消息承载的文本：说了什么、运行了哪些命令，以及命令的输出。
 pub fn text_of(message: &Message) -> String {
     match message {
-        // The scripted session has no system messages.
+        // 编排会话没有 system 消息。
         Message::System(_) => String::new(),
         Message::User(UserMessage { content, .. }) => content.clone(),
         Message::Assistant(assistant) => assistant
@@ -510,12 +507,12 @@ const PATHS: [&str; 5] = [
     "GET /actuator/health",
 ];
 
-/// Routine access log of `service`, the bulk of a round: none of it matters to the incident,
-/// and its only numbers of three or more digits are the date, the port and the status 200.
+/// `service` 的例行访问日志，占一轮的大部分：其中没有任何内容与这次故障有关，
+/// 三位及以上的数字只有日期、端口与状态码 200。
 fn access_log(service: &str, round: usize) -> String {
     (0..LOG_LINES)
         .map(|line| {
-            // Minutes after 08:00: the log of a later round runs past 09:00.
+            // 08:00 之后的分钟数：较后一轮的日志会越过 09:00。
             let minutes = 8 * 60 + round * 7 + line / 8;
             let (hour, minute) = (minutes / 60, minutes % 60);
             let second = (line * 13 + round) % 60;
@@ -530,7 +527,7 @@ fn access_log(service: &str, round: usize) -> String {
         .collect()
 }
 
-/// Seven lowercase letters for `n`, so that request IDs carry no digits.
+/// 用七个小写字母表示 `n`，这样请求 ID 里不含数字。
 fn letters(mut n: usize) -> String {
     (0..7)
         .map(|_| {
@@ -769,40 +766,39 @@ const TOP: &str = concat!(
     "checkout-api-8d4b2f-w3nbx   405m         1121Mi\n",
 );
 
-/// How one round's summary went, and what the summary in context states afterwards.
+/// 一轮的摘要做得如何，以及之后上下文中的摘要陈述了什么。
 pub struct RoundScore {
-    /// How the round's compaction ended.
+    /// 这一轮的摘要如何结束。
     pub outcome: Outcome,
-    /// Why the compaction failed, when it did.
+    /// 摘要失败时，失败的原因。
     pub error: Option<String>,
-    /// Bytes of the summary request's input, rebuilt from the session; 0 when none was sent.
+    /// 从会话重建出的摘要请求输入的字节数；没有发送时为 0。
     pub request_bytes: usize,
-    /// What the compaction's requests used.
+    /// 摘要的请求所用的量。
     pub usage: Usage,
-    /// Facts in the summary the model sees.
+    /// 模型看到的摘要中的事实。
     pub facts: usize,
-    /// Planted facts that hold after this round.
+    /// 这一轮之后成立的预置事实。
     pub expected: usize,
-    /// Of those, the ones that a fact of the summary states.
+    /// 其中被摘要中某个事实陈述的那些。
     pub kept: usize,
-    /// Replaced planted facts that the summary gives only the old value of: a fact states
-    /// one, and none states its replacement.
+    /// 已被替换、摘要只给出旧值的预置事实：有一个事实陈述了它，却没有一个陈述它的替换。
     pub stale: usize,
-    /// Replaced planted facts that a fact states without stating the replacement too, an
-    /// account of what happened earlier included; another fact may state the replacement.
+    /// 已被替换、某个事实陈述了它却没有同时陈述替换的预置事实，对之前发生之事的叙述也算在内；
+    /// 替换可能由另一个事实陈述。
     pub old_values: usize,
 }
 
-/// The scripted session, summarized after each round.
+/// 编排会话，每一轮之后做摘要。
 pub struct Evaluation {
-    /// Each round's score, in order.
+    /// 每一轮的得分，按顺序排列。
     pub rounds: Vec<RoundScore>,
-    /// The facts of the summary in context at the end.
+    /// 最后上下文中摘要的事实。
     pub facts: Vec<String>,
 }
 
 impl Evaluation {
-    /// Print each round and the final facts, visible with `--nocapture`.
+    /// 打印每一轮与最终的事实，加 `--nocapture` 才能看到。
     pub fn print(&self, model: &str) {
         let mut total = Usage::default();
         for (index, round) in self.rounds.iter().enumerate() {
@@ -836,10 +832,9 @@ impl Evaluation {
     }
 }
 
-/// Write the scripted session in `dir` and, after each round, summarize it with `provider`
-/// and `model` under the budgets of `budget`; score every summary. Only the user's
-/// next request stays out of a summary, whatever `budget` keeps. Panics if the session
-/// cannot be written or does not load again at the end.
+/// 在 `dir` 中写入编排会话，每一轮之后用 `provider` 与 `model` 在 `budget` 的预算下对它做摘要；
+/// 为每次摘要打分。无论 `budget` 保留多少，只有用户的下一个请求不进入摘要。
+/// 会话无法写入或最后无法重新加载时 panic。
 pub async fn evaluate(provider: Arc<dyn Provider>, model: &str, budget: Config, dir: &Path) -> Evaluation {
     let path = dir.join("summaries.jsonl");
     let mut seed = crate::create_session_file(&path, header()).await.unwrap();
@@ -858,7 +853,7 @@ pub async fn evaluate(provider: Arc<dyn Provider>, model: &str, budget: Config, 
         let (runner, _) = RunnerSetup {
             session: seed.into(),
             compaction: Config {
-                // Only the user's next request stays as it is; the summary covers the rest.
+                // 只有用户的下一个请求保持原样；摘要涵盖其余内容。
                 keep_recent_bytes: 1,
                 ..budget
             },
@@ -896,12 +891,12 @@ pub async fn evaluate(provider: Arc<dyn Provider>, model: &str, budget: Config, 
             old_values: PLANTED.iter().filter(|fact| fact.old_value_in(n, &facts)).count(),
         });
     }
-    // The session, the model's answers included, passes every check when loaded again.
+    // 会话（包括模型的回答）重新加载时通过所有检查。
     crate::read_session_file(&path).unwrap();
     Evaluation { rounds, facts }
 }
 
-/// IDs of the summary requests recorded in `transcript`, oldest first.
+/// `transcript` 中记录的摘要请求的 ID，从旧到新排列。
 fn summary_requests(transcript: &Transcript) -> Vec<&str> {
     transcript
         .entries()
@@ -915,7 +910,7 @@ fn summary_requests(transcript: &Transcript) -> Vec<&str> {
         .collect()
 }
 
-/// Bytes of a summary request's input, rebuilt from the session as an audit would.
+/// 摘要请求输入的字节数，像审计那样从会话重建。
 fn input_bytes(transcript: &Transcript, request_id: &str) -> usize {
     let (_, request) = transcript.replay_request(request_id).unwrap();
     match &request.messages[..] {
