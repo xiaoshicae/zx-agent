@@ -10,7 +10,7 @@ use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_core::events::{EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult, RequestPlan, RequestSettings};
 use zx_core::tools::Tool;
-use zx_testing::{EchoTool, RunnerSetup, config, fast_retry, header, replayed_requests};
+use zx_testing::{EchoTool, RunnerSetup, Seed, config, fast_retry, header, replayed_requests};
 
 /// 只在第一个步骤使用 `model` 与高推理级别，并记录它看到的内容。
 struct FirstStepUpgrade {
@@ -47,8 +47,6 @@ impl Hook for Lower {
 
 #[tokio::test]
 async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_records_them() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": "hi"})),
         FauxStep::text("done"),
@@ -63,8 +61,10 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
             seen: seen.clone(),
         }),
     );
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let (runner, events) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
+        session: seed.into(),
         ..RunnerSetup::new(agent_config)
     }
     .build()
@@ -87,10 +87,12 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
         ]
     );
     // 钩子看到的是配置的设置，以及即将发送的上下文。
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen[0].0, 1);
-    assert_eq!(seen[0].1.model, "test-model");
-    assert_eq!(seen[0].2, provider.requests()[0].messages.len());
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].0, 1);
+        assert_eq!(seen[0].1.model, "test-model");
+        assert_eq!(seen[0].2, provider.requests()[0].messages.len());
+    }
     let started: Vec<String> = events
         .events()
         .iter()
@@ -100,8 +102,8 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
         })
         .collect();
     assert_eq!(started, ["big-model", "test-model"]);
-    // 每个请求都能从会话文件按它所用的设置重建。
-    let replayed = replayed_requests(&zx_testing::read_session_file(&path).unwrap());
+    // 每个请求都能从存储的会话记录按它所用的设置重建。
+    let replayed = replayed_requests(&stored.snapshot().await);
     assert_eq!(replayed, provider.requests());
 }
 

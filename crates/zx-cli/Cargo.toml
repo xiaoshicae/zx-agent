@@ -36,7 +36,7 @@ uuid.workspace = true
 [dev-dependencies]
 # The tests script the model with `faux::FauxProvider`.
 zx-ai = { workspace = true, features = ["testing"] }
-zx-testing.workspace = true
+zx-testing = { workspace = true, features = ["jsonl"] }
 
 async-trait.workspace = true
 # Images for the tests of prompts that attach them.

@@ -14,7 +14,8 @@ workspace = true
 # The providers that `provider.api` names, and the HTTP client of `[proxy]`'s checks, of the MCP
 # client and of the trace export.
 zx-ai = { workspace = true, features = ["anthropic", "openai"] }
-zx-core.workspace = true
+# Every agent it assembles checks tool arguments against their schemas.
+zx-core = { workspace = true, features = ["json-schema"] }
 zx-util.workspace = true
 
 anyhow.workspace = true
@@ -40,7 +41,7 @@ uuid.workspace = true
 [dev-dependencies]
 # The tests script the model with `faux::FauxProvider`.
 zx-ai = { workspace = true, features = ["testing"] }
-zx-testing.workspace = true
+zx-testing = { workspace = true, features = ["jsonl"] }
 
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 proptest.workspace = true

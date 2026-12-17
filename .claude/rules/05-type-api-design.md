@@ -11,5 +11,5 @@ paths:
 - **数值与切片**：用 `try_from` 并处理失败，不用 `as` 截断或换号（`cast_*` lint）；可以证明不会溢出时用 `expect("原因")`。切片可能切在 UTF-8 字符中间或越界，用 `get`、`is_char_boundary`。
 - **derive**：`Clone`、`PartialEq`、`Default` 只在语义成立时 derive，不为了让某处能编译而加。持有资源（文件、连接、子进程）的类型通常不应该是 `Clone`。
 - **带容器级 `#[serde(default)]` 的结构**（配置文件的表，如 `RawConfig`、`RawPermissions`）：读取它的地方用写出全部字段、不带 `..` 的解构（`let Self { a, b } = self;`），不用的字段写 `字段: _` 并注明原因：serde 生成的代码会读每个字段，漏读的键不触发 dead_code 警告而被静默忽略，解构漏写字段则编译报错（E0027）。参照 `crates/zx-app/src/config/agent_file.rs` 的 `AgentFile::apply`。
-- **持久化和对外的格式**：字段名用 camelCase。带标签的枚举照同类的已有类型写：消息和内容块沿用 pi 的 camelCase（`toolResult`、`toolCall`），会话条目、事件、流式增量用 snake_case（`context_edit`）。格式由 `crates/zx-ai/src/message/tests.rs` 的 `messages_keep_the_session_file_format`、`crates/zx-app/tests/hook_contract.rs` 与 `crates/zx-app/tests/request_audit.rs` 对固定会话的还原保护：它们失败说明格式变了；变的是持久化格式时按不变量 5 处理。
+- **持久化和对外的格式**：字段名用 camelCase。带标签的枚举照同类的已有类型写：消息和内容块沿用 pi 的 camelCase（`toolResult`、`toolCall`），会话条目、事件、流式增量用 snake_case（`context_edit`）。格式由 `crates/zx-ai/src/message/tests.rs` 的 `messages_keep_the_session_file_format`、`crates/zx-core/tests/hook_contract.rs` 与 `crates/zx-core/tests/request_audit.rs` 对固定会话的还原保护：它们失败说明格式变了；变的是持久化格式时按不变量 5 处理。
 - **公开 API**：现在没有使用者，改公开 API 不算成本。给公开 trait 新增方法时提供默认实现（参照 `Tool::execution_mode`）。

@@ -18,7 +18,7 @@
 | `zx-app` | 应用层，命令行、IM 服务与其他宿主共用：附带的实现（`builtin`：内置工具、执行环境（本机与容器）、命令与规则策略、续写、脱敏、落盘、会话文件存储（JSONL）、MCP、图片的适配），`config.toml` 与 agent 文件（`config`）、装配 agent 的 `Application`、追踪导出（`otel`）、进程收尾（`shutdown`）。不知道命令行、终端与协议，不打印，要说的返回给宿主 |
 | `zx-cli` | 程序 `zx-agent`（代码都在库里，`main.rs` 只调用它）：参数、输出与退出码；agent 经 `zx_app::Application` 得到 |
 | `zx-im` | 程序 `zx-im`（同上）：`ImChannel` 与由 `im.toml` 的段建出它的 `PlatformFactory`、按会话分派的 `Server`、各平台、Postgres 存储（feature `feishu` 与 `postgres` 默认开启）、`im.toml`、参数、操作日志与退出码；agent 经 `zx_app::Application` 得到，宿主自己的程序经 `Program` 加平台与部件 |
-| `zx-testing` | 各包集成测试共用的测试设施，只作 `[dev-dependencies]`，不依赖 `zx-im`；crate 自己的单元测试不用它 |
+| `zx-testing` | 各包集成测试共用的测试设施，只作 `[dev-dependencies]`，不依赖 `zx-im`；crate 自己的单元测试不用它。用到 `zx-app` 的会话文件辅助在 feature `jsonl` 后，`zx-core` 的测试不打开它：否则经 `zx-app` 绕回内核，重新打开内核关掉的 feature |
 
 设计取舍（改动前先理解原因；括号里是 `docs/ROADMAP.md` 的决策编号）：
 
@@ -36,7 +36,7 @@
 根目录的 `Cargo.toml` 是虚拟 workspace，在根目录运行覆盖全部 crate；加 `-p <crate>` 或在 `crates/<crate>` 里运行只处理那一个。
 
 - 格式：`cargo fmt -- --config group_imports=StdExternalCrate`（按规则 01 给导入分组）
-- lint：`cargo clippy --all-targets -- -D warnings`，零警告。改到以下部分时另跑 `cargo clippy -p <crate> --no-default-features --all-targets -- -D warnings`，检查关掉默认 feature 的构建：`zx-core` 的工具校验（feature `json-schema`）、`zx-ai` 的 provider 与 HTTP 部分（`openai`、`anthropic`、`http`）、`zx-im`（`feishu` 与 `postgres`）
+- lint：`cargo clippy --all-targets -- -D warnings`，零警告。改到以下部分时另跑 `cargo clippy -p <crate> --no-default-features --all-targets -- -D warnings`，检查关掉默认 feature 的构建：`zx-core` 的工具校验（feature `json-schema`，工作区不默认打开，由 `zx-app` 打开）、`zx-ai` 的 provider 与 HTTP 部分（`openai`、`anthropic`、`http`）、`zx-im`（`feishu` 与 `postgres`）
 - 测试：`cargo test`，不需要网络和 API key。只跑一个文件：`cargo test --test step_loop`；按名字过滤：`cargo test retries_transient`。zx-im 的 Postgres 存储测试没有 `ZX_TEST_POSTGRES_URL` 时跳过，起库的命令见 `docs/TESTS.md`
 - 文档：`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`（引号不能省），零警告，断掉的文档链接也算
 - MSRV：`cargo +1.88.0 check --all-targets`，用到新语法或新标准库 API 时运行
@@ -88,7 +88,7 @@
 | provider | 遵守不变量 1；每个失败归入 `ProviderErrorKind`，服务的状态、错误码与措辞属于哪一种只写在 provider 的 crate 里，解析与归类写单元测试；用 `ai::provider` 的事件通道与 `end` 结束流，走 HTTP 的另用 `zx_ai::http` 的共用件。由 `provider.api` 按名字选用的再实现 `zx_app::ProviderFactory` | `crates/zx-app/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
 | 工具 | 遵守不变量 8；参数是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-app/src/builtin/tools/` |
 | 策略 | 无法判断时返回 `Deny`，所有策略取最严的结论；钩子不做放行判断 | `crates/zx-app/src/builtin/policy/` |
-| 钩子 | 回调必须异步让出执行权，`transform_context` 不能追加 system 消息；运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-app/tests/hook_contract.rs` |
-| 会话存储 | 实现 `TranscriptStore`：`append` 存好才返回，已有的 `seq` 拒绝而不覆盖（`check_seq`）；第二个写入者在打开或追加时失败；在最后一个 `.await` 之后才把调用方登记为写入者，`close` 是同步的、不等慢操作；接口里不出现文件路径；列出时用 `TranscriptList::new` 排序与截断（整份读出再回放的用 `TranscriptList::replay`），读头部时把读得出的头部都交给 `TranscriptQuery::arrange_headers` | `crates/zx-core/src/transcript/memory.rs`；数据库式的 `crates/zx-app/tests/session_storage.rs` 的 `TableStore` |
+| 钩子 | 回调必须异步让出执行权，`transform_context` 不能追加 system 消息；运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-core/tests/hook_contract.rs` |
+| 会话存储 | 实现 `TranscriptStore`：`append` 存好才返回，已有的 `seq` 拒绝而不覆盖（`check_seq`）；第二个写入者在打开或追加时失败；在最后一个 `.await` 之后才把调用方登记为写入者，`close` 是同步的、不等慢操作；接口里不出现文件路径；列出时用 `TranscriptList::new` 排序与截断（整份读出再回放的用 `TranscriptList::replay`），读头部时把读得出的头部都交给 `TranscriptQuery::arrange_headers` | `crates/zx-core/src/transcript/memory.rs`；数据库式的 `crates/zx-core/tests/session_storage.rs` 的 `TableStore` |
 | 接入方式（如 Web 服务） | 独立的 crate，不放进库（`zx-core`、`zx-ai`、`zx-app`）：只要内核时依赖 `zx-core`；与命令行共用配置时依赖 `zx-app`，经 `Application` 得到 agent（D34），收尾用 `zx_app::shutdown` | `crates/zx-cli`、`crates/zx-im` |
 | IM 平台 | `zx-im` 的 `platform` 下一个模块实现 `ImChannel`：收到的消息经 `Inlet` 先存入 backlog 再确认投递（去重也在这里）；用 `platform.rs` 的共用件（地址检查 `address` 与 `ApiBase`、一次投递的存入 `keep`、限频 `Pacer` 与 `RateLimitWaits`、`split_text`、`next_message`、`Connection` 与 `Ended`），文案用 `CardLabels`。它的 `im.toml` 段、默认的变量名、要对命令隐藏的密钥变量与 `PlatformFactory` 都在这个模块里，在 `platform::built_in` 登记；可选的平台放在 cargo feature 后 | `crates/zx-im/src/platform/slack.rs`；`crates/zx-im/tests/im_server/main.rs` 的 `FakeChannel` |

@@ -14,9 +14,14 @@ workspace = true
 # Only ever a dev-dependency. It does not turn on the scripted provider of zx-ai (the feature
 # `testing`): a member's dependencies are built with every build of the whole workspace, the
 # release build too, so each package's tests turn it on themselves.
+[features]
+# Sessions kept in session files (`create_session_file`, `open_session_file`), with zx-app's
+# `JsonlStore`. The kernel's tests leave it off: zx-app depends on the kernel.
+jsonl = ["dep:zx-app"]
+
 [dependencies]
 zx-ai.workspace = true
-zx-app.workspace = true
+zx-app = { workspace = true, optional = true }
 zx-core.workspace = true
 zx-util.workspace = true
 

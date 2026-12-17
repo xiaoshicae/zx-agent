@@ -16,8 +16,8 @@ use zx_core::session::SessionError;
 use zx_core::transcript::Entry;
 use zx_testing::summary_eval::{PLANTED, Planted, ROUNDS, evaluate, round, text_of};
 use zx_testing::{
-    EchoTool, NotifyingProvider, RunnerSetup, Seed, config, create_session_file, fast_retry, header, open_session_file,
-    replayed_requests, seeded_session, summarize, summary_json,
+    EchoTool, NotifyingProvider, RunnerSetup, Seed, config, fast_retry, header, replayed_requests, seeded_session,
+    summarize, summary_json,
 };
 
 fn budget() -> Config {
@@ -319,9 +319,8 @@ async fn a_repeated_compaction_reads_the_previous_summary_and_what_followed_it()
 
 #[tokio::test]
 async fn the_latest_summary_covers_a_boundary_before_its_own_when_an_edit_omits_the_message_it_keeps() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session.jsonl");
-    let mut seed = create_session_file(&path, header()).await.unwrap();
+    let mut seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let old = seed.append_old_observation().await;
     seed.append_message(Message::user("next task")).await.unwrap();
     let boundary = seed.append_message(Message::user("follow-up")).await.unwrap();
@@ -339,7 +338,7 @@ async fn the_latest_summary_covers_a_boundary_before_its_own_when_an_edit_omits_
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     drop(runner);
     // 钩子可以省略任何消息，包括摘要保留下来的那条。
-    let mut seed = open_session_file(&path).await.unwrap();
+    let mut seed = stored.open().await.unwrap();
     seed.append_context_edit(&boundary, None).await.unwrap();
     let (runner, _) = RunnerSetup {
         session: seed.into(),
@@ -1172,10 +1171,15 @@ fn cited(id: &Value, text: &str, fact: &Planted) -> Vec<Value> {
 
 #[tokio::test]
 async fn the_evaluation_scores_a_summarizer_that_keeps_every_fact_as_keeping_them_all() {
-    let dir = tempfile::tempdir().unwrap();
     let provider = Arc::new(FauxProvider::new((0..ROUNDS).map(|_| FauxStep::compute(oracle))));
 
-    let evaluation = evaluate(provider, "faux-model", Config::default(), dir.path()).await;
+    let evaluation = evaluate(
+        provider,
+        "faux-model",
+        Config::default(),
+        Seed::in_memory(header()).await,
+    )
+    .await;
 
     // 捕获下来；断言失败时显示。
     evaluation.print("faux-model");

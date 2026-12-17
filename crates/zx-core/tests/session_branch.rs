@@ -1,6 +1,5 @@
 //! 在会话内切换分支：`Session::branch` 把对话移到其树上的另一点，`inspect` 在空闲时读取这棵树。
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -11,16 +10,19 @@ use zx_core::events::RunOutcome;
 use zx_core::session::SessionError;
 use zx_core::tools::Tool;
 use zx_core::transcript::Entry;
-use zx_testing::{Driven, EchoTool, NotifyingProvider, RunnerSetup, config, header, summarize};
+use zx_testing::{Driven, EchoTool, NotifyingProvider, RunnerSetup, Seed, StoredSession, config, header, summarize};
 
-async fn file_session(file: &Path, provider: Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> Driven {
+/// 存储中的新会话，以 `provider` 与 `tools` 运行；连同它在存储中的位置返回，供测试重新打开。
+async fn stored_session(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> (Driven, StoredSession) {
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(file, header()).await.unwrap().into(),
+        session: seed.into(),
         ..RunnerSetup::new(config(provider, tools))
     }
     .build()
     .await;
-    runner
+    (runner, stored)
 }
 
 /// `matches` 接受的第一个消息条目的 ID。
@@ -45,14 +47,12 @@ fn answer_id(session: &Driven, text: &str) -> String {
 
 #[tokio::test]
 async fn branching_to_an_earlier_answer_continues_there_and_keeps_the_branch_left_behind() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([
         FauxStep::text("one"),
         FauxStep::text("two"),
         FauxStep::text("three"),
     ]));
-    let session = file_session(&file, provider.clone(), vec![]).await;
+    let (session, stored) = stored_session(provider.clone(), vec![]).await;
     session.prompt("first").await.unwrap();
     session.prompt("second").await.unwrap();
     let one = answer_id(&session, "one");
@@ -79,8 +79,8 @@ async fn branching_to_an_earlier_answer_continues_there_and_keeps_the_branch_lef
         .unwrap();
     assert_eq!(parent.as_deref(), Some(one.as_str()));
     drop(session);
-    // 重新打开后，文件从它结尾的地方继续：在新分支上；旧分支保留。
-    let reopened = zx_testing::open_session_file(&file).await.unwrap();
+    // 重新打开后，会话从它结尾的地方继续：在新分支上；旧分支保留。
+    let reopened = stored.open().await.unwrap();
     assert_eq!(
         summarize(&reopened.messages()),
         ["user:first", "assistant:one", "user:third", "assistant:three"]
@@ -90,20 +90,18 @@ async fn branching_to_an_earlier_answer_continues_there_and_keeps_the_branch_lef
         .iter()
         .filter(|entry| matches!(entry, Entry::Message(entry) if matches!(entry.message, Message::User(_))))
         .count();
-    assert_eq!(users, 3, "the branch left behind stays in the file");
+    assert_eq!(users, 3, "the branch left behind stays in the session");
 }
 
 #[tokio::test]
 async fn a_prompt_after_going_back_to_an_answer_tells_the_model_that_its_calls_started() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let echo = Arc::new(EchoTool::new("echo"));
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": "hi"})),
         FauxStep::text("done"),
         FauxStep::text("again"),
     ]));
-    let session = file_session(&file, provider.clone(), vec![echo.clone()]).await;
+    let (session, _) = stored_session(provider.clone(), vec![echo.clone()]).await;
     session.prompt("first").await.unwrap();
     assert_eq!(echo.calls.load(Ordering::SeqCst), 1);
     let calling = entry_id(
@@ -129,10 +127,8 @@ async fn a_prompt_after_going_back_to_an_answer_tells_the_model_that_its_calls_s
 
 #[tokio::test]
 async fn branching_to_the_root_starts_the_conversation_over_in_the_same_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([FauxStep::text("one"), FauxStep::text("fresh")]));
-    let session = file_session(&file, provider.clone(), vec![]).await;
+    let (session, stored) = stored_session(provider.clone(), vec![]).await;
     session.prompt("first").await.unwrap();
 
     session.branch(None).unwrap();
@@ -140,7 +136,7 @@ async fn branching_to_the_root_starts_the_conversation_over_in_the_same_session(
 
     assert_eq!(summarize(&provider.requests()[1].messages), ["user:new"]);
     drop(session);
-    let reopened = zx_testing::open_session_file(&file).await.unwrap();
+    let reopened = stored.open().await.unwrap();
     assert_eq!(summarize(&reopened.messages()), ["user:new", "assistant:fresh"]);
     let roots = reopened
         .entries()

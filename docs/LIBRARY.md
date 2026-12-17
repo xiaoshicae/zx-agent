@@ -29,7 +29,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 循环各处的观察与改写 | `hooks::Hook` | `AgentConfig::hooks.push(名字, …)`；按会话保存状态的钩子放 `SessionParts::hooks` | rustdoc 示例；`builtin::redact`、`builtin::continuation` |
 | 模型服务 | `ai::Provider` | `AgentConfig::new(provider, model)` | rustdoc 示例；`ai::openai`、`ai::anthropic` |
 | 会话存储 | `transcript::TranscriptStore` | `AgentConfig::store` | rustdoc 示例；`transcript::MemoryStore`、`builtin::jsonl::JsonlStore` |
-| 摘要 | `compaction::Summarizer` | `AgentConfig::summarizer` | `crates/zx-app/tests/summarizer.rs` |
+| 摘要 | `compaction::Summarizer` | `AgentConfig::summarizer` | `crates/zx-core/tests/summarizer.rs` |
 | 一个会话的工具、钩子与提示词段落 | `agent::SessionSetup` | `AgentConfig::session_setup` | `crates/zx-app/src/assembly/setup.rs` |
 | 内置工具执行命令、读写文件的地方 | `builtin::executor::Executor` | `builtin::tools::executor_tools` 建出跑在它上面的内置工具 | `builtin::executor` 的 `LocalExecutor`、`ContainerExecutor` |
 

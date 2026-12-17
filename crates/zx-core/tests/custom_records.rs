@@ -3,7 +3,7 @@
 use serde_json::json;
 use zx_ai::{Message, UserMessage, UserMessageKind};
 use zx_core::transcript::Transcript;
-use zx_testing::{custom_type, header, note, read_lines, summarize};
+use zx_testing::{Seed, custom_type, header, note, summarize};
 
 #[tokio::test]
 async fn custom_messages_join_the_projection_as_user_messages_and_custom_entries_stay_out() {
@@ -33,31 +33,30 @@ async fn custom_messages_join_the_projection_as_user_messages_and_custom_entries
 
 #[tokio::test]
 async fn custom_records_are_written_with_camel_case_fields_and_reopen() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
-    let mut seed = zx_testing::create_session_file(&path, header()).await.unwrap();
+    let mut seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     seed.append_message(Message::user("first")).await.unwrap();
     seed.append_custom_entry(custom_type("state"), json!(1)).await.unwrap();
     seed.append_custom_message(note("remember")).await.unwrap();
     drop(seed);
 
-    let lines = read_lines(&path);
-    assert_eq!(lines[2]["type"], "custom");
+    let records = stored.records().await;
+    assert_eq!(records[1]["type"], "custom");
     assert_eq!(
-        (lines[2]["customType"].as_str(), lines[2]["data"].as_u64()),
+        (records[1]["customType"].as_str(), records[1]["data"].as_u64()),
         (Some("state"), Some(1))
     );
-    assert_eq!(lines[3]["type"], "custom_message");
+    assert_eq!(records[2]["type"], "custom_message");
     assert_eq!(
         (
-            lines[3]["customType"].as_str(),
-            lines[3]["content"].as_str(),
-            lines[3]["display"].as_bool(),
-            lines[3]["details"]["n"].as_u64()
+            records[2]["customType"].as_str(),
+            records[2]["content"].as_str(),
+            records[2]["display"].as_bool(),
+            records[2]["details"]["n"].as_u64()
         ),
         (Some("note"), Some("remember"), Some(true), Some(1))
     );
-    assert_eq!(lines[3]["parentId"], lines[2]["id"]);
-    let reopened = zx_testing::open_session_file(&path).await.unwrap();
+    assert_eq!(records[2]["parentId"], records[1]["id"]);
+    let reopened = stored.open().await.unwrap();
     assert_eq!(summarize(&reopened.messages()), ["user:first", "user:remember"]);
 }

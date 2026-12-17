@@ -764,6 +764,9 @@ async fn policy_and_tool_see_prepared_arguments_while_the_context_keeps_the_orig
     assert_eq!(answer.tool_calls().next().unwrap().arguments, json!({"cmd": "hi"}));
 }
 
+// 只有按 JSON Schema 校验参数的构建才检查；没有它时参数交给工具自己检查（`zx-core` 的单元测试
+// `without_the_schema_feature_arguments_are_left_to_the_tool`）。
+#[cfg(feature = "json-schema")]
 #[tokio::test]
 async fn prepared_arguments_must_still_match_the_schema() {
     let provider = provider([

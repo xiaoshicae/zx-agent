@@ -314,7 +314,10 @@ async fn summaries_over_eight_rounds_of_a_scripted_session() {
     );
     let provider: Arc<dyn Provider> = Arc::new(endpoint.provider(endpoint.api_key()));
 
-    let evaluation = evaluate(provider, &endpoint.model, budget, &dir).await;
+    let seed = zx_testing::create_session_file(&dir.join("summaries.jsonl"), zx_testing::header())
+        .await
+        .unwrap();
+    let evaluation = evaluate(provider, &endpoint.model, budget, seed).await;
     evaluation.print(&endpoint.model);
 
     // 没有生成的摘要没有得分。

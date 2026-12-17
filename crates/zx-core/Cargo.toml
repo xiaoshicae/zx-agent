@@ -34,9 +34,12 @@ tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# The unit tests script the model with `ai::faux::FauxProvider`.
-zx-ai = { workspace = true, features = ["testing"] }
+# The tests script the model with `ai::faux::FauxProvider`; `tests/request_audit.rs` rebuilds
+# the OpenAI-compatible provider's request bodies.
+zx-ai = { workspace = true, features = ["openai", "testing"] }
+# The helpers the integration tests of the workspace share, without the session files of
+# `jsonl`: they come from zx-app, which would bring this crate's default features back.
+zx-testing.workspace = true
 
-tempfile.workspace = true
 # The doctests start their runtime with `#[tokio::main]`.
 tokio = { workspace = true, features = ["rt-multi-thread"] }

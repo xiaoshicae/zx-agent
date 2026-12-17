@@ -21,7 +21,7 @@ use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::transcript::{Entry, TranscriptName};
 use zx_core::{Run, Session};
 use zx_testing::{
-    Collect, Driven, NotifyingProvider, RunnerSetup, Start, config, header, summarize, take_queued_inputs,
+    Collect, Driven, NotifyingProvider, RunnerSetup, Seed, Start, config, header, summarize, take_queued_inputs,
 };
 
 async fn setup(steps: impl IntoIterator<Item = FauxStep>) -> (Driven, Arc<NotifyingProvider>, Arc<Collect>) {
@@ -330,8 +330,6 @@ async fn switching_models_preserves_history_and_uses_the_new_provider() {
 
 #[tokio::test]
 async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_audit() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([
         FauxStep::text("one"),
         FauxStep::text("two"),
@@ -339,8 +337,10 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
     ]));
     let mut agent_config = config(provider.clone(), vec![]);
     agent_config.reasoning = Some(Reasoning::Low);
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let (session, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&file, header()).await.unwrap().into(),
+        session: seed.into(),
         ..RunnerSetup::new(agent_config)
     }
     .build()
@@ -358,7 +358,7 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
     let sent: Vec<Option<Reasoning>> = provider.requests().iter().map(|request| request.reasoning).collect();
     assert_eq!(sent, [Some(Reasoning::Low), Some(Reasoning::High), None]);
     // 每次改动都是一份新的请求配置，每个请求都能按发送时的样子重建。
-    let transcript = zx_testing::read_session_file(&file).unwrap();
+    let transcript = stored.snapshot().await;
     let ids: Vec<String> = transcript
         .entries()
         .iter()
@@ -741,11 +741,10 @@ async fn without_a_person_to_ask_a_request_takes_no_answer() {
 
 #[tokio::test]
 async fn switching_models_keeps_the_session_header_and_append_only_history() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([FauxStep::text("one")]));
     let started = header();
-    let seed = zx_testing::create_session_file(&file, started.clone()).await.unwrap();
+    let seed = Seed::in_memory(started.clone()).await;
+    let stored = seed.stored();
     let (session, _) = RunnerSetup {
         session: seed.into(),
         ..RunnerSetup::new(config(provider, vec![]))
@@ -753,17 +752,17 @@ async fn switching_models_keeps_the_session_header_and_append_only_history() {
     .build()
     .await;
     session.prompt("first").await.unwrap();
-    let before = std::fs::read(&file).unwrap();
+    let before = stored.records().await;
     let next = Arc::new(FauxProvider::new([FauxStep::text("two")]));
     session.set_model(next, "new-model").unwrap();
     assert_eq!(
-        std::fs::read(&file).unwrap(),
+        stored.records().await,
         before,
         "a model change alone must not rewrite history"
     );
     session.prompt("second").await.unwrap();
-    assert!(std::fs::read(&file).unwrap().starts_with(&before));
-    let reopened = zx_testing::read_session_file(&file).unwrap();
+    assert!(stored.records().await.starts_with(&before));
+    let reopened = stored.snapshot().await;
     assert_eq!(reopened.header(), &started);
     // 头部不写模型：每个请求的模型在为它记录的配置里。
     let models: Vec<&str> = reopened
@@ -782,9 +781,8 @@ async fn switching_models_keeps_the_session_header_and_append_only_history() {
 
 #[tokio::test]
 async fn the_reader_gets_a_message_only_once_it_is_recorded() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
-    let seed = zx_testing::create_session_file(&file, header()).await.unwrap();
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let (session, _) = RunnerSetup {
         session: seed.into(),
@@ -797,14 +795,14 @@ async fn the_reader_gets_a_message_only_once_it_is_recorded() {
     let mut observed = 0;
     while let Some(event) = run.next().await {
         if let EventKind::MessageEnd { message, .. } = &event.event {
-            let stored = zx_testing::read_session_file(&file).unwrap();
-            assert!(stored.messages().contains(message), "{message:?}");
+            let snapshot = stored.snapshot().await;
+            assert!(snapshot.messages().contains(message), "{message:?}");
             observed += 1;
         }
     }
 
     assert_eq!(observed, 2);
-    assert_eq!(zx_testing::read_session_file(&file).unwrap().messages().len(), 2);
+    assert_eq!(stored.snapshot().await.messages().len(), 2);
 }
 
 #[tokio::test]

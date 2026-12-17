@@ -18,9 +18,7 @@ use zx_core::compaction::{Config, TokenTrigger};
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_core::transcript::{Entry, Transcript, TranscriptHeader};
-use zx_testing::{
-    EchoTool, RunnerSetup, Seed, answer_reporting, config, header, read_lines, seeded_session, summary_json,
-};
+use zx_testing::{EchoTool, RunnerSetup, Seed, answer_reporting, config, header, seeded_session, summary_json};
 
 /// 每个输入 token 计 1、每个输出 token 计 2，不限币种：假 provider 报告输入 10、输出 5。
 fn priced() -> ModelMeta {
@@ -38,16 +36,16 @@ fn priced() -> ModelMeta {
 
 #[tokio::test]
 async fn responses_are_priced_by_the_configured_model_and_summed_in_the_report() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": "hi"})),
         FauxStep::text("done"),
     ]));
     let mut config = config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]);
     config.models.insert("test-model".into(), priced());
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&file, header()).await.unwrap().into(),
+        session: seed.into(),
         ..RunnerSetup::new(config)
     }
     .build()
@@ -68,7 +66,9 @@ async fn responses_are_priced_by_the_configured_model_and_summed_in_the_report()
         .collect();
     assert_eq!(costs, [Some(20.0), Some(20.0)]);
     drop(runner);
-    let recorded = read_lines(&file)
+    let recorded = stored
+        .records()
+        .await
         .into_iter()
         .filter(|line| line["message"]["role"] == "assistant")
         .map(|line| line["message"]["usage"]["totalCost"].as_f64())
@@ -448,16 +448,16 @@ async fn the_token_trigger_follows_the_window_of_the_model_the_session_switches_
 
 #[tokio::test]
 async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let config = config(provider.clone(), vec![]);
     let header = TranscriptHeader {
         id: "session-7".into(),
         ..header()
     };
+    let seed = Seed::in_memory(header).await;
+    let stored = seed.stored();
     let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&file, header).await.unwrap().into(),
+        session: seed.into(),
         ..RunnerSetup::new(config)
     }
     .build()
@@ -475,7 +475,9 @@ async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
         .unwrap();
     assert_eq!(replayed.cache_key.as_deref(), Some("session-7"));
     drop(runner);
-    let config_line = read_lines(&file)
+    let config_line = stored
+        .records()
+        .await
         .into_iter()
         .find(|line| line["type"] == "request_config")
         .unwrap();

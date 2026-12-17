@@ -242,18 +242,16 @@ async fn an_empty_conversation_has_nothing_to_continue() {
 }
 
 #[tokio::test]
-async fn continuing_requests_are_rebuilt_from_the_session_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
-    let mut seed = zx_testing::create_session_file(&path, header()).await.unwrap();
+async fn continuing_requests_are_rebuilt_from_the_stored_session() {
+    let mut seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     seed.append_message(Message::user("question")).await.unwrap();
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
     let (runner, _) = runner(&provider, seed.into()).await;
 
     runner.continue_run().await.unwrap();
 
-    let transcript = zx_testing::read_session_file(&path).unwrap();
-    assert_eq!(replayed_requests(&transcript), provider.requests());
+    assert_eq!(replayed_requests(&stored.snapshot().await), provider.requests());
 }
 
 #[tokio::test]

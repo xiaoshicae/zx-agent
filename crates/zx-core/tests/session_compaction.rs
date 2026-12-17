@@ -1,16 +1,17 @@
-//! 存储的会话中的摘要记录：会话文件拒绝它无法加载的记录，运行能接着摘要后的会话继续，包括钩子在内。
+//! 存储的会话中的摘要记录：打开会话时拒绝它无法加载的记录，运行能接着摘要后的会话继续，包括钩子在内。
 //! 记录与投影本身在 `zx-core` 中测试（`transcript/compaction/tests.rs`）。
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde_json::json;
+use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{AssistantMessage, Message, StopReason, ToolResultMessage, Usage, UserMessage};
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_core::transcript::{
-    CompactionEntry, CompactionStartedEntry, CompactionSummary, Entry, SummarizedBy, SummaryFact, TRANSCRIPT_VERSION,
+    CompactionEntry, CompactionStartedEntry, CompactionSummary, Entry, MemoryStore, SummarizedBy, SummaryFact,
+    TRANSCRIPT_VERSION, Transcript, TranscriptStore,
 };
 use zx_testing::{RunnerSetup, Seed, config, header, summarize};
 use zx_util::time::now_ms;
@@ -26,29 +27,35 @@ fn summary(id: &str) -> CompactionSummary {
     }
 }
 
-async fn seeded(seed: &mut Seed) -> (String, String) {
-    let old = seed.append_message(Message::user("old evidence")).await.unwrap();
-    let kept = seed.append_message(Message::user("latest input")).await.unwrap();
+async fn seeded(transcript: &mut Transcript) -> (String, String) {
+    let old = transcript.append_message(Message::user("old evidence")).await.unwrap();
+    let kept = transcript.append_message(Message::user("latest input")).await.unwrap();
     (old, kept)
 }
 
 #[tokio::test]
-async fn duplicate_ids_and_unknown_records_are_rejected_without_modifying_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session.jsonl");
-    let mut seed = zx_testing::create_session_file(&path, header()).await.unwrap();
-    let (id, _) = seeded(&mut seed).await;
-    drop(seed);
-    let prefix = std::fs::read_to_string(&path).unwrap();
-    for bad in [
-        json!({"type":"context_edit","id":id,"parentId":id,"timestamp":0,"targetId":id,"replacement":null}),
+async fn duplicate_ids_and_unknown_records_are_rejected_without_modifying_the_session() {
+    // 每条坏记录都跟在一个新会话的两条消息之后，引用其中较早那条的 ID。
+    let bad_records: [fn(&str) -> Value; 2] = [
+        |id| json!({"type":"context_edit","id":id,"parentId":id,"timestamp":0,"targetId":id,"replacement":null}),
         // 早于当前格式的那些格式的升级记录。
-        json!({"type":"format_upgrade","id":"upgrade","parentId":id,"timestamp":0,"version":TRANSCRIPT_VERSION}),
-    ] {
-        let content = format!("{prefix}{bad}\n");
-        std::fs::write(&path, &content).unwrap();
-        assert!(zx_testing::open_session_file(&path).await.is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        |id| json!({"type":"format_upgrade","id":"upgrade","parentId":id,"timestamp":0,"version":TRANSCRIPT_VERSION}),
+    ];
+    for bad in bad_records {
+        let store = Arc::new(MemoryStore::default());
+        let mut transcript = Transcript::create(store.clone(), header()).await.unwrap();
+        let (old, _) = seeded(&mut transcript).await;
+        let session = transcript.header().id.clone();
+        drop(transcript);
+        // 记录绕过会话、直接写进存储，就像别的程序写下的那样。
+        let loaded = store.open(&session).await.unwrap();
+        let seq = u64::try_from(loaded.records.len()).unwrap() + 1;
+        store.append(&session, seq, &bad(&old).to_string()).await.unwrap();
+        store.close(&session);
+        let stored = store.read(&session).await.unwrap().records;
+
+        assert!(Transcript::open(store.clone(), &session).await.is_err());
+        assert_eq!(store.read(&session).await.unwrap().records, stored);
     }
 }
 

@@ -17,7 +17,9 @@ publish = false
 # the kernel builds without an HTTP client.
 zx-ai = { path = "crates/zx-ai", default-features = false }
 zx-app = { path = "crates/zx-app" }
-zx-core = { path = "crates/zx-core" }
+# Without the check of tool arguments against their schemas (`json-schema`): zx-app turns it on.
+# A crate whose tests use zx-testing must not turn on its own default features through it.
+zx-core = { path = "crates/zx-core", default-features = false }
 zx-testing = { path = "crates/zx-testing" }
 zx-util = { path = "crates/zx-util" }
 

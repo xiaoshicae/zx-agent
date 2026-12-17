@@ -1,4 +1,4 @@
-//! 请求审计：每个模型请求都能从会话文件重建。
+//! 请求审计：每个模型请求都能从会话记录重建。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use zx_core::compaction::{Config, Outcome};
 use zx_core::events::RunOutcome;
 use zx_core::tools::Tool;
 use zx_core::transcript::{Entry, RequestSource, Transcript};
-use zx_testing::{EchoTool, RunnerSetup, config, header, read_lines, replayed_requests, request_ids};
+use zx_testing::{EchoTool, RunnerSetup, Seed, StoredSession, config, header, replayed_requests, request_ids};
 
 /// 重建出的 `transcript` 中每个已记录的请求：与 provider 无关的请求，以及它在两种 system
 /// 更新模式下的 OpenAI 兼容请求体。
@@ -41,7 +41,7 @@ fn a_recorded_session_rebuilds_to_the_requests_it_sent() {
     assert_fixture_rebuilds("replay-full");
 }
 
-/// `crates/zx-app/tests/fixtures/<name>.jsonl` 重建出的结果与旁边的 `<name>.expected.json`
+/// `crates/zx-core/tests/fixtures/<name>.jsonl` 重建出的结果与旁边的 `<name>.expected.json`
 /// 逐字节相同（按美化打印的 JSON 比较），因此字段顺序也算数。
 fn assert_fixture_rebuilds(name: &str) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -53,22 +53,22 @@ fn assert_fixture_rebuilds(name: &str) {
     assert!(rebuilt == expected, "rebuilt requests changed:\n{rebuilt}");
 }
 
-/// 从文件的新快照重建出的每个请求。
-fn replayed(path: &Path) -> Vec<Request> {
-    replayed_requests(&zx_testing::read_session_file(path).unwrap())
+/// 从存储中会话的新快照重建出的每个请求。
+async fn replayed(stored: &StoredSession) -> Vec<Request> {
+    replayed_requests(&stored.snapshot().await)
 }
 
-fn types(path: &Path) -> Vec<String> {
-    read_lines(path)
+async fn types(stored: &StoredSession) -> Vec<String> {
+    stored
+        .records()
+        .await
         .iter()
         .map(|line| line["type"].as_str().unwrap().to_string())
         .collect()
 }
 
 #[tokio::test]
-async fn every_dispatched_request_is_rebuilt_exactly_from_the_session_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
+async fn every_dispatched_request_is_rebuilt_exactly_from_the_stored_session() {
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": "observed"})),
         FauxStep::text("done"),
@@ -77,8 +77,10 @@ async fn every_dispatched_request_is_rebuilt_exactly_from_the_session_file() {
     let mut config = config(provider.clone(), vec![tool]);
     config.system_prompt = SystemPrompt::default().with_section(PREAMBLE, "Be brief.");
     config.max_tokens = Some(256);
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
+        session: seed.into(),
         ..RunnerSetup::new(config)
     }
     .build()
@@ -91,17 +93,17 @@ async fn every_dispatched_request_is_rebuilt_exactly_from_the_session_file() {
     assert_eq!(sent.len(), 2);
     // 第二个请求带着工具结果，所以与第一个不同。
     assert_ne!(sent[0].messages, sent[1].messages);
-    assert_eq!(replayed(&path), sent);
+    assert_eq!(replayed(&stored).await, sent);
 }
 
 #[tokio::test]
 async fn request_config_is_appended_only_when_the_configuration_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
     let first = Arc::new(FauxProvider::new([FauxStep::text("one"), FauxStep::text("two")]));
     let second = Arc::new(FauxProvider::new([FauxStep::text("three")]));
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let (session, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
+        session: seed.into(),
         ..RunnerSetup::new(config(first.clone(), vec![]))
     }
     .build()
@@ -112,20 +114,20 @@ async fn request_config_is_appended_only_when_the_configuration_changes() {
     session.set_model(second.clone(), "other-model").unwrap();
     session.prompt("c").await.unwrap();
 
-    let configs = types(&path).iter().filter(|kind| *kind == "request_config").count();
-    assert_eq!(configs, 2, "{:?}", types(&path));
+    let recorded = types(&stored).await;
+    let configs = recorded.iter().filter(|kind| *kind == "request_config").count();
+    assert_eq!(configs, 2, "{recorded:?}");
     let mut sent = first.requests();
     sent.extend(second.requests());
-    let rebuilt = replayed(&path);
+    let rebuilt = replayed(&stored).await;
     assert_eq!(rebuilt, sent);
     assert_eq!(rebuilt[2].model, "other-model");
 }
 
 #[tokio::test]
 async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_its_compaction() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
-    let mut seed = zx_testing::create_session_file(&path, header()).await.unwrap();
+    let mut seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
     let old = seed.append_old_observation().await;
     seed.append_message(Message::user("most recent input")).await.unwrap();
     let summary =
@@ -146,7 +148,7 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_its_com
     let report = session.compact().await.unwrap();
 
     assert_eq!(report.outcome, Outcome::Completed, "{report:?}");
-    let reopened = zx_testing::read_session_file(&path).unwrap();
+    let reopened = stored.snapshot().await;
     let ids = request_ids(&reopened);
     assert_eq!(ids.len(), 1);
     let Some(Entry::RequestStarted(started)) = reopened.get(&ids[0]) else {
@@ -161,8 +163,11 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_its_com
         (config.provider.as_str(), config.model.as_str(), config.max_tokens),
         ("faux", "test-model", Some(Config::default().max_summary_tokens))
     );
-    let lines = read_lines(&path);
-    let start = lines.iter().find(|line| line["type"] == "compaction_started").unwrap();
+    let records = stored.records().await;
+    let start = records
+        .iter()
+        .find(|record| record["type"] == "compaction_started")
+        .unwrap();
     let recorded: Vec<&str> = start["request"]
         .as_object()
         .unwrap()
@@ -181,10 +186,9 @@ async fn only_request_checkpoints_can_be_replayed() {
 }
 
 #[tokio::test]
-async fn requests_around_a_recovery_from_context_overflow_are_rebuilt_from_the_session_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
-    let mut session = zx_testing::create_session_file(&path, header()).await.unwrap();
+async fn requests_around_a_recovery_from_context_overflow_are_rebuilt_from_the_stored_session() {
+    let mut session = Seed::in_memory(header()).await;
+    let stored = session.stored();
     let old = session.append_old_observation().await;
     let summary =
         json!({"facts":[{"text":"Old observation","sourceEntryIds":[old]}],"inferences":[],"plans":["Continue"]});
@@ -215,5 +219,5 @@ async fn requests_around_a_recovery_from_context_overflow_are_rebuilt_from_the_s
     // 失败的任务请求、摘要，以及之后的任务请求。
     let sent = provider.requests();
     assert_eq!(sent.len(), 3);
-    assert_eq!(replayed(&path), sent);
+    assert_eq!(replayed(&stored).await, sent);
 }

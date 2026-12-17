@@ -1,7 +1,6 @@
 //! 钩子与宿主在运行时能做的事：给模型发消息、记录状态、改变提供给模型的工具；
 //! 以及排队的输入如何被取走。
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -17,25 +16,25 @@ use zx_core::session::SessionError;
 use zx_core::tools::ToolOutput;
 use zx_core::transcript::Entry;
 use zx_testing::{
-    EchoTool, NotifyingProvider, RunnerSetup, config, custom_type, header, note, replayed_requests, summarize,
+    Collect, Driven, EchoTool, NotifyingProvider, RunnerSetup, Seed, StoredSession, config, custom_type, header, note,
+    replayed_requests, summarize,
 };
 
-async fn session_in(file: &Path, config: AgentConfig) -> (zx_testing::Driven, Arc<zx_testing::Collect>) {
-    RunnerSetup {
-        session: zx_testing::create_session_file(file, header()).await.unwrap().into(),
+/// 以 `config` 运行的会话，连同它的事件与它在存储中的位置。
+async fn stored_session(config: AgentConfig) -> (Driven, Arc<Collect>, StoredSession) {
+    let seed = Seed::in_memory(header()).await;
+    let stored = seed.stored();
+    let (session, events) = RunnerSetup {
+        session: seed.into(),
         ..RunnerSetup::new(config)
     }
     .build()
-    .await
+    .await;
+    (session, events, stored)
 }
 
-fn kinds(file: &Path) -> Vec<&'static str> {
-    zx_testing::read_session_file(file)
-        .unwrap()
-        .entries()
-        .iter()
-        .map(Entry::kind)
-        .collect()
+async fn kinds(stored: &StoredSession) -> Vec<&'static str> {
+    stored.snapshot().await.entries().iter().map(Entry::kind).collect()
 }
 
 fn tool_names(provider: &FauxProvider, request: usize) -> Vec<String> {
@@ -61,15 +60,13 @@ impl Hook for Reminder {
 
 #[tokio::test]
 async fn a_hook_sends_the_model_a_message_and_records_state_during_the_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": "hi"})),
         FauxStep::text("done"),
     ]));
     let mut config = config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]);
     config.hooks.push("reminder", Arc::new(Reminder));
-    let (session, events) = session_in(&file, config).await;
+    let (session, events, stored) = stored_session(config).await;
 
     let report = session.prompt("go").await.unwrap();
 
@@ -80,10 +77,10 @@ async fn a_hook_sends_the_model_a_message_and_records_state_during_the_run() {
         ["user:go", "assistant:calls[c1]", "tool:c1=hi", "user:echo ran"]
     );
     // 两者都在下一个步骤开始时记录，状态在消息之前。
-    let kinds = kinds(&file);
+    let kinds = kinds(&stored).await;
     let state = kinds.iter().position(|kind| *kind == "custom").unwrap();
     assert_eq!(kinds[state + 1], "custom_message", "{kinds:?}");
-    let reopened = zx_testing::read_session_file(&file).unwrap();
+    let reopened = stored.snapshot().await;
     assert_eq!(
         summarize(&reopened.messages()),
         [
@@ -127,16 +124,14 @@ impl Hook for AtEnd {
 
 #[tokio::test]
 async fn state_recorded_during_the_last_events_is_kept_before_the_run_is_reported() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider, vec![]);
     config.hooks.push("at_end", Arc::new(AtEnd));
-    let (session, events) = session_in(&file, config).await;
+    let (session, events, stored) = stored_session(config).await;
 
     session.prompt("go").await.unwrap();
 
-    let kinds = kinds(&file);
+    let kinds = kinds(&stored).await;
     assert_eq!(kinds[kinds.len() - 1], "custom", "{kinds:?}");
     let kinds: Vec<&str> = events.kinds();
     let recorded = kinds.iter().position(|kind| *kind == "custom_entry").unwrap();
@@ -145,8 +140,6 @@ async fn state_recorded_during_the_last_events_is_kept_before_the_run_is_reporte
 
 #[tokio::test]
 async fn the_host_limits_the_tools_the_model_is_offered_and_the_audit_records_each_request() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let note_tool = Arc::new(EchoTool::new("note"));
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "note", json!({"text": "saved"})),
@@ -157,7 +150,7 @@ async fn the_host_limits_the_tools_the_model_is_offered_and_the_audit_records_ea
         provider.clone(),
         vec![Arc::new(EchoTool::new("echo")), note_tool.clone()],
     );
-    let (session, _) = session_in(&file, config).await;
+    let (session, _, stored) = stored_session(config).await;
 
     session.active_tools().set(["echo"]);
     session.prompt("go").await.unwrap();
@@ -175,7 +168,7 @@ async fn the_host_limits_the_tools_the_model_is_offered_and_the_audit_records_ea
     session.prompt("more").await.unwrap();
 
     assert_eq!(tool_names(&provider, 2), ["echo", "note"]);
-    let transcript = zx_testing::read_session_file(&file).unwrap();
+    let transcript = stored.snapshot().await;
     let declared: Vec<Vec<String>> = replayed_requests(&transcript)
         .iter()
         .map(|request| request.tools.iter().map(|tool| tool.name.clone()).collect())
@@ -215,10 +208,8 @@ async fn a_hook_changes_the_tools_of_the_next_request() {
 
 #[tokio::test]
 async fn state_queued_while_idle_is_recorded_before_the_input_of_the_next_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = Arc::new(FauxProvider::new([FauxStep::text("looking")]));
-    let (session, _) = session_in(&file, config(provider.clone(), vec![])).await;
+    let (session, _, stored) = stored_session(config(provider.clone(), vec![])).await;
 
     // 宿主为自己的命令所做的事：记录要求了什么，然后给模型发一条消息，由此开始运行。
     session
@@ -235,15 +226,13 @@ async fn state_queued_while_idle_is_recorded_before_the_input_of_the_next_run() 
         ["user:Issue ABC-1: broken"]
     );
     // 排队的状态在运行的第一个步骤写入，早于它的输入。
-    assert_eq!(&kinds(&file)[..2], ["custom", "custom_message"]);
+    assert_eq!(&kinds(&stored).await[..2], ["custom", "custom_message"]);
 }
 
 #[tokio::test]
 async fn an_idle_session_records_entries_and_messages_at_once_and_a_running_one_is_busy() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("session.jsonl");
     let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang, FauxStep::text("ok")]));
-    let (session, _) = session_in(&file, config(provider.clone(), vec![])).await;
+    let (session, _, stored) = stored_session(config(provider.clone(), vec![])).await;
 
     let state = custom_type("state");
     session
@@ -251,7 +240,7 @@ async fn an_idle_session_records_entries_and_messages_at_once_and_a_running_one_
         .await
         .unwrap();
     let id = session.append_custom_message(note("remember")).await.unwrap();
-    assert_eq!(kinds(&file), ["custom", "custom_message"]);
+    assert_eq!(kinds(&stored).await, ["custom", "custom_message"]);
     // 在写入前就被拒绝的条目不会让会话关闭：这个条目的嵌套深度超过读回记录时允许的深度。
     let deep = (0..200).fold(json!(null), |inner, _| json!([inner]));
     let refused = session.append_custom_entry(state.clone(), deep).await;
@@ -278,7 +267,7 @@ async fn an_idle_session_records_entries_and_messages_at_once_and_a_running_one_
         summarize(&provider.requests()[0].messages),
         ["user:remember", "user:go"]
     );
-    let transcript = zx_testing::read_session_file(&file).unwrap();
+    let transcript = stored.snapshot().await;
     assert_eq!(transcript.projection()[0].entry_id, id);
 }
 
