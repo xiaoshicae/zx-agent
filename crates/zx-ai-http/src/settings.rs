@@ -1,19 +1,17 @@
-//! The checks of the settings every HTTP provider has: what its answers are recorded under,
-//! where requests go, the headers they carry, and the limits of their responses. Errors name
-//! the fields as the providers' settings do.
+//! 每个 HTTP provider 都有的设置的检查：回答记录在什么名字下、请求发往哪里、带哪些头部，
+//! 以及响应的上限。错误按各 provider 设置中的写法称呼字段。
 
 use std::time::Duration;
 
-/// Refuse a blank provider name: every request and answer is recorded under it
-/// ([`Provider::name`](zx_ai::Provider::name)).
+/// 拒绝空白的 provider 名字：
+/// 每个请求与回答都记录在它之下（[`Provider::name`](zx_ai::Provider::name)）。
 pub fn check_provider_name(provider_name: &str) -> anyhow::Result<()> {
     anyhow::ensure!(!provider_name.trim().is_empty(), "provider_name must not be empty");
     Ok(())
 }
 
-/// Refuse an address requests cannot go to: one that is not an http or https URL, and one
-/// with a query or a fragment, which the path of a request could not follow. The address may
-/// hold a credential, so no error repeats it.
+/// 拒绝请求无法发往的地址：不是 http 或 https URL 的地址，以及带查询或片段的地址，
+/// 因为请求的路径无法接在它们后面。地址可能含有凭据，所以错误不重复它。
 pub fn check_base_url(base_url: &str) -> anyhow::Result<()> {
     let url = reqwest::Url::parse(base_url).map_err(|error| anyhow::anyhow!("base_url is not a URL: {error}"))?;
     anyhow::ensure!(
@@ -27,8 +25,7 @@ pub fn check_base_url(base_url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuse headers the client cannot send as written, and `key_header`, which the API key
-/// sets.
+/// 拒绝客户端无法按原样发送的头部，以及由 API key 设置的 `key_header`。
 pub fn check_headers(headers: &[(String, String)], key_header: &str) -> anyhow::Result<()> {
     for (name, value) in headers {
         anyhow::ensure!(
@@ -47,8 +44,8 @@ pub fn check_headers(headers: &[(String, String)], key_header: &str) -> anyhow::
     Ok(())
 }
 
-/// Refuse limits of zero: no byte of a response would fit, and a zero `idle_timeout` would
-/// time out every request at once rather than disable the limit.
+/// 拒绝为零的上限：响应的任何字节都放不下；为零的 `idle_timeout` 会让每个请求立刻超时，
+/// 而不是取消这项限制。
 pub fn check_limits(
     idle_timeout: Duration,
     max_response_bytes: usize,
@@ -75,7 +72,7 @@ mod tests {
         ] {
             let error = check_base_url(base_url).unwrap_err().to_string();
             assert!(error.contains(expected), "{base_url}: {error}");
-            // The address may hold a credential, so the error does not repeat it.
+            // 地址可能含有凭据，所以错误不重复它。
             assert!(!error.contains("gateway"), "{error}");
         }
         for base_url in [

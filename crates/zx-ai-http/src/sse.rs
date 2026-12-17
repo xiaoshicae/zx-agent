@@ -1,10 +1,10 @@
-//! Server-Sent Events: the `data` payload of each event of a stream, read incrementally with a
-//! byte limit per event. [`SseEvents`](crate::stream::SseEvents) reads a response with it.
+//! Server-Sent Events：流中每个事件的 `data` 载荷，增量读取，每个事件有字节上限。
+//! [`SseEvents`](crate::stream::SseEvents) 用它读取响应。
 
-/// Default maximum bytes in one SSE event, including its framing.
+/// 一个 SSE 事件默认最多的字节数，含分帧。
 pub const DEFAULT_MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
 
-/// Incremental parser with a byte limit per event. Discard it after a parsing error.
+/// 每个事件有字节上限的增量解析器。解析出错后丢弃它。
 pub(crate) struct SseParser {
     buffer: Vec<u8>,
     data: Vec<String>,
@@ -13,7 +13,7 @@ pub(crate) struct SseParser {
 }
 
 impl SseParser {
-    /// Limit each event, including unterminated lines and multi-line data fields.
+    /// 限制每个事件，包括未结束的行与多行的 data 字段。
     pub(crate) fn new(max_event_bytes: usize) -> Self {
         Self {
             buffer: Vec::new(),
@@ -23,14 +23,12 @@ impl SseParser {
         }
     }
 
-    /// Feed raw bytes; returns the payloads of events completed by them. Fails when an event
-    /// exceeds the byte limit, after which the parser is discarded.
+    /// 送入原始字节；返回由它们完成的事件的载荷。某个事件超过字节上限时失败，之后丢弃该解析器。
     ///
-    /// Only whole lines are decoded, and a newline byte never occurs inside a
-    /// multi-byte UTF-8 sequence, so characters split across chunks stay intact.
+    /// 只解码完整的行，而换行字节从不出现在多字节 UTF-8 序列内部，所以跨分块切开的字符保持完整。
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
         let mut events = Vec::new();
-        // Scan each incoming byte once; only a partial line is carried across calls.
+        // 每个收到的字节只扫描一次；跨调用保留的只有不完整的行。
         for part in bytes.split_inclusive(|&byte| byte == b'\n') {
             if part.len() > self.max_event_bytes.saturating_sub(self.event_bytes) {
                 return Err(format!("SSE event exceeds the {} byte limit", self.max_event_bytes));
@@ -52,16 +50,15 @@ impl SseParser {
         Ok(events)
     }
 
-    /// Flush an event left unterminated at end of stream: its whole lines. A line without its
-    /// end is dropped: the stream broke off inside it, and the reader then sees a stream that
-    /// broke off, as it does when the stream ends between lines, not a payload cut short.
+    /// 在流结束时冲出未结束的事件：它的完整行。没有行尾的行被丢弃：流在这一行中间断开了，
+    /// 读取方于是看到一个中途断开的流（与流在两行之间结束时一样），而不是一个被截短的载荷。
     pub(crate) fn finish(&mut self) -> Option<String> {
         self.buffer.clear();
         self.event_bytes = 0;
         self.take_event()
     }
 
-    /// The event the data lines so far make up, if there are any.
+    /// 到目前为止的 data 行组成的事件，如果有的话。
     fn take_event(&mut self) -> Option<String> {
         if self.data.is_empty() {
             return None;
@@ -72,8 +69,7 @@ impl SseParser {
     }
 }
 
-/// Keep the payload of a `data:` line; event, id and retry fields and comment lines are not
-/// needed here.
+/// 保留 `data:` 行的载荷；这里不需要 event、id 与 retry 字段以及注释行。
 fn keep_data(data: &mut Vec<String>, line: &str) {
     if let Some(rest) = line.trim_end_matches(['\n', '\r']).strip_prefix("data:") {
         data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
@@ -111,7 +107,7 @@ mod tests {
                 .unwrap(),
             vec!["x"]
         );
-        // The whole line of the unterminated event is kept, the line cut off inside is not.
+        // 未结束事件的完整行保留，在中间被切断的行不保留。
         assert_eq!(parser.finish().as_deref(), Some("y"));
     }
 
@@ -131,8 +127,8 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// However a stream is split into chunks, even inside a character, the parser reads
-        /// the events it holds, each line of a payload as a data line of its own.
+        /// 不论流怎样切成分块，即使切在字符中间，解析器都读出其中的事件，载荷的每一行作为单独的
+        /// data 行。
         #[test]
         fn events_survive_any_split_into_chunks(
             payloads in proptest::collection::vec("[^\r]{0,12}", 0..6),

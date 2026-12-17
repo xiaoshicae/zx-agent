@@ -1,7 +1,6 @@
-//! What a failed response says besides its status: an excerpt of its body and the wait it
-//! asks for, read as milliseconds, seconds or an HTTP date (pi: provider-retry.ts); and the
-//! failures of a connection and of a server that does not stream. What kind of failure a
-//! status, an error code or a wording is, each provider says.
+//! 失败的响应在状态码之外说明了什么：响应体的摘录，以及它要求的等待，按毫秒、秒或 HTTP
+//! 日期读取（pi: provider-retry.ts）；以及连接的失败与不以流式回应的服务端的失败。状态码、
+//! 错误码或措辞属于哪一种失败，由各 provider 判断。
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,27 +8,24 @@ use zx_ai::ProviderErrorKind;
 use zx_ai::provider::Failure;
 use zx_util::text::clip;
 
-/// Error bodies only add diagnostic detail; keep their memory use independent of the server.
+/// 错误响应体只补充诊断细节；它占用的内存不应取决于服务端。
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 
-/// The most characters of a server's text that a failure message keeps.
+/// 失败消息最多保留服务端文字的多少个字符。
 const MAX_ERROR_EXCERPT_CHARS: usize = 2000;
 
-/// The message of a failure that a response with the error status `status` reports, with
-/// `text` from its body.
+/// 错误状态为 `status` 的响应所报告的失败的消息，带上取自响应体的 `text`。
 pub fn status_message(status: u16, text: &str) -> String {
     format!("HTTP {status}: {text}")
 }
 
-/// The message of a failure that a server's error object reports, in a body or in the
-/// stream, with `text` from it.
+/// 服务端的错误对象（在响应体或流中）所报告的失败的消息，带上取自它的 `text`。
 pub fn error_object_message(text: &str) -> String {
     format!("provider error: {text}")
 }
 
-/// The failure of `operation`, a request or a stream read, that `error` ended. Of the
-/// address, only the origin is told: its path and query can hold a credential, such as a
-/// gateway's token, and the message goes into the session, as for an MCP server.
+/// 被 `error` 结束的 `operation`（请求或读流）的失败。地址只说明源：它的路径与查询可能含有凭据，
+/// 例如网关的 token，而消息会进入会话，MCP 服务器的地址也是如此。
 pub(crate) fn transport_failure(operation: &str, error: reqwest::Error) -> Failure {
     let kind = if error.is_timeout() {
         ProviderErrorKind::Timeout
@@ -44,10 +40,9 @@ pub(crate) fn transport_failure(operation: &str, error: reqwest::Error) -> Failu
     Failure::error(kind, format!("{operation}{origin}: {}", with_causes(&error)))
 }
 
-/// Whether the server answered with a JSON document rather than an event stream: a gateway
-/// can put an error object under a success status, and a server that ignores `stream: true`
-/// sends the whole answer as JSON. Other content types, and one that is not text, are read as
-/// a stream, so a server that labels its stream oddly keeps working.
+/// 服务端是否以 JSON 文档而不是事件流回应：网关可能在成功状态下放一个错误对象，忽略 `stream: true`
+/// 的服务端会以 JSON 发送完整的回答。其他内容类型以及非文本的类型都按流读取，
+/// 这样给流标了奇怪类型的服务端也能继续工作。
 pub fn answers_json(response: &reqwest::Response) -> bool {
     response
         .headers()
@@ -56,8 +51,7 @@ pub fn answers_json(response: &reqwest::Response) -> bool {
         .is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"))
 }
 
-/// The failure of a server that answered with the JSON document `body`, which holds no error,
-/// instead of an event stream ([`answers_json`]).
+/// 服务端以不含错误的 JSON 文档 `body` 而不是事件流回应时的失败（[`answers_json`]）。
 pub fn unstreamed_failure(body: &[u8]) -> Failure {
     Failure::error(
         ProviderErrorKind::Protocol,
@@ -68,14 +62,13 @@ pub fn unstreamed_failure(body: &[u8]) -> Failure {
     )
 }
 
-/// The start of a server's text, for a failure message.
+/// 服务端文字的开头部分，用于失败消息。
 pub fn excerpt(text: &str) -> String {
     clip(text.trim(), MAX_ERROR_EXCERPT_CHARS)
 }
 
-/// The start of a body read only to explain a failure, within `idle_timeout` and the
-/// provider's `max_response_bytes`. A body that cannot be read in time loses only the
-/// explanation, so it reads as empty.
+/// 只为说明失败而读取的响应体的开头部分，读取限于 `idle_timeout` 与 provider 的
+/// `max_response_bytes` 之内。不能及时读完的响应体只是少了说明，所以按空读取。
 pub async fn diagnostic_body(
     response: reqwest::Response,
     idle_timeout: Duration,
@@ -100,10 +93,9 @@ async fn read_error_body(mut response: reqwest::Response, max_bytes: usize) -> R
     Ok(bytes)
 }
 
-/// The wait a server asks for, in milliseconds: `retry-after-ms` in milliseconds, else
-/// `retry-after` in seconds, decimals allowed, or as an HTTP date (the IMF-fixdate of RFC
-/// 9110, `Sun, 06 Nov 1994 08:49:37 GMT`), which counts from `now`; a date that has passed
-/// is a wait of 0. Unreadable values are `None`, which leaves the wait to the local backoff.
+/// 服务端要求的等待，单位毫秒：`retry-after-ms` 以毫秒计；否则 `retry-after` 以秒计（允许小数），
+/// 或为 HTTP 日期（RFC 9110 的 IMF-fixdate，`Sun, 06 Nov 1994 08:49:37 GMT`），从 `now` 算起；
+/// 已过去的日期等待为 0。无法读取的值为 `None`，等待交给本地的退避决定。
 pub fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<u64> {
     let text = |name: &str| {
         headers
@@ -124,7 +116,7 @@ pub fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> 
     Some(at.saturating_sub(now).saturating_mul(1000))
 }
 
-/// `value` as whole milliseconds, for a finite, non-negative value.
+/// 有限、非负的 `value` 换算成的整毫秒数。
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -134,10 +126,9 @@ fn whole_milliseconds(value: f64) -> Option<u64> {
     (value.is_finite() && value >= 0.0).then(|| value.round() as u64)
 }
 
-/// Seconds since the Unix epoch of an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), the
-/// one date format servers must send (RFC 9110 §5.6.7); the two obsolete formats are not
-/// read. Its numbers have fixed widths, the year four digits, which also keeps the
-/// arithmetic below far from overflowing.
+/// IMF-fixdate（`Sun, 06 Nov 1994 08:49:37 GMT`）自 Unix 纪元以来的秒数，
+/// 这是服务端必须发送的唯一日期格式（RFC 9110 §5.6.7）；两种过时的格式不读。其中的数字宽度固定，
+/// 年份为四位，这也使下面的运算远不会溢出。
 fn http_date_epoch_secs(text: &str) -> Option<u64> {
     let mut parts = text.split_ascii_whitespace();
     let weekday = parts.next()?;
@@ -165,8 +156,8 @@ fn http_date_epoch_secs(text: &str) -> Option<u64> {
     {
         return None;
     }
-    // Days since 1970-01-01 of a proleptic Gregorian date, in 400-year cycles that start on
-    // March 1 (Howard Hinnant's days_from_civil; zx-builtin's calendar.rs has the inverse).
+    // 预推公历日期自 1970-01-01 以来的天数，按从 3 月 1 日开始的 400 年周期计算（Howard Hinnant 的
+    // days_from_civil；zx-builtin 的 calendar.rs 有其逆运算）。
     let (year_from_march, month_from_march) = if month <= 2 {
         (year - 1, month + 9)
     } else {
@@ -180,7 +171,7 @@ fn http_date_epoch_secs(text: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).ok()
 }
 
-/// The number that `text` writes in exactly `width` ASCII digits.
+/// `text` 以恰好 `width` 个 ASCII 数字写出的数。
 fn fixed_digits(text: &str, width: usize) -> Option<i64> {
     if text.len() != width {
         return None;
@@ -190,9 +181,8 @@ fn fixed_digits(text: &str, width: usize) -> Option<i64> {
     })
 }
 
-/// `error` followed by its causes. A library's own message often omits the cause, such as
-/// "Connection refused", which is what an unattended run needs for diagnosis. A cause whose
-/// text is already included is skipped.
+/// `error` 后接它的各层原因。库自己的消息常常省略原因，例如 "Connection refused"，
+/// 而无人值守的运行正需要它来诊断。文字已经包含在内的原因跳过。
 fn with_causes(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
@@ -215,7 +205,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_request_names_only_the_origin_of_its_address() {
-        // A port nothing listens on, so that the connection is refused.
+        // 一个没有程序监听的端口，使连接被拒绝。
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = closed.local_addr().unwrap().port();
         drop(closed);
@@ -303,7 +293,7 @@ mod tests {
         assert_eq!(retry_after_ms(&headers("retry-after", "soon"), now), None);
         assert_eq!(retry_after_ms(&headers("retry-after", "-3"), now), None);
         assert_eq!(retry_after_ms(&HeaderMap::new(), now), None);
-        // retry-after-ms wins over retry-after.
+        // retry-after-ms 优先于 retry-after。
         let mut both = headers("retry-after-ms", "250");
         both.insert("retry-after", HeaderValue::from_static("9"));
         assert_eq!(retry_after_ms(&both, now), Some(250));
@@ -333,7 +323,7 @@ mod tests {
     #[test]
     fn a_date_whose_fields_are_not_of_their_fixed_widths_is_unreadable() {
         for bad in [
-            // Far enough in the future that its seconds do not fit in an i64.
+            // 足够遥远的将来，其秒数放不进 i64。
             "Sun, 06 Nov 99999999999999 08:49:37 GMT",
             "Sun, 06 Nov 994 08:49:37 GMT",
             "Sun, 06 Nov +994 08:49:37 GMT",

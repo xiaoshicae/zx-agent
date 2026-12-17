@@ -1,5 +1,4 @@
-//! Posting a request: the API key, asked for before each request, and the wait for the
-//! response headers, each within the provider's idle timeout.
+//! 发送请求：每次请求前索取 API key，以及等待响应头部，每一步都在 provider 的空闲超时之内。
 
 use std::time::Duration;
 
@@ -8,11 +7,9 @@ use zx_ai::{ApiKey, ProviderErrorKind};
 
 use crate::failure::transport_failure;
 
-/// The key `api_key` gives for this request, asked for on every request so that a key that
-/// expired since the last one is replaced; `None` when there is none to send. Fails when its
-/// source does not answer within `idle_timeout` or cannot give one, and when the key cannot be
-/// a header value, as with a line break in it: the request is not sent, and asking again does
-/// not help.
+/// `api_key` 为这个请求给出的 key，每次请求都索取，使上次之后过期的 key 得到更换；没有要发送的 key
+/// 时为 `None`。来源在 `idle_timeout` 内没有回应或给不出 key 时失败，key
+/// 不能作为头部的值时（例如含换行）也失败：请求不发送，再请求也没有用。
 pub async fn resolve_api_key(api_key: &ApiKey, idle_timeout: Duration) -> Result<Option<String>, Failure> {
     let key = tokio::time::timeout(idle_timeout, api_key.resolve())
         .await
@@ -31,7 +28,7 @@ pub async fn resolve_api_key(api_key: &ApiKey, idle_timeout: Duration) -> Result
     if let Some(key) = &key
         && reqwest::header::HeaderValue::from_str(key).is_err()
     {
-        // The error does not quote the key.
+        // 错误不引用 key。
         return Err(Failure::error(
             ProviderErrorKind::ApiKeyUnusable,
             "the API key holds a character a request header cannot carry, such as a line break",
@@ -40,7 +37,7 @@ pub async fn resolve_api_key(api_key: &ApiKey, idle_timeout: Duration) -> Result
     Ok(key)
 }
 
-/// Send `request` and wait for the response headers within `idle_timeout`.
+/// 发送 `request`，并在 `idle_timeout` 内等待响应头部。
 pub async fn send(request: reqwest::RequestBuilder, idle_timeout: Duration) -> Result<reqwest::Response, Failure> {
     tokio::time::timeout(idle_timeout, request.send())
         .await
