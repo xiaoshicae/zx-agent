@@ -6,8 +6,8 @@ use std::path::Path;
 
 use agent_client_protocol::v1::schema::{Content, ContentBlock, Diff, TextContent, ToolCallContent};
 use serde_json::Value;
-use zx_agent::ai::ToolResultMessage;
-use zx_agent::builtin::tools::{BASH, FIND, GREP, LS, READ_FILE, READ_OUTPUT, WRITE_FILE};
+use zx_ai::ToolResultMessage;
+use zx_app::builtin::tools::{BASH, FIND, GREP, LS, READ_FILE, READ_OUTPUT, WRITE_FILE};
 
 use super::call_file;
 use crate::render::patch_of;
@@ -159,7 +159,7 @@ fn hunks(patch: &str) -> Option<Vec<Hunk>> {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::builtin::tools::EDIT_FILE;
+    use zx_app::builtin::tools::EDIT_FILE;
 
     use super::*;
 
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(content[0]["content"]["text"], "**up**");
 
         let mut read = result(READ_FILE, "Read image file [image/png]", None);
-        read.images.push(zx_agent::ai::Image {
+        read.images.push(zx_ai::Image {
             data: String::new(),
             mime_type: "image/png".to_string(),
         });

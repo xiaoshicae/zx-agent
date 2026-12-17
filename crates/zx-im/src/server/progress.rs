@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
-use zx_agent::ai::{Message, StopReason};
-use zx_agent::events::{Event, EventKind, RequestKind};
+use zx_ai::{Message, StopReason};
+use zx_core::events::{Event, EventKind, RequestKind};
 
 use super::approval::{ApprovalUpdate, approval_update};
 use super::{ServerEvent, ServerSink, SessionKey};

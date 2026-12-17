@@ -38,9 +38,9 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::Usage;
-use zx_agent::events::{ApprovalResult, RunOutcome};
-use zx_agent::{Agent, compaction};
+use zx_ai::Usage;
+use zx_core::events::{ApprovalResult, RunOutcome};
+use zx_core::{Agent, compaction};
 
 pub use self::access::Access;
 use self::received::{complete_handled, left_pending};
@@ -80,7 +80,7 @@ const THREAD_LABEL: &str = "im.thread";
 impl SessionKey {
     /// 本对话的会话所带的标签，不管 agent 把会话存在哪种存储里：
     /// 服务端把它们交给为这个对话创建的每个会话，
-    /// 并通过按标签查询来重新找到对话的会话（[`TranscriptQuery`](zx_agent::transcript::TranscriptQuery)）。
+    /// 并通过按标签查询来重新找到对话的会话（[`TranscriptQuery`](zx_core::transcript::TranscriptQuery)）。
     /// 私聊的线程标签为空，这样查询它的会话时永远不会找到某个线程的会话。
     pub fn labels(&self) -> BTreeMap<String, String> {
         let thread = self.thread.as_ref().map(|thread| thread.0.clone());
@@ -261,7 +261,7 @@ pub struct ChatConfig {
 /// 会话属于该 agent，在有自己 agent 的聊天里则属于那个 agent（[`ServerConfig::chats`]）：
 /// 由它选择模型、工具、策略与上限，并把会话存在它的存储里，其中 [`SessionKey::labels`]
 /// 标出属于某个对话的会话。
-/// 这些会话的审批必须等待宿主（[`ApprovalMode::Wait`](zx_agent::policy::ApprovalMode::Wait)）：
+/// 这些会话的审批必须等待宿主（[`ApprovalMode::Wait`](zx_core::policy::ApprovalMode::Wait)）：
 /// 服务端在对话里为每个请求发一张卡片，审批人点击时解决该请求。打不开的会话会在
 /// [`Replies::cannot_open`] 之后报告给对话；下一条消息会再试。
 ///

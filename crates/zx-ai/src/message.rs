@@ -218,7 +218,7 @@ impl AssistantMessage {
 }
 
 /// 交给模型的一张图片（pi: `ImageContent`）：PNG、JPEG、GIF 或 WebP 文件的字节，以标准 base64
-/// 编码，以及其媒体类型。接收图片的一方先让它符合各模型 API 的限制（`zx_agent::builtin::images`）。
+/// 编码，以及其媒体类型。接收图片的一方先让它符合各模型 API 的限制（`zx_app::builtin::images`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {

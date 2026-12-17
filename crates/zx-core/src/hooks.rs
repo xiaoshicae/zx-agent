@@ -324,7 +324,7 @@ pub trait Hook: Send + Sync {
         !matches!(event, EventKind::MessageUpdate { .. })
     }
 
-    /// 这个钩子所在的层级。只有位于 zx-builtin crate 的密钥脱敏与输出存储声明了
+    /// 这个钩子所在的层级。只有 zx-app 的 `builtin` 中的密钥脱敏与输出存储声明了
     /// [`HookStage::Default`] 之外的层级。
     fn stage(&self) -> HookStage {
         HookStage::Default

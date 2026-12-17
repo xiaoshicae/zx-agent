@@ -6,9 +6,10 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use zx_agent::builtin::redact::check_secret_files;
 
-use crate::config::{self, Config, Credentials, env_value};
+use crate::builtin::redact::check_secret_files;
+use crate::config;
+use crate::config::{Config, Credentials, env_value};
 
 /// 指定模型的变量。
 const MODEL_ENV: &str = "ZX_MODEL";
@@ -119,7 +120,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use zx_agent::ai::Reasoning;
+    use zx_ai::Reasoning;
 
     use super::*;
     use crate::config::{McpServerSettings, OPENAI};

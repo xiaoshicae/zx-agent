@@ -8,10 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use zx_agent::ai::Reasoning;
-use zx_agent::ai::anthropic::{AnthropicConfig, ApiKeyHeader};
-use zx_agent::ai::openai::OpenAiConfig;
-use zx_agent::ai::retry::RetryPolicy;
+use zx_ai::Reasoning;
+use zx_ai::anthropic::{AnthropicConfig, ApiKeyHeader};
+use zx_ai::openai::OpenAiConfig;
+use zx_ai::retry::RetryPolicy;
 
 use super::env::variables;
 use super::parsed;
@@ -260,8 +260,8 @@ pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasonin
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::ai::anthropic;
-    use zx_agent::ai::openai::{MaxTokensField, ReasoningFormat, SystemUpdates};
+    use zx_ai::anthropic;
+    use zx_ai::openai::{MaxTokensField, ReasoningFormat, SystemUpdates};
 
     use super::*;
 

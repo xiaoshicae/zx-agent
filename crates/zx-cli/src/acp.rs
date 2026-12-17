@@ -44,11 +44,11 @@ use agent_client_protocol::{Agent, Client, Error, ErrorCode, JsonRpcResponse, Re
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use zx_agent::Session;
-use zx_agent::builtin::tools::{BASH, EDIT_FILE, FIND, GREP, LS, READ_FILE, WRITE_FILE};
+use zx_app::builtin::tools::{BASH, EDIT_FILE, FIND, GREP, LS, READ_FILE, WRITE_FILE};
 use zx_app::config::Builtin;
 use zx_app::otel::{Telemetry, TraceHook};
 use zx_app::{Approvals, ConfiguredAgent, SessionPlace};
+use zx_core::Session;
 use zx_util::stdio::eprint_line;
 
 use self::commands::Command;

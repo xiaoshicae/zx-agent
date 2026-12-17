@@ -15,15 +15,15 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::Message;
-use zx_agent::ai::faux::{FauxProvider, FauxStep};
-use zx_agent::builtin::executor::{
+use zx_ai::Message;
+use zx_ai::faux::{FauxProvider, FauxStep};
+use zx_app::builtin::executor::{
     Access, CommandEnd, CommandOutput, ContainerConfig, ContainerExecutor, Executor, Network, ShellCommand,
     UnusableWorkspace,
 };
-use zx_agent::builtin::tools::{BashTool, ReadFileTool};
-use zx_agent::events::RunOutcome;
-use zx_agent::tools::{ExecutionMode, Tool};
+use zx_app::builtin::tools::{BashTool, ReadFileTool};
+use zx_core::events::RunOutcome;
+use zx_core::tools::{ExecutionMode, Tool};
 use zx_testing::fake_mcp::{Era, FakeMcp, tool};
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{AgentHome, Home, ended, ended_output};

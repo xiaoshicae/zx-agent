@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use zx_agent::ai::anthropic::AnthropicMessages;
-use zx_agent::ai::openai::OpenAiCompatible;
-use zx_agent::ai::{Provider, Proxy, Reasoning};
+use zx_ai::anthropic::AnthropicMessages;
+use zx_ai::openai::OpenAiCompatible;
+use zx_ai::{Provider, Proxy, Reasoning};
 use zx_util::registry::Registry;
 
 use super::settings::BASE_URL_ENV;
@@ -92,7 +92,7 @@ impl ProviderFactory for Anthropic {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::ai::Proxies;
+    use zx_ai::Proxies;
 
     use super::*;
 

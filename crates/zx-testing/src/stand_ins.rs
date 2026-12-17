@@ -10,10 +10,10 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::{EventReceiver, Provider, Request, ToolDef};
-use zx_agent::hooks::HookContext;
-use zx_agent::input::{Input, InputQueues};
-use zx_agent::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
+use zx_ai::{EventReceiver, Provider, Request, ToolDef};
+use zx_core::hooks::HookContext;
+use zx_core::input::{Input, InputQueues};
+use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 /// 请求开始时发出通知的 provider，用于需要运行已在进行、又不想等待固定时长的测试。
 /// 它把每个请求交给它包装的 provider（例如编排好的那种），并记录下来。

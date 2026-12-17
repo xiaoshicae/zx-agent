@@ -27,10 +27,10 @@ feishu = []
 postgres = ["dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 
 [dependencies]
-zx-agent.workspace = true
 # The proxies of the platforms' HTTP clients.
-zx-ai-http.workspace = true
+zx-ai = { workspace = true, features = ["http"] }
 zx-app.workspace = true
+zx-core.workspace = true
 zx-util.workspace = true
 
 anyhow.workspace = true
@@ -55,8 +55,8 @@ tokio-util.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-# The tests script the model with `ai::faux::FauxProvider`.
-zx-agent = { workspace = true, features = ["testing"] }
+# The tests script the model with `faux::FauxProvider`.
+zx-ai = { workspace = true, features = ["testing"] }
 zx-testing.workspace = true
 
 # The images that the tests attach to messages.

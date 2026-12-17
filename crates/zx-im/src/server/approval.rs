@@ -4,7 +4,7 @@
 //! 为每个请求发一张卡片，审批人点击时解决该请求，运行报告审批如何结束时关闭卡片。
 
 use serde_json::Value;
-use zx_agent::events::{ApprovalResult, Event, EventKind};
+use zx_core::events::{ApprovalResult, Event, EventKind};
 use zx_util::text::clip;
 
 use crate::{ApprovalCard, ApprovalId};
@@ -92,7 +92,7 @@ pub(super) fn approval_update(event: &Event) -> Option<ApprovalUpdate> {
 
 /// bash 调用的命令，或其他调用的参数，最多 [`MAX_SUMMARY_CHARS`] 个字符。
 fn summarize(arguments: &Value) -> String {
-    // `command` 是 bash 工具（`zx_agent::builtin`）的参数，它没有用常量给出这个名字：
+    // `command` 是 bash 工具（`zx_app::builtin`）的参数，它没有用常量给出这个名字：
     // 这是这里唯一与某个工具耦合的地方，为的是让 shell 命令在卡片上读起来像命令。
     match arguments.get("command").and_then(Value::as_str) {
         Some(command) => clip(command, MAX_SUMMARY_CHARS),

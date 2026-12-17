@@ -9,8 +9,8 @@ use opentelemetry::{Context, KeyValue};
 use opentelemetry_sdk::trace::SdkTracer;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::{StopReason, Usage};
-use zx_agent::events::{ApprovalResult, Interruption, RequestKind, RunOutcome};
+use zx_ai::{StopReason, Usage};
+use zx_core::events::{ApprovalResult, Interruption, RequestKind, RunOutcome};
 
 use super::signal::{Signal, What};
 

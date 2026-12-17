@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use zx_agent::ai::ModelMeta;
+use zx_ai::ModelMeta;
 
 /// config.toml 列出的模型，按 ID 依次排列，已知时附上下文窗口。
 pub(super) struct Models {

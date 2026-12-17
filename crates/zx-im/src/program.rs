@@ -28,12 +28,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use tokio_util::sync::CancellationToken;
-use zx_agent::Agent;
-use zx_agent::ai::Proxy;
+use zx_ai::Proxy;
 use zx_app::config::{Builtin, Config, Credentials};
 use zx_app::otel::{Telemetry, TraceHook};
-use zx_app::shutdown::{self, spawn_signal_handler};
-use zx_app::{Application, Approvals, ConfiguredAgent, NoModel, Overrides, SessionPlace};
+use zx_app::shutdown::spawn_signal_handler;
+use zx_app::{Application, Approvals, ConfiguredAgent, NoModel, Overrides, SessionPlace, shutdown};
+use zx_core::Agent;
 use zx_util::registry::Registry;
 use zx_util::stdio::eprint_line;
 
@@ -42,9 +42,9 @@ use self::config_file::{ConfigFile, OwnChat, ServerSections, read_file, server_c
 use self::log::{Log, failure_log};
 use self::send_file::SendFiles;
 use self::stores::{LeadLost, Leadership, Stores};
-use crate::platform::{self, PlatformFactory, PlatformInput};
+use crate::platform::{PlatformFactory, PlatformInput};
 use crate::server::{CONVERSATION, CONVERSATION_SECTION};
-use crate::{ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers};
+use crate::{ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers, platform};
 
 /// 退出码，让监管进程不必解析输出就能做出反应：服务按要求结束、服务中某个平台失败，或配置、
 /// 凭据被拒绝。

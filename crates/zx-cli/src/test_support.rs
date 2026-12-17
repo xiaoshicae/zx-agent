@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use zx_agent::ai::Usage;
-use zx_agent::events::{RunOutcome, RunReport};
-use zx_agent::transcript::ListedTranscript;
+use zx_ai::Usage;
+use zx_core::events::{RunOutcome, RunReport};
+use zx_core::transcript::ListedTranscript;
 
 /// 一次模型请求后以 `outcome` 结束的运行的报告，没有文本、用量和错误。
 pub(crate) fn report(outcome: RunOutcome) -> RunReport {

@@ -1,6 +1,5 @@
 //! zx-agent 的内核：agent 与它的会话、运行器与步骤循环，
 //! 以及内核为所有场景相关的部分定义的接口（工具、策略、钩子、摘要器、会话记录存储、会话设置）。
-//! `zx-agent` crate 按模块原样再导出它的全部内容。
 //!
 //! 每个领域一个模块，从最底层往上列。一个模块只使用排在它之前的模块，用到时在括号中写明；
 //! crate 的测试按这份列表检查源码：
@@ -71,7 +70,7 @@
 //! 扩展接口是 [`tools::Tool`]、[`policy::ToolPolicy`]、[`hooks::Hook`]、
 //! [`compaction::Summarizer`]、[`agent::SessionSetup`] 与 [`transcript::TranscriptStore`]；
 //! 审批经由会话回答。内存中的存储随内核提供；会话文件的存储、内置工具、执行环境、
-//! 策略与钩子在 `zx-builtin` crate 中，provider 在 `zx-ai-openai` 等 crate 中。
+//! 策略与钩子在 `zx-app` 的 `builtin` 中，provider 在 `zx-ai` 的 `openai` 与 `anthropic` 中。
 
 // 各模块经这些 crate 根路径称呼模型层与共用的辅助代码。
 use zx_ai as ai;

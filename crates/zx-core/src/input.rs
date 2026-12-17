@@ -17,7 +17,7 @@ pub enum Input {
     /// 字符串可以转换成不带图片与发送者的这种输入。
     User {
         text: String,
-        /// 随文本发送的图片，由宿主调整到模型 API 的限制之内（`zx_agent::builtin::images`）。
+        /// 随文本发送的图片，由宿主调整到模型 API 的限制之内（`zx_app::builtin::images`）。
         /// 它们按原样随消息记录：输入钩子只看到文本。
         images: Vec<Image>,
         /// 由谁发送，按宿主对它所服务的人的称呼，例如多人与同一个会话交谈的聊天中的用户 ID；

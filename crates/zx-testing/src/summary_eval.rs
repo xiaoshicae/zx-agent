@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::json;
-use zx_agent::ai::{
+use zx_ai::{
     AssistantMessage, ContentBlock, Message, Provider, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
 };
-use zx_agent::compaction::{Config, Outcome};
-use zx_agent::transcript::{Entry, RequestSource, Transcript};
+use zx_core::compaction::{Config, Outcome};
+use zx_core::transcript::{Entry, RequestSource, Transcript};
 use zx_util::time::now_ms;
 
 use crate::{RunnerSetup, config, header};

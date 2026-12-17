@@ -13,13 +13,10 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-zx-agent = { path = "crates/zx-agent" }
-zx-ai = { path = "crates/zx-ai" }
-zx-ai-anthropic = { path = "crates/zx-ai-anthropic" }
-zx-ai-http = { path = "crates/zx-ai-http" }
-zx-ai-openai = { path = "crates/zx-ai-openai" }
+# Without its providers: each crate turns on those it uses (`openai`, `anthropic`, `http`), so
+# the kernel builds without an HTTP client.
+zx-ai = { path = "crates/zx-ai", default-features = false }
 zx-app = { path = "crates/zx-app" }
-zx-builtin = { path = "crates/zx-builtin" }
 zx-core = { path = "crates/zx-core" }
 zx-testing = { path = "crates/zx-testing" }
 zx-util = { path = "crates/zx-util" }

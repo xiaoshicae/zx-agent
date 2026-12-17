@@ -4,8 +4,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use zx_agent::transcript::{ListedTranscript, TranscriptList};
 use zx_app::{SessionPlace, resolve_cwd};
+use zx_core::transcript::{ListedTranscript, TranscriptList};
 
 use crate::render::visible;
 use crate::session_file;

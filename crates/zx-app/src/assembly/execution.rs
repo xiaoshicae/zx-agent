@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use zx_agent::builtin::executor::{ContainerConfig, ContainerExecutor, Executor, LocalExecutor, UnusableWorkspace};
 use zx_util::registry::Registry;
 
+use crate::builtin::executor::{ContainerConfig, ContainerExecutor, Executor, LocalExecutor, UnusableWorkspace};
 use crate::config::{CONTAINER, Config, ContainerSettings, LOCAL};
 
 /// 为指名它的 config.toml `execution` 启动执行环境，每个会话用它执行命令。

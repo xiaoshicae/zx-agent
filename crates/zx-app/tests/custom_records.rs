@@ -1,0 +1,63 @@
+//! 扩展追加到会话的记录：`custom` 条目不进入模型上下文，`custom_message` 条目在模型看来是用户消息。
+
+use serde_json::json;
+use zx_ai::{Message, UserMessage, UserMessageKind};
+use zx_core::transcript::Transcript;
+use zx_testing::{custom_type, header, note, read_lines, summarize};
+
+#[tokio::test]
+async fn custom_messages_join_the_projection_as_user_messages_and_custom_entries_stay_out() {
+    let mut transcript = Transcript::in_memory(header());
+    transcript.append_message(Message::user("first")).await.unwrap();
+    transcript
+        .append_custom_entry(custom_type("state"), json!({"n": 1}))
+        .await
+        .unwrap();
+    let id = transcript.append_custom_message(note("remember")).await.unwrap();
+
+    assert_eq!(summarize(&transcript.messages()), ["user:first", "user:remember"]);
+    let projected = transcript.projection();
+    assert_eq!(projected[1].entry_id, id);
+    assert!(matches!(
+        &projected[1].message,
+        Message::User(UserMessage {
+            kind: UserMessageKind::Custom,
+            ..
+        })
+    ));
+    // 上下文修正像对待任何用户消息一样针对这条记录。
+    transcript.append_context_edit(&id, None).await.unwrap();
+    assert_eq!(summarize(&transcript.messages()), ["user:first"]);
+    assert_eq!(transcript.entries().len(), 4);
+}
+
+#[tokio::test]
+async fn custom_records_are_written_with_camel_case_fields_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let mut seed = zx_testing::create_session_file(&path, header()).await.unwrap();
+    seed.append_message(Message::user("first")).await.unwrap();
+    seed.append_custom_entry(custom_type("state"), json!(1)).await.unwrap();
+    seed.append_custom_message(note("remember")).await.unwrap();
+    drop(seed);
+
+    let lines = read_lines(&path);
+    assert_eq!(lines[2]["type"], "custom");
+    assert_eq!(
+        (lines[2]["customType"].as_str(), lines[2]["data"].as_u64()),
+        (Some("state"), Some(1))
+    );
+    assert_eq!(lines[3]["type"], "custom_message");
+    assert_eq!(
+        (
+            lines[3]["customType"].as_str(),
+            lines[3]["content"].as_str(),
+            lines[3]["display"].as_bool(),
+            lines[3]["details"]["n"].as_u64()
+        ),
+        (Some("note"), Some("remember"), Some(true), Some(1))
+    );
+    assert_eq!(lines[3]["parentId"], lines[2]["id"]);
+    let reopened = zx_testing::open_session_file(&path).await.unwrap();
+    assert_eq!(summarize(&reopened.messages()), ["user:first", "user:remember"]);
+}

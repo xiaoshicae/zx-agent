@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::{Image, Message};
-use zx_agent::builtin::images;
-use zx_agent::builtin::tools::DEFAULT_MAX_FILE_BYTES;
-use zx_agent::events::{Event, EventKind, RunOutcome, RunReport};
-use zx_agent::input::Input;
-use zx_agent::{Run, Session};
+use zx_ai::{Image, Message};
+use zx_app::builtin::images;
+use zx_app::builtin::tools::DEFAULT_MAX_FILE_BYTES;
 use zx_app::config::Builtin;
 use zx_app::otel::{Telemetry, TraceHook, TraceParent};
 use zx_app::shutdown::next_event;
 use zx_app::{Application, Approvals, SessionPlace};
+use zx_core::events::{Event, EventKind, RunOutcome, RunReport};
+use zx_core::input::Input;
+use zx_core::{Run, Session};
 use zx_util::stdio::{eprint_line, print_line};
 use zx_util::text::amount;
 

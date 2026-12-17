@@ -1,7 +1,7 @@
 //! 消息中的图片：机器人要回答的消息会下载图片并调整到合适大小，用不了时在正文里写出名字；
 //! 它不回答的消息只写出名字。
 
-use zx_agent::ai::{Image, UserMessage};
+use zx_ai::{Image, UserMessage};
 
 use super::*;
 

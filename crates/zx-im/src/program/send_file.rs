@@ -9,11 +9,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_agent::ai::ToolDef;
-use zx_agent::builtin::tools::{parse_args, unless_cancelled};
-use zx_agent::tools::{Tool, ToolContext, ToolOutput};
-use zx_agent::transcript::TranscriptHeader;
+use zx_ai::ToolDef;
 use zx_app::SessionTools;
+use zx_app::builtin::tools::{parse_args, unless_cancelled};
+use zx_core::tools::{Tool, ToolContext, ToolOutput};
+use zx_core::transcript::TranscriptHeader;
 
 use crate::{Attachment, Destination, ImChannel, SessionKey};
 

@@ -15,7 +15,9 @@ workspace = true
 # `testing`): a member's dependencies are built with every build of the whole workspace, the
 # release build too, so each package's tests turn it on themselves.
 [dependencies]
-zx-agent.workspace = true
+zx-ai.workspace = true
+zx-app.workspace = true
+zx-core.workspace = true
 zx-util.workspace = true
 
 anyhow.workspace = true

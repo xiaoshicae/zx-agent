@@ -7,15 +7,16 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use zx_agent::agent::{SessionParts, SessionSetup};
-use zx_agent::builtin::output_store::{OutputStore, OutputStoreConfig, SpillOutputs};
-use zx_agent::builtin::tools::{self, EXECUTOR_TOOL_NAMES, FileMutationQueue, READ_OUTPUT};
-use zx_agent::hooks::HookChain;
-use zx_agent::tools::Tool;
-use zx_agent::transcript::TranscriptHeader;
+use zx_core::agent::{SessionParts, SessionSetup};
+use zx_core::hooks::HookChain;
+use zx_core::tools::Tool;
+use zx_core::transcript::TranscriptHeader;
 
 use super::execution::{ExecutorFactory, ExecutorSession};
 use super::{SessionPlace, SessionTools};
+use crate::builtin::output_store::{OutputStore, OutputStoreConfig, SpillOutputs};
+use crate::builtin::tools;
+use crate::builtin::tools::{EXECUTOR_TOOL_NAMES, FileMutationQueue, READ_OUTPUT};
 use crate::config::{ProjectContext, READ_SKILL};
 
 /// agent 的每个会话自己得到的东西，在会话创建或打开时做出，保留到会话关闭：命令在容器中执行时，

@@ -5,7 +5,7 @@
 //! 而不碰存储的历史，历史留作审计。
 //!
 //! [`TranscriptStore`] 按 ID 保存会话记录：内存（[`MemoryStore`]）、
-//! 文件（zx-builtin crate 的 `JsonlStore`），或宿主选用的后端。
+//! 文件（zx-app 的 `builtin::jsonl::JsonlStore`），或宿主选用的后端。
 //! 只读写当前格式 [`TRANSCRIPT_VERSION`]。
 //!
 //! - `entry`：头部与树的条目

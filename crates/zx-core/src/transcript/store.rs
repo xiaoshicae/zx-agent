@@ -11,7 +11,7 @@ use super::{Entry, Transcript, TranscriptHeader, TranscriptName};
 use crate::ai::{Message, UserMessage, UserMessageKind};
 
 /// 会话记录存在哪里，各按 ID 存放：内存（[`MemoryStore`](super::MemoryStore)）、
-/// 文件（zx-builtin crate 的 `JsonlStore`），或宿主自己的后端，例如数据库。
+/// 文件（zx-app 的 `builtin::jsonl::JsonlStore`），或宿主自己的后端，例如数据库。
 ///
 /// 存储按顺序保存每份会话记录的头部和各条记录，不解释它们：检查由 [`Transcript`] 来做，
 /// 它也是 [`append`](Self::append) 与 [`close`](Self::close) 唯一的调用方。

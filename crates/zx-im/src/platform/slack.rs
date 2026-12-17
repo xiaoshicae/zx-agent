@@ -19,7 +19,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::Proxy;
+use zx_ai::Proxy;
 
 use self::api::CallError;
 use self::events::{Me, button, card_request, escape, history, resolution, section, split};

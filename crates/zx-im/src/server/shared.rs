@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
-use zx_agent::Agent;
-use zx_agent::ai::Usage;
-use zx_agent::transcript::TranscriptQuery;
+use zx_ai::Usage;
+use zx_core::Agent;
+use zx_core::transcript::TranscriptQuery;
 use zx_util::sync::lock;
 
 use super::access::Access;

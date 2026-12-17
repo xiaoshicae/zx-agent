@@ -1,0 +1,219 @@
+//! 请求审计：每个模型请求都能从会话文件重建。
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+use zx_ai::faux::{FauxProvider, FauxStep};
+use zx_ai::{Message, PREAMBLE, ProviderErrorKind, Request, SystemPrompt};
+use zx_core::compaction::{Config, Outcome};
+use zx_core::events::RunOutcome;
+use zx_core::tools::Tool;
+use zx_core::transcript::{Entry, RequestSource, Transcript};
+use zx_testing::{EchoTool, RunnerSetup, config, header, read_lines, replayed_requests, request_ids};
+
+/// 重建出的 `transcript` 中每个已记录的请求：与 provider 无关的请求，以及它在两种 system
+/// 更新模式下的 OpenAI 兼容请求体。
+fn replays(transcript: &Transcript) -> serde_json::Value {
+    let mut out = Vec::new();
+    for id in request_ids(transcript) {
+        let (config, request) = transcript.replay_request(&id).unwrap();
+        let mut bodies = serde_json::Map::new();
+        for mode in ["collapse", "inline"] {
+            let mut options = config.provider_options.clone();
+            options["systemUpdates"] = json!(mode);
+            let body = zx_ai::openai::replay_body(&request, &config.provider, &options).unwrap();
+            bodies.insert(mode.into(), body);
+        }
+        out.push(json!({"entryId": id, "request": request, "body": bodies}));
+    }
+    serde_json::Value::Array(out)
+}
+
+/// 记录下来的会话必须始终能重建出它发出的请求。这份测试数据包含一次工具调用、
+/// 一次被上下文修正隐藏的重试失败、一次完整的摘要以及摘要之后的一个请求。如果对投影、摘要或 OpenAI
+/// 转换的改动改变了这里的输出，此前写下的会话就无法再显示它发出过什么。由于只读取当前格式，
+/// 这时要提高 `TRANSCRIPT_VERSION`（改的是 OpenAI 转换时则提高请求转换的版本号），
+/// 让这样的会话被拒绝；然后更新测试数据的头部或选项，并重新生成期望文件。
+#[test]
+fn a_recorded_session_rebuilds_to_the_requests_it_sent() {
+    assert_fixture_rebuilds("replay-full");
+}
+
+/// `crates/zx-app/tests/fixtures/<name>.jsonl` 重建出的结果与旁边的 `<name>.expected.json`
+/// 逐字节相同（按美化打印的 JSON 比较），因此字段顺序也算数。
+fn assert_fixture_rebuilds(name: &str) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let transcript = zx_testing::read_session_file(&fixtures.join(format!("{name}.jsonl"))).unwrap();
+    let expected = std::fs::read_to_string(fixtures.join(format!("{name}.expected.json"))).unwrap();
+
+    let rebuilt = format!("{}\n", serde_json::to_string_pretty(&replays(&transcript)).unwrap());
+
+    assert!(rebuilt == expected, "rebuilt requests changed:\n{rebuilt}");
+}
+
+/// 从文件的新快照重建出的每个请求。
+fn replayed(path: &Path) -> Vec<Request> {
+    replayed_requests(&zx_testing::read_session_file(path).unwrap())
+}
+
+fn types(path: &Path) -> Vec<String> {
+    read_lines(path)
+        .iter()
+        .map(|line| line["type"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn every_dispatched_request_is_rebuilt_exactly_from_the_session_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let provider = Arc::new(FauxProvider::new([
+        FauxStep::tool_call("c1", "echo", json!({"text": "observed"})),
+        FauxStep::text("done"),
+    ]));
+    let tool: Arc<dyn Tool> = Arc::new(EchoTool::new("echo"));
+    let mut config = config(provider.clone(), vec![tool]);
+    config.system_prompt = SystemPrompt::default().with_section(PREAMBLE, "Be brief.");
+    config.max_tokens = Some(256);
+    let (runner, _) = RunnerSetup {
+        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
+        ..RunnerSetup::new(config)
+    }
+    .build()
+    .await;
+
+    let report = runner.run("inspect").await;
+
+    assert_eq!(report.outcome, RunOutcome::Completed);
+    let sent = provider.requests();
+    assert_eq!(sent.len(), 2);
+    // 第二个请求带着工具结果，所以与第一个不同。
+    assert_ne!(sent[0].messages, sent[1].messages);
+    assert_eq!(replayed(&path), sent);
+}
+
+#[tokio::test]
+async fn request_config_is_appended_only_when_the_configuration_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let first = Arc::new(FauxProvider::new([FauxStep::text("one"), FauxStep::text("two")]));
+    let second = Arc::new(FauxProvider::new([FauxStep::text("three")]));
+    let (session, _) = RunnerSetup {
+        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
+        ..RunnerSetup::new(config(first.clone(), vec![]))
+    }
+    .build()
+    .await;
+
+    session.prompt("a").await.unwrap();
+    session.prompt("b").await.unwrap();
+    session.set_model(second.clone(), "other-model").unwrap();
+    session.prompt("c").await.unwrap();
+
+    let configs = types(&path).iter().filter(|kind| *kind == "request_config").count();
+    assert_eq!(configs, 2, "{:?}", types(&path));
+    let mut sent = first.requests();
+    sent.extend(second.requests());
+    let rebuilt = replayed(&path);
+    assert_eq!(rebuilt, sent);
+    assert_eq!(rebuilt[2].model, "other-model");
+}
+
+#[tokio::test]
+async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_its_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let mut seed = zx_testing::create_session_file(&path, header()).await.unwrap();
+    let old = seed.append_old_observation().await;
+    seed.append_message(Message::user("most recent input")).await.unwrap();
+    let summary =
+        json!({"facts":[{"text":"Old observation","sourceEntryIds":[old]}],"inferences":[],"plans":[]}).to_string();
+    let provider = Arc::new(FauxProvider::new([FauxStep::text(summary)]));
+    let (session, _) = RunnerSetup {
+        session: seed.into(),
+        compaction: Config {
+            keep_recent_bytes: 1,
+            timeout: Duration::from_secs(1),
+            ..Config::default()
+        },
+        ..RunnerSetup::new(config(provider.clone(), vec![]))
+    }
+    .build()
+    .await;
+
+    let report = session.compact().await.unwrap();
+
+    assert_eq!(report.outcome, Outcome::Completed, "{report:?}");
+    let reopened = zx_testing::read_session_file(&path).unwrap();
+    let ids = request_ids(&reopened);
+    assert_eq!(ids.len(), 1);
+    let Some(Entry::RequestStarted(started)) = reopened.get(&ids[0]) else {
+        panic!("not a request checkpoint");
+    };
+    assert!(matches!(started.source, RequestSource::Summary { .. }));
+    let (config, request) = reopened.replay_request(&ids[0]).unwrap();
+    assert!(config.tools.is_empty());
+    assert_eq!(vec![request], provider.requests());
+    // provider、模型与输出上限只在请求的配置里记录一次；摘要的开始记录只加上指令，不再重复这几项。
+    assert_eq!(
+        (config.provider.as_str(), config.model.as_str(), config.max_tokens),
+        ("faux", "test-model", Some(Config::default().max_summary_tokens))
+    );
+    let lines = read_lines(&path);
+    let start = lines.iter().find(|line| line["type"] == "compaction_started").unwrap();
+    let recorded: Vec<&str> = start["request"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(recorded, ["instructions"]);
+}
+
+#[tokio::test]
+async fn only_request_checkpoints_can_be_replayed() {
+    let mut transcript = Transcript::in_memory(header());
+    let message = transcript.append_message(Message::user("not a request")).await.unwrap();
+    assert!(transcript.replay_request(&message).is_err());
+    assert!(transcript.replay_request("missing").is_err());
+}
+
+#[tokio::test]
+async fn requests_around_a_recovery_from_context_overflow_are_rebuilt_from_the_session_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    let mut session = zx_testing::create_session_file(&path, header()).await.unwrap();
+    let old = session.append_old_observation().await;
+    let summary =
+        json!({"facts":[{"text":"Old observation","sourceEntryIds":[old]}],"inferences":[],"plans":["Continue"]});
+    let provider = Arc::new(FauxProvider::new([
+        FauxStep::fail(
+            ProviderErrorKind::ContextOverflow,
+            "HTTP 400: This model's maximum context length is 65536 tokens",
+        ),
+        FauxStep::text(summary.to_string()),
+        FauxStep::text("answer"),
+    ]));
+    let compaction = Config {
+        trigger_bytes: Some(100_000),
+        keep_recent_bytes: 1,
+        ..Config::default()
+    };
+    let (runner, _) = RunnerSetup {
+        session: session.into(),
+        compaction,
+        ..RunnerSetup::new(config(provider.clone(), vec![]))
+    }
+    .build()
+    .await;
+
+    let report = runner.run("continue").await;
+
+    assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
+    // 失败的任务请求、摘要，以及之后的任务请求。
+    let sent = provider.requests();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(replayed(&path), sent);
+}

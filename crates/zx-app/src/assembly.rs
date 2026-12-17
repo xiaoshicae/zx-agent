@@ -27,14 +27,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use zx_agent::ai::{ModelMeta, Reasoning};
-use zx_agent::builtin::redact::{MIN_SECRET_CHARS, short_secret_files};
-use zx_agent::builtin::tools::FileMutationQueue;
-use zx_agent::compaction::Summarizer;
-use zx_agent::hooks::Hook;
-use zx_agent::policy::ToolPolicy;
-use zx_agent::tools::Tool;
-use zx_agent::transcript::TranscriptHeader;
+use zx_ai::{ModelMeta, Reasoning};
+use zx_core::compaction::Summarizer;
+use zx_core::hooks::Hook;
+use zx_core::policy::ToolPolicy;
+use zx_core::tools::Tool;
+use zx_core::transcript::TranscriptHeader;
 use zx_util::registry::Registry;
 
 pub use self::agent::{Approvals, ConfiguredAgent};
@@ -43,6 +41,8 @@ pub use self::place::SessionPlace;
 pub use self::provider::{ProviderFactory, ProviderInput};
 pub use self::settings::NoModel;
 use self::settings::{Settings, all_secret_files, checked_secret_files};
+use crate::builtin::redact::{MIN_SECRET_CHARS, short_secret_files};
+use crate::builtin::tools::FileMutationQueue;
 use crate::config::{Config, Credentials, cost_budget};
 use crate::otel::TraceHook;
 
@@ -62,7 +62,7 @@ pub struct Application {
     /// config.toml 中各 MCP 服务器的工具，每个进程只连接一次，供所有会话使用，提供给每个 agent，按
     /// `[[mcp]]` 的顺序排列；没有 `[[mcp]]` 时为空。哪些要询问取决于 agent，所以由每个 agent
     /// 在构建时决定：依据工具名，以及以 `trustReadOnly`
-    /// 受信任的服务器声明了哪些只读（[`Effects::ReadOnly`](zx_agent::tools::Effects::ReadOnly)）。
+    /// 受信任的服务器声明了哪些只读（[`Effects::ReadOnly`](zx_core::tools::Effects::ReadOnly)）。
     mcp_tools: Vec<Arc<dyn Tool>>,
     /// 内容要从工具输出中脱敏的文件：`ZX_SECRET_FILES` 与 config.toml 中的文件。
     secret_files: Vec<PathBuf>,

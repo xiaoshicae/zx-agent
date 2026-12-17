@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use zx_agent::SessionOptions;
-use zx_agent::ai::Message;
-use zx_agent::builtin::jsonl::JsonlStore;
-use zx_agent::transcript::{
+use zx_ai::Message;
+use zx_app::builtin::jsonl::JsonlStore;
+use zx_core::SessionOptions;
+use zx_core::transcript::{
     Entry, LoadedTranscript, MemoryStore, ToolCallStartedEntry, Transcript, TranscriptHeader, TranscriptList,
     TranscriptQuery, TranscriptStore,
 };

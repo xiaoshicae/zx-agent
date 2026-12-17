@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::Proxy;
+use zx_ai::Proxy;
 use zx_util::sync::lock;
 
 use self::api::CallError;

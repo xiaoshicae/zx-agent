@@ -3,10 +3,11 @@
 
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
-use zx_agent::events::{Budget, Event, EventKind, RunOutcome};
 use zx_app::config::Config;
 use zx_app::otel::Telemetry;
-use zx_app::shutdown::{self, spawn_signal_handler};
+use zx_app::shutdown;
+use zx_app::shutdown::spawn_signal_handler;
+use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_util::stdio::{eprint_line, print_line};
 
 use crate::render::visible;

@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use zx_agent::agent::RunLimits;
-use zx_agent::compaction::{self, BYTES_PER_TOKEN, InvalidConfig, MAX_SOURCE_BYTES, MAX_SUMMARY_TOKENS, TokenTrigger};
+use zx_core::agent::RunLimits;
+use zx_core::compaction;
+use zx_core::compaction::{BYTES_PER_TOKEN, InvalidConfig, MAX_SOURCE_BYTES, MAX_SUMMARY_TOKENS, TokenTrigger};
 
 use super::permissions::RawPermissions;
 use super::skills::Skill;

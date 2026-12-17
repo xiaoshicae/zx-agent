@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use zx_agent::Session;
-use zx_agent::builtin::tools::BASH;
-use zx_agent::transcript::ListedTranscript;
 use zx_app::ConfiguredAgent;
+use zx_app::builtin::tools::BASH;
+use zx_core::Session;
+use zx_core::transcript::ListedTranscript;
 
 use super::output::{self, Output};
 use super::term::Tone;

@@ -233,7 +233,7 @@ pub struct ToolOutput {
     /// 返回给模型的文本。
     pub content: String,
     /// 在文本之后返回给模型的图片（pi: 结果 `content` 中的图片块），
-    /// 已调整到模型 API 的限制之内（`zx_agent::builtin::images`）。
+    /// 已调整到模型 API 的限制之内（`zx_app::builtin::images`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
     #[serde(default)]

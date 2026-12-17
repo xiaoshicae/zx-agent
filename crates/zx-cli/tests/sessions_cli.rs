@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use zx_agent::ai::{Message, UserMessage};
+use zx_ai::{Message, UserMessage};
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{Home, ended_output, fake_model_config, session_files, write_config, write_session_file};
 use zx_testing::{stderr, stdout};

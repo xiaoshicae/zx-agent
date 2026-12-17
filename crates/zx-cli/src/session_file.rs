@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use zx_agent::transcript::{ListedTranscript, TranscriptQuery};
 use zx_app::{SessionPlace, resolve_cwd};
+use zx_core::transcript::{ListedTranscript, TranscriptQuery};
 
 /// 打开文件 `path`：返回它保存会话的位置（[`SessionPlace::file`]），以及文件里已有会话的
 /// ID（随后继续该会话）；文件尚不存在时为 `None`。
@@ -51,8 +51,8 @@ fn check_session_cwd(explicit: Option<&Path>, session_cwd: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use zx_agent::ai::Message;
-    use zx_agent::transcript::{Transcript, TranscriptHeader};
+    use zx_ai::Message;
+    use zx_core::transcript::{Transcript, TranscriptHeader};
 
     use super::*;
 

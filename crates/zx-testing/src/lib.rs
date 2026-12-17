@@ -36,8 +36,8 @@
 //! `docs/TESTS.md`）；不用文件的会话存储 `MemoryStore`；
 //! 只有程序的测试才能有的东西（`crates/zx-cli/tests/common/`：编译出的 `zx-agent`，以及 `pty.rs`
 //! 中的伪终端）；运行聊天通道（`crates/zx-im/tests/common/im.rs`）；以及单元测试自己的
-//! `test_support` 模块：`zx-core` 的在 `transcript` 里，`zx-builtin` 的在其根模块（FIFO）以及
-//! `jsonl` 与 `policy` 里。
+//! `test_support` 模块：`zx-core` 的在 `transcript` 里，`zx-app` 的在 `builtin` 模块（FIFO）以及
+//! `builtin::jsonl` 与 `builtin::policy` 里。
 
 pub mod fake_feishu;
 pub mod fake_mcp;

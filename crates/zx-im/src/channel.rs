@@ -8,9 +8,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use zx_agent::events::ApprovalResult;
+use zx_core::events::ApprovalResult;
 
-use crate::backlog::{self, Backlog, Kept};
+use crate::backlog;
+use crate::backlog::{Backlog, Kept};
 
 /// 一个聊天平台，例如 Slack。
 ///

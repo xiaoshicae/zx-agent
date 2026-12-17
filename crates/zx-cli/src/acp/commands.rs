@@ -9,8 +9,8 @@ use agent_client_protocol::v1::schema::{
     SessionUpdate, StopReason, UnstructuredCommandInput,
 };
 use anyhow::Result;
-use zx_agent::Session;
-use zx_agent::transcript::TranscriptName;
+use zx_core::Session;
+use zx_core::transcript::TranscriptName;
 
 use super::updates;
 use crate::render::preview_text;

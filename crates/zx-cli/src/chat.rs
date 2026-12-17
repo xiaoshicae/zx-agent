@@ -21,13 +21,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use zx_agent::Session;
-use zx_agent::ai::{Provider, Reasoning};
-use zx_agent::session::SessionError;
+use zx_ai::{Provider, Reasoning};
 use zx_app::config::Builtin;
 use zx_app::otel::{Telemetry, TraceHook};
 use zx_app::shutdown::{Interrupt, Signals};
 use zx_app::{Application, Approvals, SessionPlace};
+use zx_core::Session;
+use zx_core::session::SessionError;
 
 use self::commands::Command;
 use self::info::{About, banner, help, status};

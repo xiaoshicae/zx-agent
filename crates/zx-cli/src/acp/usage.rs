@@ -5,9 +5,8 @@
 use agent_client_protocol::Client;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{SessionId, SessionUpdate, UsageUpdate};
-use zx_agent::Session;
-use zx_agent::ai::AssistantMessage;
-use zx_agent::compaction;
+use zx_ai::AssistantMessage;
+use zx_core::{Session, compaction};
 use zx_util::stdio::eprint_line;
 
 use super::models::Models;

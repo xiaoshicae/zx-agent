@@ -7,13 +7,13 @@ use std::sync::Arc;
 use agent_client_protocol::v1::schema::{ContentBlock, PromptResponse, StopReason};
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
-use zx_agent::ai::{Image, Message};
-use zx_agent::builtin::images;
-use zx_agent::compaction::{self, Outcome};
-use zx_agent::events::{Budget, EventKind, RunOutcome, RunReport};
-use zx_agent::input::Input;
-use zx_agent::{Run, Session};
+use zx_ai::{Image, Message};
+use zx_app::builtin::images;
 use zx_app::shutdown::next_event;
+use zx_core::compaction::Outcome;
+use zx_core::events::{Budget, EventKind, RunOutcome, RunReport};
+use zx_core::input::Input;
+use zx_core::{Run, Session, compaction};
 
 use super::models::Models;
 use super::updates::Updates;
@@ -206,7 +206,7 @@ fn compaction_stop(report: &compaction::Report) -> Result<StopReason> {
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::{ImageContent, ResourceLink, TextContent};
-    use zx_agent::ai::Usage;
+    use zx_ai::Usage;
 
     use super::*;
     use crate::acp::protocol_error;

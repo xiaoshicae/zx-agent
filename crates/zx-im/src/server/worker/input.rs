@@ -1,7 +1,7 @@
 //! 输入的接纳，以及不启动运行的上下文记录。
 
-use zx_agent::Session;
-use zx_agent::input::{Input, PendingInput};
+use zx_core::Session;
+use zx_core::input::{Input, PendingInput};
 
 use super::{AfterRun, Command, Heard, Incoming, Phase, Running, Worker, WorkerInput};
 use crate::Addressee;
