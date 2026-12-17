@@ -1,4 +1,4 @@
-//! `write_file` tool: create or replace a whole file (pi: coding-agent/src/core/tools/write.ts).
+//! `write_file` 工具：创建或替换整个文件（pi: coding-agent/src/core/tools/write.ts）。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,12 +14,12 @@ use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_
 use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 
-/// Creates or overwrites files, creating missing parent directories. Replacing a text file,
-/// its result details hold the patch of the change, as [`EDIT_FILE`](super::EDIT_FILE)'s do.
+/// 创建或覆盖文件，并创建缺少的上级目录。替换文本文件时，结果详情中存放改动的补丁，与
+/// [`EDIT_FILE`](super::EDIT_FILE) 的一样。
 pub struct WriteFileTool {
-    /// Where files are written. Defaults to this machine.
+    /// 写入文件的地方。默认为本机。
     pub executor: Arc<dyn Executor>,
-    /// Shared with `edit_file`, so that changes to one file happen one at a time.
+    /// 与 `edit_file` 共用，让对同一文件的改动一次只进行一个。
     pub queue: Arc<FileMutationQueue>,
 }
 
@@ -40,7 +40,7 @@ struct Args {
 }
 
 impl Args {
-    /// The arguments of a call, checked.
+    /// 检查过的调用参数。
     fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
         path_text(&args.path)?;
@@ -105,11 +105,11 @@ impl Tool for WriteFileTool {
 }
 
 impl WriteFileTool {
-    /// The text of the file at `path` that a write replaces, for the patch of the change, or
-    /// `None` when there is none to show: the file is new, or it is binary, not UTF-8 or past
-    /// [`DEFAULT_MAX_FILE_BYTES`], or it cannot be read. None of these stops the write.
+    /// 写入要替换的 `path` 处文件的文本，用于生成改动的补丁；没有可显示的内容时为 `None`：
+    /// 文件是新的，或者是二进制、不是 UTF-8、超过 [`DEFAULT_MAX_FILE_BYTES`]，或者读不了。
+    /// 这些情况都不会阻止写入。
     async fn replaced_text(&self, path: &Path) -> Option<String> {
-        // A failure only means there is no patch to show; the write goes on either way.
+        // 失败只意味着没有补丁可显示；写入照常进行。
         let bytes = self.executor.read_file(path, DEFAULT_MAX_FILE_BYTES).await.ok()?;
         if looks_binary(&bytes) {
             return None;

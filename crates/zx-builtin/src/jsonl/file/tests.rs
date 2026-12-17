@@ -8,12 +8,12 @@ use super::*;
 use crate::ai::Message;
 use crate::jsonl::test_support::{assistant, create_file, header, open_file, texts};
 
-/// A snapshot of the session in the file `path`.
+/// 文件 `path` 中会话的快照。
 fn snapshot(path: &Path) -> Result<Transcript> {
     Transcript::snapshot(read(path)?)
 }
 
-/// A session file with a header followed by `entries`, one per line, unterminated.
+/// 一个会话文件：头部之后是 `entries`，每行一条，最后没有换行符。
 fn session_file(dir: &Path, entries: &[&str]) -> PathBuf {
     let path = dir.join("s.jsonl");
     let header = format!(r#"{{"type":"session","version":{TRANSCRIPT_VERSION},"id":"h","timestamp":1,"cwd":"/"}}"#);
@@ -53,7 +53,7 @@ async fn a_snapshot_reads_a_session_in_use_without_changing_it() {
     let path = dir.path().join("s.jsonl");
     let mut writer = create_file(&path).await.unwrap();
     writer.append_message(Message::user("q")).await.unwrap();
-    // A record the writer has not finished yet.
+    // 写入者还没写完的记录。
     OpenOptions::new()
         .append(true)
         .open(&path)
@@ -75,8 +75,8 @@ async fn a_snapshot_reads_a_session_in_use_without_changing_it() {
 #[cfg(unix)]
 #[test]
 fn a_dropped_session_file_can_be_reopened_while_this_process_starts_programs() {
-    // A program being started holds copies of this process's descriptors until it runs,
-    // so the lock of a transcript that was just dropped can outlive the transcript for a moment.
+    // 正在启动的程序在运行之前持有本进程描述符的副本，
+    // 所以刚被丢弃的会话记录的锁可能比会话记录多存活一小会儿。
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
     drop(JsonlFile::create(&path, &header()).unwrap());
@@ -239,7 +239,7 @@ async fn a_header_is_read_without_the_records() {
     let mut transcript = create_file(&path).await.unwrap();
     transcript.append_message(Message::user("q")).await.unwrap();
 
-    // Also while the writer holds the file.
+    // 写入者持有文件时也一样。
     assert_eq!(&read_header(&path).unwrap(), transcript.header());
 
     for (name, content, expected) in [

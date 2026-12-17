@@ -1,5 +1,4 @@
-//! Rules by tool name, with the auto-approval list that lets a rule's Ask become Allow for the
-//! calls it covers.
+//! 按工具名的规则，以及自动批准列表：对列表涵盖的调用，规则的 Ask 变为 Allow。
 
 use std::path::Path;
 
@@ -10,19 +9,19 @@ use super::auto_approve::AutoApprove;
 use super::{BashCall, bash_call};
 use crate::ai::ToolCall;
 
-/// The calls a rule matches. Bash commands are told apart by [`AutoApprove`], not by rules.
+/// 规则匹配的调用。区分 bash 命令靠 [`AutoApprove`]，不靠规则。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuleMatcher {
     Any,
     Tool(String),
 }
 
-/// One rule: the calls it matches and the decision on them.
+/// 一条规则：它匹配的调用，以及对这些调用的决定。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
-    /// The calls the rule applies to.
+    /// 规则适用的调用。
     pub matcher: RuleMatcher,
-    /// The decision on a matching call.
+    /// 对匹配的调用的决定。
     pub decision: PolicyDecision,
 }
 
@@ -35,17 +34,16 @@ impl Rule {
     }
 }
 
-/// Deny rules are tried before Ask, then Allow; registration order breaks ties.
-/// A call with no matching rule is denied. With an [`AutoApprove`] list, an Ask decision for
-/// a bash command the list covers becomes Allow, and one for a command it does not cover says
-/// why ([`AutoApprove::uncovered`]); Deny decisions are never changed.
+/// Deny 规则先于 Ask 尝试，然后是 Allow；同类规则按注册顺序。没有规则匹配的调用被拒绝。有
+/// [`AutoApprove`] 列表时，对列表涵盖的 bash 命令的 Ask 决定变为 Allow，
+/// 对未涵盖的命令则说明原因（[`AutoApprove::uncovered`]）；Deny 决定从不改变。
 pub struct RulePolicy {
     rules: Vec<Rule>,
     auto_approve: AutoApprove,
 }
 
 impl RulePolicy {
-    /// A policy of `rules` alone, with nothing auto-approved.
+    /// 只由 `rules` 构成、不自动批准任何调用的策略。
     pub fn new(rules: Vec<Rule>) -> Self {
         Self {
             rules,
@@ -53,13 +51,13 @@ impl RulePolicy {
         }
     }
 
-    /// Let the calls that `list` covers run where a rule of this policy would ask.
+    /// 在这个策略的规则会询问时，让 `list` 涵盖的调用直接运行。
     pub fn auto_approve(mut self, list: AutoApprove) -> Self {
         self.auto_approve = list;
         self
     }
 
-    /// The first matching rule of the highest-ranking kind: Deny before Ask before Allow.
+    /// 优先级最高的那类规则中第一条匹配的：Deny 先于 Ask，Ask 先于 Allow。
     fn rule_decision(&self, tool_name: &str) -> PolicyDecision {
         let rank = |decision: &PolicyDecision| match decision {
             PolicyDecision::Deny(_) => 0,
@@ -76,9 +74,8 @@ impl RulePolicy {
             )
     }
 
-    /// The decision on `call` in the working directory `cwd`: the strictest rule that matches
-    /// its tool, with an ask on a bash command that the auto-approval list covers turned into
-    /// an allow.
+    /// 在工作目录 `cwd` 中对 `call` 的决定：取匹配其工具的最严规则；若是询问，而 bash
+    /// 命令被自动批准列表涵盖，则改为允许。
     pub fn decision(&self, call: &ToolCall, cwd: &Path) -> PolicyDecision {
         match self.rule_decision(&call.name) {
             PolicyDecision::Ask(reason) => self.unless_auto_approved(call, cwd, reason),
@@ -86,17 +83,16 @@ impl RulePolicy {
         }
     }
 
-    /// An ask on `call` for `reason`, or an allow where `call` runs a bash command that the
-    /// auto-approval list covers, a leading `cd` into `cwd` aside. Where the list names
-    /// commands but not this one, the reason goes on to say what keeps the command asking,
-    /// for the person who approves it.
+    /// 以 `reason` 询问 `call`；若 `call` 运行的 bash 命令（不计开头进入 `cwd` 的 `cd`）
+    /// 被自动批准列表涵盖，则允许。列表列出了命令但不含这一条时，
+    /// 原因后面再说明是什么让命令仍需询问，供审批的人参考。
     fn unless_auto_approved(&self, call: &ToolCall, cwd: &Path, reason: String) -> PolicyDecision {
         let BashCall::Command(command) = bash_call(call) else {
             return PolicyDecision::Ask(reason);
         };
         match self.auto_approve.uncovered(without_cd_into(command, cwd)) {
             None => PolicyDecision::Allow,
-            // With no command listed, none was expected to run without asking.
+            // 没有列出任何命令，就没有命令预期能不经询问运行。
             Some(_) if self.auto_approve.is_empty() => PolicyDecision::Ask(reason),
             Some(uncovered) => PolicyDecision::Ask(format!("{reason}; not auto-approved: {uncovered}")),
         }
@@ -110,10 +106,9 @@ impl ToolPolicy for RulePolicy {
     }
 }
 
-/// `command` without a leading `cd` into `cwd` and the `&&` after it, as in
-/// `cd /repo && grep x` run in `/repo`: commands run in `cwd` already, so that `cd` changes
-/// nothing, and models often write it all the same. The directory must be `.` or spell `cwd`
-/// in characters the shell takes as they are; otherwise `command` is returned whole.
+/// 去掉开头进入 `cwd` 的 `cd` 及其后的 `&&` 之后的 `command`，例如在 `/repo` 中运行的
+/// `cd /repo && grep x`：命令本来就在 `cwd` 中运行，那个 `cd` 不改变任何东西，而模型常常照样写上。
+/// 目录必须是 `.`，或用 shell 原样接受的字符写出 `cwd`；否则原样返回整条 `command`。
 fn without_cd_into<'a>(command: &'a str, cwd: &Path) -> &'a str {
     let Some(rest) = command.trim_start().strip_prefix("cd ") else {
         return command;
@@ -134,8 +129,8 @@ fn without_cd_into<'a>(command: &'a str, cwd: &Path) -> &'a str {
     }
 }
 
-/// Punctuation of a path that the shell leaves as it is in a word, besides letters and digits.
-/// `~`, `$`, `*`, quotes, `\` and the rest could make the word name another directory.
+/// 除字母与数字外，shell 在词中原样保留的路径标点。`~`、`$`、`*`、引号、`\`
+/// 等可能让这个词指向另一个目录。
 const LITERAL_PATH_PUNCTUATION: &[char] = &['-', '_', '.', '/', ':', '@', '+', ',', '='];
 
 #[cfg(test)]
@@ -300,8 +295,7 @@ mod tests {
         ] {
             assert_eq!(bash(command), PolicyDecision::Allow, "{command}");
         }
-        // Another directory, one the shell could rewrite, a second command or nothing after
-        // the cd: the command asks as it would have.
+        // 另一个目录、shell 可能改写的目录、cd 之后的第二条命令或什么都没有：命令照旧需要询问。
         for command in [
             "cd /work && grep x",
             "cd /work/repo/sub && grep x",

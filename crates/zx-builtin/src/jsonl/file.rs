@@ -1,10 +1,9 @@
-//! One JSONL session file: a header line, then one record per line.
+//! 一个 JSONL 会话文件：一行头部，然后每行一条记录。
 //!
-//! Its functions block on the file system: the store runs them on a blocking thread
-//! (`JsonlStore::blocking`), and records reach the file on a writer thread of their own.
+//! 其中的函数会阻塞在文件系统上：存储在阻塞线程上运行它们（`JsonlStore::blocking`），
+//! 记录则在独立的写入线程上写进文件。
 //!
-//! - `tests`, compiled for tests only: the file's lock, reading it, repairing its end, and
-//!   appending to it
+//! - `tests`，只在测试时编译：文件的锁、读取、修复结尾与追加
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,19 +19,17 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use zx_core::transcript::{LoadedTranscript, TranscriptHeader, check_seq};
 
-/// The longest header line read from a file that may not be a session at all.
+/// 从可能根本不是会话的文件中读取的头部行的最大长度。
 const MAX_HEADER_BYTES: u64 = 1024 * 1024;
 
-/// The header as the first line of a session file: tagged `session`, as an entry is tagged
-/// with its type.
+/// 作为会话文件第一行的头部：标记为 `session`，就像条目以其类型标记一样。
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HeaderLine {
     Session(TranscriptHeader),
 }
 
-/// The header in `line`, the first line of the session file at `path` that is not blank;
-/// `None` when the file has no such line.
+/// `line` 中的头部，`line` 是 `path` 处会话文件中第一个非空白行；文件没有这样的行时为 `None`。
 fn header_in(line: Option<&[u8]>, path: &Path) -> Result<TranscriptHeader> {
     let line = line.ok_or_else(|| anyhow!("session file {} is empty", path.display()))?;
     let HeaderLine::Session(header) =
@@ -40,41 +37,38 @@ fn header_in(line: Option<&[u8]>, path: &Path) -> Result<TranscriptHeader> {
     Ok(header)
 }
 
-/// Whether `line` holds nothing but whitespace.
+/// `line` 是否只含空白。
 fn is_blank(line: &[u8]) -> bool {
     line.iter().all(u8::is_ascii_whitespace)
 }
 
-/// What a failure to read the session file at `path` says.
+/// 读取 `path` 处会话文件失败时的说明。
 fn cannot_read(path: &Path) -> String {
     format!("cannot read session file {}", path.display())
 }
 
-/// A session file open for appending. On Unix it holds an exclusive `flock(2)` lock until it
-/// is dropped or a write fails, so a second writer, in this process or another, cannot open
-/// the same file while this one can write.
+/// 以追加方式打开的会话文件。在 Unix 上它持有排他的 `flock(2)` 锁，直到被丢弃或写入失败，
+/// 所以在它能写入期间，第二个写入者无论在本进程还是其他进程都无法打开同一个文件。
 pub(super) struct JsonlFile {
     path: PathBuf,
     target: Target,
-    /// The `seq` the next record must have.
+    /// 下一条记录必须具有的 `seq`。
     next_seq: u64,
 }
 
-/// Where the records of an open file go.
+/// 已打开文件的记录写到哪里。
 enum Target {
-    /// The file as it was found: read and locked, not yet changed.
+    /// 找到时的文件：已读取并锁定，尚未改动。
     Unrepaired(Unrepaired),
     Writer(Writer),
-    /// An append failed: the writer's thread could not be started, or the write may have left
-    /// part of a line, which the next record would be glued to. The file takes no more
-    /// records; opening the session again repairs its end.
+    /// 追加失败了：写入者的线程无法启动，或者写入可能留下了半行，下一条记录会粘在后面。
+    /// 文件不再接受记录；再次打开会话时会修复它的结尾。
     Unusable,
 }
 
 impl Target {
-    /// The writer of the file, started at the first record. Before that record its thread
-    /// repairs the file's end: by then the session has been loaded, which checked every other
-    /// record, and the thread, not the runtime, waits for the file.
+    /// 文件的写入者，在第一条记录时启动。写这条记录之前，它的线程先修复文件的结尾：
+    /// 此时会话已经加载，其他每条记录都已检查过，而且等待文件的是这个线程而不是运行时。
     fn writer(&mut self) -> Result<&mut Writer> {
         *self = match std::mem::replace(self, Self::Unusable) {
             Self::Unrepaired(unrepaired) => Self::Writer(Writer::spawn(move || unrepaired.repair())?),
@@ -89,28 +83,26 @@ impl Target {
     }
 }
 
-/// Records reach the file on a thread of their own. A write to a volume that stopped
-/// answering blocks inside the kernel; on that thread it stalls neither the runtime nor the
-/// transcript's append timeout, and it does not keep the process from exiting.
+/// 记录在独立的线程上写进文件。写入不再响应的卷会阻塞在内核里；放在这个线程上，它既不会卡住运行时，
+/// 也不会卡住会话记录的追加超时，也不会阻止进程退出。
 struct Writer {
     lines: Option<mpsc::SyncSender<Line>>,
     thread: Option<thread::JoinHandle<()>>,
-    /// Whether a line was sent and its result has not been received.
+    /// 是否已发出一行而尚未收到其结果。
     pending: bool,
 }
 
-/// One record's line and where the result of writing it goes.
+/// 一条记录的行，以及写入结果送往何处。
 struct Line {
     text: String,
     written: oneshot::Sender<Result<()>>,
 }
 
 impl Writer {
-    /// Start the thread that writes the lines. When the first line comes, the thread gets its
-    /// target from `open`, such as the file once its end is repaired; when that fails, the
-    /// first line reports why and nothing is written. A writer sent no line never calls it.
+    /// 启动写入各行的线程。第一行到来时，线程从 `open` 取得写入目标，例如修复好结尾的文件；
+    /// 取得失败时，第一行报告原因，什么都不写。从未收到行的写入者永远不会调用它。
     fn spawn(open: impl FnOnce() -> Result<Box<dyn Write + Send>> + Send + 'static) -> Result<Self> {
-        // One line at a time: the transcript waits for each append before the next one.
+        // 一次一行：会话记录等每次追加完成后才发下一次。
         let (lines, received) = mpsc::sync_channel::<Line>(1);
         let thread = thread::Builder::new()
             .name("zx-session-writer".into())
@@ -121,8 +113,7 @@ impl Writer {
                 let mut destination = match open() {
                     Ok(destination) => destination,
                     Err(error) => {
-                        // The transcript may have stopped waiting for this write; then no one
-                        // needs its result.
+                        // 会话记录可能已经不再等待这次写入；那样就没有人需要它的结果。
                         let _ = first.written.send(Err(error));
                         return;
                     }
@@ -131,7 +122,7 @@ impl Writer {
                     let result = destination
                         .write_all(line.text.as_bytes())
                         .and_then(|()| destination.flush());
-                    // As above: the transcript may have stopped waiting.
+                    // 同上：会话记录可能已经不再等待。
                     let _ = line.written.send(result.map_err(anyhow::Error::from));
                 }
             })
@@ -144,8 +135,7 @@ impl Writer {
     }
 
     async fn write(&mut self, text: String) -> Result<()> {
-        // With no write pending the channel is empty, so a line it refuses means the thread
-        // is gone.
+        // 没有待完成的写入时通道是空的，所以通道拒收一行就说明线程已经不在了。
         ensure!(!self.pending, "an earlier write of the session file has not finished");
         let stopped = || anyhow!("the session writer has stopped");
         let lines = self.lines.as_ref().ok_or_else(stopped)?;
@@ -162,41 +152,39 @@ impl Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        // Without a sender, the thread ends once it has written what it was sent.
+        // 没有发送端后，线程写完收到的内容就结束。
         drop(self.lines.take());
-        // An idle thread ends at once, closing the file and releasing its lock before this
-        // returns. One stuck in a write is left to finish on its own.
+        // 空闲的线程立即结束，在这里返回之前关闭文件并释放它的锁。卡在写入中的线程留给它自己完成。
         if !self.pending
             && let Some(thread) = self.thread.take()
         {
-            // A panic on that thread already failed its write; nothing is left to report.
+            // 那个线程上的 panic 已经让它的写入失败了；没有什么要再报告的。
             let _ = thread.join();
         }
     }
 }
 
-/// A locked session file that has been read but not yet changed. Its records are checked
-/// first; only [`Unrepaired::repair`], on the writer's thread, changes the file.
+/// 已锁定、已读取但尚未改动的会话文件。先检查它的记录；只有在写入者线程上运行的
+/// [`Unrepaired::repair`] 会改动文件。
 struct Unrepaired {
     path: PathBuf,
     file: File,
     repair: Repair,
 }
 
-/// What the file needs before the first append.
+/// 第一次追加之前文件需要做什么。
 enum Repair {
-    /// The file ends with a complete record and its newline.
+    /// 文件以一条完整的记录及其换行符结尾。
     Nothing,
-    /// Cut off the incomplete final record, which starts at this offset.
+    /// 截掉不完整的最后一条记录，它从这个偏移处开始。
     Truncate(u64),
-    /// The last complete record lacks its newline; add it.
+    /// 最后一条完整记录缺少换行符；补上。
     Terminate,
 }
 
 impl JsonlFile {
-    /// Create a new file holding only `header`. Fails if the file exists. Unlike pi, the
-    /// header is written immediately, so even a run that crashes before the first answer
-    /// leaves a record.
+    /// 创建一个只含 `header` 的新文件。文件已存在时失败。与 pi 不同，头部立即写入，
+    /// 所以即使运行在第一个回答之前就崩溃，也会留下记录。
     pub(super) fn create(path: &Path, header: &TranscriptHeader) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             crate::fs::create_private_dir(parent)
@@ -204,7 +192,7 @@ impl JsonlFile {
         }
         let mut options = OpenOptions::new();
         options.append(true).create_new(true);
-        // Tool output in the session can contain secrets, so only the owner may read the file.
+        // 会话中的工具输出可能含有密钥，所以只有所有者能读这个文件。
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options
@@ -222,16 +210,15 @@ impl JsonlFile {
         })
     }
 
-    /// Lock an existing file and read its header and records without changing it. An
-    /// incomplete last line is left out, and repaired before the first record is appended
-    /// ([`JsonlStore`](super::JsonlStore) says when it occurs).
+    /// 锁定已有的文件，读取它的头部与记录，不改动它。不完整的最后一行被忽略，
+    /// 并在追加第一条记录之前修复（[`JsonlStore`](super::JsonlStore) 说明了它何时出现）。
     pub(super) fn open(path: &Path) -> Result<(LoadedTranscript, Self)> {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
             .open(path)
             .with_context(|| format!("cannot open session file {}", path.display()))?;
-        // Before reading: a concurrent writer's unfinished line must not look like a crash.
+        // 在读取之前锁定：并发写入者未写完的行不能看成崩溃留下的。
         lock(&file, path)?;
         let mut content = Vec::new();
         file.read_to_end(&mut content).with_context(|| cannot_read(path))?;
@@ -253,11 +240,11 @@ impl JsonlFile {
         Ok((loaded, opened))
     }
 
-    /// Append record `seq`, whose JSON is `json`, as one line, and return once the file has
-    /// it. Fails when `seq` is not the next record's, and after a write failed.
+    /// 把 JSON 为 `json` 的记录 `seq` 作为一行追加，文件写入后才返回。`seq`
+    /// 不是下一条记录的编号时失败，写入失败过之后也失败。
     pub(super) async fn append(&mut self, seq: u64, json: &str) -> Result<()> {
         check_seq(seq, self.next_seq).with_context(|| format!("session file {}", self.path.display()))?;
-        // The line survives a crash of this process, not of the machine: there is no fsync.
+        // 这一行能挺过本进程的崩溃，但挺不过机器的崩溃：没有 fsync。
         let mut line = String::with_capacity(json.len() + 1);
         line.push_str(json);
         line.push('\n');
@@ -270,8 +257,7 @@ impl JsonlFile {
         Ok(())
     }
 
-    /// Records of the file at `path` go to `writer`, so tests can make writes fail. No
-    /// header is written.
+    /// `path` 处文件的记录交给 `writer`，让测试能制造写入失败。不写头部。
     #[cfg(test)]
     pub(super) fn with_writer(path: &Path, writer: Box<dyn Write + Send + Sync>) -> Self {
         Self {
@@ -282,15 +268,13 @@ impl JsonlFile {
     }
 }
 
-/// Read a session file without locking or changing it. An incomplete last line, such as a
-/// record that a writer has not finished, is left out.
+/// 读取会话文件，不锁定也不改动它。不完整的最后一行（例如写入者还没写完的记录）被忽略。
 pub(super) fn read(path: &Path) -> Result<LoadedTranscript> {
     let content = std::fs::read(path).with_context(|| cannot_read(path))?;
     parse(&content, path)
 }
 
-/// Read only the header of a session file, without locking or changing it. Blank lines
-/// before it are skipped, as [`parse`] skips them.
+/// 只读取会话文件的头部，不锁定也不改动它。跳过头部之前的空白行，与 [`parse`] 一样。
 pub(super) fn read_header(path: &Path) -> Result<TranscriptHeader> {
     let file = File::open(path).with_context(|| cannot_read(path))?;
     let mut lines = BufReader::new(file).take(MAX_HEADER_BYTES);
@@ -305,11 +289,10 @@ pub(super) fn read_header(path: &Path) -> Result<TranscriptHeader> {
     header_in((!is_blank(&line)).then_some(&line[..]), path)
 }
 
-/// The header and complete records of `content`, with the length of an incomplete last
-/// line.
+/// `content` 的头部与完整记录，以及不完整的最后一行的长度。
 fn parse(content: &[u8], path: &Path) -> Result<LoadedTranscript> {
-    // A short final write can end inside a UTF-8 character, so check one record at a
-    // time rather than rejecting the whole file during UTF-8 decoding.
+    // 最后一次写入不完整时可能结束在一个 UTF-8 字符中间，所以逐条检查记录，而不是在 UTF-8
+    // 解码时拒绝整个文件。
     let mut lines = Vec::new();
     let mut offset = 0;
     for raw in content.split_inclusive(|&byte| byte == b'\n') {
@@ -338,8 +321,8 @@ fn parse(content: &[u8], path: &Path) -> Result<LoadedTranscript> {
 }
 
 impl Unrepaired {
-    /// Cut off an incomplete final record, or terminate a complete one that lacks its
-    /// newline, so that the next record starts on a line of its own. Returns the file.
+    /// 截掉不完整的最后一条记录，或给缺少换行符的完整记录补上换行，让下一条记录从新的一行开始。
+    /// 返回该文件。
     fn repair(self) -> Result<Box<dyn Write + Send>> {
         let Self { path, file, repair } = self;
         match repair {
@@ -352,19 +335,18 @@ impl Unrepaired {
     }
 }
 
-/// How long opening keeps trying a lock that another descriptor holds before reporting the file
-/// as in use. A program that this process is starting holds copies of its descriptors until it
-/// runs, so a transcript that was just dropped can keep its lock for a moment: under a millisecond
-/// when measured on macOS, longer on a busy machine.
+/// 另一个描述符持有锁时，打开会持续尝试多久才报告文件正在使用。
+/// 本进程正在启动的程序在运行之前持有本进程描述符的副本，
+/// 所以刚被丢弃的会话记录可能还会持有锁一小会儿：在 macOS 上实测不到一毫秒，机器繁忙时更久。
 #[cfg(unix)]
 const LOCK_WAIT: Duration = Duration::from_millis(500);
 
-/// Longest pause between two attempts; the first pause is 1 ms and each one doubles.
+/// 两次尝试之间最长的间隔；第一次间隔 1 ms，之后每次加倍。
 #[cfg(unix)]
 const LOCK_RETRY_MAX: Duration = Duration::from_millis(50);
 
-/// Take an exclusive lock on the whole file. It lasts until the file is closed, including when
-/// the process exits or is killed. A lock held elsewhere is retried for up to [`LOCK_WAIT`].
+/// 对整个文件加排他锁。锁一直持续到文件关闭，包括进程退出或被杀死时。锁被别处持有时，最多重试
+/// [`LOCK_WAIT`]。
 #[cfg(unix)]
 fn lock(file: &File, path: &Path) -> Result<()> {
     use std::os::fd::AsRawFd;
@@ -372,15 +354,15 @@ fn lock(file: &File, path: &Path) -> Result<()> {
     let started = Instant::now();
     let mut pause = Duration::from_millis(1);
     loop {
-        // SAFETY: flock(2) has no memory-safety preconditions; the descriptor stays open for
-        // the call because `file` is borrowed.
+        // SAFETY: flock(2) 没有内存安全方面的前提条件；`file` 被借用，
+        // 所以描述符在调用期间保持打开。
         let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if result == 0 {
             return Ok(());
         }
         let error = std::io::Error::last_os_error();
         match error.kind() {
-            // A signal interrupted the call: try again at once.
+            // 调用被信号中断：立即重试。
             std::io::ErrorKind::Interrupted => {}
             std::io::ErrorKind::WouldBlock if started.elapsed() < LOCK_WAIT => {
                 std::thread::sleep(pause);
@@ -395,15 +377,14 @@ fn lock(file: &File, path: &Path) -> Result<()> {
     }
 }
 
-/// Without `flock(2)`, two writers are not detected.
+/// 没有 `flock(2)` 时，无法发现两个写入者。
 #[cfg(not(unix))]
 fn lock(_file: &File, _path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Whether `raw`, the last line, is a record that a crash cut short: it lacks its newline and
-/// is a valid but unfinished JSON text. A complete record, even one that is not a known
-/// entry, is never treated as incomplete, so it is reported instead of silently removed.
+/// 最后一行 `raw` 是否是被崩溃截短的记录：缺少换行符，且是有效但未写完的 JSON 文本。
+/// 完整的记录即使不是已知的条目，也从不当作不完整，因此会被报告，而不是悄悄删除。
 fn incomplete_tail(raw: &[u8]) -> bool {
     if raw.ends_with(b"\n") {
         return false;
@@ -411,8 +392,8 @@ fn incomplete_tail(raw: &[u8]) -> bool {
     match serde_json::from_slice::<IgnoredAny>(raw) {
         Ok(_) => false,
         Err(error) if error.is_eof() => true,
-        // Only a valid, unfinished JSON prefix may be repaired. An incomplete UTF-8 suffix
-        // must not hide an unrelated syntax error earlier in the record.
+        // 只有有效且未写完的 JSON 前缀才可以修复。不完整的 UTF-8
+        // 结尾不能掩盖记录前面无关的语法错误。
         Err(_) => match std::str::from_utf8(raw) {
             Err(utf8) if utf8.error_len().is_none() => {
                 serde_json::from_slice::<IgnoredAny>(&raw[..utf8.valid_up_to()]).is_err_and(|error| error.is_eof())

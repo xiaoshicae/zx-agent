@@ -1,4 +1,4 @@
-//! `edit_file` tool: exact text replacements in one file (pi: coding-agent/src/core/tools/edit.ts).
+//! `edit_file` 工具：在一个文件中替换确切的文本（pi: coding-agent/src/core/tools/edit.ts）。
 
 use std::sync::Arc;
 
@@ -13,12 +13,12 @@ use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_
 use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 
-/// Replaces exact, unique, non-overlapping pieces of text in one file of at most
-/// [`DEFAULT_MAX_FILE_BYTES`](super::DEFAULT_MAX_FILE_BYTES) bytes.
+/// 在一个不超过 [`DEFAULT_MAX_FILE_BYTES`](super::DEFAULT_MAX_FILE_BYTES) 字节的文件中，替换确切、
+/// 唯一、互不重叠的文本片段。
 pub struct EditFileTool {
-    /// Where files are read and written. Defaults to this machine.
+    /// 读写文件的地方。默认为本机。
     pub executor: Arc<dyn Executor>,
-    /// Shared with `write_file`, so that changes to one file happen one at a time.
+    /// 与 `write_file` 共用，让对同一文件的改动一次只进行一个。
     pub queue: Arc<FileMutationQueue>,
 }
 
@@ -39,7 +39,7 @@ struct Args {
 }
 
 impl Args {
-    /// The arguments of a call, checked.
+    /// 检查过的调用参数。
     fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
         if args.edits.is_empty() {
@@ -95,9 +95,8 @@ impl Tool for EditFileTool {
         self.executor.execution_mode()
     }
 
-    /// Shapes models commonly send instead of an `edits` array (pi: `prepareEditArguments`):
-    /// the array as a JSON string, a single edit object, or `oldText` and `newText` at the top
-    /// level, which become one more edit.
+    /// 模型常常发来、用以代替 `edits` 数组的形式（pi: `prepareEditArguments`）：写成 JSON
+    /// 字符串的数组、单个编辑对象，或顶层的 `oldText` 与 `newText`（它们会成为额外的一个编辑）。
     fn prepare_arguments(&self, args: &Value) -> Option<Value> {
         let mut object = args.as_object()?.clone();
         let mut changed = false;
@@ -111,7 +110,7 @@ impl Tool for EditFileTool {
                     object.insert("edits".into(), Value::Array(vec![parsed]));
                     changed = true;
                 }
-                // Left as it is, so that the schema check explains what is wrong.
+                // 原样保留，由 schema 检查说明哪里不对。
                 Ok(_) | Err(_) => {}
             }
         } else if let Some(single) = object.get("edits").filter(|edits| is_single_edit(edits)).cloned() {
@@ -175,7 +174,7 @@ impl Tool for EditFileTool {
     }
 }
 
-/// Whether `value` is one edit object: `oldText` and `newText` strings.
+/// `value` 是否为一个编辑对象：含字符串 `oldText` 与 `newText`。
 fn is_single_edit(value: &Value) -> bool {
     value.get("oldText").is_some_and(Value::is_string) && value.get("newText").is_some_and(Value::is_string)
 }

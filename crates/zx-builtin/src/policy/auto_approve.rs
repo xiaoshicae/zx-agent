@@ -1,5 +1,4 @@
-//! Bash commands that run without asking where a rule would otherwise ask, and why the others
-//! ask.
+//! 在规则原本会询问时不经询问即可运行的 bash 命令，以及其他命令要询问的原因。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,37 +8,32 @@ use serde::Deserialize;
 use super::{collapse_whitespace, non_empty, normalize};
 use crate::text::clip;
 
-/// The most characters of a pipeline segment that [`Uncovered::Unlisted`] quotes: enough to
-/// tell which segment it is, while the approval shows the whole command.
+/// [`Uncovered::Unlisted`] 引用的管道段最多的字符数：足以看出是哪一段，而审批时会显示整条命令。
 const MAX_QUOTED_SEGMENT_CHARS: usize = 60;
 
-/// Punctuation that a command approved without asking may contain, besides letters, digits
-/// and whitespace. None of it lets the shell run or read anything but what the words spell;
-/// every other character asks, such as quotes and `\` (which hide words from these checks),
-/// `$` (expansion), `*`, `?` and `[` (file names), `{` (brace expansion), parentheses, `#`,
-/// and `;`, `&`, `` ` ``, `>`, `<` (chaining and redirection).
+/// 不经询问即批准的命令中，除字母、数字与空白外可以含有的标点。这些标点都不能让 shell
+/// 运行或读取字面所写之外的东西；其他任何字符都要询问，例如引号与 `\`（会让词躲过这些检查）、
+/// `$`（展开）、`*`、`?` 与 `[`（文件名）、`{`（花括号展开）、圆括号、`#`，以及 `;`、`&`、``
+/// ` ``、`>`、`<`（串接与重定向）。
 const PLAIN_PUNCTUATION: &[char] = &['-', '_', '.', '/', ':', '=', ',', '@', '+', '|', '^', '~', '!'];
 
-/// The options that the commands of one program may pass and still run without asking, such
-/// as the read-only options of kubectl. Which options of a program only choose what to read
-/// is knowledge about that program, so it comes from configuration, not from this crate.
+/// 某个程序的命令可以带着、仍不经询问即可运行的选项，例如 kubectl 的只读选项。
+/// 一个程序的哪些选项只是选择读什么，属于关于那个程序的知识，所以来自配置，不来自本 crate。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProgramOptions {
-    /// Long options without the leading `--`, such as `namespace`; `--namespace=prod` counts
-    /// as `namespace`.
+    /// 去掉开头 `--` 的长选项，例如 `namespace`；`--namespace=prod` 算作 `namespace`。
     pub long: Vec<String>,
-    /// Single-letter options that take a value, given next or attached (`-oyaml`).
+    /// 带值的单字母选项，值紧跟其后或直接相连（`-oyaml`）。
     pub short_with_value: Vec<char>,
-    /// Single-letter options without a value; each must stand alone (`-A`, not `-Ap`).
+    /// 不带值的单字母选项；每个必须单独写（`-A`，而不是 `-Ap`）。
     pub short_flags: Vec<char>,
 }
 
 impl ProgramOptions {
-    /// Check that every option can match a command: long names without leading dashes, `=` or
-    /// whitespace, single letters or digits for the short options, and no letter that is both
-    /// a flag and an option with a value. An option that breaks these rules never matches, so
-    /// it would only make more commands ask. The error names the first such option.
+    /// 检查每个选项都能匹配命令：长选项名不带开头的短横线、`=` 或空白，短选项是单个字母或数字，
+    /// 且没有字母既是标志又是带值的选项。违反这些规则的选项永远不会匹配，只会让更多命令需要询问。
+    /// 错误中写出第一个这样的选项。
     pub fn validate(&self) -> Result<(), String> {
         for name in &self.long {
             if name.is_empty() || name.starts_with('-') || name.contains(|c: char| c.is_whitespace() || c == '=') {
@@ -63,8 +57,8 @@ impl ProgramOptions {
         }
     }
 
-    /// Whether `option`, a word starting with `-`, is one of these. Options keep their case:
-    /// a program's `-A` and `-a` can differ.
+    /// `option`（以 `-` 开头的词）是否属于这些选项。选项保留大小写：一个程序的 `-A` 与 `-a`
+    /// 可能不同。
     fn allows(&self, option: &str) -> bool {
         if let Some(long) = option.strip_prefix("--") {
             let name = long.split_once('=').map_or(long, |(name, _)| name);
@@ -79,22 +73,20 @@ impl ProgramOptions {
     }
 }
 
-/// What of a bash command an [`AutoApprove`] list does not cover, so that the command asks:
-/// the first thing found, in the order of the conditions listed there. Its text tells the
-/// person who approves why the command was not auto-approved.
+/// bash 命令中 [`AutoApprove`] 列表没有涵盖、因而让命令需要询问的部分：按那里所列条件的顺序，
+/// 取找到的第一个。它的文本告诉审批的人这条命令为什么没有被自动批准。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Uncovered {
-    /// A character that is not a letter, a digit, whitespace or the plain punctuation, such
-    /// as a quote, `$` or `>`.
+    /// 不是字母、数字、空白或普通标点的字符，例如引号、`$` 或 `>`。
     Syntax(char),
-    /// A URL (`://`).
+    /// URL（`://`）。
     Url,
-    /// One of the [`except`](AutoApprove::except) texts, as they are compared.
+    /// [`except`](AutoApprove::except) 中的某个文本，按比较时的形式给出。
     Excepted(String),
-    /// A pipeline segment, its whitespace collapsed, that starts with none of the prefixes.
+    /// 不以任何一个前缀开头的管道段，空白已合并。
     Unlisted(String),
-    /// An option that a segment passes and the [`options`](AutoApprove::options) of its
-    /// program, named as they are looked up, do not list.
+    /// 某段带了、但该段程序的 [`options`](AutoApprove::options) 没有列出的选项，
+    /// 程序名按查找时的形式给出。
     Option { program: String, option: String },
 }
 
@@ -119,34 +111,31 @@ impl fmt::Display for Uncovered {
     }
 }
 
-/// Bash commands that run without asking where a rule would otherwise ask for approval.
+/// 在规则原本会要求审批时不经询问即可运行的 bash 命令。
 ///
-/// A command is covered only when all of these hold:
-/// - it is a `|` pipeline whose every segment starts with a listed prefix, compared with
-///   whitespace collapsed and in the case it is written: where file names keep their case,
-///   `HEAD` is another program than `head`;
-/// - it consists of letters, digits, whitespace and the punctuation `- _ . / : = , @ + | ^ ~ !`,
-///   so no quoting, escaping, expansion or other shell syntax can change what runs;
-/// - it contains no URL (`://`) and none of the [`except`](Self::except) texts;
-/// - a segment that runs a program given [`options`](Self::options) passes only those options.
+/// 一条命令只有同时满足以下所有条件才被涵盖：
+/// - 它是用 `|` 连接的管道，每一段都以列出的某个前缀开头，比较时合并空白、按书写的大小写：
+///   在文件名区分大小写的地方，`HEAD` 与 `head` 是不同的程序；
+/// - 它只由字母、数字、空白和标点 `- _ . / : = , @ + | ^ ~ !` 组成，因此没有引用、转义、展开或其他
+///   shell 语法能改变运行的内容；
+/// - 它不含 URL（`://`），也不含任何 [`except`](Self::except) 文本；
+/// - 运行设有 [`options`](Self::options) 的程序的段只带这些选项。
 ///
-/// The check is lexical: it decides only whether to ask, and never turns a denial into an
-/// approval. It knows no particular program: which of a program's options are safe to pass
-/// without asking is configuration. [`uncovered`](Self::uncovered) says which condition a
-/// command fails.
+/// 这项检查是词法上的：它只决定是否询问，从不把拒绝变成批准。它不了解任何具体程序：
+/// 一个程序的哪些选项可以不经询问就传，属于配置。[`uncovered`](Self::uncovered)
+/// 说明命令没有满足哪个条件。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutoApprove {
-    /// The prefixes with their whitespace collapsed, in the case they were given.
+    /// 合并了空白的前缀，保留给出时的大小写。
     prefixes: Vec<String>,
-    /// Normalized texts that keep a command asking.
+    /// 让命令仍需询问的规范化文本。
     except: Vec<String>,
-    /// Lowercased program names and the options their segments may pass.
+    /// 小写的程序名，以及这些程序的段可以带的选项。
     options: BTreeMap<String, ProgramOptions>,
 }
 
 impl AutoApprove {
-    /// Commands starting with one of `prefixes`, such as `grep`, in the same case. An empty
-    /// list covers no command.
+    /// 以 `prefixes` 中某个前缀（例如 `grep`）开头、大小写也相同的命令。空列表不涵盖任何命令。
     pub fn new(prefixes: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         Self {
             prefixes: non_empty(prefixes, collapse_whitespace),
@@ -155,30 +144,29 @@ impl AutoApprove {
         }
     }
 
-    /// Texts that keep a command asking wherever they appear in it, compared with whitespace
-    /// collapsed and without regard to case, such as `secret` (which also matches `secrets`
-    /// and `SECRET`).
+    /// 无论出现在命令何处都让命令仍需询问的文本，比较时合并空白、不区分大小写，例如
+    /// `secret`（它也匹配 `secrets` 和 `SECRET`）。
     pub fn except(mut self, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         self.except.extend(non_empty(texts, normalize));
         self
     }
 
-    /// Limit the segments that run `program`, their first word compared without case, to
-    /// `options`: any other option asks. Segments of programs given no options may pass any.
-    /// A second call for the same program replaces the first. Check `options` with
-    /// [`ProgramOptions::validate`] first: an option it refuses never matches.
+    /// 把运行 `program` 的段（首个词比较时不区分大小写）限制为只能带 `options`：
+    /// 其他任何选项都要询问。没有设置选项的程序，其段可以带任何选项。
+    /// 对同一程序的第二次调用替换第一次的设置。先用 [`ProgramOptions::validate`] 检查 `options`：
+    /// 它拒绝的选项永远不会匹配。
     pub fn options(mut self, program: &str, options: ProgramOptions) -> Self {
         self.options.insert(normalize(program), options);
         self
     }
 
-    /// Whether no prefix is listed, so that every command asks.
+    /// 是否没有列出任何前缀，因而每条命令都要询问。
     pub(super) fn is_empty(&self) -> bool {
         self.prefixes.is_empty()
     }
 
-    /// What of `command` this list does not cover, so that it asks; `None` when it may run
-    /// without asking. An empty list covers no command.
+    /// `command` 中这个列表没有涵盖、因而让它需要询问的部分；可以不经询问运行时为 `None`。
+    /// 空列表不涵盖任何命令。
     pub fn uncovered(&self, command: &str) -> Option<Uncovered> {
         if let Some(character) = command
             .chars()
@@ -193,7 +181,7 @@ impl AutoApprove {
         if let Some(text) = self.except.iter().find(|text| normalized.contains(text.as_str())) {
             return Some(Uncovered::Excepted(text.clone()));
         }
-        // Without quotes in the command, every `|` separates two segments.
+        // 命令里没有引号，所以每个 `|` 都分隔两段。
         command.split('|').find_map(|raw| {
             let segment = collapse_whitespace(raw);
             if self.prefixes.iter().any(|prefix| begins_with(&segment, prefix)) {
@@ -204,9 +192,8 @@ impl AutoApprove {
         })
     }
 
-    /// The first option that a pipeline segment, its whitespace collapsed, passes and its
-    /// program may not. The program is looked up without regard to case, unlike the prefixes:
-    /// that only puts more segments under a list of options.
+    /// 管道段（空白已合并）带了、但其程序不允许带的第一个选项。与前缀不同，
+    /// 程序按不区分大小写的方式查找：这只会让更多的段受选项列表约束。
     fn unlisted_option(&self, segment: &str) -> Option<Uncovered> {
         let mut words = segment.split(' ');
         let program = words.next()?.to_lowercase();
@@ -221,8 +208,7 @@ impl AutoApprove {
     }
 }
 
-/// Whether a pipeline segment starts with `prefix` at a word boundary. Both have their
-/// whitespace collapsed and keep their case.
+/// 管道段是否以 `prefix` 开头且在词的边界结束。两者都已合并空白、保留大小写。
 fn begins_with(segment: &str, prefix: &str) -> bool {
     segment
         .strip_prefix(prefix)
@@ -256,7 +242,7 @@ mod tests {
             assert_eq!(list.uncovered(command), Some(uncovered), "{command}");
         }
         assert_eq!(list.uncovered("kubectl get pods -n prod | grep web"), None);
-        // An empty list covers nothing, and says which segment it found unlisted.
+        // 空列表什么也不涵盖，并说明它发现哪一段未列出。
         assert_eq!(
             AutoApprove::default().uncovered("ls"),
             Some(Uncovered::Unlisted("ls".into()))
@@ -289,7 +275,7 @@ mod tests {
         ] {
             assert_eq!(uncovered.to_string(), text);
         }
-        // A long segment is quoted only as far as it tells which one it is.
+        // 长的段只引用到足以看出是哪一段为止。
         let long = Uncovered::Unlisted("x".repeat(MAX_QUOTED_SEGMENT_CHARS + 1)).to_string();
         assert!(
             long.starts_with(&format!("\"{}...\"", "x".repeat(MAX_QUOTED_SEGMENT_CHARS))),
@@ -351,7 +337,7 @@ mod tests {
 
     #[test]
     fn auto_approval_tells_programs_apart_by_case() {
-        // Where file names keep their case, `HEAD` and `head` are two programs.
+        // 在文件名区分大小写的地方，`HEAD` 与 `head` 是两个程序。
         let list = AutoApprove::new(["head", "kubectl get"]);
         for command in [
             "HEAD x",
@@ -387,7 +373,7 @@ mod tests {
         assert!(AutoApprove::default().uncovered("grep x").is_some());
     }
 
-    /// Read-only kubectl options, as a deployment's agent lists them; this crate knows none.
+    /// kubectl 的只读选项，按部署的 agent 列出它们的方式给出；本 crate 一个也不知道。
     fn kubectl_read_only() -> ProgramOptions {
         ProgramOptions {
             long: [
@@ -439,7 +425,7 @@ mod tests {
 
     #[test]
     fn a_program_given_no_options_passes_any_option() {
-        // kubectl's options limit kubectl only.
+        // kubectl 的选项只约束 kubectl。
         assert!(
             kubectl_list(&["kubectl get", "grep"])
                 .uncovered("grep --server x app.log")
@@ -472,7 +458,7 @@ mod tests {
 
     #[test]
     fn a_programs_options_limit_it_however_its_name_is_cased() {
-        // The prefix lets `Kubectl` run; the options it may pass are those listed for kubectl.
+        // 前缀让 `Kubectl` 可以运行；它可以带的选项是为 kubectl 列出的那些。
         let list = AutoApprove::new(["Kubectl get"]).options("kubectl", kubectl_read_only());
         assert!(list.uncovered("Kubectl get pods -n prod").is_none());
         assert!(list.uncovered("Kubectl get pods --raw /api").is_some());

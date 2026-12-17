@@ -1,14 +1,13 @@
-//! The HTTP client a server's transport sends with: rmcp's own (`default_http_client`), which
-//! takes no proxy, made again with the server's.
+//! 服务器的传输层发送请求所用的 HTTP 客户端：rmcp 自带的那个（`default_http_client`）不接受代理，
+//! 这里用服务器的代理重新构建一个。
 
 use zx_ai_http::client::{same_origin_redirects, with_proxy};
 
 use crate::ai::Proxy;
 
-/// The client of a server reached through `proxy`. It keeps no idle connection, which a
-/// response not read to its end would stall, and follows redirects by
-/// [`same_origin_redirects`], which keeps the session's ID and the configured headers from
-/// another origin. Fails for a proxy that is not the `http://` URL of one.
+/// 经 `proxy` 访问的服务器的客户端。它不保留空闲连接，因为没读完的响应会让空闲连接卡住；重定向按
+/// [`same_origin_redirects`] 处理，不把会话 ID 与配置的头部带到别的源。代理不是 `http://` URL
+/// 时失败。
 pub(super) fn http_client(proxy: &Proxy) -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder()
         .pool_max_idle_per_host(0)

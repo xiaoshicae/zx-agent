@@ -1,9 +1,8 @@
-//! Sessions as JSONL files: one file per session, in a directory per working directory, or
-//! one named file (pi: `getDefaultSessionDirPath`, and the names of its session files).
+//! 以 JSONL 文件存放的会话：每个会话一个文件，每个工作目录一个目录；或者一个指定的文件（pi:
+//! `getDefaultSessionDirPath`，以及它的会话文件的命名）。
 //!
-//! - `file`: one session file: its lock, reading it, repairing its end, and appending to it
-//! - `test_support` and `tests`, compiled for tests only: what the tests of session files
-//!   share, and the tests of the store
+//! - `file`：一个会话文件：它的锁、读取、修复结尾与追加
+//! - `test_support` 与 `tests`，只在测试时编译：会话文件的各测试共用的设施，以及存储的测试
 
 mod file;
 #[cfg(test)]
@@ -27,52 +26,45 @@ use self::file::JsonlFile;
 use crate::calendar::civil_from_days;
 use crate::sync::lock;
 
-/// What session files end in.
+/// 会话文件的扩展名。
 const EXTENSION: &str = "jsonl";
 
-/// Sessions kept as JSONL files: a header line, then one record per line. A new file is
-/// readable only by its owner.
+/// 以 JSONL 文件存放的会话：一行头部，然后每行一条记录。新文件只有所有者能读。
 ///
-/// On Unix a session's file holds an exclusive `flock(2)` lock while the store writes it,
-/// from [`create`](TranscriptStore::create) or [`open`](TranscriptStore::open) until
-/// [`close`](TranscriptStore::close), so opening the session again, in this process or
-/// another, fails until then; other platforms detect a second writer only in the same store.
-/// A crash or a failed write can leave an incomplete last line: it is left out when the
-/// session is opened, and cut off before the next record is appended, once the session's
-/// other records have been checked. After a failed write the file takes no more records and
-/// lets its lock go.
+/// 在 Unix 上，存储写入会话文件期间，从 [`create`](TranscriptStore::create) 或
+/// [`open`](TranscriptStore::open) 到 [`close`](TranscriptStore::close)，文件持有排他的 `flock(2)`
+/// 锁，所以在此之前再次打开该会话都会失败，无论在本进程还是其他进程；
+/// 其他平台只能在同一个存储内发现第二个写入者。崩溃或写入失败可能留下不完整的最后一行：
+/// 打开会话时忽略它，并在会话的其他记录检查过后、追加下一条记录之前截掉。
+/// 写入失败后文件不再接受记录，并释放它的锁。
 ///
-/// The store reads, creates and locks files on Tokio's blocking threads, so it needs a
-/// Tokio runtime.
+/// 存储在 Tokio 的阻塞线程上读取、创建与锁定文件，所以需要 Tokio 运行时。
 pub struct JsonlStore {
-    /// Shared with the blocking threads that do the file work.
+    /// 与做文件操作的阻塞线程共享。
     layout: Arc<Layout>,
-    /// The files of the sessions this store writes, by ID, each locked until `close` lets it
-    /// go.
+    /// 本存储正在写入的会话文件，按 ID 索引，每个文件都锁定到 `close` 释放它为止。
     ///
-    /// An append waits for its file's writer thread while the file stays here, still locked
-    /// and where `close` finds it. The table's lock cannot be held across that wait (a std
-    /// mutex), and lending the file out by value would lose it, and its lock, when the append
-    /// is dropped; so each file is shared with its append under a lock of its own.
+    /// 追加要等待文件的写入线程，而文件在此期间留在这里，仍然锁定，`close` 也能在这里找到它。
+    /// 表的锁不能跨这次等待持有（它是 std 的 mutex），而把文件按值借出去，
+    /// 在追加被丢弃时就会连同它的锁一起丢失；所以每个文件都放在自己的锁下与它的追加共享。
     writing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<JsonlFile>>>>,
 }
 
-/// Where the session files are.
+/// 会话文件在哪里。
 enum Layout {
-    /// `<root>/--<cwd>--/<UTC time>_<session ID>.jsonl`: a directory per working directory.
+    /// `<root>/--<cwd>--/<UTC time>_<session ID>.jsonl`：每个工作目录一个目录。
     Directory(PathBuf),
-    /// One file, which holds at most one session.
+    /// 一个文件，最多存放一个会话。
     File(PathBuf),
 }
 
 impl JsonlStore {
-    /// Sessions kept under `root`. Each working directory has a directory of its own there,
-    /// `--<cwd>--` with the separators of `cwd` turned into `-`, and each session a file in
-    /// it, `<UTC time>_<session ID>.jsonl`, so that the names sort in the order the sessions
-    /// were started. A session ID may hold ASCII letters, digits, `-` and `_`.
+    /// 存放在 `root` 下的会话。每个工作目录在那里有自己的目录 `--<cwd>--`（`cwd` 中的分隔符换成
+    /// `-`），每个会话在其中有一个文件 `<UTC time>_<session ID>.jsonl`，
+    /// 这样按名字排序就是会话开始的顺序。会话 ID 可以包含 ASCII 字母、数字、`-` 与 `_`。
     ///
-    /// Directories are created with the first session that needs them, readable only by this
-    /// user on Unix. Files found there under other names are sessions too.
+    /// 目录在第一个需要它的会话出现时创建，在 Unix 上只有本用户能读。
+    /// 在那里找到的其他名字的文件也算会话。
     pub fn in_directory(root: impl Into<PathBuf>) -> Self {
         Self {
             layout: Arc::new(Layout::Directory(root.into())),
@@ -80,8 +72,7 @@ impl JsonlStore {
         }
     }
 
-    /// One session file, `path`: a store that holds the session in that file, or none
-    /// while the file does not exist. Creating a second session fails.
+    /// 一个会话文件 `path`：存储把会话放在该文件中；文件不存在时没有会话。创建第二个会话会失败。
     pub fn file(path: impl Into<PathBuf>) -> Self {
         Self {
             layout: Arc::new(Layout::File(path.into())),
@@ -89,8 +80,7 @@ impl JsonlStore {
         }
     }
 
-    /// Where the sessions started in `cwd` are kept: their directory, or the store's one
-    /// file.
+    /// 在 `cwd` 中开始的会话存放在哪里：它们的目录，或者存储的那一个文件。
     pub fn location(&self, cwd: &Path) -> PathBuf {
         match &*self.layout {
             Layout::Directory(root) => root.join(directory_name(&cwd.display().to_string())),
@@ -98,13 +88,13 @@ impl JsonlStore {
         }
     }
 
-    /// The file that holds session `id`; `None` when the store holds no such session.
+    /// 存放会话 `id` 的文件；存储中没有该会话时为 `None`。
     pub async fn path_of(&self, id: &str) -> Result<Option<PathBuf>> {
         let id = id.to_string();
         self.blocking(move |layout| layout.find(&id)).await
     }
 
-    /// Run `work` on a blocking thread: it reads, creates or locks files.
+    /// 在阻塞线程上运行 `work`：它读取、创建或锁定文件。
     async fn blocking<T: Send + 'static>(&self, work: impl FnOnce(&Layout) -> Result<T> + Send + 'static) -> Result<T> {
         let layout = Arc::clone(&self.layout);
         tokio::task::spawn_blocking(move || work(&layout))
@@ -112,11 +102,10 @@ impl JsonlStore {
             .context("reading or writing session files stopped")?
     }
 
-    /// Keep `file`, just created or opened, as the one this store writes session `id` to.
-    /// Fails when the store writes that session already.
+    /// 把刚创建或打开的 `file` 留作本存储写入会话 `id` 的文件。存储已经在写该会话时失败。
     fn hold(&self, id: String, file: JsonlFile) -> Result<()> {
         let mut writing = lock(&self.writing);
-        // On Unix the file's lock refused the second writer already.
+        // 在 Unix 上，文件的锁已经拒绝了第二个写入者。
         ensure!(
             !writing.contains_key(&id),
             "session {id} is in use: this store has it open for writing"
@@ -147,7 +136,7 @@ impl TranscriptStore for JsonlStore {
             .get(id)
             .cloned()
             .ok_or_else(|| anyhow!("session {id} is not open for writing in this store"))?;
-        // Its one writer appends one record at a time.
+        // 它唯一的写入者一次追加一条记录。
         let mut file = file
             .try_lock()
             .map_err(|_| anyhow!("an earlier append to session {id} has not finished"))?;
@@ -156,7 +145,7 @@ impl TranscriptStore for JsonlStore {
 
     fn close(&self, id: &str) {
         let file = lock(&self.writing).remove(id);
-        // Without the table's lock: dropping the file waits for its idle writer thread.
+        // 不持有表的锁：丢弃文件要等待它空闲的写入线程。
         drop(file);
     }
 
@@ -177,8 +166,8 @@ impl TranscriptStore for JsonlStore {
 }
 
 impl Layout {
-    /// Create the file of a new session. In a directory, fails when a file there is named
-    /// after the same session ID; one placed there under another name is not noticed.
+    /// 创建新会话的文件。在目录中时，如果那里已有以同一会话 ID 命名的文件则失败；
+    /// 以其他名字放在那里的文件不会被察觉。
     fn create(&self, header: &TranscriptHeader) -> Result<JsonlFile> {
         let path = match self {
             Layout::File(path) => path.clone(),
@@ -223,17 +212,15 @@ impl Layout {
         Ok(TranscriptList::new(query, transcripts, unreadable))
     }
 
-    /// The headers of the sessions `query` asks for, from the first line of each file. A file
-    /// whose header cannot be read is no session this store can open, so it is left out; a
-    /// listing reports it.
+    /// `query` 要求的会话的头部，取自各文件的第一行。头部读不出的文件不是本存储能打开的会话，
+    /// 所以略过；列出时会报告它。
     fn headers(&self, query: &TranscriptQuery) -> Result<Vec<TranscriptHeader>> {
         let (paths, _) = self.candidates(query)?;
         let headers = paths.iter().filter_map(|path| file::read_header(path).ok()).collect();
         Ok(query.arrange_headers(headers))
     }
 
-    /// The files in which `query` may find its sessions, and the directories it would look in
-    /// that cannot be read.
+    /// `query` 可能在其中找到会话的文件，以及它要查找但无法读取的目录。
     fn candidates(&self, query: &TranscriptQuery) -> Result<(Vec<PathBuf>, Vec<Unreadable>)> {
         match self {
             Layout::File(path) => Ok((if path.is_file() { vec![path.clone()] } else { Vec::new() }, Vec::new())),
@@ -247,7 +234,7 @@ impl Layout {
         }
     }
 
-    /// The file of session `id`, or an error that says where it was looked for.
+    /// 会话 `id` 的文件，或者说明在哪里找过的错误。
     fn existing(&self, id: &str) -> Result<PathBuf> {
         self.find(id)?.ok_or_else(|| {
             let (Layout::Directory(place) | Layout::File(place)) = self;
@@ -255,11 +242,11 @@ impl Layout {
         })
     }
 
-    /// The file that holds session `id`, if there is one.
+    /// 存放会话 `id` 的文件，如果有的话。
     fn find(&self, id: &str) -> Result<Option<PathBuf>> {
         let root = match self {
             Layout::File(path) => {
-                // The one candidate: a file that cannot be read is an error, not an absence.
+                // 唯一的候选：无法读取的文件是错误，而不是不存在。
                 return Ok(if path.is_file() && file::read_header(path)?.id == id {
                     Some(path.clone())
                 } else {
@@ -268,20 +255,18 @@ impl Layout {
             }
             Layout::Directory(root) => root,
         };
-        // A directory that cannot be read holds no session this store can open; a listing
-        // reports it.
+        // 无法读取的目录里没有本存储能打开的会话；列出时会报告它。
         let (mut files, _) = session_files_in_each(directories_in(root)?);
-        // A file named after the session first, so that finding it reads few headers.
+        // 先看以该会话命名的文件，这样找到它只需读少量头部。
         files.sort_by_key(|path| !is_named_after(path, id));
-        // A file that cannot be read is not the session; a listing reports it.
+        // 无法读取的文件不是该会话；列出时会报告它。
         Ok(files
             .into_iter()
             .find(|path| file::read_header(path).is_ok_and(|header| header.id == id)))
     }
 }
 
-/// An error unless the session in `path`, with `header`, is session `id`: the file changed
-/// since its header was read.
+/// 除非 `path` 中头部为 `header` 的会话就是会话 `id`，否则返回错误：文件在读取头部之后变了。
 fn holds(path: &Path, header: &TranscriptHeader, id: &str) -> Result<()> {
     ensure!(
         header.id == id,
@@ -292,7 +277,7 @@ fn holds(path: &Path, header: &TranscriptHeader, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The directories directly in `root`; none when `root` does not exist.
+/// `root` 下直接包含的目录；`root` 不存在时没有。
 fn directories_in(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries_in(root)?
         .into_iter()
@@ -301,8 +286,8 @@ fn directories_in(root: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// The session files directly in `directory`; none when it does not exist. A directory named
-/// like a session is not one; neither is a link that leads nowhere.
+/// `directory` 下直接包含的会话文件；目录不存在时没有。按会话命名的目录不是会话文件；
+/// 指向不存在之处的链接也不是。
 fn session_files_in(directory: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries_in(directory)?
         .into_iter()
@@ -316,8 +301,7 @@ fn session_files_in(directory: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// What a listing shows of the session in `path`, if `query` asks for it. Only a session it
-/// asks for is read whole.
+/// 列出时对 `path` 中的会话显示的内容，如果 `query` 要求它的话。只有被要求的会话才会整份读取。
 fn listed(path: &Path, query: &TranscriptQuery) -> Result<Option<ListedTranscript>> {
     if !query.matches(&file::read_header(path)?) {
         return Ok(None);
@@ -326,7 +310,7 @@ fn listed(path: &Path, query: &TranscriptQuery) -> Result<Option<ListedTranscrip
     Ok(Some(ListedTranscript::of(&transcript)))
 }
 
-/// The session files in each of `directories`, and the directories that cannot be read.
+/// `directories` 中每个目录里的会话文件，以及无法读取的目录。
 fn session_files_in_each(directories: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Unreadable>) {
     let mut files = Vec::new();
     let mut unreadable = Vec::new();
@@ -342,7 +326,7 @@ fn session_files_in_each(directories: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Unread
     (files, unreadable)
 }
 
-/// What `directory` holds; nothing when it does not exist.
+/// `directory` 里有什么；目录不存在时为空。
 fn entries_in(directory: &Path) -> Result<Vec<DirEntry>> {
     let cannot_list = || format!("cannot list sessions in {}", directory.display());
     let entries = match std::fs::read_dir(directory) {
@@ -353,15 +337,15 @@ fn entries_in(directory: &Path) -> Result<Vec<DirEntry>> {
     entries.map(|entry| entry.with_context(cannot_list)).collect()
 }
 
-/// What an entry of a directory is asked to be.
+/// 要求目录项是哪一类。
 #[derive(Clone, Copy)]
 enum Kind {
     File,
     Directory,
 }
 
-/// Whether `entry` is of `kind`, or a link that leads to one. The directory says what its
-/// entries are, so only a link is looked up; an entry that cannot be asked is neither.
+/// `entry` 是否属于 `kind`，或者是指向这一类的链接。目录会说明它的各项是什么，所以只需查找链接；
+/// 无法查询的目录项两者都不算。
 fn is_a(entry: &DirEntry, kind: Kind) -> bool {
     match (entry.file_type(), kind) {
         (Ok(found), Kind::File) if found.is_symlink() => entry.path().is_file(),
@@ -372,23 +356,21 @@ fn is_a(entry: &DirEntry, kind: Kind) -> bool {
     }
 }
 
-/// A session file under `root` that is named after session `id`, by its name alone. A
-/// directory that cannot be read is passed over, as finding a session passes it over.
+/// `root` 下仅凭名字判断、以会话 `id` 命名的会话文件。无法读取的目录被跳过，与查找会话时一样。
 fn named_after(root: &Path, id: &str) -> Result<Option<PathBuf>> {
     let (files, _) = session_files_in_each(directories_in(root)?);
     Ok(files.into_iter().find(|path| is_named_after(path, id)))
 }
 
-/// Whether the file name of `path` names session `id`: `<id>.jsonl`, or what
-/// [`file_name`] gives a session, `<UTC time>_<id>.jsonl`.
+/// `path` 的文件名是否指向会话 `id`：`<id>.jsonl`，或者 [`file_name`] 给会话起的名字
+/// `<UTC time>_<id>.jsonl`。
 fn is_named_after(path: &Path, id: &str) -> bool {
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem == id || stem.split_once('_').is_some_and(|(_, named)| named == id))
 }
 
-/// `--<cwd>--`, with the separators of `cwd` turned into `-` as pi does, so that one
-/// directory holds one working directory's sessions.
+/// `--<cwd>--`，与 pi 一样把 `cwd` 中的分隔符换成 `-`，这样一个目录存放一个工作目录的会话。
 fn directory_name(cwd: &str) -> String {
     let encoded: String = cwd
         .strip_prefix(['/', '\\'])
@@ -405,8 +387,8 @@ fn directory_name(cwd: &str) -> String {
     format!("--{encoded}--")
 }
 
-/// `<UTC time>_<session ID>.jsonl`, as pi names them: sorted by name they are in the order
-/// they were started. Fails for an ID that could name another file or directory.
+/// `<UTC time>_<session ID>.jsonl`，与 pi 的命名一样：按名字排序就是开始的顺序。ID
+/// 可能指向别的文件或目录时失败。
 fn file_name(header: &TranscriptHeader) -> Result<String> {
     let id = &header.id;
     ensure!(
@@ -419,8 +401,8 @@ fn file_name(header: &TranscriptHeader) -> Result<String> {
     Ok(format!("{}_{id}.{EXTENSION}", utc_time(header.timestamp)))
 }
 
-/// `ms` since the Unix epoch as `2025-11-04T23-46-40-123Z`: UTC, with `-` where a file name
-/// cannot hold `:`.
+/// 把自 Unix 纪元以来的 `ms` 毫秒写成 `2025-11-04T23-46-40-123Z`：UTC，文件名不能含 `:` 的地方用
+/// `-`。
 fn utc_time(ms: u64) -> String {
     const MS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
     let (days, ms_of_day) = (ms / MS_PER_DAY, ms % MS_PER_DAY);

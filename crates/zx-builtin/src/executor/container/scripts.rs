@@ -1,23 +1,21 @@
-//! The shell scripts that run inside the container, and the exit codes they answer with. The
-//! probe's own codes say that the container cannot be used; with any other failure, it is
-//! asked again.
+//! 在容器里运行的 shell 脚本，以及它们回应的退出码。探测自己的退出码表示容器无法使用；
+//! 遇到其他失败时会再次探测。
 
-/// The probe's exit code when commands would run as root.
+/// 命令会以 root 运行时探测的退出码。
 pub(super) const PROBE_ROOT: i32 = 90;
-/// The probe's exit code when the image lacks a program commands need.
+/// 镜像缺少命令所需的程序时探测的退出码。
 pub(super) const PROBE_MISSING: i32 = 91;
-/// The probe's exit code when the command user cannot read and enter the workspace.
+/// 命令用户无法读取并进入工作区时探测的退出码。
 pub(super) const PROBE_NO_WORKSPACE: i32 = 93;
-/// The probe's exit code when the command user cannot write a workspace mounted writable.
+/// 命令用户无法写入以可写方式挂载的工作区时探测的退出码。
 pub(super) const PROBE_READ_ONLY_WORKSPACE: i32 = 98;
 
-/// The probe's third argument when the workspace is mounted read-only; any other value means
-/// writable.
+/// 工作区以只读方式挂载时探测的第三个参数；其他值都表示可写。
 pub(super) const PROBE_READ_ONLY: &str = "ro";
 
-/// Checks that commands run as a non-root user, that the image has the required programs
-/// and that the user can read the workspace, and write it when it is mounted writable; prints
-/// the platform. Arguments: the shell commands run with, the workspace, and `rw` or `ro`.
+/// 检查命令以非 root 用户运行、镜像具备必需的程序、
+/// 该用户能读取工作区并在工作区以可写方式挂载时能写入；打印平台信息。参数：运行命令所用的 shell、
+/// 工作区，以及 `rw` 或 `ro`。
 pub(super) const PROBE: &str = r#"shell=$1 workspace=$2 access=$3
 uid=
 while read -r key value rest; do
@@ -37,37 +35,33 @@ echo "--- os-release"
 cat /etc/os-release 2>/dev/null
 exit 0"#;
 
-/// Becomes the shell. Arguments: the shell and the command.
+/// 变成那个 shell。参数：shell 与命令。
 pub(super) const RUN: &str = r#"exec "$1" -c "$2""#;
 
-/// Kills every process of the user it runs as, except itself (kill(2) with pid -1). Run as the
-/// command user, this stops a command's whole tree, including children in another session.
-/// `-s KILL -- -1` is the form Debian's dash accepts.
+/// 杀死运行它的用户的所有进程，它自己除外（kill(2) 的 pid 为 -1）。以命令用户身份运行时，
+/// 这会停止一条命令的整棵进程树，包括在另一个会话中的子进程。`-s KILL -- -1` 是 Debian 的 dash
+/// 接受的写法。
 pub(super) const SWEEP: &str = r#"kill -s KILL -- -1 2>/dev/null
 exit 0"#;
 
-/// The read and write scripts' exit code for a directory.
+/// 读脚本与写脚本遇到目录时的退出码。
 pub(super) const EXIT_DIRECTORY: i32 = 94;
-/// The read script's exit code for a missing file.
+/// 读脚本遇到文件不存在时的退出码。
 pub(super) const EXIT_MISSING: i32 = 95;
-/// The read and write scripts' exit code for a special file.
+/// 读脚本与写脚本遇到特殊文件时的退出码。
 pub(super) const EXIT_SPECIAL: i32 = 96;
-/// The read script's exit code for a file the command user may not read.
+/// 读脚本遇到命令用户无权读取的文件时的退出码。
 pub(super) const EXIT_DENIED: i32 = 97;
-/// The write script's exit code when it cannot create a missing parent directory.
+/// 写脚本无法创建缺少的上级目录时的退出码。
 pub(super) const EXIT_NO_DIRECTORY: i32 = 99;
-/// The write script's exit code when fewer bytes reached it than were sent, as when the
-/// transfer was cut off; the file is left as it was.
+/// 写脚本收到的字节少于发送的字节（例如传送被中断）时的退出码；文件保持原样。
 pub(super) const EXIT_INCOMPLETE: i32 = 92;
 
-/// Refuses directories and special files, creates missing parent directories, then replaces
-/// the file's contents with its standard input, as `LocalExecutor` does: through a new file
-/// beside it that is renamed into its place once all the bytes have arrived, with the old
-/// file's permissions (`cp -p`). In place where the new file would not be the same file (a
-/// link, a file this user may not write, with more than one name, or of another owner or
-/// group, a directory that gives new files its group or takes none), where a program for it
-/// is missing, and when the rename is refused. Arguments: the absolute path and the number of
-/// bytes sent.
+/// 拒绝目录与特殊文件，创建缺少的上级目录，然后用标准输入替换文件的内容，做法与 `LocalExecutor`
+/// 相同：经由旁边的一个新文件，所有字节到齐后改名替换到原位，并保留旧文件的权限（`cp -p`）。
+/// 以下情况原地写入：新文件不会是同一个文件时（链接；本用户不能写、有多个名字、
+/// 或属于别的所有者或属组的文件；会把自己的属组赋给新文件或不接受新文件的目录），缺少所需的程序时，
+/// 以及改名被拒绝时。参数：绝对路径与发送的字节数。
 pub(super) const WRITE: &str = r#"case $1 in */?*) dir=${1%/*}; [ -z "$dir" ] || [ -d "$dir" ] || mkdir -p -- "$dir" || exit 99 ;; esac
 if [ -d "$1" ]; then exit 94; fi
 if [ -e "$1" ] && [ ! -f "$1" ]; then exit 96; fi
@@ -90,8 +84,7 @@ status=$?
 rm -f -- "$tmp"
 exit "$status""#;
 
-/// Refuses directories, missing, special and unreadable files; then reads a bounded prefix.
-/// Arguments: the path and the byte limit.
+/// 拒绝目录、不存在的文件、特殊文件与不可读的文件；然后读取有界的前缀。参数：路径与字节上限。
 pub(super) const READ: &str = r#"if [ -d "$1" ]; then exit 94; fi
 if [ ! -e "$1" ]; then exit 95; fi
 if [ ! -f "$1" ]; then exit 96; fi
@@ -102,7 +95,7 @@ exec head -c "$2" -- "$1""#;
 mod tests {
     use super::*;
 
-    /// The codes other than 0 that `script` exits with.
+    /// `script` 退出时可能返回的非 0 退出码。
     fn exit_codes(script: &str) -> Vec<i32> {
         let words: Vec<&str> = script
             .split(|c: char| !c.is_ascii_alphanumeric())
@@ -144,8 +137,7 @@ mod tests {
         );
     }
 
-    /// The write script run by this machine's `sh`, as the container's would run it: what
-    /// it does is plain POSIX.
+    /// 用本机的 `sh` 运行写脚本，与容器里的运行方式相同：它做的事都是普通的 POSIX。
     #[cfg(unix)]
     mod write {
         use std::io::Write;
@@ -155,8 +147,8 @@ mod tests {
 
         use super::super::{EXIT_INCOMPLETE, WRITE};
 
-        /// Run the write script for `path` with `contents` on its input, saying that `sent`
-        /// bytes were sent. Returns its exit code.
+        /// 对 `path` 运行写脚本，把 `contents` 作为输入，并告诉它发送了 `sent` 字节。
+        /// 返回它的退出码。
         fn write(path: &Path, contents: &[u8], sent: usize) -> Option<i32> {
             let mut child = Command::new("sh")
                 .args(["-c", WRITE, "zx-agent-write"])
@@ -190,7 +182,7 @@ mod tests {
             assert_ne!(after.ino(), inode, "a new file took its place");
             assert_eq!(after.permissions().mode() & 0o7777, 0o640);
             assert_eq!(names(dir.path()), 1);
-            // A new file is made whole the same way.
+            // 新文件也以同样的方式整体写成。
             let new = dir.path().join("deep/new.txt");
             assert_eq!(write(&new, b"fresh", 5), Some(0));
             assert_eq!(std::fs::read_to_string(&new).unwrap(), "fresh");

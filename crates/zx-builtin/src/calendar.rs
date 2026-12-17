@@ -1,9 +1,8 @@
-//! Dates of the Gregorian calendar, which the standard library does not have, for the times
-//! that file names and prompts show.
+//! 公历日期（标准库没有），用于文件名与提示词里显示的时间。
 
-/// The date `days` after 1970-01-01, as year, month (1 to 12) and day (1 to 31). Counted in
-/// 400-year cycles of 146097 days that start on March 1, so that a leap day ends its year
-/// (Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms", `civil_from_days`).
+/// 1970-01-01 之后第 `days` 天的日期，表示为年、月（1 到 12）、日（1 到 31）。以 146097 天的 400
+/// 年周期计算，每年从 3 月 1 日开始，这样闰日落在一年的末尾（Howard Hinnant，“chrono-Compatible
+/// Low-Level Date Algorithms”，`civil_from_days`）。
 pub(crate) fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let shifted = days + 719_468;
     let (cycle, day_of_cycle) = (shifted / 146_097, shifted % 146_097);

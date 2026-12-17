@@ -1,26 +1,21 @@
-//! Everything of zx-agent that runs outside the kernel but ships with it: the built-in tools,
-//! where they run, the built-in policies and hooks, the store of session files, and the
-//! MCP client. The `zx-agent` crate re-exports this crate as `builtin`.
+//! zx-agent 中在内核之外运行、但随内核一起发布的一切：内置工具、工具运行的地方、内置的策略与钩子、
+//! 会话文件的存储，以及 MCP 客户端。`zx-agent` crate 把本 crate 再导出为 `builtin`。
 //!
-//! - [`tools`]: built-in tools
-//! - [`executor`]: where built-in tools run commands and read or write files
-//! - [`jsonl`]: sessions kept as JSONL files, one file per session
-//! - [`output_store`]: long tool results saved to files, paged with `read_output`
-//! - [`policy`]: the built-in command and rule policies
-//! - [`continuation`]: the hook that continues an answer cut off at the output token limit
-//! - [`redact`]: the hook that redacts known secrets from tool output
-//! - [`images`]: images fitted to the limits of the model APIs before they enter a
-//!   conversation
-//! - `files`: bounded reads of regular files that never wait on a FIFO, for the local
-//!   executor, the files that tools page, the redaction and zx-app's configuration files;
-//!   hidden, not part of the API, though `tools::paging` re-exports its `Links`
-//! - `calendar`: dates of the Gregorian calendar, for the times that file names and prompts
-//!   show
-//! - [`mcp`]: the tools of external MCP servers; the feature `mcp`, on by default
-//! - `test_support`, compiled for tests on Unix only: the FIFOs that tests put where a file
-//!   is expected
+//! - [`tools`]：内置工具
+//! - [`executor`]：内置工具在哪里运行命令、读写文件
+//! - [`jsonl`]：以 JSONL 文件存放的会话，每个会话一个文件
+//! - [`output_store`]：保存到文件的长工具结果，用 `read_output` 分页读取
+//! - [`policy`]：内置的命令策略与规则策略
+//! - [`continuation`]：续写因输出 token 上限而截断的回答的钩子
+//! - [`redact`]：从工具输出中脱敏已知密钥的钩子
+//! - [`images`]：在进入对话之前调整到符合模型 API 上限的图片
+//! - `files`：普通文件的有界读取，从不等待 FIFO，供本机执行环境、工具分页读取的文件、脱敏与 zx-app
+//!   的配置文件使用；隐藏，不属于 API，但 `tools::paging` 再导出了其中的 `Links`
+//! - `calendar`：公历日期，用于文件名与提示词里显示的时间
+//! - [`mcp`]：外部 MCP 服务器的工具；feature `mcp`，默认开启
+//! - `test_support`，只在 Unix 上测试时编译：测试放在需要文件之处的 FIFO
 
-// The modules name the model layer and the shared helpers by these crate-root paths.
+// 各模块通过这些 crate 根路径称呼模型层与共用的辅助。
 use zx_ai as ai;
 use zx_util::{fs, sync, text, time};
 

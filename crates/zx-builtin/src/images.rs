@@ -1,9 +1,8 @@
-//! Images fitted to the limits of the model APIs before they enter a conversation (pi:
-//! image-resize-core.ts). A PNG, JPEG, GIF or WebP file at most 2000 pixels on a side and
-//! 4.5 MiB in base64 goes as it is; a larger one is scaled to fit and encoded again, as PNG or
-//! else as JPEG of falling quality, and made smaller still until an encoding fits. Every file
-//! is decoded first, so a broken one is refused here rather than by each later request. The
-//! tools, the MCP client and the hosts' input (ACP, `run`, IM) fit their images here.
+//! 在进入对话之前调整到符合模型 API 上限的图片（pi: image-resize-core.ts）。每边不超过 2000 像素、
+//! base64 后不超过 4.5 MiB 的 PNG、JPEG、GIF 或 WebP 文件原样发送；
+//! 更大的则缩放到符合上限并重新编码，先试 PNG，再试质量递减的 JPEG，仍不行就继续缩小，
+//! 直到某种编码符合上限。每个文件都先解码，这样损坏的文件在这里就被拒绝，而不是之后被每次请求拒绝。
+//! 工具、MCP 客户端与宿主的输入（ACP、`run`、IM）都在这里调整图片。
 
 use std::io::Cursor;
 
@@ -15,46 +14,45 @@ use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageRead
 
 use crate::ai::Image;
 
-/// The formats the model APIs take.
+/// 模型 API 接受的格式。
 const FORMATS: [ImageFormat; 4] = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif, ImageFormat::WebP];
 
-/// The limits an image is fitted to (pi: `maxWidth`, `maxHeight`, `maxBytes`): 2000 pixels
-/// on a side, and 4.5 MiB in base64, below the 5 MB the Anthropic Messages API takes.
+/// 图片要符合的上限（pi: `maxWidth`、`maxHeight`、`maxBytes`）：每边 2000 像素，base64 后 4.5 MiB，
+/// 低于 Anthropic Messages API 接受的 5 MB。
 const LIMITS: Bounds = Bounds {
     side: 2000,
     base64_bytes: 4_718_592,
 };
 
-/// The JPEG qualities tried in turn, after PNG, for an image encoded again (pi:
-/// `jpegQuality` and the steps after it).
+/// 重新编码图片时，在 PNG 之后依次尝试的 JPEG 质量（pi: `jpegQuality` 及其后的各级）。
 const JPEG_QUALITIES: [u8; 5] = [80, 85, 70, 55, 40];
 
-/// The most memory that decoding one image may take: 64 megapixels as RGBA, more than a
-/// phone's photograph. A larger picture is refused rather than decoded.
+/// 解码一张图片最多可占用的内存：64 百万像素的 RGBA，比手机拍的照片还大。更大的图片直接拒绝，
+/// 不解码。
 const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 
-/// How large an image may be.
+/// 图片最大能有多大。
 #[derive(Clone, Copy)]
 struct Bounds {
-    /// The longest side, in pixels.
+    /// 最长边，单位像素。
     side: u32,
-    /// The most bytes of its base64.
+    /// 其 base64 的最大字节数。
     base64_bytes: usize,
 }
 
-/// An image fitted to the limits, with its size in pixels before and after.
+/// 调整到符合上限的图片，附带调整前后的像素尺寸。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fitted {
     pub image: Image,
-    /// Width and height of the image as given.
+    /// 原图的宽与高。
     pub original: (u32, u32),
-    /// Width and height of the image as sent: `original` unless it was scaled down.
+    /// 发送时图片的宽与高：除非缩小过，否则与 `original` 相同。
     pub size: (u32, u32),
 }
 
 impl Fitted {
-    /// What a reader of the image, such as a model that points at what it sees, needs to know
-    /// of its scaling; `None` when it was not scaled (pi: `formatDimensionNote`).
+    /// 图片的读者（例如会指出所见位置的模型）需要知道的缩放信息；没有缩放时为 `None`（pi:
+    /// `formatDimensionNote`）。
     pub fn scaling_note(&self) -> Option<String> {
         if self.size == self.original {
             return None;
@@ -68,22 +66,21 @@ impl Fitted {
     }
 }
 
-/// Whether `bytes` start as a file of a format the model APIs take: PNG, JPEG, GIF or WebP.
+/// `bytes` 的开头是否是模型 API 接受的格式的文件：PNG、JPEG、GIF 或 WebP。
 pub fn is_image(bytes: &[u8]) -> bool {
     image::guess_format(bytes).is_ok_and(|format| FORMATS.contains(&format))
 }
 
-/// `bytes`, an image file, fitted to the limits. Fails, saying why for the model or the
-/// person who sent it, on a file that is not a PNG, JPEG, GIF or WebP image, one that cannot
-/// be decoded within the memory allowed, and one that no encoding brings under the limits.
-/// Decoding and encoding take a while, so they run on Tokio's blocking pool.
+/// 把图片文件 `bytes` 调整到符合上限。以下情况失败，并向模型或发送图片的人说明原因：文件不是 PNG、
+/// JPEG、GIF 或 WebP 图片，无法在允许的内存内解码，或者没有任何编码能让它符合上限。
+/// 解码与编码需要一些时间，所以在 Tokio 的阻塞线程池上运行。
 pub async fn fit(bytes: Vec<u8>) -> Result<Fitted, String> {
     tokio::task::spawn_blocking(move || fit_within(&bytes, LIMITS))
         .await
         .unwrap_or_else(|error| Err(format!("fitting the image failed: {error}")))
 }
 
-/// [`fit`] for an image in base64, as MCP servers and ACP clients send them.
+/// 对 base64 图片（MCP 服务器与 ACP 客户端就这样发送图片）做 [`fit`]。
 pub async fn fit_base64(data: &str) -> Result<Fitted, String> {
     let bytes = STANDARD
         .decode(data.trim())
@@ -118,7 +115,7 @@ fn fit_within(bytes: &[u8], bounds: Bounds) -> Result<Fitted, String> {
             size: stored,
         });
     }
-    // The file says which way up it is shown; the encoding written here does not.
+    // 文件会说明显示时哪边朝上；这里写出的编码不带这项信息。
     picture.apply_orientation(orientation);
     let original = picture.dimensions();
     let mut size = scaled_into(original, bounds.side);
@@ -127,7 +124,7 @@ fn fit_within(bytes: &[u8], bounds: Bounds) -> Result<Fitted, String> {
         if let Some(image) = first_encoding_within(&scaled, bounds.base64_bytes)? {
             return Ok(Fitted { image, original, size });
         }
-        // pi: three quarters each time, down to a pixel.
+        // 与 pi 相同：每次缩到四分之三，最小到一个像素。
         let smaller = (shrunk(size.0), shrunk(size.1));
         if smaller == size {
             return Err("no encoding of the image is small enough".to_string());
@@ -136,9 +133,8 @@ fn fit_within(bytes: &[u8], bounds: Bounds) -> Result<Fitted, String> {
     }
 }
 
-/// `picture` as PNG, or else as JPEG at the first quality whose base64 takes at most
-/// `base64_bytes`; `None` when none does. Each encoding is made only when the ones before it
-/// are too large.
+/// `picture` 编码为 PNG，否则编码为 base64 不超过 `base64_bytes` 的第一个质量的 JPEG；都不行时为
+/// `None`。只有前面的编码都太大时才做下一种编码。
 fn first_encoding_within(picture: &DynamicImage, base64_bytes: usize) -> Result<Option<Image>, String> {
     let png = encoded(picture, ImageFormat::Png, |buffer| {
         picture.write_to(Cursor::new(buffer), ImageFormat::Png)
@@ -146,7 +142,7 @@ fn first_encoding_within(picture: &DynamicImage, base64_bytes: usize) -> Result<
     if png.data.len() <= base64_bytes {
         return Ok(Some(png));
     }
-    // JPEG has no transparency: the colour channels alone.
+    // JPEG 没有透明度：只用颜色通道。
     let opaque = DynamicImage::ImageRgb8(picture.to_rgb8());
     for quality in JPEG_QUALITIES {
         let jpeg = encoded(picture, ImageFormat::Jpeg, |buffer| {
@@ -159,7 +155,7 @@ fn first_encoding_within(picture: &DynamicImage, base64_bytes: usize) -> Result<
     Ok(None)
 }
 
-/// The image `write` encodes as `format`.
+/// `write` 以 `format` 编码出的图片。
 fn encoded(
     picture: &DynamicImage,
     format: ImageFormat,
@@ -176,12 +172,12 @@ fn encoded(
     })
 }
 
-/// Whether an image of `size` has no side longer than `bounds` allow.
+/// 尺寸为 `size` 的图片是否没有一边超出 `bounds` 的允许。
 fn fits((width, height): (u32, u32), bounds: Bounds) -> bool {
     width <= bounds.side && height <= bounds.side
 }
 
-/// `size` scaled down, keeping its proportions, until no side is longer than `side`.
+/// 保持比例缩小 `size`，直到没有一边长于 `side`。
 fn scaled_into((width, height): (u32, u32), side: u32) -> (u32, u32) {
     let longest = width.max(height);
     if longest <= side {
@@ -189,18 +185,18 @@ fn scaled_into((width, height): (u32, u32), side: u32) -> (u32, u32) {
     }
     let scale = |length: u32| {
         let scaled = (u64::from(length) * u64::from(side) + u64::from(longest) / 2) / u64::from(longest);
-        // At most `side`, so it fits in a u32; at least a pixel.
+        // 不超过 `side`，所以放得进 u32；至少一个像素。
         u32::try_from(scaled).unwrap_or(side).max(1)
     };
     (scale(width), scale(height))
 }
 
-/// Three quarters of `length`, down to a pixel.
+/// `length` 的四分之三，最小到一个像素。
 fn shrunk(length: u32) -> u32 {
     (length / 4 * 3 + length % 4 * 3 / 4).max(1)
 }
 
-/// The length of the base64 of `bytes` bytes, with padding.
+/// `bytes` 字节编码为 base64 后的长度，含填充。
 fn base64_len(bytes: usize) -> usize {
     bytes.div_ceil(3).saturating_mul(4)
 }

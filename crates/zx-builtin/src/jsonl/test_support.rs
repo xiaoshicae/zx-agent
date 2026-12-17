@@ -1,5 +1,5 @@
-//! What the tests of session files share: a header, an answer, the texts a transcript
-//! projects, and the transcript of one file, created or opened by the store of that file.
+//! 会话文件的各测试共用的设施：头部、回答、会话记录投影出的文本，以及由单个文件的存储创建或打开的、
+//! 该文件中的会话记录。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -38,13 +38,12 @@ pub(super) fn texts(transcript: &Transcript) -> Vec<String> {
         .collect()
 }
 
-/// A new transcript in the file `path`, made by the store of that one file.
+/// 文件 `path` 中的新会话记录，由只管这一个文件的存储创建。
 pub(super) async fn create_file(path: &Path) -> Result<Transcript> {
     Transcript::create(Arc::new(JsonlStore::file(path)), header()).await
 }
 
-/// The transcript in the file `path`, opened for appending by a store of that one file of its
-/// own, as another process would open it.
+/// 文件 `path` 中的会话记录，由另一个只管这一个文件的存储以追加方式打开，就像另一个进程打开它一样。
 pub(super) async fn open_file(path: &Path) -> Result<Transcript> {
     let id = read_header(path)?.id;
     Transcript::open(Arc::new(JsonlStore::file(path)), &id).await

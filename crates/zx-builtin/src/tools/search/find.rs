@@ -1,4 +1,4 @@
-//! The `find` tool: file paths matching a glob, with `rg --files` or POSIX find.
+//! `find` 工具：用 `rg --files` 或 POSIX find 找出匹配 glob 的文件路径。
 
 use std::sync::Arc;
 
@@ -15,17 +15,17 @@ use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 use crate::tools::parse_args;
 
-/// Paths shown by default (pi: find's `DEFAULT_LIMIT`).
+/// 默认显示的路径数（pi: find 的 `DEFAULT_LIMIT`）。
 const DEFAULT_LIMIT: usize = 1000;
-/// In a glob, any number of directories, none included.
+/// 在 glob 中表示任意层目录，包括零层。
 const ANY_DEPTH: &str = "**/";
-/// At the end of a glob, everything below the directory before it.
+/// 在 glob 末尾表示它前面那个目录下的一切。
 const EVERYTHING_BELOW: &str = "**";
 
-/// Finds files whose paths match a glob.
+/// 查找路径匹配 glob 的文件。
 pub struct FindTool {
-    /// Where the search runs, and so what it must not see: on this machine, the variables in
-    /// [`LocalExecutor::hidden_env`]. Defaults to this machine, hiding nothing.
+    /// 搜索在哪里运行，因而它不能看到什么：在本机上是 [`LocalExecutor::hidden_env`] 中的变量。
+    /// 默认为本机，不隐藏任何东西。
     pub executor: Arc<dyn Executor>,
 }
 
@@ -48,7 +48,7 @@ struct Args {
 }
 
 impl Args {
-    /// The arguments of a call, checked, and the most paths it shows.
+    /// 检查过的调用参数，以及调用最多显示的路径数。
     fn parse(args: &Value) -> Result<(Self, usize), String> {
         let args: Self = parse_args(args)?;
         if glob_of(&args.pattern).is_empty() {
@@ -58,9 +58,8 @@ impl Args {
         Ok((args, limit))
     }
 
-    /// The shell script, run in the search directory: `rg --files` when installed, otherwise
-    /// `find`, sorted, at most `limit + 1` paths. A `CDPATH` from the environment would send
-    /// `cd` with a relative path elsewhere, and have it print where.
+    /// 在搜索目录中运行的 shell 脚本：装有 `rg --files` 时用它，否则用 `find`，排序，最多
+    /// `limit + 1` 个路径。环境中的 `CDPATH` 会让带相对路径的 `cd` 跳到别处，并打印出跳到了哪里。
     fn script(&self, limit: usize) -> String {
         let directory = quote(search_path(self.path.as_deref()));
         let glob = glob_of(&self.pattern);
@@ -72,7 +71,7 @@ impl Args {
     }
 }
 
-/// `rg --files` for the paths `glob` matches.
+/// 用 `rg --files` 找出 `glob` 匹配的路径。
 fn ripgrep(glob: &str) -> String {
     format!(
         "rg --no-config --files --hidden --color=never --glob {} {}",
@@ -81,11 +80,10 @@ fn ripgrep(glob: &str) -> String {
     )
 }
 
-/// POSIX find for the paths `glob` matches, printed as ripgrep prints them, without `./`.
+/// 用 POSIX find 找出 `glob` 匹配的路径，按 ripgrep 的方式打印，不带 `./`。
 fn posix_find(glob: &str) -> String {
-    // find matches a pattern without a slash against the name. Its `-path` would let `*` match
-    // `/` too, so a pattern with one is matched against each path afterwards, by bytes as sed
-    // reads them.
+    // find 把不含斜杠的模式与文件名匹配。它的 `-path` 会让 `*` 也匹配 `/`，
+    // 所以含斜杠的模式改为事后逐个路径匹配，与管道中的 sed 一样按字节读取。
     let (test, filter) = if glob.contains('/') {
         (
             String::new(),
@@ -102,15 +100,13 @@ fn posix_find(glob: &str) -> String {
     format!("find . \\( {prune} \\) -prune -o {test}-type f -print | {WITHOUT_DOT_SLASH}{filter}")
 }
 
-/// The extended regular expression for the paths from the search directory that `glob`
-/// matches as ripgrep matches it: `*` and `?` stay within one name, a bracket expression is
-/// one character of the set (`[!…]` of the others), [`ANY_DEPTH`] is any number of
-/// directories and a final [`EVERYTHING_BELOW`] everything below, and `\` makes the next
-/// character plain.
+/// 从搜索目录起、`glob` 按 ripgrep 的方式所匹配路径的扩展正则表达式：`*` 与 `?` 不跨出一个名字，
+/// 方括号表达式匹配集合中的一个字符（`[!…]` 匹配集合外的），[`ANY_DEPTH`] 表示任意层目录，末尾的
+/// [`EVERYTHING_BELOW`] 表示其下的一切，`\` 让下一个字符按字面处理。
 fn path_regex(glob: &str) -> String {
     let mut regex = String::from("^");
     let mut rest = glob;
-    // Whether `rest` starts a name: at the start of the glob and after a `/`.
+    // `rest` 是否位于一个名字的开头：glob 的开头以及 `/` 之后。
     let mut name_starts = true;
     while let Some(next) = rest.chars().next() {
         let (piece, taken) = if name_starts && rest.starts_with(ANY_DEPTH) {
@@ -137,8 +133,8 @@ fn path_regex(glob: &str) -> String {
     regex
 }
 
-/// The bracket expression that `glob` starts with, as a regular expression, and its length;
-/// `None` when it is not closed. A `]` right after the opening is one of the set.
+/// `glob` 开头的方括号表达式转成的正则表达式及其长度；没有闭合时为 `None`。紧跟在左括号之后的 `]`
+/// 属于集合。
 fn bracket(glob: &str) -> Option<(String, usize)> {
     let negated = glob[1..].starts_with('!');
     let set_starts = if negated { 2 } else { 1 };
@@ -149,7 +145,7 @@ fn bracket(glob: &str) -> Option<(String, usize)> {
     Some((format!("[{not}{set}]"), set_starts + set_len + 1))
 }
 
-/// `character` as a regular expression that matches only it.
+/// 只匹配 `character` 本身的正则表达式。
 fn plain(character: char) -> String {
     if "^.[$()|*+?{\\".contains(character) {
         format!("\\{character}")
@@ -237,7 +233,7 @@ mod tests {
         assert_eq!(path_regex(r"a.b/c+(1)/\*[x"), r"^a\.b/c\+\(1\)/\*\[x$");
     }
 
-    /// The paths POSIX find prints for `glob` in a directory that holds `files`, sorted.
+    /// 在含有 `files` 的目录中，POSIX find 对 `glob` 打印的路径，已排序。
     #[cfg(unix)]
     fn found_by_find(files: &[&str], glob: &str) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();

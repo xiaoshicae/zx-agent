@@ -1,5 +1,4 @@
-//! Bounded capture of a child process's output streams, and the end of a child, shared by
-//! the executors.
+//! 子进程输出流的有界捕获，以及子进程的收尾，供各执行环境共用。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -12,23 +11,22 @@ use tokio_util::sync::CancellationToken;
 use super::{Captured, CommandEnd, CommandOutput};
 use crate::sync::{AbortOnDrop, lock};
 
-/// Bytes kept per stream while reading. Older output is dropped; only the tail is returned.
+/// 读取时每个流保留的字节数。较早的输出被丢弃，只返回末尾部分。
 pub(crate) const CAPTURE_MAX_BYTES: usize = 1024 * 1024;
-/// How long to wait for output pipes after the process ends. Background children that
-/// inherited the pipes could otherwise keep them open forever.
+/// 进程结束后等待输出管道的时长。否则继承了管道的后台子进程可能让管道永远不关闭。
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long to wait for a killed child to be reaped before leaving it to `kill_on_drop`.
+/// 等待被杀死的子进程被回收的时长，超过后交给 `kill_on_drop`。
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// One output stream being read into a bounded buffer by its own task.
+/// 一个输出流，由它自己的任务读进有界缓冲区。
 pub(super) struct Capture {
-    /// Shared with the task, so what was read survives the task being aborted.
+    /// 与任务共享，这样任务被中止后已读到的内容仍在。
     shared: Arc<Mutex<Tail>>,
     task: Option<AbortOnDrop<()>>,
 }
 
-/// What the task has kept of a stream: its most recent bytes, in a deque, which drops the
-/// oldest without moving the rest, as a `Vec` would on every read once the limit is reached.
+/// 任务保留的流内容：最近的字节，放在 deque 里，丢弃最旧的字节时不必移动其余部分；用 `Vec` 的话，
+/// 到达上限后每次读取都要移动。
 #[derive(Default)]
 struct Tail {
     bytes: VecDeque<u8>,
@@ -36,8 +34,7 @@ struct Tail {
 }
 
 impl Capture {
-    /// Start reading `reader`; `None` captures nothing. The task stops at the end of the
-    /// stream or on a read error.
+    /// 开始读取 `reader`；`None` 不捕获任何内容。任务在流结束或读取出错时停止。
     pub(super) fn spawn<R>(reader: Option<R>) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -49,7 +46,7 @@ impl Capture {
         let buffer = shared.clone();
         let task = tokio::spawn(async move {
             let mut chunk = [0u8; 8192];
-            // A read error ends the capture early; the exit status still reports how the command ended.
+            // 读取出错会提前结束捕获；退出状态仍然报告命令是怎样结束的。
             while let Ok(n) = reader.read(&mut chunk).await {
                 if n == 0 {
                     break;
@@ -67,11 +64,11 @@ impl Capture {
         }
     }
 
-    /// Wait up to the drain timeout for the end of the stream, then take what was read.
+    /// 最多等待排空超时那么久，等流结束，然后取走已读到的内容。
     pub(super) async fn finish(mut self) -> Captured {
         if let Some(mut task) = self.task.take() {
-            // A timed-out reader is aborted when `task` is dropped; what it read so far is
-            // kept, and the command's status still reports why execution ended.
+            // 超时的读取任务在 `task` 被丢弃时中止；已读到的内容保留，
+            // 命令的状态仍然报告执行为何结束。
             let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut task.0).await;
         }
         let Tail { bytes, dropped_bytes } = std::mem::take(&mut *lock(&self.shared));
@@ -82,12 +79,12 @@ impl Capture {
     }
 }
 
-/// Wait for `child` to end, or for `timeout` or `cancel`, whichever comes first.
+/// 等待 `child` 结束、`timeout` 到期或 `cancel` 触发，以先到者为准。
 pub(super) async fn await_end(child: &mut Child, timeout: Duration, cancel: &CancellationToken) -> CommandEnd {
     tokio::select! {
         status = child.wait() => match status {
             Ok(status) => match status.code() {
-                // Also how `docker exec` reports a command ended by signal N: as 128 + N.
+                // `docker exec` 也是这样报告被信号 N 结束的命令：128 + N。
                 Some(code) => CommandEnd::Exited(code),
                 None => CommandEnd::Signaled,
             },
@@ -98,7 +95,7 @@ pub(super) async fn await_end(child: &mut Child, timeout: Duration, cancel: &Can
     }
 }
 
-/// Stop and reap `child`, then drain both streams into the output.
+/// 停止并回收 `child`，然后把两个流排空到输出里。
 pub(super) async fn collect(child: &mut Child, stdout: Capture, stderr: Capture, end: CommandEnd) -> CommandOutput {
     stop_child(child).await;
     CommandOutput {
@@ -108,12 +105,11 @@ pub(super) async fn collect(child: &mut Child, stdout: Capture, stderr: Capture,
     }
 }
 
-/// Kill the child if it still runs, and reap it.
+/// 子进程仍在运行时杀死它，并回收它。
 async fn stop_child(child: &mut Child) {
-    // Fails only if the child already exited, which is the goal.
+    // 只有子进程已经退出时才会失败，而那正是目的。
     let _ = child.start_kill();
-    // Reap the child so it does not linger as a zombie; past the timeout, `kill_on_drop`
-    // still cleans up when `child` is dropped.
+    // 回收子进程，以免它作为僵尸进程残留；超时之后，`child` 被丢弃时 `kill_on_drop` 仍会清理。
     let _ = tokio::time::timeout(REAP_TIMEOUT, child.wait()).await;
 }
 

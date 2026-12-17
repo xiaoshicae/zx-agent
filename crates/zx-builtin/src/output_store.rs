@@ -1,16 +1,13 @@
-//! Persistent, bounded tool results and a UUID-only paging tool.
+//! 持久保存、有上限的工具结果，以及只按 UUID 翻页的工具。
 //!
-//! The spill hook stores what redaction left: it runs at the storage stage, after redaction,
-//! however it is registered. Stored text is the tool's already bounded result, not data
-//! discarded by that tool's own truncation. Results are kept for
-//! [`OutputStoreConfig::max_age`]: the hook of each session removes the older ones before it
-//! first stores a result. When storing fails, the result stays inline: storage is an
-//! optimisation, not a filter.
+//! 落盘钩子保存的是脱敏之后剩下的内容：无论怎样注册，它都在存储层级、脱敏之后运行。
+//! 保存的文本是工具已经限长的结果，不是被该工具自身截断丢掉的数据。结果保留
+//! [`OutputStoreConfig::max_age`]：每个会话的钩子在第一次保存结果之前删除更旧的结果。保存失败时，
+//! 结果留在原处：存储是一种优化，不是过滤器。
 //!
-//! Only the agent stores results, but the host may put their directory in the working
-//! directory, where commands write too, those in a container included. So nothing is read
-//! or stored that a link there leads to: not a file that is one, and not a directory that
-//! is reached through one below the working directory.
+//! 只有 agent 保存结果，但宿主可以把结果目录放在工作目录里，而命令（包括容器里的命令）
+//! 也会往工作目录写。所以经那里的链接通向的东西一概不读也不写：本身是链接的文件不读写，
+//! 在工作目录下经过链接才到达的目录也不读写。
 
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -28,55 +25,47 @@ use crate::ai::{ToolCall, ToolDef};
 use crate::tools::paging::{Links, Pager, read_text};
 use crate::tools::{READ_CANCELLED, READ_OUTPUT, parse_args, unless_cancelled};
 
-/// The largest stored result, and so the largest [`OutputStoreConfig::max_file_bytes`].
+/// 保存的结果的最大大小，因此也是 [`OutputStoreConfig::max_file_bytes`] 的最大值。
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
-/// The smallest [`OutputStoreConfig::threshold_bytes`]: a page holds the threshold, footer
-/// included, and the footer alone takes about a hundred bytes.
+/// [`OutputStoreConfig::threshold_bytes`] 的最小值：一页（含页脚）不超过阈值，
+/// 而光页脚就占大约一百字节。
 pub const MIN_THRESHOLD_BYTES: usize = 256;
-/// The threshold by default, and the size of a page when nothing is stored.
+/// 默认的阈值，也是不保存任何结果时一页的大小。
 pub const DEFAULT_PAGE_BYTES: usize = 8 * 1024;
-/// How long storing one result may take by default: under the default hook timeout, so that
-/// a slow disk keeps the result inline rather than losing it to that timeout.
+/// 默认情况下保存一个结果最多可用的时间：低于钩子的默认超时，这样磁盘慢时结果留在原处，
+/// 而不是因那个超时而丢失。
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
-/// How long a stored result is kept by default: a week, for reading on in the results of a
-/// conversation resumed days later, while the directory stops growing.
+/// 默认情况下保存的结果保留多久：一周，让几天后恢复的对话还能接着读结果，同时目录不再一直增长。
 pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(7 * SECONDS_PER_DAY);
-/// The shortest [`OutputStoreConfig::max_age`]: sessions may share the directory, and a
-/// shorter age would remove the results of one that is still at work.
+/// [`OutputStoreConfig::max_age`] 的最小值：多个会话可能共用这个目录，
+/// 更短的保留时间会删掉仍在工作的会话的结果。
 pub const MIN_MAX_AGE: Duration = Duration::from_secs(SECONDS_PER_DAY);
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
-/// Written into the output directory when the store creates it: stored results may contain
-/// sensitive data, and the directory may lie inside a working tree under version control.
+/// 存储创建输出目录时写入其中：保存的结果可能含有敏感数据，而这个目录可能位于受版本控制的工作树里。
 const GITIGNORE: &str = "# Stored tool results may contain sensitive data.\n*\n";
 
-/// How results are stored: where, from what size, and up to what size. The host chooses the
-/// directory; build the settings with [`OutputStoreConfig::new`] and struct update syntax.
+/// 结果怎样保存：保存在哪里、从多大开始保存、最大多大。目录由宿主选择；用
+/// [`OutputStoreConfig::new`] 与结构体更新语法构造设置。
 #[derive(Clone, Debug)]
 pub struct OutputStoreConfig {
-    /// Where the results are stored; a relative path is relative to the working directory of
-    /// the session ([`OutputStore::new`]).
+    /// 结果保存的位置；相对路径相对于会话的工作目录（[`OutputStore::new`]）。
     pub directory: PathBuf,
-    /// Results larger than this size are stored; `None` stores nothing, while results stored
-    /// before can still be read.
+    /// 大于这个大小的结果会被保存；`None` 不保存任何结果，但之前保存的结果仍可读取。
     pub threshold_bytes: Option<usize>,
-    /// Hard file size limit, at most [`MAX_FILE_BYTES`]. It applies to both writes and actual
-    /// reads.
+    /// 文件大小的硬上限，最多 [`MAX_FILE_BYTES`]。写入与实际读取都受它约束。
     pub max_file_bytes: usize,
-    /// How long storing one result may take before it stays inline instead. Keep it below the
-    /// timeout the spill hook is registered with
-    /// ([`DEFAULT_HOOK_TIMEOUT`](zx_core::hooks::DEFAULT_HOOK_TIMEOUT) by default): when that
-    /// one fires first, the tool's output is withheld. A write that runs out of time may still
-    /// finish later and leave its file behind.
+    /// 保存一个结果最多可用多长时间，超过就改为留在原处。保持它低于注册落盘钩子时用的超时（默认为
+    /// [`DEFAULT_HOOK_TIMEOUT`](zx_core::hooks::DEFAULT_HOOK_TIMEOUT)）：那个超时先触发时，
+    /// 工具的输出会被扣下。超时的写入之后仍可能完成，留下它的文件。
     pub write_timeout: Duration,
-    /// How long a stored result is kept, by the time its file last changed: before it first
-    /// stores a result, the hook of each session removes the older ones, within
-    /// `write_timeout`. `None` keeps them; at least [`MIN_MAX_AGE`].
+    /// 保存的结果按其文件的最后修改时间保留多久：每个会话的钩子在第一次保存结果之前，在
+    /// `write_timeout` 内删除更旧的结果。`None` 一直保留；至少为 [`MIN_MAX_AGE`]。
     pub max_age: Option<Duration>,
 }
 
 impl OutputStoreConfig {
-    /// Settings that store results in `directory`: those over [`DEFAULT_PAGE_BYTES`], up to
-    /// [`MAX_FILE_BYTES`] each, within [`DEFAULT_WRITE_TIMEOUT`], kept for [`DEFAULT_MAX_AGE`].
+    /// 把结果保存到 `directory` 的设置：超过 [`DEFAULT_PAGE_BYTES`] 的结果才保存，每个最多
+    /// [`MAX_FILE_BYTES`]，在 [`DEFAULT_WRITE_TIMEOUT`] 内写完，保留 [`DEFAULT_MAX_AGE`]。
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
@@ -87,10 +76,8 @@ impl OutputStoreConfig {
         }
     }
 
-    /// Check the settings: the directory is named, the file size limit is within
-    /// [`MAX_FILE_BYTES`], the threshold, when there is one, is at least
-    /// [`MIN_THRESHOLD_BYTES`] and within that limit, and the age results are kept for, when
-    /// there is one, is at least [`MIN_MAX_AGE`].
+    /// 检查设置：指定了目录；文件大小上限不超过 [`MAX_FILE_BYTES`]；有阈值时，阈值至少为
+    /// [`MIN_THRESHOLD_BYTES`] 且不超过那个上限；有保留时间时，保留时间至少为 [`MIN_MAX_AGE`]。
     pub fn validate(&self) -> Result<(), InvalidOutputStoreConfig> {
         if self.directory.as_os_str().is_empty() {
             return Err(InvalidOutputStoreConfig::EmptyDirectory);
@@ -115,24 +102,23 @@ impl OutputStoreConfig {
     }
 }
 
-/// A setting of an [`OutputStoreConfig`] that cannot be used. `Display` names the field as the
-/// struct does; a host that reads the settings from a file of its own matches the variant to
-/// name its own key.
+/// [`OutputStoreConfig`] 中无法使用的设置。`Display` 用结构体里的字段名称呼它；
+/// 从自己的文件读取设置的宿主可以按变体匹配，报出自己的键名。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidOutputStoreConfig {
-    /// `directory` is empty.
+    /// `directory` 为空。
     #[error("directory is empty")]
     EmptyDirectory,
-    /// `max_file_bytes`, given here, is zero or over [`MAX_FILE_BYTES`].
+    /// `max_file_bytes`（即这里给出的值）为零或超过 [`MAX_FILE_BYTES`]。
     #[error("max_file_bytes is {0}; it must be 1..={max}", max = MAX_FILE_BYTES)]
     MaxFileBytes(usize),
-    /// `threshold_bytes` is under [`MIN_THRESHOLD_BYTES`] or over `max_file_bytes`.
+    /// `threshold_bytes` 小于 [`MIN_THRESHOLD_BYTES`] 或大于 `max_file_bytes`。
     #[error(
         "threshold_bytes is {threshold}; it must be {min}..={max_file_bytes} (max_file_bytes), or None to store nothing",
         min = MIN_THRESHOLD_BYTES
     )]
     ThresholdBytes { threshold: usize, max_file_bytes: usize },
-    /// `max_age`, given here, is shorter than [`MIN_MAX_AGE`].
+    /// `max_age`（即这里给出的值）短于 [`MIN_MAX_AGE`]。
     #[error(
         "max_age is {0:?}; it must be at least {min:?}, or None to keep the results",
         min = MIN_MAX_AGE
@@ -140,9 +126,9 @@ pub enum InvalidOutputStoreConfig {
     MaxAge(Duration),
 }
 
-/// The paths on the way from `cwd` to `cwd.join(below)` that are below `cwd`, as `below`
-/// names them. A `..` back to `cwd` is followed, as the directories after it are below it
-/// again; one above `cwd` leaves it, and what comes after is not below it.
+/// 从 `cwd` 到 `cwd.join(below)` 途经、位于 `cwd` 之下的路径，按 `below` 的写法给出。退回到 `cwd`
+/// 的 `..` 会继续跟随，因为它之后的目录又在 `cwd` 之下；退到 `cwd` 之上的 `..` 就离开了 `cwd`，
+/// 其后的路径都不在它之下。
 fn on_the_way(cwd: &Path, below: &Path) -> Vec<PathBuf> {
     let (mut path, mut depth, mut paths) = (cwd.to_path_buf(), 0_usize, Vec::new());
     for part in below.components() {
@@ -160,23 +146,19 @@ fn on_the_way(cwd: &Path, below: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// The filesystem address and settings of the stored results. The writer hook and the
-/// reading tool own independent copies; no open file or in-memory catalog is shared between
-/// them.
+/// 保存的结果在文件系统中的位置与设置。写入的钩子与读取的工具各有一份独立的副本；
+/// 两者之间不共享打开的文件或内存中的目录。
 #[derive(Clone)]
 pub struct OutputStore {
     config: OutputStoreConfig,
-    /// The directories on the way to the directory, as its path names them, while they are
-    /// below the working directory, outermost first; none for a directory outside the working
-    /// directory. Commands write the working directory, so none of these may be a symbolic
-    /// link.
+    /// 通往结果目录途经的目录，按目录路径的写法给出，只取位于工作目录之下的部分，由外到内；
+    /// 目录在工作目录之外时为空。命令会写工作目录，所以这些目录都不能是符号链接。
     below_cwd: Vec<PathBuf>,
 }
 
 impl OutputStore {
-    /// The store of a session that works in `cwd`, against which a relative directory is
-    /// resolved; checks the settings and creates no files. Errors: settings that
-    /// [`OutputStoreConfig::validate`] refuses.
+    /// 在 `cwd` 中工作的会话的存储，相对目录以 `cwd` 为基准解析；检查设置，不创建文件。错误：
+    /// [`OutputStoreConfig::validate`] 拒绝的设置。
     pub fn new(cwd: &Path, mut config: OutputStoreConfig) -> Result<Self, InvalidOutputStoreConfig> {
         config.validate()?;
         config.directory = cwd.join(config.directory);
@@ -187,11 +169,9 @@ impl OutputStore {
         Ok(Self { config, below_cwd })
     }
 
-    /// Refuse a directory that is reached through a symbolic link below the working
-    /// directory. Whoever can write there, such as a command in a container that mounts the
-    /// working directory, can put a link to another directory in the directory's place or
-    /// above it; that directory is neither read nor written. A link at or above the working
-    /// directory, or on the way to a directory configured outside it, is the user's own.
+    /// 拒绝在工作目录之下经符号链接才到达的目录。能写那里的人（例如挂载了工作目录的容器里的命令）
+    /// 可以在目录所在位置或其上级放一个指向别的目录的链接；那个目录既不读也不写。
+    /// 位于工作目录或其上级的链接，或者通往配置在工作目录之外的目录途中的链接，属于用户自己。
     async fn check_directory(&self) -> Result<(), String> {
         for path in &self.below_cwd {
             match tokio::fs::symlink_metadata(path).await {
@@ -204,19 +184,18 @@ impl OutputStore {
                     ));
                 }
                 Ok(_) => {}
-                // Missing, or not to be inspected: no link leads on from here. What is missing
-                // is created as a directory, and creating or opening says what else is wrong.
+                // 不存在，或者无法检查：从这里不会再有链接通向别处。不存在的会被创建为目录，
+                // 其他问题由创建或打开时报出。
                 Err(_) => return Ok(()),
             }
         }
         Ok(())
     }
 
-    /// Create the directory with its ignore file.
+    /// 创建目录及其忽略文件。
     async fn prepare_directory(&self) -> Result<(), String> {
         let directory = &self.config.directory;
-        // Before creating: creating goes through a link that is in the way, and would make
-        // the missing directories where it leads.
+        // 在创建之前检查：创建会穿过挡在途中的链接，在它指向的地方建出缺少的目录。
         self.check_directory().await?;
         let mut builder = tokio::fs::DirBuilder::new();
         builder.recursive(true);
@@ -236,31 +215,29 @@ impl OutputStore {
                 .write_all(GITIGNORE.as_bytes())
                 .await
                 .map_err(|error| format!("cannot write {}: {error}", ignore.display())),
-            // Keep an existing file: the user may have edited it.
+            // 保留已有的文件：用户可能编辑过它。
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(format!("cannot create {}: {error}", ignore.display())),
         }
     }
 
-    /// Remove the stored results older than [`OutputStoreConfig::max_age`], in a directory
-    /// that may be used (see the module documentation).
+    /// 在可以使用的目录里（见模块文档），删除早于 [`OutputStoreConfig::max_age`] 的已保存结果。
     async fn remove_expired(&self) {
         let Some(max_age) = self.config.max_age else {
             return;
         };
         if self.check_directory().await.is_err() {
-            // The directory is not touched; storing reports why.
+            // 不碰这个目录；保存时会报告原因。
             return;
         }
         let directory = self.config.directory.clone();
-        // One blocking task for the whole directory, which can hold many results; it runs to
-        // its end even when the store stops waiting for it.
+        // 整个目录用一个阻塞任务处理，目录里可能有很多结果；即使存储不再等它，它也会运行到底。
         let removal = tokio::task::spawn_blocking(move || remove_older_than(&directory, max_age, SystemTime::now()));
-        // A removal that panicked or never ran leaves the files for the next session.
+        // 删除过程 panic 或根本没运行时，文件留给下一个会话。
         let _ = removal.await;
     }
 
-    /// Store `text` in a new file and return its output ID.
+    /// 把 `text` 保存到一个新文件，返回它的输出 ID。
     async fn write(&self, text: &str) -> Result<String, String> {
         if text.len() > self.config.max_file_bytes {
             return Err(format!(
@@ -273,7 +250,7 @@ impl OutputStore {
         let id = uuid::Uuid::new_v4().to_string();
         let path = self.config.directory.join(format!("{id}.txt"));
         let mut options = tokio::fs::OpenOptions::new();
-        // A new file only: nothing already at the path is written to, a link least of all.
+        // 只写新文件：路径上已有的东西一律不写，链接更是如此。
         options.write(true).create_new(true);
         #[cfg(unix)]
         options.mode(0o600);
@@ -287,12 +264,12 @@ impl OutputStore {
         };
         drop(file);
         if let Err(error) = written {
-            // Best effort: the write already failed and the partial file is unreferenced.
+            // 尽力而为：写入已经失败，部分写入的文件也没有被引用。
             let _ = tokio::fs::remove_file(&path).await;
             return Err(format!("cannot write tool output {}: {error}", path.display()));
         }
-        // Cancellation may leave an unreferenced partial file. No ID is returned until the
-        // complete write succeeds; UUID names are never reused or overwritten.
+        // 取消可能留下未被引用的部分文件。完整写入成功之前不返回 ID；UUID 文件名不会重用，
+        // 也不会被覆盖。
         Ok(id)
     }
 
@@ -305,16 +282,16 @@ impl OutputStore {
         Ok(self.config.directory.join(format!("{id}.txt")))
     }
 
-    /// The stored result at `path`, read without following a link: whoever can write the
-    /// directory can put one there, and it would lead to any file this process can read.
+    /// `path` 处保存的结果，读取时不跟随链接：能写这个目录的人可以在那里放一个链接，
+    /// 它能指向这个进程可读的任何文件。
     async fn read(&self, path: &Path) -> Result<String, String> {
         self.check_directory().await?;
-        // A limit beyond a u64 does not limit what a file can hold.
+        // 超出 u64 的上限对文件能容纳的内容没有限制作用。
         let max = u64::try_from(self.config.max_file_bytes).unwrap_or(u64::MAX);
         read_text(path, max, Links::Refuse).await
     }
 
-    /// How the stored result `id` is paged: a page with its footer fits the threshold.
+    /// 保存的结果 `id` 怎样翻页：一页连同页脚不超过阈值。
     fn pager<'a>(&self, id: &'a str) -> Pager<'a> {
         Pager {
             tool: READ_OUTPUT,
@@ -324,21 +301,20 @@ impl OutputStore {
     }
 }
 
-/// Remove the files in `directory` that are named like a stored result and older than
-/// `max_age` at `now`, by the time they last changed; returns how many. A link is neither
-/// followed nor removed.
+/// 删除 `directory` 中按已保存结果命名、且按最后修改时间在 `now` 时已超过 `max_age` 的文件；
+/// 返回删除的数量。链接既不跟随也不删除。
 fn remove_older_than(directory: &Path, max_age: Duration, now: SystemTime) -> usize {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        // Missing, or not to be listed: there is nothing to remove here.
+        // 不存在，或者无法列出：这里没有可删除的。
         return 0;
     };
     let mut removed = 0;
-    // An entry that cannot be read is left alone.
+    // 读不出的条目不动。
     for entry in entries.flatten() {
         if !is_output_file_name(&entry.file_name()) {
             continue;
         }
-        // On Unix, the metadata of the entry itself: a link is not followed.
+        // 在 Unix 上取条目本身的元数据：不跟随链接。
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -346,10 +322,10 @@ fn remove_older_than(directory: &Path, max_age: Duration, now: SystemTime) -> us
             && metadata
                 .modified()
                 .ok()
-                // A time in the future is no age.
+                // 将来的时间不算有年龄。
                 .and_then(|modified| now.duration_since(modified).ok())
                 .is_some_and(|age| age > max_age);
-        // A file that cannot be removed stays, for the next session to try again.
+        // 删不掉的文件留着，由下一个会话再试。
         if expired && std::fs::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
@@ -357,31 +333,28 @@ fn remove_older_than(directory: &Path, max_age: Duration, now: SystemTime) -> us
     removed
 }
 
-/// Whether `name` is that of a stored result: a canonical UUID, the output ID, and `.txt`.
+/// `name` 是否为已保存结果的文件名：规范形式的 UUID（即输出 ID）加 `.txt`。
 fn is_output_file_name(name: &OsStr) -> bool {
     name.to_str()
         .and_then(|name| name.strip_suffix(".txt"))
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id))
 }
 
-/// The hook that stores a long tool result as a file and leaves its first page in its
-/// place, as [`ReadOutputTool`] would return it: with a footer that says how to read on.
+/// 把过长的工具结果保存为文件、在原处留下其第一页的钩子；这一页与 [`ReadOutputTool`] 返回的一样，
+/// 带有说明如何接着读的页脚。
 ///
-/// Exempt the tools that page their own output, so that a page is not stored again. The hook
-/// chain bounds and cancels its I/O; when it runs and what it removes are in the
-/// [module documentation](crate::output_store).
+/// 自己给输出翻页的工具要豁免，以免把一页再保存一次。钩子链对它的 I/O 设有上限并负责取消；
+/// 它何时运行、删除什么，见[模块文档](crate::output_store)。
 pub struct SpillOutputs {
     store: OutputStore,
     exempt_tools: Vec<String>,
-    /// Whether this hook has begun removing the expired results: once, before the first
-    /// result it stores.
+    /// 这个钩子是否已开始删除过期的结果：只做一次，在它保存第一个结果之前。
     swept: AtomicBool,
 }
 
 impl SpillOutputs {
-    /// The hook that stores in `store`, and the [`ReadOutputTool`] that pages what it stores:
-    /// the host registers both, since the first page of a stored result tells the model to
-    /// read on with that tool. `exempt_tools` are the tools whose results are never stored.
+    /// 保存到 `store` 的钩子，以及为它保存的内容翻页的 [`ReadOutputTool`]：宿主两者都要注册，
+    /// 因为已保存结果的第一页会让模型用那个工具接着读。`exempt_tools` 是结果永不保存的工具。
     pub fn with_reader(store: OutputStore, exempt_tools: Vec<String>) -> (Self, ReadOutputTool) {
         let hook = Self {
             store: store.clone(),
@@ -418,10 +391,10 @@ impl Hook for SpillOutputs {
                 Err(_) => Err(format!("storing took longer than {timeout:?}")),
             };
             match stored {
-                // The first page, not only a reference: the model sees how the result starts
-                // without another request, and reads on only when it needs the rest.
+                // 给出第一页，而不只是一个引用：模型不必再发请求就能看到结果的开头，
+                // 只在需要其余部分时才接着读。
                 Ok(id) => output.content = self.store.pager(&id).page(&output.content, 0)?,
-                // Inline, as the module documentation says.
+                // 留在原处，如模块文档所述。
                 Err(reason) => output
                     .content
                     .push_str(&format!("\n[not stored: {reason}; the result is shown inline]")),
@@ -431,17 +404,15 @@ impl Hook for SpillOutputs {
     }
 }
 
-/// Reads only UUID-named regular files inside the configured output directory, without
-/// following a symbolic link. Offsets are UTF-8 bytes; pages are whole lines where they fit
-/// and, with their continuation footer, fit the threshold.
+/// 只读取配置的输出目录中以 UUID 命名的普通文件，不跟随符号链接。偏移量按 UTF-8 字节计；
+/// 放得下时每页都是整行，连同续读页脚不超过阈值。
 pub struct ReadOutputTool {
     store: OutputStore,
 }
 
 impl ReadOutputTool {
-    /// A reader of what was stored in `store` before, without the hook that stores; the two
-    /// together come from [`SpillOutputs::with_reader`]. Keep the same settings across
-    /// resumed sessions.
+    /// 读取之前保存在 `store` 中的内容的工具，不带负责保存的钩子；两者一起由
+    /// [`SpillOutputs::with_reader`] 得到。恢复的会话之间保持相同的设置。
     pub fn new(store: OutputStore) -> Self {
         Self { store }
     }
@@ -562,7 +533,7 @@ mod tests {
             assert!(kept.exists(), "{}", kept.display());
         }
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        // A missing directory has nothing to remove.
+        // 不存在的目录没有可删除的。
         assert_eq!(remove_older_than(&dir.path().join("missing"), MIN_MAX_AGE, later), 0);
     }
 
@@ -586,8 +557,8 @@ mod tests {
         let path = outputs.join(format!("{id}.txt"));
         make_fifo(&path);
         let writer_path = path.clone();
-        // A reader that waits for a writer gets this one and then reads what it wrote, so
-        // that such a reader fails the test instead of blocking it.
+        // 等待写入者的读取方会等到这个写入者，然后读到它写的内容，这样这种读取方会让测试失败，
+        // 而不是让测试卡住。
         let writer = tokio::task::spawn_blocking(move || {
             let mut file = std::fs::OpenOptions::new().write(true).open(writer_path).unwrap();
             file.write_all(b"pipe contents")
@@ -596,13 +567,13 @@ mod tests {
 
         let result = reader.execute(json!({"id": id}), &ctx).await;
 
-        // Release the writer if the pipe was not open for reading long enough for it.
+        // 如果管道为读取打开的时间不够写入者使用，放开写入者。
         let _unblock = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&path)
             .unwrap();
-        // A broken pipe is expected when the refusal closed the pipe first.
+        // 拒绝先关闭了管道时，出现 broken pipe 是预期的。
         let _ = writer.await.unwrap();
         let error = result.unwrap_err();
         assert!(error.contains("not a regular file"), "{error}");
