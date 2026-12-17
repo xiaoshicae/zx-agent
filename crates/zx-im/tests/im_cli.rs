@@ -1,8 +1,6 @@
-//! The program `zx-im`: configuration errors, the MCP servers it connects before serving,
-//! and the whole path against a fake Slack and a fake model: a mention, an approval card and
-//! its click, hidden and redacted Slack tokens, the session file, the operator log, the stop,
-//! restarts after a kill (a status replaced, and a message not handled yet answered), and the
-//! agent a chat has of its own.
+//! 程序 `zx-im`：配置错误、开始服务前连接的 MCP 服务器，以及对接假 Slack 与假模型的完整流程：@
+//! 机器人、审批卡片及其点击、隐藏与脱敏的 Slack token、会话文件、操作日志、停机、
+//! 被杀后的重启（状态消息被替换，尚未处理的消息得到回答），以及聊天自己的 agent。
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,23 +15,21 @@ use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{self, Home, fake_model_config, write_agent};
 use zx_testing::{json_lines, stderr, stdout};
 
-/// The variable that config.toml names for the fake model's API key.
+/// config.toml 中为假模型的 API key 指定的变量。
 const KEY_VAR: &str = "ZX_IM_CLI_TEST_KEY";
 const APP_TOKEN: &str = "xapp-1-im-test-token";
 const BOT_TOKEN: &str = "xoxb-im-test-token";
-/// How long a test waits for the program to start serving: longer than [`zx_testing::WAIT`],
-/// as it connects its MCP servers first. Only reached when it never does.
+/// 测试等程序开始服务的时长：比 [`zx_testing::WAIT`] 长，因为它要先连接 MCP 服务器。
+/// 只有程序一直不开始服务时才会等满。
 const START_WAIT: Duration = Duration::from_secs(20);
 
-/// The error for a `[feishu]` section whose secret is not set: a build without that platform
-/// refuses the section itself.
+/// `[feishu]` 段缺少密钥时的错误：不含该平台的构建直接拒绝这一段。
 #[cfg(feature = "feishu")]
 const FEISHU_SECRET_UNSET: &str = "[feishu]: appSecret: names ${FEISHU_APP_SECRET}, which is not set";
 #[cfg(not(feature = "feishu"))]
 const FEISHU_SECRET_UNSET: &str = "this build of zx-im has no such platform";
 
-/// The address settings of `[feishu]` that are not URLs, each with the error that names its
-/// key; none for a build without that platform, which never reads them.
+/// `[feishu]` 中不是 URL 的地址设置，各附指出其键名的错误；不含该平台的构建从不读取它们，为空。
 #[cfg(feature = "feishu")]
 const FEISHU_ADDRESSES: &[(&str, &str)] = &[
     (
@@ -48,8 +44,7 @@ const FEISHU_ADDRESSES: &[(&str, &str)] = &[
 #[cfg(not(feature = "feishu"))]
 const FEISHU_ADDRESSES: &[(&str, &str)] = &[];
 
-/// The default variables of the platforms' credentials, which `zx-im` reads besides the
-/// variables that [`program::command`] withholds.
+/// 平台凭据的默认变量；除了 [`program::command`] 不传的变量，`zx-im` 还会读这些变量。
 const PLATFORM_CREDENTIALS: [&str; 4] = [
     "SLACK_APP_TOKEN",
     "SLACK_BOT_TOKEN",
@@ -57,9 +52,8 @@ const PLATFORM_CREDENTIALS: [&str; 4] = [
     "FEISHU_APP_SECRET",
 ];
 
-/// The compiled `zx-im`, started in `cwd` with the zx-agent home `home` and apart from the
-/// developer's environment, as [`program::command`] starts a program, and without the
-/// developer's platform credentials.
+/// 编译出的 `zx-im`，以 `home` 为 zx-agent 主目录在 `cwd` 中启动，像 [`program::command`]
+/// 启动程序那样与开发者的环境隔开，也不带开发者的平台凭据。
 fn zx_im_in(cwd: &Path, home: Home<'_>) -> Command {
     let mut command = program::command(Path::new(env!("CARGO_BIN_EXE_zx-im")), cwd, home);
     for name in PLATFORM_CREDENTIALS {
@@ -68,8 +62,8 @@ fn zx_im_in(cwd: &Path, home: Home<'_>) -> Command {
     command
 }
 
-/// `zx-im` with `config`, in `dir`, against `model`; Slack tokens are set, and the zx-agent
-/// home in `dir` has a config.toml without retries.
+/// 在 `dir` 中以 `config` 运行、对接 `model` 的 `zx-im`；设好了 Slack token，`dir` 中的 zx-agent
+/// 主目录有一个不重试的 config.toml。
 fn im(dir: &Path, config: &Path, model: &str) -> Command {
     let home = dir.join(".zx-agent-home");
     program::write_config(&home, &fake_model_config(KEY_VAR, "", ""));
@@ -84,7 +78,7 @@ fn im(dir: &Path, config: &Path, model: &str) -> Command {
     command
 }
 
-/// The text of the one session file kept under `sessions`.
+/// `sessions` 下唯一一个会话文件的内容。
 fn only_session(sessions: &Path) -> String {
     let files: Vec<_> = std::fs::read_dir(sessions)
         .unwrap()
@@ -95,7 +89,7 @@ fn only_session(sessions: &Path) -> String {
     std::fs::read_to_string(&files[0]).unwrap()
 }
 
-/// The first line of the operator log `log` whose `type` is `kind`.
+/// 操作日志 `log` 中第一行 `type` 为 `kind` 的记录。
 fn logged<'a>(log: &'a [Value], kind: &str) -> &'a Value {
     log.iter()
         .find(|line| line["type"] == kind)
@@ -119,7 +113,7 @@ approvers = ["slack:U2"]
 dir = "sessions"
 "#;
 
-/// A Socket Mode envelope: user U1 mentions the bot in C1 with message `ts`.
+/// 一个 Socket Mode 信封：用户 U1 在 C1 中用消息 `ts` @ 机器人。
 fn mention(envelope: &str, ts: &str, text: &str) -> Value {
     json!({
         "envelope_id": envelope,
@@ -194,8 +188,7 @@ async fn configuration_errors_are_reported_before_serving() {
         let stderr = stderr(&output);
         assert_eq!(output.status.code(), Some(2), "{config}: {stderr}");
         assert!(stderr.contains(expected), "{config}: expected {expected:?} in {stderr}");
-        // Every error comes before the session directory is created; the zx-agent home is
-        // the test's.
+        // 每个错误都在创建会话目录之前出现；zx-agent 主目录是测试自己的。
         let mut created: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -221,7 +214,7 @@ async fn a_platform_address_that_is_not_a_url_is_reported_by_its_key_before_serv
         let path = write_im_config(dir.path(), &config);
         let mut command = im(dir.path(), &path, "http://127.0.0.1:9/v1");
         command.kill_on_drop(true);
-        // The wait ends only for a program that serves, and tries the address again and again.
+        // 只有程序开始服务时等待才结束，期间反复尝试连接该地址。
         let output = tokio::time::timeout(START_WAIT, command.output())
             .await
             .unwrap_or_else(|_| panic!("{config}: zx-im went on to serve"))
@@ -259,7 +252,7 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
     socket.send(mention("e1", "1700000001.000100", "run it")).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
 
-    // The status message, then the approval card, both in the mention's thread.
+    // 先是状态消息，然后是审批卡片，都在 @ 机器人的消息所在线程里。
     let posts = slack.wait_for("chat.postMessage", 2).await;
     assert_eq!(posts[0].body["thread_ts"], json!("1700000001.000100"));
     let card = &posts[1].body;
@@ -272,7 +265,7 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
                 "type": "block_actions",
                 "user": {"id": "U2"},
                 "channel": {"id": "C1"},
-                // No thread here: the card's button value carries it.
+                // 这里没有线程：卡片按钮的值带着它。
                 "message": {"ts": "1700000000.000002"},
                 "actions": [{"action_id": "zx_allow_once", "value": approval, "type": "button"}],
             },
@@ -280,8 +273,7 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
         .await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "i1"}));
 
-    // The card shows who allowed it; the answer follows the card, and the status message says
-    // so.
+    // 卡片显示谁批准了；回答在卡片之后，状态消息也这样说明。
     let updates = slack.wait_for("chat.update", 2).await;
     let texts: Vec<&Value> = updates.iter().map(|call| &call.body["text"]).collect();
     assert!(texts.contains(&&json!("Allowed (<@U2>)")), "{texts:?}");
@@ -292,14 +284,14 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
         (&json!("done"), &json!("1700000001.000100"))
     );
 
-    // The command ran without the tokens, and a token it read was redacted.
+    // 命令运行时没有这些 token，它读到的 token 已被脱敏。
     model.wait_for_requests(2).await;
     let result = model.requests()[1].body["messages"].to_string();
     assert!(result.contains("app= bot="), "{result}");
     assert!(result.contains("[REDACTED]"), "{result}");
     assert!(!result.contains(APP_TOKEN) && !result.contains(BOT_TOKEN), "{result}");
 
-    // Whatever its file is called, the session's labels say which conversation it is.
+    // 无论文件叫什么，会话的标签都说明它是哪个对话。
     let recorded = only_session(&dir.path().join("sessions"));
     let header: Value = serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
     assert_eq!(
@@ -394,8 +386,8 @@ async fn im_tells_the_model_how_the_conversation_reaches_people() {
     socket.send(mention("e1", "1700000001.000100", "hello")).await;
     model.wait_for_requests(1).await;
 
-    // A section of the prompt, after what the assembly says of the machine: only the last
-    // answer of a run is posted, so the model is told to make it stand alone.
+    // 提示词中的一段，位于装配写的本机信息之后：一次运行只发出最后一个回答，
+    // 所以要求模型让这个回答能独立成立。
     let system = &model.requests()[0].body["messages"][0];
     assert_eq!(system["role"], json!("system"));
     let prompt = system["content"].as_str().unwrap();
@@ -406,10 +398,10 @@ async fn im_tells_the_model_how_the_conversation_reaches_people() {
     child.kill().await.unwrap();
 }
 
-/// The instructions of the agent `prod`, which no built-in agent has.
+/// agent `prod` 的指令，内置 agent 都没有这段指令。
 const PROD_INSTRUCTIONS: &str = "You only look at production.";
 
-/// [`VALID`] with the slack:C2 served too, where the agent `prod` answers.
+/// 在 [`VALID`] 的基础上也服务 slack:C2，由 agent `prod` 在那里回答。
 fn with_prod_chat(slack_api: &str) -> String {
     let served = VALID
         .replace("[slack]\n", &format!("[slack]\napiBase = \"{slack_api}\"\n"))
@@ -450,7 +442,7 @@ async fn a_chat_with_an_agent_of_its_own_is_answered_by_that_agent() {
     child.kill().await.unwrap();
 }
 
-/// The next line of the operator log `log` whose `type` is `kind`.
+/// 操作日志 `log` 中下一行 `type` 为 `kind` 的记录。
 #[cfg(unix)]
 async fn next_log_line(log: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>, kind: &str) -> Value {
     let found = tokio::time::timeout(START_WAIT, async {
@@ -469,7 +461,7 @@ async fn next_log_line(log: &mut tokio::io::Lines<BufReader<tokio::process::Chil
     }
 }
 
-/// `zx-im` started with `config`, in `dir`, against `model`, and its operator log.
+/// 在 `dir` 中以 `config` 启动、对接 `model` 的 `zx-im`，以及它的操作日志。
 #[cfg(unix)]
 fn im_with_log(
     dir: &Path,
@@ -498,7 +490,7 @@ async fn a_sighup_reads_the_lists_again_and_a_broken_file_keeps_them() {
     let served = VALID.replace("[slack]\n", &format!("[slack]\napiBase = \"{}\"\n", slack.api_base));
     let config = write_im_config(dir.path(), &served);
     let (mut child, mut log) = im_with_log(dir.path(), &config, &model.base_url);
-    // Connected once serving: the signal is listened for by then.
+    // 开始服务时才连接：到那时已经在监听信号。
     let mut socket = slack.socket().await;
     let in_c2 = |envelope: &str, ts: &str| {
         let mut mention = mention(envelope, ts, "hello");
@@ -546,10 +538,10 @@ async fn a_sighup_leaves_a_new_chat_with_an_agent_of_its_own_for_a_restart() {
     let served = VALID.replace("[slack]\n", &format!("[slack]\napiBase = \"{}\"\n", slack.api_base));
     let config = write_im_config(dir.path(), &served);
     let (mut child, mut log) = im_with_log(dir.path(), &config, &model.base_url);
-    // Connected once serving: the signal is listened for by then.
+    // 开始服务时才连接：到那时已经在监听信号。
     let mut socket = slack.socket().await;
 
-    // C2 joins the lists with the agent `prod`, which only a start builds.
+    // C2 加入名单，使用 agent `prod`，而这只有启动时才会构建。
     std::fs::write(&config, with_prod_chat(&slack.api_base)).unwrap();
     zx_testing::signal(&child, "-HUP").await;
     let reloaded = next_log_line(&mut log, "reloaded").await;
@@ -564,7 +556,7 @@ async fn a_sighup_leaves_a_new_chat_with_an_agent_of_its_own_for_a_restart() {
         "{deferred}"
     );
 
-    // Until then the chat is off the lists, not answered by the server's agent.
+    // 在那之前这个聊天不在名单上，服务器的 agent 也不回答它。
     let mut in_c2 = mention("e1", "1700000001.000100", "hello");
     in_c2["payload"]["event"]["channel"] = json!("C2");
     socket.send(in_c2).await;
@@ -581,12 +573,12 @@ async fn a_sighup_leaves_a_new_chat_with_an_agent_of_its_own_for_a_restart() {
 #[tokio::test]
 async fn settings_the_zx_agent_home_cannot_serve_stop_the_start() {
     let cases = [
-        // No agents/prod.md.
+        // 没有 agents/prod.md。
         (
             with_prod_chat("http://127.0.0.1:9/api"),
             ["chats \"slack:C2\": agent \"prod\": ", "prod.md does not exist"],
         ),
-        // No prices for the model in config.toml.
+        // config.toml 里没有这个模型的价格。
         (
             VALID.replace("[sessions]", "[limits]\ndailyCost = 1.0\n\n[sessions]"),
             ["dailyCost needs the prices of the model \"mock\"", "[[models]]"],
@@ -629,7 +621,7 @@ async fn configured_replies_and_card_labels_replace_the_english_defaults() {
     assert_eq!(posts[0].body["text"], json!("处理中…"));
     let card = posts[1].body.to_string();
     assert!(card.contains("需要审批"), "{card}");
-    // A label the file leaves out keeps its default.
+    // 文件里没写的标签保持默认值。
     assert!(card.contains("Allow once"), "{card}");
 
     let approval = posts[1].body["blocks"][1]["elements"][0]["value"]
@@ -659,7 +651,7 @@ async fn configured_replies_and_card_labels_replace_the_english_defaults() {
 #[tokio::test]
 async fn a_status_left_by_a_killed_server_is_replaced_when_it_starts_again() {
     let dir = tempfile::tempdir().unwrap();
-    // The model never answers, so the run is still going when the server is killed.
+    // 模型一直不回答，所以服务器被杀时运行仍在进行。
     let model = MockServer::start(vec![Reply::Stall(Vec::new())]).await;
     let mut slack = FakeSlack::start().await;
     let config = write_im_config(
@@ -674,7 +666,7 @@ async fn a_status_left_by_a_killed_server_is_replaced_when_it_starts_again() {
     let mut socket = slack.socket().await;
     socket.send(mention("e1", "1700000001.000100", "wait")).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
-    // The status is kept before the run asks the model.
+    // 状态消息在运行请求模型之前就已保存。
     model.wait_for_requests(1).await;
     let status = "1700000000.000001";
     assert_eq!(slack.calls("chat.postMessage").len(), 1);
@@ -715,9 +707,8 @@ async fn a_message_a_killed_server_had_not_handled_is_answered_when_it_starts_ag
     let dir = tempfile::tempdir().unwrap();
     let model = MockServer::start(vec![Reply::text("late answer")]).await;
     let mut slack = FakeSlack::start().await;
-    // The first server waits out a rate limit reading the thread, before it makes the
-    // conversation's session: the message is kept, and nothing has handled it yet. The wait
-    // is within what a call waits, or the read would fail at once instead.
+    // 第一个服务器读线程时碰到限频，在建对话的会话之前等它过去：消息已保存，还没有被处理。
+    // 等待时长在一次调用可等的范围内，否则读取会立即失败。
     slack.script(
         "conversations.replies",
         vec![Answer::RateLimited { retry_after_secs: 15 }],
@@ -732,7 +723,7 @@ async fn a_message_a_killed_server_had_not_handled_is_answered_when_it_starts_ag
         .spawn()
         .unwrap();
     let mut socket = slack.socket().await;
-    // A mention in a thread someone else started, whose first session reads the thread first.
+    // 在别人开的线程里 @ 机器人，这个对话的第一个会话会先读线程。
     socket
         .send(json!({
             "envelope_id": "e1",
@@ -774,9 +765,8 @@ async fn a_message_a_killed_server_had_not_handled_is_answered_when_it_starts_ag
 const MCP_TOKEN_VAR: &str = "ZX_IM_CLI_TEST_MCP_TOKEN";
 const MCP_TOKEN: &str = "mcp-im-secret-5678";
 
-/// A zx-agent home in `dir` whose assistant agent enables no built-in tools, and whose
-/// config.toml has one MCP server at `url`, where `query` runs without approval and `range`
-/// asks.
+/// `dir` 中的 zx-agent 主目录：其 assistant agent 不启用任何内置工具，config.toml 在 `url` 有一个
+/// MCP 服务器，其中 `query` 不需审批即可运行，`range` 需要询问。
 fn mcp_home(dir: &Path, url: &str) -> PathBuf {
     let home = dir.join(".zx-agent-home");
     write_agent(
@@ -800,7 +790,7 @@ async fn im_connects_the_mcp_servers_before_it_serves() {
     )
     .await;
     let model = MockServer::start(Vec::new()).await;
-    // Nothing listens on port 9, so the Slack connection keeps failing; this test stops first.
+    // 端口 9 上没有监听，所以 Slack 连接一直失败；本测试先停止。
     let config = write_im_config(
         dir.path(),
         "[slack]\napiBase = \"http://127.0.0.1:9/api\"\n[access]\nchats = [\"slack:C1\"]\n\
@@ -836,16 +826,14 @@ async fn im_connects_the_mcp_servers_before_it_serves() {
     assert!(fake.requests("tools/list").len() >= 2, "{:?}", fake.received());
 }
 
-/// The variable that names the Postgres of the tests; without it, the tests that need one are
-/// skipped.
+/// 指定测试用 Postgres 的变量；没有它时，需要 Postgres 的测试跳过。
 #[cfg(feature = "postgres")]
 const TEST_POSTGRES_VAR: &str = "ZX_TEST_POSTGRES_URL";
-/// The variable that im.toml names for the connection string of Postgres.
+/// im.toml 中为 Postgres 连接串指定的变量。
 #[cfg(feature = "postgres")]
 const POSTGRES_URL_VAR: &str = "ZX_IM_CLI_TEST_POSTGRES_URL";
 
-/// The connection string of a new schema of its own in the Postgres of the tests; `None`, said
-/// on stderr, when there is none.
+/// 测试用 Postgres 中一个独占的新 schema 的连接串；没有测试库时为 `None`，并在 stderr 上说明。
 #[cfg(feature = "postgres")]
 async fn postgres_schema() -> Option<String> {
     let Some(url) = std::env::var(TEST_POSTGRES_VAR).ok().filter(|url| !url.is_empty()) else {
@@ -860,8 +848,8 @@ async fn postgres_schema() -> Option<String> {
     Some(format!("{url}{separator}options=-c%20search_path%3D{schema}"))
 }
 
-/// [`VALID`] in `dir`, against the fake Slack at `slack_api`, keeping the sessions in the
-/// Postgres that [`POSTGRES_URL_VAR`] names.
+/// `dir` 中的 [`VALID`]，对接 `slack_api` 上的假 Slack，会话存在 [`POSTGRES_URL_VAR`] 指定的
+/// Postgres 中。
 #[cfg(feature = "postgres")]
 fn postgres_im_config(dir: &Path, slack_api: &str) -> PathBuf {
     let text = VALID
@@ -873,8 +861,8 @@ fn postgres_im_config(dir: &Path, slack_api: &str) -> PathBuf {
     write_im_config(dir, &text)
 }
 
-/// `zx-im` started with `config`, in `dir`, against `model`, with its sessions in the
-/// Postgres at `url`, and stderr piped.
+/// 在 `dir` 中以 `config` 启动、对接 `model` 的 `zx-im`，会话存在 `url` 的 Postgres 中，stderr
+/// 接到管道。
 #[cfg(feature = "postgres")]
 fn im_on_postgres(dir: &Path, config: &Path, model: &str, url: &str) -> tokio::process::Child {
     im(dir, config, model)
@@ -885,7 +873,7 @@ fn im_on_postgres(dir: &Path, config: &Path, model: &str, url: &str) -> tokio::p
         .unwrap()
 }
 
-/// The next line of `said`, a program's stderr, that starts with `start`.
+/// `said`（程序的 stderr）中下一行以 `start` 开头的内容。
 #[cfg(feature = "postgres")]
 async fn next_said(said: &mut tokio::io::Lines<BufReader<tokio::process::ChildStderr>>, start: &str) -> String {
     let found = tokio::time::timeout(START_WAIT, async {
@@ -920,17 +908,16 @@ async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goe
     let updates = slack.wait_for("chat.update", 1).await;
     assert_eq!(updates[0].body["text"], json!("first answer"));
 
-    // A second replica waits while the first leads, and does not connect to Slack.
+    // 第一个副本为主时，第二个副本等待，不连接 Slack。
     let mut standby = im_on_postgres(dir.path(), &config, &model.base_url, &url);
     let mut said = BufReader::new(standby.stderr.take().unwrap()).lines();
     next_said(&mut said, "[im] another replica leads").await;
     assert_eq!(slack.calls("apps.connections.open").len(), 1);
-    // A reload of the lists, sent to whichever Pod, reaches the waiting one too, and does not
-    // end it.
+    // 重载名单的信号无论发给哪个 Pod，等待的那个也会收到，且不会因此结束。
     zx_testing::signal(&standby, "-HUP").await;
     leader.kill().await.unwrap();
 
-    // It takes over in the next term, and goes on in the conversation's session.
+    // 它在下一个任期接手，在对话原来的会话里继续。
     assert_eq!(next_said(&mut said, "[im] leading").await, "[im] leading, term 2");
     let mut socket = slack.socket().await;
     let mut reply = mention("e2", "1700000002.000100", "and again");
@@ -990,20 +977,20 @@ async fn a_conversation_kept_in_postgres_goes_on_after_a_restart_and_commands_ca
     assert_eq!(socket.receive().await, json!({"envelope_id": "i1"}));
     let posts = slack.wait_for("chat.postMessage", 3).await;
     assert_eq!(posts[2].body["text"], json!("first answer"));
-    // The command ran without the variable that holds the connection string.
+    // 命令运行时没有存放连接串的变量。
     let result = model.requests()[1].body["messages"].to_string();
     assert!(result.contains("url=[]"), "{result}");
     zx_testing::signal(&first, "-TERM").await;
     let output = program::ended_output(first).await;
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{said}");
-    // Alone, it leads at once.
+    // 只有它一个时，立即成为主。
     assert!(said.contains("[im] leading, term 1\n"), "{said}");
     assert!(said.contains("sessions in Postgres;"), "{said}");
     assert!(!said.contains(&url), "{said}");
     assert!(!dir.path().join("sessions").exists());
 
-    // Started again, the server goes on in the conversation's session, which Postgres kept.
+    // 重新启动后，服务器在对话原来的会话里继续，该会话由 Postgres 保存。
     let second = start();
     let mut socket = slack.socket().await;
     let mut reply = mention("e2", "1700000002.000100", "and again");

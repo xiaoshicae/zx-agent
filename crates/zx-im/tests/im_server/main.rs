@@ -1,19 +1,17 @@
-//! The IM server with an in-memory channel and a scripted model. This file is the harness: a
-//! fake channel, the statuses and sessions the server keeps, and a started server to talk to.
-//! The tests are in its modules, one topic each:
-//! - `conversations`: which conversation a message belongs to and when it is answered
-//! - `commands`: `/new`, `/cancel` and `/compact`
-//! - `approvals`: approval cards and their clicks
-//! - `runs`: the run and conversation limits, steering, and the bounds on waiting messages
-//! - `lifecycle`: idle release, the stop, the backlog a restart answers, and sessions that
-//!   close or cannot be opened
-//! - `statuses`: the statuses of running work kept for a restart
-//! - `images`: the images of messages, fetched for the messages the bot answers
-//! - `triggers`: conversations the server starts without a message
-//! - `chats`: what a chat has of its own: an agent, approvers
-//! - `daily`: what the work of a day may use, in all chats and in one
-//! - `access`: the chats served and the approvers, replaced while the server runs
-//! - `files`: files the server posts: a long answer as a file
+//! 使用内存通道与脚本化模型的 IM 服务器。本文件是测试框架：一个假通道、服务器保存的状态消息与会话，
+//! 以及一个可以对话的已启动服务器。测试在它的各个模块里，每个模块一个主题：
+//! - `conversations`：消息属于哪个对话、何时得到回答
+//! - `commands`：`/new`、`/cancel` 与 `/compact`
+//! - `approvals`：审批卡片及其点击
+//! - `runs`：运行与对话的上限、插话，以及等待中消息的上限
+//! - `lifecycle`：空闲释放、停机、重启后回答的 backlog，以及自行关闭或打不开的会话
+//! - `statuses`：为重启而保存的进行中工作的状态消息
+//! - `images`：消息中的图片，为机器人要回答的消息下载
+//! - `triggers`：服务器不经消息发起的对话
+//! - `chats`：聊天自己的设置：agent、审批人
+//! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
+//! - `access`：服务的聊天与审批人，在服务器运行中替换
+//! - `files`：服务器发出的文件：长回答作为文件
 
 mod access;
 mod approvals;
@@ -63,13 +61,13 @@ use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
 const PLATFORM: &str = "fake";
 const CHAT: &str = "C1";
-/// A direct chat with the asker.
+/// 与提问者的私聊。
 const DIRECT: &str = "D1";
 const ASKER: &str = "U-asker";
 const APPROVER: &str = "U-approver";
 const OTHER: &str = "U-other";
 
-/// What the server asked the channel to do.
+/// 服务器要求通道做的事。
 #[derive(Debug, PartialEq)]
 enum Sent {
     Post {
@@ -81,33 +79,32 @@ enum Sent {
         posted: MessageRef,
         message: Replacement,
     },
-    /// A status kept in [`Statuses`].
+    /// 保存进 [`Statuses`] 的状态消息。
     Kept(MessageRef),
-    /// A status forgotten by [`Statuses`].
+    /// 被 [`Statuses`] 忘掉的状态消息。
     Forgot(MessageRef),
-    /// A message acknowledged as taken in.
+    /// 确认已收下的消息。
     Acknowledged(MessageRef),
-    /// A file posted.
+    /// 发出的文件。
     File {
         to: Destination,
         file: Attachment,
     },
 }
 
-/// How the platform answers an update; it records the update either way.
+/// 平台如何应答一次更新；无论如何都记下这次更新。
 #[derive(Clone, Default)]
 enum Updates {
     #[default]
     Done,
     Refused,
-    /// Never answers.
+    /// 从不应答。
     Hang,
-    /// Answers once the test cancels the token, and at once from then on.
+    /// 测试取消该 token 时应答，此后立即应答。
     Held(CancellationToken),
 }
 
-/// Deliver `event` as a platform's channel does: kept first, then passed on unless the
-/// backlog has it already. False once the server no longer reads.
+/// 像平台的通道那样投递 `event`：先保存，backlog 里还没有时再转交。服务器不再读取时返回 false。
 async fn deliver(inlet: &Inlet, event: Inbound) -> bool {
     match inlet.keep(&event).await.unwrap() {
         Kept::New => inlet.pass(event).await,
@@ -115,30 +112,29 @@ async fn deliver(inlet: &Inlet, event: Inbound) -> bool {
     }
 }
 
-/// A platform in memory: the test injects inbound events and reads what the server sent.
+/// 内存中的平台：测试注入收到的事件，并读取服务器发出的内容。
 struct FakeChannel {
     name: &'static str,
     events: Mutex<Option<mpsc::Receiver<Inbound>>>,
-    /// Passed on once cancelled, before `run` returns: deliveries acknowledged just as the
-    /// server stopped.
+    /// 取消后、`run` 返回前转交：在服务器停机那一刻刚确认的投递。
     late: Mutex<Vec<Inbound>>,
     sent: mpsc::UnboundedSender<Sent>,
     next: AtomicUsize,
     fail: Option<String>,
     updates: Updates,
-    /// A text the platform refuses to post; it records the post either way.
+    /// 平台拒绝发出的文本；无论如何都记下这次发送。
     refused_post: Option<String>,
-    /// The name of a file the platform refuses to post; it records the post either way.
+    /// 平台拒绝发出的文件名；无论如何都记下这次发送。
     refused_file: Option<String>,
-    /// What every thread holds before the bot is mentioned there.
+    /// 每个线程在机器人被 @ 之前已有的内容。
     history: Vec<Said>,
-    /// Holds each reading of a thread's history, when there is one.
+    /// 有关口时，挡住每次读取线程历史。
     history_gate: Option<Arc<Gate>>,
-    /// What the chat itself holds before every mention posted there.
+    /// 聊天本身在其中每次 @ 之前已有的内容。
     chat: Vec<Said>,
-    /// Users' names; the others have none.
+    /// 用户的名字；其他用户没有名字。
     names: HashMap<String, String>,
-    /// The images the platform keeps, by key, or why it cannot give one.
+    /// 平台保存的图片，按 key 索引，或平台给不出图片的原因。
     images: HashMap<String, Result<Vec<u8>, String>>,
 }
 
@@ -255,7 +251,7 @@ impl ImChannel for FakeChannel {
     }
 }
 
-/// A call of [`Statuses`] that fails with [`STORE_ERROR`].
+/// 以 [`STORE_ERROR`] 失败的一次 [`Statuses`] 调用。
 #[derive(Clone, Copy, PartialEq)]
 enum Broken {
     Insert,
@@ -265,8 +261,8 @@ enum Broken {
 
 const STORE_ERROR: &str = "store unavailable";
 
-/// Statuses in memory. Each insertion and removal, failed or not, also goes to the test among
-/// what the channel was asked to do, so that a test sees their order.
+/// 内存中的状态消息存储。每次插入与删除（无论成败）也会作为要求通道做的事交给测试，
+/// 让测试看到它们的顺序。
 struct Statuses {
     kept: Mutex<Vec<(SessionKey, MessageRef)>>,
     sent: mpsc::UnboundedSender<Sent>,
@@ -311,8 +307,8 @@ impl StatusStore for Statuses {
     }
 }
 
-/// Holds what reaches it until it is released, once armed: the setup of the sessions of the
-/// thread `slow-thread`, the reading of a thread's history, or a run that has an answer.
+/// 启用后挡住到达它的东西，直到放行：线程 `slow-thread` 的会话设置、线程历史的读取，
+/// 或已得到回答的运行。
 struct Gate {
     armed: AtomicBool,
     entered: tokio::sync::Notify,
@@ -326,7 +322,7 @@ impl Gate {
         gate
     }
 
-    /// A gate that lets everything pass until it is armed.
+    /// 启用之前放行一切的关口。
     fn disarmed() -> Arc<Self> {
         Arc::new(Self {
             armed: AtomicBool::new(false),
@@ -339,7 +335,7 @@ impl Gate {
         self.armed.store(true, Ordering::SeqCst);
     }
 
-    /// Wait here until released, if armed.
+    /// 已启用时在这里等，直到放行。
     async fn pass(&self) {
         if self.armed.load(Ordering::SeqCst) {
             self.entered.notify_one();
@@ -348,7 +344,7 @@ impl Gate {
     }
 }
 
-/// A summarizer that waits at its gate, then gives a summary citing the first record it read.
+/// 在关口处等待、然后给出摘要的摘要器，摘要引用它读到的第一条记录。
 struct Held(Arc<Gate>);
 
 #[async_trait]
@@ -373,8 +369,7 @@ impl Summarizer for Held {
     }
 }
 
-/// Holds a run at its gate once the model has finished an answer, before the run looks for
-/// messages steered into it: a message sent meanwhile comes after the answer.
+/// 模型完成一个回答后、运行查看插话之前，把运行挡在关口处：其间发来的消息排在这个回答之后。
 struct HeldAnswer(Arc<Gate>);
 
 #[async_trait]
@@ -392,12 +387,10 @@ impl Hook for HeldAnswer {
     }
 }
 
-/// What the tests know of the sessions the server opens: the scripted model, the `echo`
-/// tool, the store that keeps them in memory, how often a session was set up, and how
-/// often the server read the store's headers or listed sessions. It is the agent's session
-/// setup, which refuses every session when it has a reason to and can be held at a gate, and
-/// its store, which counts what it is asked and no longer has the sessions it was told to
-/// forget, as when their files are removed.
+/// 测试对服务器打开的会话所知道的东西：脚本化模型、`echo` 工具、把会话存在内存中的存储、
+/// 会话设置了几次，以及服务器读了几次存储的头部或列出了几次会话。它是 agent
+/// 的会话设置（有理由时拒绝所有会话，并且可以挡在关口处），也是它的存储（统计收到的请求；
+/// 被告知要忘掉的会话不再保留，就像会话文件被删除时那样）。
 struct Sessions {
     provider: Arc<FauxProvider>,
     echo: Arc<EchoTool>,
@@ -411,7 +404,7 @@ struct Sessions {
 }
 
 impl Sessions {
-    /// Lose the session `id` from the store.
+    /// 让存储丢掉会话 `id`。
     fn forget(&self, id: &str) {
         self.forgotten.lock().unwrap().insert(id.to_string());
     }
@@ -420,7 +413,7 @@ impl Sessions {
         self.forgotten.lock().unwrap().contains(id)
     }
 
-    /// The IDs of the conversation's sessions, most recently active first.
+    /// 对话各会话的 ID，最近活动的在前。
     async fn of(&self, key: &SessionKey) -> Result<Vec<String>, String> {
         let query = TranscriptQuery {
             labels: key.labels(),
@@ -430,11 +423,10 @@ impl Sessions {
         Ok(list.transcripts.into_iter().map(|listed| listed.id).collect())
     }
 
-    /// The agent of every conversation: its `echo` tool asks for approval, which waits
-    /// `approval_timeout`; everything else is allowed. A summary leaves the latest
-    /// `keep_recent_bytes` of the talk as they are, the agent's default without a number,
-    /// and with `summary_gate` is made by a summarizer that waits there, not by the model.
-    /// With `answer_gate`, a run waits there each time the model has finished an answer.
+    /// 每个对话的 agent：它的 `echo` 工具要求审批，审批等待 `approval_timeout`；其他一切都放行。
+    /// 摘要原样保留对话内容最近的 `keep_recent_bytes`，没有给数值时用 agent 的默认值；有
+    /// `summary_gate` 时由在那里等待的摘要器生成，而不是由模型生成。有 `answer_gate` 时，
+    /// 模型每完成一个回答，运行都在那里等待。
     fn agent(
         self: &Arc<Self>,
         approval_timeout: Duration,
@@ -527,7 +519,7 @@ impl TranscriptStore for Sessions {
     }
 }
 
-/// The server's events for the test: the records of runs apart, since every run has one.
+/// 交给测试的服务器事件：运行记录单独存放，因为每次运行都有一条。
 struct Events {
     events: mpsc::UnboundedSender<ServerEvent>,
     ran: mpsc::UnboundedSender<RunRecord>,
@@ -535,7 +527,7 @@ struct Events {
 
 impl ServerSink for Events {
     fn emit(&self, event: &ServerEvent) {
-        // The test may have stopped reading.
+        // 测试可能已经不再读取。
         match event {
             ServerEvent::Ran(record) => self.ran.send(record.clone()).ok(),
             other => self.events.send(other.clone()).ok(),
@@ -543,7 +535,7 @@ impl ServerSink for Events {
     }
 }
 
-/// A sink for a server whose events no test reads.
+/// 用于没有测试读取其事件的服务器的 sink。
 struct NullServerSink;
 
 impl ServerSink for NullServerSink {
@@ -557,34 +549,31 @@ struct Setup {
     fail_open: Option<String>,
     setup_gate: Option<Arc<Gate>>,
     history_gate: Option<Arc<Gate>>,
-    /// Where the sessions are kept: a new store without one, the one an earlier server
-    /// left with one.
+    /// 会话存在哪里：没有给出时用新的存储，给出时用先前服务器留下的那个。
     store: Option<Arc<MemoryStore>>,
-    /// Where the messages are kept until handled, the one an earlier server left included.
+    /// 消息在处理完之前存在哪里，包括先前服务器留下的那个。
     backlog: Arc<MemoryBacklog>,
     fail_channel: Option<String>,
-    /// Events the channel passes on as the server stops.
+    /// 服务器停机时通道转交的事件。
     late: Vec<Inbound>,
-    /// Statuses an earlier process left behind; `None` keeps no statuses.
+    /// 先前进程留下的状态消息；`None` 表示不保存状态消息。
     statuses: Option<Vec<(SessionKey, MessageRef)>>,
     broken: Option<Broken>,
     updates: Updates,
-    /// A text the channel refuses to post.
+    /// 通道拒绝发出的文本。
     refused_post: Option<String>,
-    /// The name of a file the channel refuses to post.
+    /// 通道拒绝发出的文件名。
     refused_file: Option<String>,
     history: Vec<Said>,
     chat: Vec<Said>,
     names: HashMap<String, String>,
-    /// The images the channel gives, by key.
+    /// 通道给出的图片，按 key 索引。
     images: HashMap<String, Result<Vec<u8>, String>>,
-    /// How much of the latest talk `/compact` leaves as it is; the agent's default without.
+    /// `/compact` 原样保留多少最近的对话内容；没有时用 agent 的默认值。
     keep_recent_bytes: Option<usize>,
-    /// Where a summarizer of the host waits before it summarizes; the model summarizes
-    /// without one.
+    /// 宿主的摘要器在摘要之前等待的地方；没有时由模型摘要。
     summary_gate: Option<Arc<Gate>>,
-    /// Where a run waits once the model has finished an answer, before it looks for
-    /// messages steered into it.
+    /// 模型完成一个回答后、运行查看插话之前等待的地方。
     answer_gate: Option<Arc<Gate>>,
 }
 
@@ -628,7 +617,7 @@ struct Harness {
     inject: mpsc::Sender<Inbound>,
     sent: mpsc::UnboundedReceiver<Sent>,
     events: mpsc::UnboundedReceiver<ServerEvent>,
-    /// The records of the runs that ended, apart from the other events.
+    /// 已结束的运行的记录，与其他事件分开。
     ran: mpsc::UnboundedReceiver<RunRecord>,
     cancel: CancellationToken,
     server: JoinHandle<Result<(), ImError>>,
@@ -637,9 +626,9 @@ struct Harness {
     replies: Replies,
     statuses: Option<Arc<Statuses>>,
     backlog: Arc<MemoryBacklog>,
-    /// Where the test asks the server for conversations without a message.
+    /// 测试在这里请服务器不经消息发起对话。
     triggers: Triggers,
-    /// Where the test replaces the chats served and the approvers.
+    /// 测试在这里替换服务的聊天与审批人。
     access: Access,
 }
 
@@ -647,8 +636,8 @@ fn start(setup: Setup) -> Harness {
     start_after(setup, |_| {})
 }
 
-/// Start the server `setup` describes once `before_run` has had its lists: what a host does
-/// between making its server and running it, such as a reload while it waits for its turn.
+/// `before_run` 拿到名单处理之后，启动 `setup` 描述的服务器：
+/// 这对应宿主在构建服务器与运行它之间所做的事，例如等待轮到自己时的一次重载。
 fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     let sessions = Arc::new(Sessions {
         provider: Arc::new(FauxProvider::new(setup.steps)),
@@ -737,7 +726,7 @@ fn thread(root: &str) -> Destination {
     }
 }
 
-/// What the server sends that can be plain text: a post, or what replaces one.
+/// 服务器发出的、可以是纯文本的内容：一条消息，或替换消息的内容。
 trait Plain {
     fn plain(text: String) -> Self;
 }
@@ -754,12 +743,12 @@ impl Plain for Replacement {
     }
 }
 
-/// Plain text, as a post or as what replaces one: whichever the place it is used in takes.
+/// 纯文本，作为一条消息或替换消息的内容：由用到它的地方决定取哪一种。
 fn text<T: Plain>(text: &str) -> T {
     T::plain(text.into())
 }
 
-/// The direct chat with the asker.
+/// 与提问者的私聊。
 fn direct() -> Destination {
     Destination {
         chat: ChatId(DIRECT.into()),
@@ -767,8 +756,7 @@ fn direct() -> Destination {
     }
 }
 
-/// A message from the asker in group `chat` that mentions the bot; `thread` is `None` for one
-/// posted in the chat itself.
+/// 提问者在群 `chat` 中 @ 机器人的消息；直接发在群里（不在线程中）时 `thread` 为 `None`。
 fn message(chat: &str, id: &str, thread: Option<&str>, text: &str) -> Inbound {
     group_message(chat, id, thread, ASKER, Addressee::Bot, text)
 }
@@ -800,18 +788,18 @@ impl Harness {
         self.inject.send(message(chat, id, thread, text)).await.unwrap();
     }
 
-    /// The asker mentions the bot in the group chat.
+    /// 提问者在群里 @ 机器人。
     async fn say(&self, id: &str, thread: Option<&str>, text: &str) {
         self.say_in(CHAT, id, thread, text).await;
     }
 
-    /// `sender` writes in a thread of the group chat, to `addressee`.
+    /// `sender` 在群的线程里写给 `addressee`。
     async fn say_as(&self, sender: &str, id: &str, thread: &str, addressee: Addressee, text: &str) {
         let message = group_message(CHAT, id, Some(thread), sender, addressee, text);
         self.inject.send(message).await.unwrap();
     }
 
-    /// The asker writes in the direct chat.
+    /// 提问者在私聊里写消息。
     async fn say_directly(&self, id: &str, text: &str) {
         let message = Inbound::Message {
             id: MessageId(id.into()),
@@ -842,7 +830,7 @@ impl Harness {
             .expect("the channel is alive")
     }
 
-    /// Expect `message` posted to `to`, and return where it was posted.
+    /// 期望 `message` 发到了 `to`，返回它发在哪里。
     async fn posted(&mut self, to: &Destination, message: Post) -> MessageRef {
         match self.next().await {
             Sent::Post {
@@ -857,7 +845,7 @@ impl Harness {
         }
     }
 
-    /// Expect message `id` in `at` acknowledged.
+    /// 期望 `at` 中的消息 `id` 已被确认。
     async fn acknowledged(&mut self, at: &Destination, id: &str) {
         let expected = MessageRef {
             at: at.clone(),
@@ -879,7 +867,7 @@ impl Harness {
         }
     }
 
-    /// Expect an approval card for the echo call `{"text": "done"}` in `to`.
+    /// 期望 `to` 中有 echo 调用 `{"text": "done"}` 的审批卡片。
     async fn card(&mut self, to: &Destination) -> (ApprovalId, MessageRef) {
         match self.next().await {
             Sent::Post {
@@ -895,7 +883,7 @@ impl Harness {
         }
     }
 
-    /// The record of the next run that ends.
+    /// 下一次结束的运行的记录。
     async fn ran(&mut self) -> RunRecord {
         tokio::time::timeout(WAIT, self.ran.recv())
             .await
@@ -924,8 +912,8 @@ impl Harness {
         self.server.await.unwrap()
     }
 
-    /// Stop the server and wait until it has returned; then take what it sent and reported
-    /// meanwhile. Conversations stop concurrently, so different threads may interleave.
+    /// 停止服务器并等它返回；然后取出它在此期间发出与报告的内容。各对话并发停止，
+    /// 所以不同线程的内容可能交错。
     async fn stop_and_take(mut self) -> (Vec<Sent>, Vec<ServerEvent>) {
         self.cancel.cancel();
         (&mut self.server).await.unwrap().unwrap();
@@ -943,7 +931,7 @@ fn key(root: &str) -> SessionKey {
     }
 }
 
-/// The conversation that is the direct chat with the asker.
+/// 与提问者私聊的那个对话。
 fn direct_key() -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
@@ -952,13 +940,13 @@ fn direct_key() -> SessionKey {
     }
 }
 
-/// The IDs of the messages pending in `backlog`, in the order kept.
+/// `backlog` 中待处理消息的 ID，按保存顺序。
 async fn pending(backlog: &MemoryBacklog) -> Vec<String> {
     let pending = backlog.pending().await.unwrap();
     pending.into_iter().map(|(key, _)| key.message.0).collect()
 }
 
-/// What the card of an `echo` call shows.
+/// `echo` 调用的卡片显示的内容。
 fn echo_card() -> ApprovalCard {
     ApprovalCard {
         tool: "echo".into(),

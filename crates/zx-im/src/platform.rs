@@ -1,15 +1,13 @@
-//! The chat platforms, each an [`ImChannel`](crate::ImChannel), and what every platform
-//! shares: an HTTP client, the addresses its settings give, checked as its channel is made,
-//! its connection and the loop that reads it (pings, the silence that means it died, the
-//! stop), keeping a delivery's messages before it is acknowledged, reports to the operator,
-//! splitting long text, pacing posts to a chat, waiting out a rate limit, reading a fetched
-//! file within a size, and waiting between attempts to reach the platform. A platform uses
-//! these and nothing of another platform. Each builds its channel from its im.toml section
-//! through a [`PlatformFactory`], registered under the section's name.
+//! 各聊天平台（每个都是一个 [`ImChannel`](crate::ImChannel)），以及所有平台共用的部分：HTTP
+//! 客户端；设置给出的地址，在建通道时检查；连接与读取连接的循环（ping、表示连接已断的静默、停止）；
+//! 在确认投递之前保存其中的消息；向运维人员报告；拆分长文本；控制发往一个聊天的节奏；等过限频；
+//! 在大小限制内读取下载的文件；以及两次连接平台的尝试之间的等待。平台使用这些共用件，
+//! 不使用其他平台的任何东西。每个平台经 [`PlatformFactory`] 由 im.toml 中自己的段建出通道，
+//! 工厂以段名登记。
 //!
-//! - `slack`: Slack, over Socket Mode and the Web API
-//! - `feishu`: Feishu, over its long connection and the open API (the feature `feishu`)
-//! - `socket`: opening a platform's WebSocket, directly or through a proxy's tunnel
+//! - `slack`：Slack，经 Socket Mode 与 Web API
+//! - `feishu`：飞书，经其长连接与开放 API（feature `feishu`）
+//! - `socket`：直接或经代理的隧道打开平台的 WebSocket
 
 #[cfg(feature = "feishu")]
 mod feishu;
@@ -41,44 +39,41 @@ pub use self::slack::{SlackChannel, SlackConfig};
 use self::socket::open_socket;
 use crate::{CardLabels, ErrorReport, ImChannel, ImError, Inbound, Inlet, Kept};
 
-/// The names the built-in platforms are registered under, which their channels go by.
-/// Feishu's is known also to a build without it, which refuses its section by name.
+/// 内置平台登记用的名字，也是它们的通道的名字。不含飞书的构建也知道飞书的名字，
+/// 以便按名字拒绝它的段。
 const SLACK: &str = "slack";
 const FEISHU: &str = "feishu";
 
-/// Builds a platform's channel from the section of im.toml named as the platform is
-/// registered ([`Program::register_platform`](crate::Program::register_platform)).
+/// 由 im.toml
+/// 中与平台登记名同名的段建出平台的通道（[`Program::register_platform`](crate::Program::register_platform)）。
 pub trait PlatformFactory: Send + Sync {
-    /// The channel `input` describes. Fails on a section it cannot use, the error naming its
-    /// keys as im.toml writes them, and on a credential it cannot read.
+    /// `input` 描述的通道。段无法使用时失败，报错按 im.toml 的写法列出键名；凭据读不出时也失败。
     fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel>;
 }
 
-/// What a platform's channel is built from.
+/// 建出平台通道所用的材料。
 pub struct PlatformInput<'a> {
-    /// The platform's section of im.toml.
+    /// im.toml 中该平台的段。
     pub section: &'a toml::Table,
-    /// The texts of approval cards: `[cardLabels]` over the English defaults.
+    /// 审批卡片的文案：`[cardLabels]` 覆盖英文默认值。
     pub labels: &'a CardLabels,
-    /// Where the channel reports what it goes on after: the operator log, as `failed` lines
-    /// with the platform's name.
+    /// 通道遇到问题但继续运行时报告的地方：操作日志，写成带平台名的 `failed` 行。
     pub on_error: ErrorReport,
-    /// How the channel reaches its platform, its API and its WebSocket: through the proxies
-    /// of config.toml's `[proxy]`; without them, its HTTP requests go through the
-    /// environment's proxies, and its WebSocket directly.
+    /// 通道连接平台（API 与 WebSocket）的方式：经 config.toml 的 `[proxy]` 中的代理；没有配置时，
+    /// HTTP 请求走环境中的代理，WebSocket 直连。
     pub proxy: &'a Proxy,
 }
 
-/// A channel a factory built.
+/// 工厂建出的通道。
 pub struct BuiltChannel {
-    /// It goes by the name its platform is registered under ([`ImChannel::platform`]).
+    /// 它的名字就是其平台登记用的名字（[`ImChannel::platform`]）。
     pub channel: Arc<dyn ImChannel>,
-    /// The platform's credentials, as its section gave them ([`expand_table`]): commands do
-    /// not see their variables, and their values are redacted from tool output.
+    /// 平台的凭据，即其段给出的值（[`expand_table`]）：命令看不到它们的变量，
+    /// 工具输出中的这些值会被脱敏。
     pub credentials: Credentials,
 }
 
-/// The platforms every program has: Slack, and Feishu, which a build without it refuses.
+/// 每个程序都有的平台：Slack 与飞书；不含飞书的构建会拒绝飞书。
 pub(crate) fn built_in() -> Registry<dyn PlatformFactory> {
     let slack: Arc<dyn PlatformFactory> = Arc::new(slack::Slack);
     #[cfg(feature = "feishu")]
@@ -91,7 +86,7 @@ pub(crate) fn built_in() -> Registry<dyn PlatformFactory> {
     )
 }
 
-/// Feishu's place in a build without it, so that its section is refused by name.
+/// 不含飞书的构建中飞书的占位，用来按名字拒绝它的段。
 #[cfg(not(feature = "feishu"))]
 struct NotBuilt;
 
@@ -102,31 +97,27 @@ impl PlatformFactory for NotBuilt {
     }
 }
 
-/// Characters per posted message, beyond which a channel splits text with [`split_text`].
-/// Slack recommends keeping message text within 4,000 characters (chat.postMessage,
-/// "Truncating content"); other platforms take more, but longer messages read badly anywhere.
+/// 每条发出消息的字符数，超过时通道用 [`split_text`] 拆分文本。Slack 建议消息文本不超过 4,000
+/// 个字符（chat.postMessage，“Truncating content”）；其他平台允许更多，但消息太长在哪里都不好读。
 const MAX_TEXT_CHARS: usize = 4000;
-/// How often a rate-limited call is retried after waiting as long as the platform asks.
+/// 被限频的调用按平台要求的时长等待后重试的次数。
 const RATE_LIMIT_RETRIES: u32 = 3;
-/// How long one call may wait out rate limits in all, its retries included: less than the
-/// server waits for a call to a channel (30 seconds, which the server asserts as it is
-/// compiled), so that a call the platform keeps limiting fails as rate limited, saying how long
-/// it was asked to wait, rather than as one that took too long. Slack's limits are per minute
-/// (Rate limits, "Tiers"): a longer wait is for a later call, not this one.
+/// 一次调用（含重试）为限频总共最多等待的时长：短于服务等待一次通道调用的时长（30 秒，
+/// 服务在编译期断言这一点），这样平台持续限频的调用会以被限频失败，并说明被要求等多久，
+/// 而不是以耗时过长失败。Slack 的限额按分钟计（Rate limits，“Tiers”）：更长的等待留给之后的调用，
+/// 而不是这一次。
 pub(crate) const RATE_LIMIT_BUDGET: Duration = Duration::from_secs(20);
-/// The wait for a rate limit whose answer does not say how long to wait.
+/// 限频回应没有说明要等多久时的等待时长。
 const UNSAID_RATE_LIMIT_WAIT: Duration = Duration::from_secs(1);
-/// Limit for each call to a platform and for opening its connection, unless a channel's
-/// settings say otherwise: long enough for a slow answer, short enough that a platform that
-/// stopped answering is tried again soon.
+/// 每次平台调用与打开连接的时限，除非通道的设置另有规定：足以等到慢的回应，又足够短，
+/// 使不再响应的平台很快被重试。
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The connection over which a platform delivers its events: a WebSocket, with TLS for
-/// `wss://`.
+/// 平台投递事件所用的连接：WebSocket，`wss://` 时带 TLS。
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// An HTTP client whose calls each give up after `timeout`, sent through `proxy`. Fails when
-/// it cannot be built, as for a proxy that is not the `http://` URL of one.
+/// 经 `proxy` 发送、每次调用在 `timeout` 后放弃的 HTTP 客户端。无法构建时失败，例如代理不是
+/// `http://` 形式的代理 URL。
 fn http_client(timeout: Duration, proxy: &Proxy) -> Result<reqwest::Client, ImError> {
     let builder = reqwest::Client::builder().timeout(timeout);
     with_proxy(builder, proxy)
@@ -134,10 +125,9 @@ fn http_client(timeout: Duration, proxy: &Proxy) -> Result<reqwest::Client, ImEr
         .map_err(|error| ImError::Config(format!("cannot build the HTTP client: {error}")))
 }
 
-/// The address that the setting `name` gives as `value`: an `http://` or `https://` URL. A
-/// configuration error that names the setting for anything else; it leaves the address out,
-/// which may hold a credential. A channel reads its addresses with this as it is made, so
-/// that none of its calls finds one unusable.
+/// 设置 `name` 以 `value` 给出的地址：`http://` 或 `https://` URL。其他值是配置错误，
+/// 报错列出设置名，但不含地址，因为地址里可能有凭据。通道在建立时用它读取地址，
+/// 这样任何调用都不会遇到无法使用的地址。
 fn address(name: &str, value: &str) -> Result<Url, ImError> {
     let url = Url::parse(value).map_err(|error| ImError::Config(format!("{name} is not a URL: {error}")))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -146,13 +136,12 @@ fn address(name: &str, value: &str) -> Result<Url, ImError> {
     Ok(url)
 }
 
-/// Where the API of a platform is: the address that the path of each of its calls follows.
+/// 平台 API 的位置：其每个调用的路径都接在这个地址后面。
 struct ApiBase(Url);
 
 impl ApiBase {
-    /// The base that the setting `name` gives as `value`: an address ([`address`]) that ends
-    /// with its path. A configuration error that names the setting for one with a query or a
-    /// fragment, which the path of a call could not follow.
+    /// 设置 `name` 以 `value` 给出的基址：以路径结尾的地址（[`address`]）。带 query 或 fragment
+    /// 的是配置错误，报错列出设置名，因为调用的路径无法接在后面。
     fn of(name: &str, value: &str) -> Result<Self, ImError> {
         let url = address(name, value)?;
         if url.query().is_some() || url.fragment().is_some() {
@@ -163,8 +152,7 @@ impl ApiBase {
         Ok(Self(url))
     }
 
-    /// The address of `path` under the base, with `args`, if any, as its query; `path` starts
-    /// with a slash.
+    /// 基址下 `path` 的地址，有 `args` 时作为其 query；`path` 以斜杠开头。
     fn at(&self, path: &str, args: &[(&str, &str)]) -> Url {
         let mut url = self.0.clone();
         url.set_path(&format!("{}{path}", self.0.path().trim_end_matches('/')));
@@ -174,14 +162,13 @@ impl ApiBase {
         url
     }
 
-    /// The base itself, for what is told by its scheme, host and port.
+    /// 基址本身，用于看 scheme、主机与端口所决定的东西。
     fn url(&self) -> &Url {
         &self.0
     }
 }
 
-/// Whether `response` says its body is of a type that starts with `prefix`, such as
-/// `text/html`. A type that is not text says nothing.
+/// `response` 是否声明其正文类型以 `prefix` 开头，例如 `text/html`。不是文本的类型不说明任何东西。
 fn content_type_is(response: &reqwest::Response, prefix: &str) -> bool {
     response
         .headers()
@@ -190,12 +177,10 @@ fn content_type_is(response: &reqwest::Response, prefix: &str) -> bool {
         .is_some_and(|value| value.starts_with(prefix))
 }
 
-/// The body of `response`, a fetched file, at most `max_bytes`: an error, read no further,
-/// for a longer one.
+/// `response` 的正文（一个下载的文件），最多 `max_bytes`：更长时报错，不再继续读。
 async fn body_within(mut response: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
     let too_large = || format!("the file is larger than {max_bytes} bytes");
-    // A `usize` fits in a `u64` on every target Rust supports; were it not, the reading below
-    // would still stop at `max_bytes`.
+    // 在 Rust 支持的所有目标上 `usize` 都能放进 `u64`；即使不能，下面的读取也仍会停在 `max_bytes`。
     let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
     if response.content_length().is_some_and(|length| length > limit) {
         return Err(too_large());
@@ -214,19 +199,16 @@ async fn body_within(mut response: reqwest::Response, max_bytes: usize) -> Resul
     Ok(body)
 }
 
-/// Tell the operator about `error`, which a channel goes on after: through `on_error`, the
-/// callback of the channel's settings, when there is one.
+/// 把通道遇到后仍继续运行的 `error` 告诉运维人员：通道的设置里有回调 `on_error` 时经它报告。
 fn report(on_error: Option<&ErrorReport>, error: &ImError) {
     if let Some(callback) = on_error {
         callback(error);
     }
 }
 
-/// A platform's `section` of im.toml with its placeholders replaced, and the credentials it
-/// holds: those of the keys `credentials`. Each key of `defaults` the section does not write
-/// names its variable: `("appToken", "SLACK_APP_TOKEN")` stands for
-/// `appToken = "${SLACK_APP_TOKEN}"`. Fails for a malformed placeholder and for a variable
-/// without a value; the error names the key.
+/// 替换了占位符的平台段 `section`，以及其中的凭据，即 `credentials` 中各键的值。`defaults`
+/// 中段里没写的每个键指明它的变量：`("appToken", "SLACK_APP_TOKEN")` 代表
+/// `appToken = "${SLACK_APP_TOKEN}"`。占位符格式错误或变量没有值时失败；报错列出键名。
 fn expanded_section(
     section: &toml::Table,
     defaults: &[(&str, &str)],
@@ -246,23 +228,20 @@ fn expanded_section(
     Ok((section, found))
 }
 
-/// Text in parts of at most `max` characters: the first part, which may be empty, and the
-/// rest.
+/// 把文本拆成每段最多 `max` 个字符：第一段（可能为空）与其余各段。
 ///
-/// Each character is written by `push`, which may write one character as several (an
-/// entity, for example) but never splits what it writes. A part ends at its last line break
-/// when that keeps at least half of it. For a channel that must split text longer than one
-/// platform message.
+/// 每个字符由 `push` 写出，`push` 可以把一个字符写成多个（例如一个实体），但不会拆开它写出的内容。
+/// 一段在保留至少一半内容的前提下，结束于其中最后一个换行处。
+/// 供必须拆分超过一条平台消息长度的文本的通道使用。
 ///
-/// A channel posts the parts itself: the first to the destination, the rest to the thread
-/// of the first. Those few lines are in each platform; sharing them would take a callback
-/// with a boxed future, which is harder to read than they are.
+/// 各段由通道自己发出：第一段发往目的地，其余发到第一段的线程里。这几行代码各平台各写一份；
+/// 共用它们需要一个返回 boxed future 的回调，比这几行更难读。
 fn split_text(text: &str, max: usize, push: fn(&mut String, char)) -> (String, Vec<String>) {
     let mut first = None;
     let mut rest = Vec::new();
     let mut current = String::new();
     let mut count = 0;
-    // What `push` writes of one character.
+    // `push` 为一个字符写出的内容。
     let mut piece = String::new();
     for c in text.chars() {
         piece.clear();
@@ -300,18 +279,18 @@ fn split_text(text: &str, max: usize, push: fn(&mut String, char)) -> (String, V
     }
 }
 
-/// How long a rate-limited call is asked to wait, by a header of the answer.
+/// 回应的头部要求被限频的调用等待多久。
 #[derive(Debug, PartialEq, Eq)]
 enum AskedWait {
-    /// The header's whole number of seconds.
+    /// 头部给出的整秒数。
     Secs(Duration),
-    /// No such header.
+    /// 没有这个头部。
     Unsaid,
-    /// A header that is no whole number of seconds, as it reads.
+    /// 不是整秒数的头部，保留其原文。
     Unreadable(String),
 }
 
-/// How long the answer with `headers` asks a rate-limited call to wait, in its header `name`.
+/// 带 `headers` 的回应在头部 `name` 中要求被限频的调用等待多久。
 fn asked_wait(headers: &HeaderMap, name: impl AsHeaderName) -> AskedWait {
     let Some(value) = headers.get(name) else {
         return AskedWait::Unsaid;
@@ -323,8 +302,8 @@ fn asked_wait(headers: &HeaderMap, name: impl AsHeaderName) -> AskedWait {
     }
 }
 
-/// The rate-limit waits of one call to a platform: each as long as the platform asks, or a
-/// second when it does not say, at most `retries` of them and [`RATE_LIMIT_BUDGET`] in all.
+/// 一次平台调用为限频所做的等待：每次按平台要求的时长，平台没说时等一秒，最多 `retries` 次，
+/// 总共不超过 [`RATE_LIMIT_BUDGET`]。
 struct RateLimitWaits {
     retries: u32,
     taken: u32,
@@ -332,7 +311,7 @@ struct RateLimitWaits {
 }
 
 impl RateLimitWaits {
-    /// The waits of a call that may wait out a rate limit `retries` times.
+    /// 最多可为限频等待 `retries` 次的调用的等待。
     fn new(retries: u32) -> Self {
         Self {
             retries,
@@ -341,9 +320,8 @@ impl RateLimitWaits {
         }
     }
 
-    /// The wait before the call `what`, just rate limited, is tried again, as the platform
-    /// `asked`; or, when the call may wait no more, why it fails. A wait that cannot be read
-    /// is reported through `on_error` and taken as a second.
+    /// 刚被限频的调用 `what` 按平台的要求 `asked` 重试前的等待；调用不能再等时，返回它失败的原因。
+    /// 读不出的等待时长经 `on_error` 报告，按一秒处理。
     fn next(&mut self, asked: AskedWait, what: &str, on_error: Option<&ErrorReport>) -> Result<Duration, String> {
         let wait = match asked {
             AskedWait::Secs(wait) => wait,
@@ -376,23 +354,19 @@ impl RateLimitWaits {
     }
 }
 
-/// One delivery's events once its messages are kept in the backlog ([`keep`]).
+/// 一次投递中的消息存入 backlog（[`keep`]）之后的事件。
 struct Delivery {
-    /// What to pass on: the clicks, and the messages new to the backlog.
+    /// 要转交的内容：点击，以及对 backlog 来说是新的消息。
     events: Vec<Inbound>,
-    /// Whether the delivery may be acknowledged: not when one of its messages could not be
-    /// kept, so that the platform delivers it again. The messages kept are passed on even
-    /// so: delivered again, they are known.
+    /// 这次投递是否可以确认：其中有消息存不进时不确认，让平台再次投递。即使这样，
+    /// 已存入的消息也照常转交：再次投递时它们会被认出来。
     acknowledge: bool,
 }
 
 impl Delivery {
-    /// Finish the delivery: send its acknowledgement with `acknowledge`, unless it may not be
-    /// acknowledged, then pass its events on to the server. They are passed on also when the
-    /// acknowledgement cannot be sent: the platform then delivers the messages again, but
-    /// the backlog knows them by then, and nobody would pass them on. `Err` says how the
-    /// connection ended: lost when the acknowledgement could not be sent, cancelled when the
-    /// server no longer reads.
+    /// 结束这次投递：除非不能确认，否则用 `acknowledge` 发送确认，然后把事件转交给服务。
+    /// 确认发不出去时也照样转交：平台随后会再次投递这些消息，但 backlog 那时已认得它们，
+    /// 就没有人会再转交了。`Err` 说明连接是怎样结束的：确认发不出去时为断开，服务不再读取时为取消。
     async fn finish<E: Display>(
         self,
         inlet: &Inlet,
@@ -413,9 +387,8 @@ impl Delivery {
     }
 }
 
-/// Keep the messages of one delivery, `events`, in the backlog of `inlet`, as a channel does
-/// before it acknowledges the delivery; a message that could not be kept is reported through
-/// `on_error`.
+/// 把一次投递的消息 `events` 存入 `inlet` 的 backlog，就像通道在确认投递之前所做的那样；
+/// 存不进的消息经 `on_error` 报告。
 async fn keep(inlet: &Inlet, events: Vec<Inbound>, on_error: Option<&ErrorReport>) -> Delivery {
     let mut delivery = Delivery {
         events: Vec::with_capacity(events.len()),
@@ -434,15 +407,15 @@ async fn keep(inlet: &Inlet, events: Vec<Inbound>, on_error: Option<&ErrorReport
     delivery
 }
 
-/// When each chat may be posted to next, for a platform that allows so many posts per chat
-/// per second. Concurrent sends reserve their turn under the lock and wait without it.
+/// 每个聊天下次可以发消息的时间，用于限定每个聊天每秒发多少条的平台。
+/// 并发的发送在锁内预订自己的轮次，在锁外等待。
 struct Pacer {
     interval: Duration,
     next: Mutex<HashMap<String, Instant>>,
 }
 
 impl Pacer {
-    /// Posts to one chat at least `interval` apart.
+    /// 发往同一个聊天的消息至少间隔 `interval`。
     fn new(interval: Duration) -> Self {
         Self {
             interval,
@@ -450,10 +423,9 @@ impl Pacer {
         }
     }
 
-    /// Wait for the next turn to post to `chat`. Fails at once, taking no turn, when the turn
-    /// is further away than a call waits out rate limits ([`RATE_LIMIT_BUDGET`]): the server
-    /// would stop waiting for the post first, and the turn taken for it would put every later
-    /// post to the chat further back, until none got through.
+    /// 等待下一个向 `chat` 发消息的轮次。轮次比一次调用为限频等待的时长（[`RATE_LIMIT_BUDGET`]）
+    /// 还远时立即失败，不占轮次：否则服务会先不再等这次发送，
+    /// 而为它占下的轮次会把之后发往这个聊天的每条消息都往后推，直到一条也发不出去。
     async fn turn(&self, chat: &str) -> Result<(), ImError> {
         let at = {
             let mut next = lock(&self.next);
@@ -473,8 +445,7 @@ impl Pacer {
     }
 }
 
-/// Waits between attempts to reach a platform: each failed attempt doubles the next wait,
-/// up to the longest one.
+/// 两次连接平台的尝试之间的等待：每次失败都让下一次等待加倍，直到最长等待。
 struct Backoff {
     min: Duration,
     max: Duration,
@@ -482,42 +453,42 @@ struct Backoff {
 }
 
 impl Backoff {
-    /// The shortest wait of [`Backoff::default`].
+    /// [`Backoff::default`] 的最短等待。
     const DEFAULT_MIN: Duration = Duration::from_secs(1);
-    /// The longest wait of [`Backoff::default`].
+    /// [`Backoff::default`] 的最长等待。
     const DEFAULT_MAX: Duration = Duration::from_secs(60);
 
-    /// Waits from `min`, doubling up to `max`.
+    /// 从 `min` 开始等待，逐次加倍，最多到 `max`。
     fn new(min: Duration, max: Duration) -> Self {
         Self { min, max, next: min }
     }
 
-    /// Start again from the shortest wait, after an attempt succeeded.
+    /// 尝试成功后，从最短等待重新开始。
     fn reset(&mut self) {
         self.next = self.min;
     }
 
-    /// The wait after a failed attempt; the next one is twice as long, up to the longest.
+    /// 一次失败尝试后的等待；下一次是它的两倍，最多到最长等待。
     fn advance(&mut self) -> Duration {
         let wait = self.next;
         self.next = wait.saturating_mul(2).min(self.max);
         wait
     }
 
-    /// Wait out the current backoff, doubling it; false when `cancel` is triggered meanwhile.
+    /// 等完当前的退避时长并将它加倍；期间 `cancel` 被触发时返回 false。
     async fn wait(&mut self, cancel: &CancellationToken) -> bool {
         pause(self.advance(), cancel).await
     }
 }
 
 impl Default for Backoff {
-    /// From one second up to a minute.
+    /// 从一秒到一分钟。
     fn default() -> Self {
         Self::new(Self::DEFAULT_MIN, Self::DEFAULT_MAX)
     }
 }
 
-/// Wait `wait`; false when `cancel` is triggered meanwhile.
+/// 等待 `wait`；期间 `cancel` 被触发时返回 false。
 async fn pause(wait: Duration, cancel: &CancellationToken) -> bool {
     tokio::select! {
         () = cancel.cancelled() => false,
@@ -525,29 +496,27 @@ async fn pause(wait: Duration, cancel: &CancellationToken) -> bool {
     }
 }
 
-/// Longest interval accepted for pings, and from a server for reconnecting, so that a bad
-/// value can neither stop pings, hide a dead connection for hours, nor put off reconnecting
-/// for days.
+/// 接受的 ping 间隔以及服务端给出的重连间隔的上限，使错误的值既不能停掉 ping、
+/// 让断开的连接隐藏几小时，也不能把重连推迟好几天。
 const MAX_INTERVAL: Duration = Duration::from_secs(3600);
 
-/// When to ping a connection next, and when its silence means it is dead: a frame is
-/// expected within twice the ping interval, plus a margin, of the last one.
+/// 下次 ping 连接的时间，以及静默多久算连接已断：距上一帧两倍 ping
+/// 间隔再加一点余量之内应收到下一帧。
 struct Keepalive {
     interval: Duration,
     last_ping: Instant,
-    /// When to ping next.
+    /// 下次 ping 的时间。
     next_ping: Instant,
-    /// When the connection counts as dead, unless a frame arrives first.
+    /// 连接算作已断的时间，除非在此之前收到一帧。
     deadline: Instant,
 }
 
 impl Keepalive {
-    /// Added to twice the ping interval: an answer may be a few seconds late. At most the
-    /// interval itself, so that a short interval, as tests use, does not wait seconds for a
-    /// dead connection.
+    /// 加在两倍 ping 间隔上的余量：回应可能晚到几秒。最多等于间隔本身，这样短间隔（如测试所用）
+    /// 不会为断开的连接等上好几秒。
     const MARGIN: Duration = Duration::from_secs(5);
 
-    /// Ping every `interval`, the first at once; the connection counts as alive now.
+    /// 每隔 `interval` ping 一次，第一次立即进行；连接此刻算作存活。
     fn new(interval: Duration) -> Self {
         let interval = interval.min(MAX_INTERVAL);
         let now = Instant::now();
@@ -559,66 +528,63 @@ impl Keepalive {
         }
     }
 
-    /// How long a silence counts as a dead connection.
+    /// 静默多久算连接已断。
     fn silence(&self) -> Duration {
         Self::silence_for(self.interval)
     }
 
-    /// A ping went out now.
+    /// 此刻发出了一次 ping。
     fn pinged(&mut self) {
         self.last_ping = Instant::now();
         self.next_ping = self.last_ping + self.interval;
     }
 
-    /// A frame arrived now.
+    /// 此刻收到了一帧。
     fn alive(&mut self) {
         self.deadline = Instant::now() + self.silence();
     }
 
-    /// Ping every `interval` from now on, counted from the last ping. Only a platform whose
-    /// server changes the interval while connected needs it: Feishu's.
+    /// 从现在起每隔 `interval` ping 一次，从上一次 ping 算起。
+    /// 只有服务端会在连接期间改变间隔的平台需要它：飞书。
     #[cfg(any(feature = "feishu", test))]
     fn set_interval(&mut self, interval: Duration) {
         self.interval = interval.min(MAX_INTERVAL);
         self.next_ping = self.last_ping + self.interval;
     }
 
-    // The interval is at most MAX_INTERVAL, so this cannot overflow.
+    // 间隔最多为 MAX_INTERVAL，所以这里不会溢出。
     fn silence_for(interval: Duration) -> Duration {
         interval * 2 + Self::MARGIN.min(interval)
     }
 }
 
-/// How an attempt to open a platform's connection went.
+/// 一次打开平台连接的尝试的结果。
 enum Connection<L> {
-    /// The connection, boxed: the other variant is a short reason.
+    /// 连接，装箱存放：另一个变体只是一个简短的原因。
     Open(Box<L>),
-    /// A failure worth retrying, with the reason, which never shows a secret, such as an
-    /// address that carries a ticket.
+    /// 值得重试的失败及其原因；原因从不显示密钥，例如带票据的地址。
     Later(String),
 }
 
-/// How a platform's connection ended.
+/// 平台连接是怎样结束的。
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
-    /// The server is stopping: `cancel` was triggered, or the server no longer reads.
+    /// 服务正在停止：`cancel` 被触发，或服务不再读取。
     Cancelled,
-    /// The platform closed it, or asked for another: a new one is opened.
+    /// 平台关闭了它，或要求换一个连接：打开新连接。
     Closed,
-    /// It failed, for this reason: a new one is opened, and the operator hears why.
+    /// 连接因这个原因失败：打开新连接，并告诉运维人员原因。
     Lost(String),
-    /// Nothing came over it for this long, not even answers to the pings.
+    /// 连接上这么长时间什么也没来，连 ping 的回应也没有。
     Silent(Duration),
 }
 
-/// The next message over `socket`, which `keepalive` keeps: data, a control frame, or the
-/// platform's close. `ping` goes out whenever `keepalive` says so, and its deadline passing in
-/// silence gives the connection up. Any message counts as life. When `cancel` is triggered,
-/// the socket is closed.
+/// `socket` 上的下一条消息（由 `keepalive` 维持连接）：数据、控制帧或平台的关闭帧。每当 `keepalive`
+/// 要求时就发出 `ping`，若到截止时间仍一片静默，就放弃这个连接。任何消息都算存活的迹象。`cancel`
+/// 被触发时关闭 socket。
 ///
-/// `Err` says how the connection ended: cancelled; lost when it failed or ended without a
-/// close frame, or a ping could not be sent; silent when nothing came, not even answers to
-/// the pings. `ping` is cloned for each ping; its payload is shared, not copied.
+/// `Err` 说明连接是怎样结束的：取消；连接失败、没有关闭帧就结束或 ping 发不出去时为断开；
+/// 什么也没来、连 ping 的回应也没有时为静默。每次 ping 都克隆 `ping`；其负载是共享的，不会复制。
 async fn next_message(
     socket: &mut Socket,
     keepalive: &mut Keepalive,
@@ -628,7 +594,7 @@ async fn next_message(
     loop {
         tokio::select! {
             () = cancel.cancelled() => {
-                // The server is stopping; a failed close changes nothing.
+                // 服务正在停止；关闭失败也无所谓。
                 socket.close(None).await.ok();
                 return Err(Ended::Cancelled);
             }
@@ -661,7 +627,7 @@ mod tests {
     #[tokio::test]
     async fn a_turn_further_away_than_a_call_waits_is_answered_at_once() {
         let pacer = Pacer::new(Duration::from_secs(1));
-        // Posts the server stopped waiting for, as its timeout does, each with its turn taken.
+        // 服务不再等待的发送（如超时后那样），每个都已占了轮次。
         for _ in 0..=RATE_LIMIT_BUDGET.as_secs() {
             let _ = tokio::time::timeout(Duration::ZERO, pacer.turn("c")).await;
         }
@@ -677,12 +643,12 @@ mod tests {
 
     #[test]
     fn a_platforms_section_names_its_default_variables_and_keeps_its_credentials_apart() {
-        // A variable every environment has, so that no test sets one.
+        // 每个环境都有的变量，这样测试无需设置任何变量。
         let path = std::env::var("PATH").unwrap();
         let section: toml::Table = toml::from_str("secret = 'literal'\napiBase = 'http://${PATH}'").unwrap();
         let defaults = [("id", "PATH"), ("secret", "ZX_IM_TEST_UNSET_SECRET")];
         let (expanded, credentials) = expanded_section(&section, &defaults, &["secret"]).unwrap();
-        // The default stands in only for a key the section leaves out.
+        // 默认值只替代段中没写的键。
         assert_eq!(expanded["id"].as_str(), Some(path.as_str()));
         assert_eq!(expanded["secret"].as_str(), Some("literal"));
         assert_eq!(expanded["apiBase"].as_str(), Some(format!("http://{path}").as_str()));
@@ -699,7 +665,7 @@ mod tests {
         assert_eq!(error, "secret: names ${ZX_IM_TEST_UNSET_SECRET}, which is not set");
     }
 
-    /// The configuration error of `result`, which is one.
+    /// `result` 的配置错误（`result` 必须是配置错误）。
     fn config_error<T>(result: Result<T, ImError>) -> String {
         match result {
             Err(ImError::Config(error)) => error,
@@ -765,7 +731,7 @@ mod tests {
         );
     }
 
-    /// The wait asked by an answer whose `Retry-After` is `value`, or that has none.
+    /// `Retry-After` 为 `value` 或没有该头部的回应所要求的等待。
     fn retry_after(value: Option<HeaderValue>) -> AskedWait {
         let mut headers = HeaderMap::new();
         if let Some(value) = value {
@@ -787,7 +753,7 @@ mod tests {
             retry_after(Some(HeaderValue::from_static("1.5"))),
             AskedWait::Unreadable("1.5".into())
         );
-        // Only the named header counts.
+        // 只有指定名字的头部才算数。
         let mut headers = HeaderMap::new();
         headers.insert(RETRY_AFTER, HeaderValue::from_static("5"));
         assert_eq!(asked_wait(&headers, "x-reset"), AskedWait::Unsaid);
@@ -798,7 +764,7 @@ mod tests {
         let mut waits = RateLimitWaits::new(3);
         assert_eq!(waits.next(secs(5), "call", None), Ok(Duration::from_secs(5)));
         assert_eq!(waits.next(AskedWait::Unsaid, "call", None), Ok(Duration::from_secs(1)));
-        // 5 + 1 + 15 would go over the budget of 20 seconds.
+        // 5 + 1 + 15 会超出 20 秒的预算。
         assert_eq!(
             waits.next(secs(15), "call", None),
             Err("rate limited, for 15s: longer than a call waits (20s in all)".into())
@@ -885,7 +851,7 @@ mod tests {
         );
     }
 
-    /// A message `id` someone posted in a group chat, mentioning the bot.
+    /// 某人在群里发的、@ 了机器人的消息 `id`。
     fn message(id: &str) -> Inbound {
         Inbound::Message {
             id: MessageId(id.into()),
@@ -914,8 +880,8 @@ mod tests {
             Err(Ended::Lost("cannot acknowledge a delivery: closed".into()))
         );
         assert_eq!(passed.try_recv().ok(), Some(message("m1")));
-        // The platform delivers what was not acknowledged again: known by then, it is not
-        // passed on a second time, so the first delivery was its only way to the server.
+        // 平台会再次投递没有确认的内容：那时它已被认出，不会再转交一次，
+        // 所以第一次投递是它到达服务的唯一途径。
         let again = keep(&inlet, vec![message("m1")], None).await;
         assert_eq!(again.finish(&inlet, async { Ok::<(), &str>(()) }).await, Ok(()));
         assert!(passed.try_recv().is_err());

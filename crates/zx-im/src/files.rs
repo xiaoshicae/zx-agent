@@ -1,6 +1,5 @@
-//! What the program's stores on disk share, the statuses of runs (`StatusFiles`) and the
-//! backlog (`BacklogFiles`): one record per file, named after what it is about and written so
-//! that a crash never leaves part of one, read and written off the runtime.
+//! 程序在磁盘上的各存储共用的部分，用于运行的状态（`StatusFiles`）与 backlog（`BacklogFiles`）：
+//! 每个文件一条记录，按记录的对象命名，写法保证崩溃不会留下写了一半的记录，读写都在运行时之外进行。
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -9,12 +8,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The extension of a record file; a record is written under another name first.
+/// 记录文件的扩展名；记录先以另一个名字写入。
 pub(crate) const RECORD: &str = "json";
 const PARTIAL: &str = "partial";
 
-/// `id` as one part of a file name, encoded so that no ID can name another file: bytes other
-/// than ASCII letters, digits, `-` and `_` become `%XX`, and an empty part becomes `%`.
+/// 把 `id` 作为文件名的一部分，经过编码，使任何 ID 都不能指向别的文件：ASCII 字母、数字、`-` 与 `_`
+/// 以外的字节变成 `%XX`，空的部分变成 `%`。
 pub(crate) fn segment(id: &str) -> String {
     if id.is_empty() {
         return "%".to_string();
@@ -30,8 +29,8 @@ pub(crate) fn segment(id: &str) -> String {
     encoded
 }
 
-/// Run `work`, which reads or writes the files of `what`, off the runtime: a volume that
-/// stopped answering then stalls neither the runtime nor the timeout of the call.
+/// 在运行时之外执行 `work`（它读写 `what` 的文件）：这样卷不再响应时，既不会卡住运行时，
+/// 也不会卡住调用的超时。
 pub(crate) async fn blocking<T: Send + 'static>(
     what: &str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -41,9 +40,8 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|error| format!("reading or writing {what} stopped: {error}"))?
 }
 
-/// Create the file `path`, or empty it, so that on Unix only the owner may read it, as with
-/// session files: which chats and threads the server answers in, and what people say there,
-/// is not for other users to read.
+/// 创建文件 `path` 或将其清空，在 Unix 上只有所有者能读，与会话文件一样：
+/// 服务在哪些聊天和线程里回答、大家在那里说了什么，不该让其他用户读到。
 pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -52,8 +50,8 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Write `record` to `path` as JSON, under a temporary name first, then rename it, so that a
-/// crash never leaves part of a record. Only the owner may read it ([`create_private_file`]).
+/// 把 `record` 以 JSON 写到 `path`：先以临时名写入再改名，这样崩溃不会留下写了一半的记录。
+/// 只有所有者能读（[`create_private_file`]）。
 pub(crate) fn write_record(path: &Path, record: &impl Serialize) -> Result<(), String> {
     let text = serde_json::to_string(record)
         .map_err(|error| format!("cannot encode the record of {}: {error}", path.display()))?;
@@ -62,8 +60,7 @@ pub(crate) fn write_record(path: &Path, record: &impl Serialize) -> Result<(), S
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|error| format!("cannot write {}: {error}", partial.display()))?;
     if let Err(error) = std::fs::rename(&partial, path) {
-        // The record failed either way. Should the removal fail too, the file stays, and
-        // readers pass over it.
+        // 无论如何这条记录都已失败。如果删除也失败，文件会留下，读取方会跳过它。
         std::fs::remove_file(&partial).ok();
         return Err(format!(
             "cannot rename {} to {}: {error}",
@@ -74,7 +71,7 @@ pub(crate) fn write_record(path: &Path, record: &impl Serialize) -> Result<(), S
     Ok(())
 }
 
-/// Remove the record in `path`; one that is not there is removed already.
+/// 删除 `path` 中的记录；不存在的记录视为已删除。
 pub(crate) fn remove_record(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -83,14 +80,14 @@ pub(crate) fn remove_record(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The record in `path`, a record of `what` (for the error).
+/// `path` 中的记录，是 `what` 的记录（用于报错）。
 pub(crate) fn read_record<T: DeserializeOwned>(path: &Path, what: &str) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     serde_json::from_str(&text).map_err(|error| format!("{} is not a {what} record: {error}", path.display()))
 }
 
-/// The records in `dir`, the files with the extension [`RECORD`], in the order of their
-/// names: anything else is a write that a crash cut short before its rename.
+/// `dir` 中的记录，即扩展名为 [`RECORD`] 的文件，按文件名排序：
+/// 其他文件都是崩溃时还没来得及改名的写入。
 pub(crate) fn record_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let unreadable = |error: io::Error| format!("cannot read {}: {error}", dir.display());
     let mut paths = Vec::new();

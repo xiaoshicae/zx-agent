@@ -1,16 +1,14 @@
-//! The program `zx-im`: reads im.toml, connects the platforms it configures, and answers
-//! their messages, one session per conversation, until a signal or a platform's failure ends
-//! it. The server itself is [`Server`]; the agent comes from `zx-app`, as the command line's
-//! do. [`Program`] is the program with what a host adds: platforms besides the built-in ones,
-//! and its own parts of the application.
+//! 程序 `zx-im`：读取 im.toml，连接其中配置的平台，回答它们的消息，每个对话一个会话，
+//! 直到收到信号或某个平台失败而结束。服务端本身是 [`Server`]；agent 与命令行的一样来自 `zx-app`。
+//! [`Program`] 是加上宿主所添内容的程序：内置平台之外的平台，以及宿主自己的应用部件。
 //!
-//! - `args`: the command line
-//! - `config_file`: im.toml
-//! - `log`: the operator log on stdout
-//! - `reload`: on SIGHUP, the lists of im.toml read again (Unix only)
-//! - `scheduler`: the schedules of im.toml, each asking the server for its conversation
-//! - `send_file`: the tool of each session that posts a file in its conversation
-//! - `stores`: where the sessions and the program's stores are kept, a directory or Postgres
+//! - `args`：命令行
+//! - `config_file`：im.toml
+//! - `log`：stdout 上的操作日志
+//! - `reload`：收到 SIGHUP 时重读 im.toml 的名单（仅 Unix）
+//! - `scheduler`：im.toml 的定时任务，各自向服务端请求开始它的对话
+//! - `send_file`：每个会话里把文件发到其对话中的工具
+//! - `stores`：会话与程序的各存储放在哪里，一个目录或 Postgres
 
 mod args;
 mod config_file;
@@ -48,34 +46,31 @@ use crate::platform::{self, PlatformFactory, PlatformInput};
 use crate::server::{CONVERSATION, CONVERSATION_SECTION};
 use crate::{ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers};
 
-/// Exit codes, so that a supervisor can react without parsing output: serving ended as
-/// asked, a platform failed while serving, or the configuration or the credentials were
-/// refused.
+/// 退出码，让监管进程不必解析输出就能做出反应：服务按要求结束、服务中某个平台失败，或配置、
+/// 凭据被拒绝。
 const EXIT_COMPLETED: u8 = 0;
 const EXIT_ERROR: u8 = 1;
 const EXIT_USAGE: u8 = 2;
-/// The traces' `service.name` when the environment names no service: the program's name.
+/// 环境没有指定服务名时追踪用的 `service.name`：程序的名字。
 const SERVICE_NAME: &str = "zx-im";
-/// The agent of the conversations in every chat without one of its own.
+/// 所有没有自己的 agent 的聊天里，对话所用的 agent。
 const SERVER_AGENT: Builtin = Builtin::Assistant;
 
-/// What a host gives the application of the program ([`Program::customize`]).
+/// 宿主交给程序的应用的内容（[`Program::customize`]）。
 type Customization = Box<dyn FnOnce(Application) -> Application + Send>;
 
-/// A host's own source of conversations without a message ([`Program::on_triggers`]).
+/// 宿主自己的、不经消息开始对话的来源（[`Program::on_triggers`]）。
 type TriggerSource = Box<dyn FnOnce(Triggers) + Send>;
 
-/// What starts conversations without a message: the schedules of im.toml, each trigger with
-/// its interval, and the host's sources.
+/// 不经消息开始对话的来源：im.toml 的定时任务（每个触发带着它的间隔），以及宿主的来源。
 struct Unprompted {
     schedules: Vec<(Duration, Trigger)>,
     sources: Vec<TriggerSource>,
 }
 
-/// The program `zx-im` with what a host adds: platforms besides Slack and Feishu, its own
-/// parts of the application the agent is built with, and its own sources of conversations
-/// without a message. A program of the host's own runs it from its `main`, as `zx-im` does
-/// through [`main`](crate::main).
+/// 加上宿主所添内容的程序 `zx-im`：Slack 与飞书之外的平台、构建 agent 所用应用里宿主自己的部件，
+/// 以及宿主自己的、不经消息开始对话的来源。宿主自己的程序在它的 `main` 里运行它，就像 `zx-im` 经
+/// [`main`](crate::main) 运行一样。
 pub struct Program {
     platforms: Registry<dyn PlatformFactory>,
     customizations: Vec<Customization>,
@@ -89,7 +84,7 @@ impl Default for Program {
 }
 
 impl Program {
-    /// The program with the built-in platforms: Slack, and Feishu where the build has it.
+    /// 带内置平台的程序：Slack，以及构建中包含时的飞书。
     pub fn new() -> Self {
         Self {
             platforms: platform::built_in(),
@@ -98,36 +93,33 @@ impl Program {
         }
     }
 
-    /// Hand `source` the server's [`Triggers`] as serving starts: a source of the host's own
-    /// asks through them for conversations without a message, besides the schedules of
-    /// im.toml, such as one for each alert that an endpoint of the host's receives. Each call
-    /// adds one more.
+    /// 服务开始时把服务端的 [`Triggers`] 交给 `source`：宿主自己的来源经它请求不经消息开始的对话，
+    /// 作为 im.toml 定时任务之外的补充，例如宿主的某个端点每收到一条告警就开一个。
+    /// 每次调用多加一个。
     pub fn on_triggers(mut self, source: impl FnOnce(Triggers) + Send + 'static) -> Self {
         self.trigger_sources.push(Box::new(source));
         self
     }
 
-    /// Register `factory` under `name`, the im.toml section that configures it; its channel
-    /// goes by that name. A name that another platform goes by already fails the start.
+    /// 以 `name` 登记 `factory`，`name` 是配置它的 im.toml 段；它的通道就用这个名字。
+    /// 名字已被另一个平台使用时启动失败。
     pub fn register_platform(mut self, name: &str, factory: Arc<dyn PlatformFactory>) -> Self {
         self.platforms.register(name, factory);
         self
     }
 
-    /// Let `customize` give the application that every conversation's agent is built with
-    /// the host's own parts, with the verbs of [`Application`]: tools, hooks, policies and
-    /// prompt sections, credentials, and the providers and executors config.toml chooses by
-    /// name. The program's own parts come after them: the platforms' credentials, added
-    /// beside the host's, the trace export, which is the program's, and the prompt section
-    /// on how answers reach people. Each call adds one more, applied in order.
+    /// 让 `customize` 用 [`Application`] 的那些方法，给构建每个对话的 agent
+    /// 所用的应用加上宿主自己的部件：工具、钩子、策略与提示词段落、凭据，以及 config.toml
+    /// 按名字选用的 provider 与执行环境。程序自己的部件排在它们之后：
+    /// 平台的凭据（加在宿主的凭据旁边）、属于程序的追踪导出，以及说明回答如何送达人的提示词段落。
+    /// 每次调用多加一个，按顺序应用。
     pub fn customize(mut self, customize: impl FnOnce(Application) -> Application + Send + 'static) -> Self {
         self.customizations.push(Box::new(customize));
         self
     }
 
-    /// Run with the command line the process was started with, and return its exit code. A
-    /// configuration problem found before serving started is written to stderr and exits
-    /// with the code of a usage error.
+    /// 以进程启动时的命令行运行，返回退出码。服务开始前发现的配置问题写到 stderr，
+    /// 并以用法错误的退出码结束。
     pub async fn run(self) -> ExitCode {
         match run(Args::parse(), self).await {
             Ok(code) => ExitCode::from(code),
@@ -139,11 +131,11 @@ impl Program {
     }
 }
 
-/// Serve until SIGINT or SIGTERM, or until a platform fails, and return the exit code. An
-/// `Err` is a configuration problem found before serving started.
+/// 服务到收到 SIGINT 或 SIGTERM，或某个平台失败为止，返回退出码。`Err`
+/// 表示服务开始前发现的配置问题。
 ///
-/// Traces are exported when the environment names an OTLP endpoint ([`shutdown`]); what could
-/// not be exported is said on stderr once serving ended, and never changes the exit code.
+/// 环境指定了 OTLP 端点时导出追踪（[`shutdown`]）；没能导出的内容在服务结束后于 stderr 上说明，
+/// 从不改变退出码。
 async fn run(args: Args, program: Program) -> Result<u8> {
     let Program {
         platforms: registered,
@@ -152,8 +144,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     } = program;
     let (path, overrides) = args.into_parts();
     let file = read_file(&path)?;
-    // The platforms and the trace export start before the application, which reads
-    // config.toml again.
+    // 平台与追踪导出先于应用启动，应用会再读一次 config.toml。
     let proxy = Config::from_environment()?.proxy;
     let (channels, mut credentials) = build_channels(&file, &registered, &path, &proxy)?;
     credentials.extend(file.credentials.clone());
@@ -185,7 +176,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 shown,
                 leadership,
             } = stores::open(&sessions).await?;
-            // Once for the process: every conversation's session shares the connections.
+            // 整个进程只做一次：每个对话的会话共用这些连接。
             let app = assemble(
                 connect(overrides).await?,
                 customizations,
@@ -194,9 +185,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 &channels,
             );
             priced_for_daily_cost(&app, daily, &chats)?;
-            // A conversation's sessions are those in the place that carry its labels. What
-            // chats have of their own is built into the server here, and kept as the file
-            // gave it besides, for the task that compares a file read again with it.
+            // 一个对话的会话是存放处中带着它的标签的那些。聊天自己的设置在这里构建进服务端，
+            // 另外按文件给出的原样保留一份，供把重读的文件与它比较的任务使用。
             let (agent, built_chats) = conversations_agents(&app, &place, chats.clone()).await?;
             let config = ServerConfig {
                 cwd: agent.new_session_cwd(None)?,
@@ -227,10 +217,9 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     code
 }
 
-/// What the process shares, read and connected once, with its startup notices written to
-/// stderr. Without a model, the error names the program's ways to give one. zx-agent's
-/// subcommands connect the same way: zx-app neither prints nor names the programs' options,
-/// and the two programs share no code.
+/// 进程共用的部分，只读取、连接一次，启动提示写到 stderr。没有模型时，
+/// 错误说明程序给出模型的几种方式。zx-agent 的子命令以同样的方式连接：zx-app 既不打印，
+/// 也不提程序的选项，两个程序也不共用代码。
 async fn connect(overrides: Overrides) -> Result<Application> {
     let app = Application::from_environment(overrides)
         .await
@@ -241,10 +230,9 @@ async fn connect(overrides: Overrides) -> Result<Application> {
     Ok(app)
 }
 
-/// `app` with the host's parts, given by `customizations` in order, then the program's own: the
-/// `credentials` of the platforms and of im.toml, hidden and redacted beside those of the host,
-/// the `traces` export, the prompt section on how answers reach people, and `send_file` in each
-/// session, which posts on its conversation's channel among `channels`.
+/// 加上宿主部件（由 `customizations` 按顺序给出）、再加上程序自己部件的 `app`：平台与 im.toml 的
+/// `credentials`，与宿主的凭据一样被隐藏和脱敏；`traces` 导出；说明回答如何送达人的提示词段落；
+/// 以及每个会话里的 `send_file`，它发到 `channels` 中该对话所在的通道上。
 fn assemble(
     app: Application,
     customizations: Vec<Customization>,
@@ -261,8 +249,8 @@ fn assemble(
         .add_session_tools(Arc::new(SendFiles::new(channels)))
 }
 
-/// `error`, or, when no model was given, the ways to give one: `--model`, over `ZX_MODEL`,
-/// which the application reads, over config.toml.
+/// `error`；没有给出模型时，改为说明给出模型的方式：`--model` 优先于应用读取的 `ZX_MODEL`，
+/// 后者优先于 config.toml。
 fn with_model_hint(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<NoModel>() {
         Some(no_model) => anyhow::anyhow!(
@@ -273,8 +261,8 @@ fn with_model_hint(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// Refuse a daily cost, of all chats or of one, where the model has no prices: nothing could
-/// count against it. Every agent asks the model of `app`.
+/// 模型没有价格时，拒绝每日成本上限（所有聊天的或单个聊天的）：没有东西能计入它。每个 agent 都用
+/// `app` 的模型来问。
 fn priced_for_daily_cost(app: &Application, daily: DailyLimit, chats: &[OwnChat]) -> Result<()> {
     let costs = daily.cost().is_some() || chats.iter().any(|chat| chat.daily.cost().is_some());
     ensure!(
@@ -285,9 +273,8 @@ fn priced_for_daily_cost(app: &Application, daily: DailyLimit, chats: &[OwnChat]
     Ok(())
 }
 
-/// The agent of the conversations in every chat without one of its own, and what `chats` have
-/// of their own, each with the agent it names. Every agent keeps its sessions in `place`, and
-/// is built once, after a session with its settings could be prepared.
+/// 所有没有自己的 agent 的聊天里对话所用的 agent，以及 `chats` 自己的设置，各带着它指定的 agent。
+/// 每个 agent 都把会话存在 `place`，并且在用它的设置准备好一个会话之后才构建，只构建一次。
 async fn conversations_agents(
     app: &Application,
     place: &SessionPlace,
@@ -322,7 +309,7 @@ async fn conversations_agents(
     Ok((server, configs))
 }
 
-/// The agent `name` among those `built`, built and kept there the first time a chat names it.
+/// `built` 中名为 `name` 的 agent，在某个聊天第一次指定它时构建并保存在那里。
 async fn named_agent(
     app: &Application,
     place: &SessionPlace,
@@ -337,9 +324,8 @@ async fn named_agent(
     Ok(agent)
 }
 
-/// The agent `name` of conversations, whose sessions are kept in `place`, once a session with
-/// its settings could be prepared: a wrong model, agent or tool setting would otherwise
-/// surface only at the first message, in the chat. That session is never stored.
+/// 对话所用的 agent `name`，会话存在 `place`，在用它的设置准备好一个会话之后才返回：否则模型、agent
+/// 或工具设置写错了，要到第一条消息时才在聊天里暴露出来。那个会话从不存储。
 async fn conversations_agent(app: &Application, place: &SessionPlace, name: &str) -> Result<ConfiguredAgent> {
     build_agent(app, name, &SessionPlace::memory())?
         .create(None)
@@ -348,38 +334,33 @@ async fn conversations_agent(app: &Application, place: &SessionPlace, name: &str
     build_agent(app, name, place)
 }
 
-/// The agent `name` of conversations, whose sessions are kept in `place`, as chat's are, with
-/// approvals in the conversation: the server resolves each request with an approver's click
-/// on the card it posts.
+/// 对话所用的 agent `name`，会话与 chat 子命令的一样存在 `place`，审批在对话里进行：
+/// 服务端为每个请求发一张卡片，审批人点击后解决该请求。
 fn build_agent(app: &Application, name: &str, place: &SessionPlace) -> Result<ConfiguredAgent> {
     let approvals = Approvals::Person("shell commands require approval in the chat");
     app.build(name, app.model(), place, approvals)
 }
 
-/// Where the program's files are: im.toml, which a SIGHUP reads again, and the stores, as
-/// the startup line shows them.
+/// 程序的文件在哪里：im.toml（SIGHUP 时重读），以及各存储，按启动行显示的样子。
 struct Files<'a> {
     im_toml: &'a Path,
-    /// What the `[[chats]]` of im.toml gave chats of their own at the start, in effect until a
-    /// restart: what a SIGHUP compares the file it reads with.
+    /// 启动时 im.toml 的 `[[chats]]` 给各聊天的自己的设置，重启前一直生效：SIGHUP
+    /// 读到的文件与它比较。
     own_chats: Vec<OwnChat>,
     stores_shown: &'a str,
 }
 
-/// What the server serves besides its configuration and agent: the platforms' channels, the
-/// conversations started without a message, and when this process may serve.
+/// 服务端在配置与 agent 之外要服务的东西：平台的通道、不经消息开始的对话，以及本进程何时可以服务。
 struct Serving {
     channels: Vec<Arc<dyn ImChannel>>,
     unprompted: Unprompted,
     leadership: Leadership,
 }
 
-/// Serve as `config` says, with the sessions of `agent`, kept where `files` says, what
-/// `serving` gives, once this process's turn comes, until a signal, a platform's failure or
-/// the loss of the lead; the exit code says which. The signals are heard while it waits for
-/// its turn: SIGINT and SIGTERM end the wait, and SIGHUP reads the lists again. An `Err` when
-/// the server refuses `config`, and when the turn cannot be waited for, such as when the
-/// database cannot be reached.
+/// 按 `config` 服务，用 `agent` 的会话（存放在 `files` 指定的地方）和 `serving` 给出的内容，
+/// 等轮到本进程时开始，直到收到信号、某个平台失败或失去主的身份；退出码说明是哪一种。
+/// 等待轮到自己期间也响应信号：SIGINT 与 SIGTERM 结束等待，SIGHUP 重读名单。服务端拒绝 `config`
+/// 时，以及无法等待轮到自己（例如连不上数据库）时返回 `Err`。
 async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, files: Files<'_>) -> Result<u8> {
     let Serving {
         channels,
@@ -388,14 +369,13 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
     } = serving;
     let names: Vec<String> = channels.iter().map(|channel| channel.platform().to_string()).collect();
     let cancel = CancellationToken::new();
-    // Without the listeners serving goes on, each run still bounded by its own limits.
+    // 没有监听器时服务照样继续，每次运行仍受它自己的上限约束。
     if let Err(error) = spawn_signal_handler(cancel.clone()) {
         eprint_line(&format!("zx-im: cannot listen for shutdown signals: {error}"));
     }
-    // The session file is the record of each conversation; the operator log holds approvals,
-    // triggers and failures (Log), and traces, when exported, the timeline. Made before the
-    // turn comes, so that a SIGHUP reaches its lists meanwhile; what chats have of their own
-    // is checked here, against the lists of the start, not when the turn comes.
+    // 会话文件是每个对话的记录；操作日志记录审批、触发与失败（Log），导出时追踪记录时间线。
+    // 在轮到本进程之前就创建，这样期间的 SIGHUP 也能更新它的名单；
+    // 聊天自己的设置在这里对照启动时的名单检查，而不是轮到时才检查。
     let server = Server::new(config, agent.agent().clone(), Arc::new(Log))?;
     #[cfg(unix)]
     let reloading = reload::on_hangup(
@@ -417,7 +397,7 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
             ));
             Ok(serve_turn(server, channels, unprompted, &cancel, lead_lost).await)
         }
-        // A signal came first.
+        // 信号先到了。
         Ok(None) => Ok(EXIT_COMPLETED),
         Err(error) => Err(error),
     };
@@ -428,8 +408,8 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
     served
 }
 
-/// Serve with `server` until a signal cancels `cancel`, a platform fails or `lead_lost`
-/// resolves, which stops the server as a signal does; the exit code says which.
+/// 用 `server` 服务，直到信号取消 `cancel`、某个平台失败，或 `lead_lost`
+/// 完成（它像信号一样停止服务端）；退出码说明是哪一种。
 async fn serve_turn(
     server: Server,
     channels: Vec<Arc<dyn ImChannel>>,
@@ -450,7 +430,7 @@ async fn serve_turn(
             ((&mut running).await, Some(why))
         }
     };
-    // The server is gone, also after a platform's failure, which cancels nothing.
+    // 服务端已经不在了，平台失败后也是如此，尽管平台失败不取消任何东西。
     scheduling.abort();
     let code = serve_exit_code(served);
     match lost {
@@ -462,11 +442,9 @@ async fn serve_turn(
     }
 }
 
-/// The channels of the platforms `file` configures, each built by the factory `registered`
-/// under its section's name, reaching its platform through `proxy`, and their credentials,
-/// whose variables commands must not see. An error when it configures none, when no factory
-/// or two are registered under a name, and when a channel goes by another name than its
-/// section's.
+/// `file` 所配置平台的通道，每个由 `registered` 中以其段名登记的工厂构建，经 `proxy` 连接它的平台；
+/// 以及它们的凭据，其变量不能让命令看到。没有配置任何平台、某个名字下没有工厂或登记了两个工厂、
+/// 某个通道用的名字与其段名不同时返回错误。
 fn build_channels(
     file: &ConfigFile,
     registered: &Registry<dyn PlatformFactory>,
@@ -504,7 +482,7 @@ fn build_channels(
     Ok((channels, credentials))
 }
 
-/// How serving ended, as an exit code; a failure is reported on stderr.
+/// 服务如何结束，表示为退出码；失败在 stderr 上报告。
 fn serve_exit_code(served: Result<(), ImError>) -> u8 {
     let Err(error) = served else {
         return EXIT_COMPLETED;
@@ -525,7 +503,7 @@ mod tests {
     use crate::platform::BuiltChannel;
     use crate::{Destination, Inlet, MessageRef, Post, Replacement};
 
-    /// A channel that only goes by its platform's name.
+    /// 只用其平台名字的通道。
     struct Named(String);
 
     #[async_trait]
@@ -547,8 +525,8 @@ mod tests {
         }
     }
 
-    /// A platform a host registers: its channel goes by `teams`, or by the `goesBy` of its
-    /// section, and the variable `TEAMS_TOKEN` holds its credential.
+    /// 宿主登记的平台：它的通道用 `teams` 或其段的 `goesBy` 作名字，变量 `TEAMS_TOKEN`
+    /// 存放它的凭据。
     struct Teams;
 
     impl PlatformFactory for Teams {
@@ -564,12 +542,12 @@ mod tests {
         }
     }
 
-    /// The built-in platforms and `teams`.
+    /// 内置平台与 `teams`。
     fn with_teams() -> Registry<dyn PlatformFactory> {
         Program::new().register_platform("teams", Arc::new(Teams)).platforms
     }
 
-    /// The error of the platforms of the file `text`, with `registry`.
+    /// 用 `registry` 处理文件 `text` 的平台时得到的错误。
     fn platform_error(text: &str, registry: &Registry<dyn PlatformFactory>) -> String {
         let file = ConfigFile::parse(text).unwrap();
         format!(

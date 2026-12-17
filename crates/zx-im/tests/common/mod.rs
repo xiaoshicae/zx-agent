@@ -1,7 +1,6 @@
-//! What the channel tests of this package (`im_slack`, `im_feishu`) share that the
-//! `zx-testing` crate cannot hold: it uses the types of `zx-im`, which `zx-testing` does not
-//! depend on. Their other helpers, such as the fake chat platforms, are in `zx-testing`.
+//! 本包的通道测试（`im_slack`、`im_feishu`）共用、但 `zx-testing` crate 放不下的东西：它们用到
+//! `zx-im` 的类型，而 `zx-testing` 不依赖 `zx-im`。其他辅助（例如假的聊天平台）在 `zx-testing` 中。
 //!
-//! - `im`: running a channel against the IM service, and where a message is
+//! - `im`：让通道对接 IM 服务运行，以及消息所在的位置
 
 pub(crate) mod im;

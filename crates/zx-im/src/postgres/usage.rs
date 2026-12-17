@@ -1,4 +1,4 @@
-//! What the work of each day used, a row per day and chat in `zx_im_usage`.
+//! 每天的工作用了多少，每天每个聊天在 `zx_im_usage` 里占一行。
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use tokio_postgres::Row;
 use super::{Database, Failure, bigint};
 use crate::{ChatId, ChatUsage, UsageStore};
 
-/// The daily usage, kept in the database.
+/// 存在数据库里的每日用量。
 pub(crate) struct PostgresUsage {
     database: Arc<Database>,
 }
@@ -57,7 +57,7 @@ impl UsageStore for PostgresUsage {
     }
 }
 
-/// What a chat used on a day, as `row` keeps it.
+/// `row` 所存的某个聊天某天的用量。
 fn used(row: &Row) -> Result<ChatUsage, Failure> {
     let tokens: i64 = row.try_get(2)?;
     Ok(ChatUsage {

@@ -1,16 +1,14 @@
-//! Feishu: messages and card clicks arrive over the long connection that the official SDKs
-//! use; posts go through the open API.
+//! 飞书：消息与卡片点击经官方 SDK 使用的长连接到达；发送走开放 API。
 //!
-//! The long connection has no published specification. This follows the official Go SDK
-//! (`larksuite/oapi-sdk-go`, branch `v3_main` at `db9f52d0`, package `ws`), with one change:
-//! events are acknowledged once their messages are kept, not after they are handled, because
-//! Feishu redelivers what is not acknowledged within three seconds.
+//! 长连接没有公开的规范。这里参照官方 Go SDK（`larksuite/oapi-sdk-go`，分支 `v3_main` 的
+//! `db9f52d0`，包 `ws`），只改了一处：事件在其消息存入后就确认，而不是处理完才确认，
+//! 因为飞书会重新投递三秒内没有确认的事件。
 //!
-//! - `api`: the open API calls and the tenant token
-//! - `connection`: the long connection
-//! - `frame`: the frames of the long connection
-//! - `events`: what arrives over it, and the text and cards the channel posts
-//! - `history`: what was said before the bot's first answer, read by the message APIs
+//! - `api`：开放 API 调用与租户 token
+//! - `connection`：长连接
+//! - `frame`：长连接的帧
+//! - `events`：经长连接到达的内容，以及通道发出的文本与卡片
+//! - `history`：机器人第一次回答之前说过的话，经消息 API 读取
 
 mod api;
 mod connection;
@@ -43,46 +41,42 @@ use crate::{
     Replacement, Said,
 };
 
-/// Where the open API lives.
+/// 开放 API 的地址。
 const DEFAULT_API_BASE: &str = "https://open.feishu.cn";
-/// The tenant token endpoint the documentation recommends; the older
-/// `/open-apis/auth/v3/tenant_access_token/internal` is marked as a historical version.
+/// 文档推荐的租户 token 端点；较早的 `/open-apis/auth/v3/tenant_access_token/internal`
+/// 被标为历史版本。
 const DEFAULT_TOKEN_URL: &str = "https://accounts.feishu.cn/oauth/v3/token";
-/// The variables that hold the credentials, unless the `[feishu]` section of im.toml names
-/// others.
+/// 存放凭据的变量，除非 im.toml 的 `[feishu]` 段指定了别的变量。
 const DEFAULT_APP_ID_ENV: &str = "FEISHU_APP_ID";
 const DEFAULT_APP_SECRET_ENV: &str = "FEISHU_APP_SECRET";
-/// Least time between two posts to one chat, by default: see [`FeishuConfig::post_interval`].
+/// 默认情况下向同一个聊天两次发消息的最短间隔：见 [`FeishuConfig::post_interval`]。
 const DEFAULT_POST_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Settings of a [`FeishuChannel`]. The secret is sent only to the token and endpoint URLs.
+/// [`FeishuChannel`] 的设置。密钥只发给 token 与端点的 URL。
 pub struct FeishuConfig {
     pub app_id: String,
     pub app_secret: String,
-    /// Open API base URL: `https://open.feishu.cn` unless a proxy or a test server is used. An
-    /// `http://` or `https://` URL without a query or a fragment: the path of each call
-    /// follows it.
+    /// 开放 API 的基址 URL：除非使用代理或测试服务器，否则为 `https://open.feishu.cn`。须是不带
+    /// query 或 fragment 的 `http://` 或 `https://` URL：每个调用的路径都接在它后面。
     pub api_base: String,
-    /// Tenant token endpoint: `https://accounts.feishu.cn/oauth/v3/token` by default, the one
-    /// the documentation recommends. An `http://` or `https://` URL.
+    /// 租户 token 端点：默认为文档推荐的 `https://accounts.feishu.cn/oauth/v3/token`。须是
+    /// `http://` 或 `https://` URL。
     pub token_url: String,
-    /// Limit for each API call and for opening the WebSocket.
+    /// 每次 API 调用与打开 WebSocket 的时限。
     pub request_timeout: Duration,
-    /// Least time between two posts to one chat: the bots of a group share five messages
-    /// per second.
+    /// 向同一个聊天两次发消息的最短间隔：一个群里的机器人共用每秒五条消息的额度。
     pub post_interval: Duration,
     pub labels: CardLabels,
-    /// Called with what the channel goes on after, so that an operator can see it: each
-    /// failed attempt to connect, before the channel waits and tries again, a connection
-    /// that went silent, a frame it cannot decode, and an event that is not JSON.
+    /// 通道遇到问题但继续运行时调用，传入发生的事，让运维人员能看到：
+    /// 每次连接失败的尝试（在通道等待并重试之前）、变得静默的连接、无法解码的帧，以及不是 JSON
+    /// 的事件。
     pub on_error: Option<ErrorReport>,
-    /// How the APIs and the long connection are reached: by default, the APIs through the
-    /// environment's proxies and the connection directly.
+    /// 连接 API 与长连接的方式：默认 API 走环境中的代理，长连接直连。
     pub proxy: Proxy,
 }
 
 impl FeishuConfig {
-    /// Settings for the app `app_id` with `app_secret`, and the defaults of every other field.
+    /// 应用 `app_id` 配 `app_secret` 的设置，其他字段都取默认值。
     pub fn new(app_id: String, app_secret: String) -> Self {
         Self {
             app_id,
@@ -98,38 +92,34 @@ impl FeishuConfig {
     }
 }
 
-/// The `[feishu]` section of im.toml, its placeholders expanded: the app's credentials, and
-/// where its APIs are.
+/// im.toml 的 `[feishu]` 段，占位符已展开：应用的凭据，以及其 API 的位置。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FeishuSection {
-    /// The App ID of the self-built app.
+    /// 自建应用的 App ID。
     app_id: String,
-    /// The App Secret.
+    /// App Secret。
     app_secret: String,
-    /// Open API base URL, for a proxy or a test server.
+    /// 开放 API 的基址 URL，用于代理或测试服务器。
     api_base: Option<String>,
-    /// Tenant token URL, for a proxy or a test server.
+    /// 租户 token 的 URL，用于代理或测试服务器。
     token_url: Option<String>,
 }
 
-/// The App ID and the App Secret, by their keys, and the variables they are in unless the
-/// section says.
+/// App ID 与 App Secret 的键，以及段里没有指定时存放它们的变量。
 const APP: [(&str, &str); 2] = [("appId", DEFAULT_APP_ID_ENV), ("appSecret", DEFAULT_APP_SECRET_ENV)];
 
-/// Feishu, configured by the `[feishu]` section of im.toml.
+/// 飞书，由 im.toml 的 `[feishu]` 段配置。
 pub(super) struct Feishu;
 
 impl PlatformFactory for Feishu {
-    /// The App Secret is the credential: the App ID is not a secret. Fails when a variable of
-    /// the app has no value, when `apiBase` or `tokenUrl` is not an address calls can go to,
-    /// and when the channel cannot be built.
+    /// App Secret 是凭据，App ID 不是密钥。应用的某个变量没有值、`apiBase` 或 `tokenUrl`
+    /// 不是可以调用的地址，或通道无法构建时失败。
     fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel> {
         let (section, credentials) = expanded_section(input.section, &APP, &["appSecret"])?;
         let section: FeishuSection = toml::Value::Table(section).try_into()?;
         let mut config = FeishuConfig::new(section.app_id, section.app_secret);
-        // Each address is refused here under its key's name; the channel checks its settings
-        // under their own.
+        // 每个地址在这里按其键名拒绝；通道按自己的设置名检查其设置。
         if let Some(base) = section.api_base {
             ApiBase::of("apiBase", &base)?;
             config.api_base = base;
@@ -149,36 +139,32 @@ impl PlatformFactory for Feishu {
     }
 }
 
-/// Feishu through the long connection. Needs a self-built app with the long connection
-/// chosen for events and callbacks, the `im.message.receive_v1` event, the
-/// `card.action.trigger` callback, and permission to send messages; for groups, only the
-/// permission to read messages that mention the bot.
+/// 经长连接接入的飞书。需要一个自建应用：事件与回调都选长连接，订阅 `im.message.receive_v1` 事件与
+/// `card.action.trigger` 回调，有发消息的权限；在群里只需要读取 @ 机器人的消息的权限。
 ///
-/// Optional: the permission to read every group message (`im:message.group_msg`) brings
-/// replies in a topic that do not mention the bot, and lets it read a topic it is first
-/// mentioned in and a group since it was last mentioned there. Without it those readings
-/// fail, which the server reports, and the bot answers without what came before.
+/// 可选：读取群里全部消息的权限（`im:message.group_msg`）会送来话题中没有 @ 机器人的回复，
+/// 也让它能读取第一次被 @ 的话题，以及群里自上次 @ 它以来的消息。没有这项权限时这些读取会失败，
+/// 服务会报告，机器人在不知道之前内容的情况下回答。
 pub struct FeishuChannel {
     config: FeishuConfig,
-    /// `config.api_base` and `config.token_url`, checked as the channel was made.
+    /// `config.api_base` 与 `config.token_url`，已在建通道时检查过。
     api_base: ApiBase,
     token_url: Url,
     http: reqwest::Client,
-    /// The tenant token and when it expires. An async lock, held across the renewal, so that
-    /// concurrent calls wait for one renewal instead of each starting their own.
+    /// 租户 token 及其过期时间。用异步锁，续期期间一直持有，这样并发的调用会等同一次续期，
+    /// 而不是各自发起续期。
     token: tokio::sync::Mutex<Option<(String, Instant)>>,
     posts: Pacer,
-    /// Direct chats seen so far: replies there do not open a topic.
+    /// 到目前为止见过的私聊：在私聊里回复不开话题。
     direct: Mutex<HashSet<String>>,
-    /// The bot's open_id, once asked for: what a mention of it names.
+    /// 机器人的 open_id，问过一次后保存：@ 它时用的就是这个标识。
     me: OnceLock<String>,
 }
 
 impl FeishuChannel {
-    /// A channel for `config`. A configuration error when [`FeishuConfig::api_base`] or
-    /// [`FeishuConfig::token_url`] is not an address calls can go to, which names the
-    /// setting, and when the HTTP client cannot be built, as for a proxy that is not the
-    /// `http://` URL of one.
+    /// `config` 对应的通道。[`FeishuConfig::api_base`] 或 [`FeishuConfig::token_url`]
+    /// 不是可以调用的地址时是配置错误，报错列出设置名；HTTP 客户端无法构建时（例如代理不是
+    /// `http://` 形式的代理 URL）也是配置错误。
     pub fn new(config: FeishuConfig) -> Result<Self, ImError> {
         Ok(Self {
             api_base: ApiBase::of("api_base", &config.api_base)?,
@@ -192,8 +178,8 @@ impl FeishuChannel {
         })
     }
 
-    /// Post `content` of type `msg_type`: a reply in the thread when `to` names one,
-    /// otherwise a new message in the chat.
+    /// 发送类型为 `msg_type` 的 `content`：`to` 指明了线程时作为线程中的回复，
+    /// 否则作为聊天中的新消息。
     async fn post(&self, to: &Destination, msg_type: &str, content: String) -> Result<MessageRef, ImError> {
         self.posts.turn(&to.chat.0).await?;
         let answer = match &to.thread {
@@ -232,7 +218,7 @@ impl ImChannel for FeishuChannel {
 
     async fn run(&self, inlet: Inlet, cancel: &CancellationToken) -> Result<(), ImError> {
         let mut config = ClientConfig::default();
-        // Used while the server has set no reconnect interval.
+        // 在服务端还没设置重连间隔时使用。
         let mut backoff = Backoff::default();
         loop {
             let connected = tokio::select! {
@@ -253,7 +239,7 @@ impl ImChannel for FeishuChannel {
                         let reconnecting = format!("{PREFIX}: {why}; opening it again");
                         report(self.config.on_error.as_ref(), &ImError::Transport(reconnecting));
                     }
-                    // Spread reconnections out, as the server asks.
+                    // 按服务端的要求把重连错开。
                     connection::jitter(config.nonce)
                 }
                 Connection::Later(reason) => {
@@ -272,7 +258,7 @@ impl ImChannel for FeishuChannel {
             Post::Text(text) => {
                 let (first, rest) = split(text);
                 let posted = self.post_text(to, &first).await?;
-                // The rest go to the same thread, which a first post in the chat itself starts.
+                // 其余部分发到同一个线程；第一条直接发在聊天里时由它开启这个线程。
                 let thread = posted.thread();
                 for part in &rest {
                     self.post_text(&thread, part).await?;
@@ -282,7 +268,7 @@ impl ImChannel for FeishuChannel {
             Post::ApprovalRequest { id, card: request } => {
                 let labels = &self.config.labels;
                 let text = card_request(labels, request);
-                // The click carries everything needed to find the conversation.
+                // 点击带有找到对话所需的全部信息。
                 let value = |choice: &str| {
                     json!({
                         "zx": choice,
@@ -310,8 +296,8 @@ impl ImChannel for FeishuChannel {
                 let body = json!({"msg_type": "text", "content": text_content(&first)});
                 match self.api(Method::PUT, &path, &[], Some(&body)).await {
                     Ok(_) => {}
-                    // Feishu refused the edit (a message allows 20 edits, within a time the
-                    // tenant's admin sets): post the text instead of losing it.
+                    // 飞书拒绝了编辑（一条消息可编辑 20 次，且须在租户管理员设定的时间内）：
+                    // 改为发出文本，不让它丢失。
                     Err(CallError::Refused(_)) => {
                         self.post_text(&thread, &first).await?;
                     }
@@ -343,8 +329,7 @@ impl ImChannel for FeishuChannel {
         }
     }
 
-    /// The file uploaded, then posted as a file message: images too, which then show as
-    /// files.
+    /// 先上传文件，再作为文件消息发出：图片也这样处理，因此会显示为文件。
     async fn send_file(&self, to: &Destination, file: &Attachment) -> Result<(), ImError> {
         let key = self.upload(file).await?;
         self.post(to, "file", json!({"file_key": key}).to_string())
@@ -352,25 +337,25 @@ impl ImChannel for FeishuChannel {
             .map(drop)
     }
 
-    /// The topic's root and latest messages, by the message APIs (`history`).
+    /// 话题的根消息与最新的消息，经消息 API 读取（`history`）。
     async fn thread_history(&self, at: &Destination, limit: usize) -> Result<Vec<Said>, ImError> {
         self.topic_history(at, limit).await
     }
 
-    /// The group's latest messages before `mention`, by the message APIs (`history`).
+    /// 群里在 `mention` 之前最新的消息，经消息 API 读取（`history`）。
     async fn chat_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
         self.group_history(mention, limit).await
     }
 
-    /// The image `image` of `message`, by the message resource API, which needs one of the
-    /// permissions `im:message`, `im:message:readonly` and `im:message.history:readonly`.
+    /// `message` 的图片 `image`，经消息资源 API 获取，需要 `im:message`、`im:message:readonly`、
+    /// `im:message.history:readonly` 三项权限之一。
     async fn image(&self, message: &MessageRef, image: &ImageRef, max_bytes: usize) -> Result<Vec<u8>, ImError> {
         let path = format!("/open-apis/im/v1/messages/{}/resources/{}", message.id.0, image.key);
         self.resource(&path, &[("type", "image")], max_bytes).await
     }
 }
 
-/// Text in parts of at most one message: the first part and the rest.
+/// 把文本拆成每段最多一条消息长度：第一段与其余各段。
 fn split(text: &str) -> (String, Vec<String>) {
     split_text(text, MAX_TEXT_CHARS, String::push)
 }

@@ -1,9 +1,7 @@
-//! Approvals in the chat: a card with buttons, decided by an approver's click.
+//! 聊天里的审批：一张带按钮的卡片，由审批人的点击决定。
 //!
-//! The task that reads a run passes its approval events on to the worker
-//! ([`RunEvents`](super::progress::RunEvents)): the worker posts a card for each request,
-//! resolves the request when an approver clicks, and closes the card when the run reports how
-//! the approval ended.
+//! 读取运行的任务把运行的审批事件转交给 worker（[`RunEvents`](super::progress::RunEvents)）：worker
+//! 为每个请求发一张卡片，审批人点击时解决该请求，运行报告审批如何结束时关闭卡片。
 
 use serde_json::Value;
 use zx_agent::events::{ApprovalResult, Event, EventKind};
@@ -11,34 +9,31 @@ use zx_util::text::clip;
 
 use crate::{ApprovalCard, ApprovalId};
 
-/// Longest command or argument text shown on a card; longer text ends with "...". A card is
-/// for deciding at a glance; the full call is in the session file.
+/// 卡片上显示的命令或参数文本的最大长度；更长的以 "..." 结尾。卡片是用来一眼做出决定的；
+/// 完整的调用在会话文件里。
 const MAX_SUMMARY_CHARS: usize = 1500;
 
-/// What the worker learns about approvals, in order: a call waits for one, then the run
-/// reported how it ended. Both travel through one channel, so the request is known before
-/// its result arrives.
+/// worker 依次得知的审批情况：某个调用在等审批，然后运行报告它如何结束。两者走同一个通道，
+/// 所以请求总是在其结果到达之前就已知。
 pub(super) enum ApprovalUpdate {
-    /// A call waits for approval: the worker posts its card.
+    /// 某个调用在等审批：worker 发出它的卡片。
     Requested {
-        /// The request's ID in the run, which is also the card's.
+        /// 请求在运行中的 ID，也是卡片的 ID。
         id: ApprovalId,
         card: ApprovalCard,
     },
     Resolved {
-        /// The request that ended; `None` when a session grant covered the call and nobody
-        /// was asked.
+        /// 结束的请求；会话授权覆盖了该调用、没有询问任何人时为 `None`。
         id: Option<ApprovalId>,
         tool_call_id: String,
         tool: String,
         result: ApprovalResult,
-        /// When the run reported it, in milliseconds since the Unix epoch: when the approval
-        /// ended, which is before its card closes.
+        /// 运行报告它的时刻，自 Unix 纪元以来的毫秒数：即审批结束的时刻，早于卡片关闭。
         ended_ms: u64,
     },
 }
 
-/// What `event` tells the worker about an approval; `None` when it is not about one.
+/// `event` 告诉 worker 的审批情况；与审批无关时为 `None`。
 pub(super) fn approval_update(event: &Event) -> Option<ApprovalUpdate> {
     match &event.event {
         EventKind::ApprovalRequested {
@@ -68,7 +63,7 @@ pub(super) fn approval_update(event: &Event) -> Option<ApprovalUpdate> {
             result: *approval,
             ended_ms: event.at_ms,
         }),
-        // Nothing about approvals: a new event about them is to be told apart above.
+        // 与审批无关：以后新增的审批事件要在上面单独区分。
         EventKind::RunStart { .. }
         | EventKind::RunEnd { .. }
         | EventKind::AttemptStart { .. }
@@ -95,12 +90,10 @@ pub(super) fn approval_update(event: &Event) -> Option<ApprovalUpdate> {
     }
 }
 
-/// The command of a bash call, or the arguments of any other call, at most
-/// [`MAX_SUMMARY_CHARS`] characters long.
+/// bash 调用的命令，或其他调用的参数，最多 [`MAX_SUMMARY_CHARS`] 个字符。
 fn summarize(arguments: &Value) -> String {
-    // `command` is the argument of the bash tool (`zx_agent::builtin`), which names it in no
-    // constant: the one coupling to a tool here, so that a shell command reads as one on the
-    // card.
+    // `command` 是 bash 工具（`zx_agent::builtin`）的参数，它没有用常量给出这个名字：
+    // 这是这里唯一与某个工具耦合的地方，为的是让 shell 命令在卡片上读起来像命令。
     match arguments.get("command").and_then(Value::as_str) {
         Some(command) => clip(command, MAX_SUMMARY_CHARS),
         None => clip(&arguments.to_string(), MAX_SUMMARY_CHARS),

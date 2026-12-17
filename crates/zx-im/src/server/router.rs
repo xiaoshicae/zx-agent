@@ -1,6 +1,5 @@
-//! The router: access control, one worker per conversation, replies to chats not served,
-//! the conversations that triggers start, the messages an earlier process left pending, and
-//! the stop.
+//! router：访问控制、每个对话一个 worker、对不服务的聊天的回复、触发开始的对话、
+//! 早先进程留下的待处理消息，以及停机。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,22 +18,19 @@ use crate::{
     Post, ThreadId, UserId,
 };
 
-/// Inbound events buffered between the channels and the router, which only passes them on.
+/// 在通道与 router 之间缓冲的入站事件，router 只负责转交。
 const INBOUND_CAPACITY: usize = 64;
-/// Input buffered for one conversation, at least: people write slower than a conversation
-/// takes input, and a full buffer drops the message and reports it. An inbox also holds as
-/// many messages as may be pending (`max_pending_messages`): the backlog an earlier process
-/// left is replayed at once, before the conversation takes any of it.
+/// 为一个对话缓冲的输入，至少如此：人写得比对话接收输入慢，缓冲满了就丢弃消息并报告。
+/// 收件箱还要能容纳最多允许待处理的消息数（`max_pending_messages`）：早先进程留下的 backlog
+/// 会在对话接收任何一条之前一次性重放。
 const INBOX_CAPACITY: usize = 32;
-/// Idle notices of conversations, which the router handles at once.
+/// 对话的空闲通知，router 立即处理。
 const RETIRE_CAPACITY: usize = 16;
-/// Longest command that takes no share of the pending input: a command stays usable even
-/// with a tiny text budget, and a long text is not a command anyway.
+/// 不占待处理输入份额的命令的最大长度：即使文本预算很小，命令也仍然可用，而长文本反正也不是命令。
 const MAX_CONTROL_BYTES: usize = 64;
 
-/// The conversation a message belongs to: the direct chat, or the thread in a group. A
-/// mention posted in a group itself starts a thread under it; anything else posted there
-/// belongs to no conversation, `None`.
+/// 消息所属的对话：私聊，或群里的线程。直接发在群里的 @ 会在其下开一个线程；
+/// 群里直接发的其他消息不属于任何对话，为 `None`。
 fn conversation(
     platform: String,
     chat_kind: ChatKind,
@@ -55,14 +51,12 @@ fn conversation(
     })
 }
 
-/// Whether `text` is one of the conversations' commands, which take no share of the pending
-/// input.
+/// `text` 是否为对话的命令之一，命令不占待处理输入的份额。
 fn is_control(text: &str) -> bool {
     text.len() <= MAX_CONTROL_BYTES && Command::parse(text).is_some()
 }
 
-/// Run one channel, which keeps its messages in `backlog`, tagging what it receives with its
-/// index for the router.
+/// 运行一个把消息存进 `backlog` 的通道，给它收到的内容标上它的索引，供 router 使用。
 async fn receive(
     index: usize,
     channel: Arc<dyn ImChannel>,
@@ -74,7 +68,7 @@ async fn receive(
     let forward = async move {
         while let Some(event) = receiver.recv().await {
             if tagged.send((index, event)).await.is_err() {
-                // The router no longer reads: the server is stopping.
+                // router 不再读取：服务端正在停止。
                 break;
             }
         }
@@ -87,16 +81,15 @@ async fn receive(
 struct WorkerHandle {
     sender: mpsc::Sender<WorkerInput>,
     budget: Arc<InputBudget>,
-    /// Input passed to the worker so far, compared with [`Retire::received`].
+    /// 到目前为止交给 worker 的输入数，与 [`Retire::received`] 比较。
     forwarded: u64,
 }
 
 impl WorkerHandle {
-    /// Pass `input` to the worker, counting what it takes, as the retire handshake needs
-    /// every input counted.
+    /// 把 `input` 交给 worker，并统计它接收的，因为退役握手需要每条输入都计数。
     fn forward(&mut self, mut input: WorkerInput) -> Forward {
         if let WorkerInput::Message(incoming) = &mut input {
-            // A closed worker's input may be handed to a new worker with a new budget.
+            // 已关闭的 worker 的输入可能交给一个新的 worker，用新的预算。
             incoming.permit = None;
             if !is_control(&incoming.text) {
                 incoming.permit = self.budget.try_reserve(incoming.text.len());
@@ -116,69 +109,68 @@ impl WorkerHandle {
     }
 }
 
-/// What became of input passed to a worker.
+/// 交给 worker 的输入的去向。
 enum Forward {
-    /// The worker has it.
+    /// worker 收下了。
     Sent,
-    /// The conversation's budget has no room for the message, so it is dropped.
+    /// 对话的预算放不下这条消息，所以丢弃。
     OverBudget,
-    /// Its inbox is full, so the input is dropped.
+    /// 它的收件箱满了，所以丢弃输入。
     Full,
-    /// The worker has ended, after a panic: the input comes back, boxed, as this is rare and
-    /// the input large.
+    /// worker 在 panic 后已经结束：输入退回来，装箱，因为这种情况少见而输入较大。
     Ended(Box<WorkerInput>),
 }
 
-/// The post that opened the thread of a trigger's conversation, on the channel at `index`.
+/// 在索引为 `index` 的通道上开启触发对话线程的那条消息。
 struct Opening {
     index: usize,
     trigger: Trigger,
     root: MessageRef,
 }
 
-/// What a router is made of.
+/// router 由什么组成。
 pub(super) struct RouterSetup {
     pub(super) channels: Vec<Arc<dyn ImChannel>>,
     pub(super) shared: Arc<Shared>,
     pub(super) stop: CancellationToken,
-    /// Replaces the statuses an earlier process left behind.
+    /// 替换早先进程留下的状态。
     pub(super) replacing: JoinHandle<()>,
-    /// Makes the receipt each message carries until it is handled.
+    /// 制作每条消息在处理完之前携带的回执。
     pub(super) receipts: Receipts,
-    /// Where the channels keep their messages.
+    /// 通道存放消息的地方。
     pub(super) backlog: Arc<dyn Backlog>,
-    /// The triggers a host asks for.
+    /// 宿主请求的触发。
     pub(super) triggered: mpsc::Receiver<Trigger>,
 }
 
-/// Passes what the channels receive to the conversations' workers, and ends them.
+/// 把通道收到的内容交给各对话的 worker，并结束它们。
 pub(super) struct Router {
     channels: Vec<Arc<dyn ImChannel>>,
     shared: Arc<Shared>,
     stop: CancellationToken,
-    /// What the channels receive, tagged with the channel's index.
+    /// 通道收到的内容，标上通道的索引。
     inbound: mpsc::Receiver<(usize, Inbound)>,
     channel_tasks: JoinSet<(usize, Result<(), ImError>)>,
     retire_to: mpsc::Sender<Retire>,
     retired: mpsc::Receiver<Retire>,
     workers: HashMap<SessionKey, WorkerHandle>,
     tasks: JoinSet<()>,
-    /// The conversation of each task in `tasks`, for the report should it fail.
+    /// `tasks` 中每个任务所属的对话，供任务失败时报告。
     conversations: HashMap<Id, SessionKey>,
-    /// Replies to chats the server does not serve.
+    /// 对服务端不服务的聊天的回复。
     refusals: JoinSet<()>,
-    /// Replaces the statuses an earlier process left behind.
+    /// 替换早先进程留下的状态。
     replacing: JoinHandle<()>,
-    /// Makes the receipt each message carries until it is handled.
+    /// 制作每条消息在处理完之前携带的回执。
     receipts: Receipts,
     triggered: mpsc::Receiver<Trigger>,
-    /// The posts that open the threads of triggers' conversations.
+    /// 开启触发对话线程的那些消息。
     openings: JoinSet<Option<Opening>>,
 }
 
 impl Router {
-    /// Start receiving from the channels of `setup`; nothing is routed before
-    /// [`replay`](Self::replay) or [`run`](Self::run).
+    /// 开始从 `setup` 的通道接收；在 [`replay`](Self::replay) 或 [`run`](Self::run)
+    /// 之前不路由任何内容。
     pub(super) fn new(setup: RouterSetup) -> Self {
         let RouterSetup {
             channels,
@@ -220,9 +212,8 @@ impl Router {
         }
     }
 
-    /// Route what an earlier process left pending in the backlog, in the order kept, as if it
-    /// arrived now: before anything this process receives. A message from a platform no
-    /// channel serves now is reported, and stays pending.
+    /// 按保存的顺序路由早先进程留在 backlog 中的待处理内容，就像它们现在才到达：
+    /// 先于本进程收到的任何内容。来自当前没有通道服务的平台的消息会报告，并留作待处理。
     pub(super) fn replay(&mut self, pending: Vec<(String, Inbound)>) {
         for (platform, event) in pending {
             match self.channels.iter().position(|channel| channel.platform() == platform) {
@@ -235,7 +226,7 @@ impl Router {
         }
     }
 
-    /// Route until the stop or a channel's failure, then end every conversation.
+    /// 一直路由到停机或某个通道失败，然后结束所有对话。
     pub(super) async fn run(mut self) -> Result<(), ImError> {
         let result = self.serve().await;
         self.shutdown().await;
@@ -257,7 +248,7 @@ impl Router {
         }
     }
 
-    /// A channel's task ended: an error unless the server is stopping.
+    /// 某个通道的任务结束了：除非服务端正在停止，否则是错误。
     fn channel_ended(&self, ended: Result<(usize, Result<(), ImError>), JoinError>) -> Result<(), ImError> {
         let (index, result) = ended.map_err(|error| ImError::Transport(format!("a channel task failed: {error}")))?;
         result?;
@@ -270,16 +261,15 @@ impl Router {
         )))
     }
 
-    /// Forget an ended task of `what` kind; a failure is reported against its conversation,
-    /// when it had one.
+    /// 忘掉一个已结束的 `what` 类任务；失败会针对它的对话报告（如果有对话的话）。
     fn note_ended(&mut self, what: &str, ended: Result<(Id, ()), JoinError>) {
         let (id, failure) = match ended {
             Ok((id, ())) => (id, None),
             Err(error) => (error.id(), Some(error)),
         };
         let key = self.conversations.remove(&id);
-        // A failed worker closes its inbox without the retire handshake. Do not retain
-        // its handle, or remove a replacement worker whose inbox is still open.
+        // 失败的 worker 不经退役握手就关闭了收件箱。不要保留它的句柄，
+        // 也不要移除收件箱仍然打开的替补 worker。
         if let Some(key) = &key
             && self.workers.get(key).is_some_and(|worker| worker.sender.is_closed())
         {
@@ -304,7 +294,7 @@ impl Router {
                 text,
                 images,
             } => {
-                // Dropped with the message wherever the message ends here, which handles it.
+                // 消息在这里无论在哪儿结束都随它一起丢弃，这就算处理了它。
                 let receipt = self.receipts.receipt(MessageKey {
                     platform: platform.clone(),
                     chat: at.chat.clone(),
@@ -325,8 +315,7 @@ impl Router {
                     };
                     self.message(channel, key, incoming);
                 } else if addressee == Addressee::Bot {
-                    // Only a message meant for the bot hears why it gets no answer; the
-                    // rest of a group's talk is none of its business.
+                    // 只有发给机器人的消息才会听到它为什么得不到回答；群里其他的谈话与它无关。
                     self.refuse(channel, key, sender);
                 }
             }
@@ -336,8 +325,7 @@ impl Router {
                 approval,
                 choice,
             } => {
-                // Cards are posted where the conversation posts: its thread, or the direct
-                // chat itself.
+                // 卡片发在对话发消息的地方：它的线程，或私聊本身。
                 let key = SessionKey {
                     platform,
                     chat: at.chat,
@@ -348,12 +336,11 @@ impl Router {
         }
     }
 
-    /// Pass a message to the conversation's worker, starting one when there is none: for a
-    /// message meant for the bot, or one in a conversation the bot took part in, which has a
-    /// session.
+    /// 把消息交给对话的 worker，没有 worker 时就启动一个：对于发给机器人的消息，或机器人参与过、
+    /// 有会话的对话中的消息。
     fn message(&mut self, channel: Arc<dyn ImChannel>, key: SessionKey, incoming: Incoming) {
         let addressee = incoming.addressee;
-        // Talk in a thread the bot never joined is not a conversation with it.
+        // 机器人从未加入的线程里的谈话不算与它的对话。
         if addressee != Addressee::Bot && !self.workers.contains_key(&key) && self.shared.session_of(&key).is_none() {
             return;
         }
@@ -366,7 +353,7 @@ impl Router {
                 Forward::Sent => return,
                 Forward::OverBudget => return self.over_capacity(channel, &key, addressee, Limit::Pending),
                 Forward::Full => return self.over_capacity(channel, &key, addressee, Limit::Inbox),
-                // A new worker takes over.
+                // 由新的 worker 接手。
                 Forward::Ended(input) => *input,
             },
             None => input,
@@ -394,8 +381,7 @@ impl Router {
             budget,
             forwarded: 0,
         };
-        // A new inbox has room for one message, and a new budget for one that is not longer
-        // than it all, which was refused above.
+        // 新的收件箱能放下一条消息，新的预算能放下不超过整个预算的一条消息，超过的已在上面被拒绝。
         if !matches!(worker.forward(input), Forward::Sent) {
             self.shared.failed(
                 Some(&key),
@@ -405,14 +391,13 @@ impl Router {
         self.workers.insert(key, worker);
     }
 
-    /// Pass a click to the conversation's worker. Without a worker nothing is pending:
-    /// approvals end with their run, and the router ends only idle conversations.
+    /// 把点击交给对话的 worker。没有 worker 就没有待决的审批：审批随运行结束，而 router
+    /// 只结束空闲的对话。
     fn decision(&mut self, key: &SessionKey, input: WorkerInput) {
         let full = match self.workers.get_mut(key) {
             Some(worker) => match worker.forward(input) {
                 Forward::Full => true,
-                // A click takes no share of the budget, and a worker that has ended took its
-                // approvals with it.
+                // 点击不占预算份额，而已结束的 worker 已带走了它的审批。
                 Forward::Sent | Forward::OverBudget | Forward::Ended(_) => false,
             },
             None => false,
@@ -425,11 +410,10 @@ impl Router {
         }
     }
 
-    /// Start `trigger`'s conversation without holding up the router: post its title in its
-    /// chat, and once that is posted ([`Self::opened`]) ask its prompt in the thread the post
-    /// opens. A trigger for a platform no channel serves, for a chat the server does not
-    /// serve, beyond `max_conversations`, or once the day's usage there is used up, is
-    /// reported, and nothing is posted.
+    /// 在不拖住 router 的情况下开始 `trigger` 的对话：在其聊天里发出它的标题，
+    /// 发出后（[`Self::opened`]）在这条消息开出的线程里提出它的提示词。对于没有通道服务的平台、
+    /// 服务端不服务的聊天、超出 `max_conversations`，或那里当天用量已用完的触发，只报告，
+    /// 不发任何东西。
     fn trigger(&mut self, trigger: Trigger) {
         let source = &trigger.source;
         let Some(index) = self
@@ -447,7 +431,7 @@ impl Router {
             let error = format!("a trigger of {source} names chat {}, which is not served", trigger.chat);
             return self.shared.failed(None, error);
         }
-        // Each opening becomes a conversation.
+        // 每次开启都成为一个对话。
         if self.tasks.len() + self.openings.len() >= self.shared.max_conversations.get() {
             let error = format!("a trigger of {source} was not started: max_conversations conversations are served");
             return self.shared.failed(None, error);
@@ -465,15 +449,14 @@ impl Router {
             };
             let act = format!("open a thread in {} for {}", trigger.chat, trigger.source);
             let title = Post::Text(trigger.title.clone());
-            // A failure was reported; the trigger is dropped.
+            // 失败已报告；丢弃这个触发。
             let root = shared.bounded(None, &act, channel.send(&to, &title)).await?;
             Some(Opening { index, trigger, root })
         });
     }
 
-    /// Ask the prompt of a trigger in the thread its post opened, as a mention of the bot
-    /// there by its source: from now on a conversation like any other. A post that failed was
-    /// reported.
+    /// 在触发的消息开出的线程里提出它的提示词，就像它的来源在那里 @ 了机器人：从此与其他对话无异。
+    /// 发送失败的已经报告。
     fn opened(&mut self, opened: Result<Option<Opening>, JoinError>) {
         let Opening { index, trigger, root } = match opened {
             Ok(Some(opening)) => opening,
@@ -497,7 +480,7 @@ impl Router {
             source: trigger.source,
         });
         let incoming = Incoming {
-            // No message of the platform's: none is acknowledged, and none has images.
+            // 不是平台上的消息：无需确认，也没有图片。
             message: MessageRef {
                 at: key.destination(),
                 id: MessageId(format!("{}:trigger", root.id)),
@@ -512,16 +495,14 @@ impl Router {
         self.message(channel, key, incoming);
     }
 
-    /// Answer a chat the server does not serve, without holding up the router, and tell the
-    /// operator where the message came from and who wrote it.
+    /// 在不拖住 router 的情况下回答服务端不服务的聊天，并告诉运维人员消息来自哪里、谁写的。
     fn refuse(&mut self, channel: Arc<dyn ImChannel>, key: SessionKey, sender: UserId) {
         self.reply(channel, key.destination(), self.shared.replies.unauthorized.clone());
         self.shared.sink.emit(&ServerEvent::Unauthorized { key, user: sender });
     }
 
-    /// Refuse a message that met `limit`. The operator hears of every one, and of the limit;
-    /// the conversation only of one meant for the bot, so that the bot never speaks up in
-    /// talk among people.
+    /// 拒绝碰到 `limit` 的消息。每条都告诉运维人员，并说明是哪个上限；
+    /// 对话只在消息是发给机器人时才得知，这样机器人从不在人与人的谈话中插话。
     fn over_capacity(&mut self, channel: Arc<dyn ImChannel>, key: &SessionKey, addressee: Addressee, limit: Limit) {
         self.shared.failed(Some(key), limit.refusal().into());
         if addressee == Addressee::Bot {
@@ -530,7 +511,7 @@ impl Router {
     }
 
     fn reply(&mut self, channel: Arc<dyn ImChannel>, to: Destination, text: String) {
-        // Even rejection replies have a bound, so a busy platform cannot accumulate tasks.
+        // 拒绝回复也有上限，这样繁忙的平台不会让任务越积越多。
         if self.refusals.len() >= self.shared.max_conversations.get() {
             return;
         }
@@ -543,8 +524,8 @@ impl Router {
     }
 
     fn retire(&mut self, retire: &Retire) {
-        // Equal counts mean the worker has taken everything sent to it and holds no session:
-        // without its inbox it ends. Otherwise a message is on its way and the worker goes on.
+        // 计数相等说明 worker 已接收发给它的一切且不持有会话：没有了收件箱它就结束。
+        // 否则有消息正在路上，worker 继续运行。
         if self
             .workers
             .get(&retire.key)
@@ -556,31 +537,26 @@ impl Router {
 
     async fn shutdown(mut self) {
         self.stop.cancel();
-        // A trigger not started yet is lost with the stop: the host's next ones fail at once,
-        // and a thread being opened is given up.
+        // 尚未开始的触发随停机丢失：宿主之后的触发立即失败，正在开启的线程也放弃。
         self.triggered.close();
         self.openings.shutdown().await;
-        // A closed receiver makes waiting senders fail at once, so no worker can hold up the
-        // stop. The channels are read to the end instead.
+        // 接收端关闭后，等待中的发送方会立即失败，所以没有 worker 能拖住停机。通道则改为读到结束。
         self.retired.close();
-        // What the channels pass on during the stop is not routed: each message stays in the
-        // backlog, for the next start, and a click finds its approval ended. The channels
-        // stop sending once cancelled, and their tasks then drop the senders, which ends this
-        // loop; reading on means no channel waits on a full buffer meanwhile.
+        // 停机期间通道转交的内容不再路由：每条消息留在 backlog 中等下次启动，
+        // 点击会发现它的审批已结束。通道被取消后就不再发送，随后它们的任务丢弃发送端，
+        // 从而结束这个循环；继续读取意味着期间没有通道会因缓冲满而等待。
         while self.inbound.recv().await.is_some() {}
-        // Without their inboxes, workers end once their runs have stopped and they have
-        // posted.
+        // 没有了收件箱，worker 在其运行停止、发完消息后结束。
         self.workers.clear();
         while let Some(ended) = self.tasks.join_next_with_id().await {
             self.note_ended("conversation", ended);
         }
-        // A channel may report an error while its connection closes; the server is stopping
-        // either way.
+        // 通道在连接关闭时可能报告错误；不管怎样服务端都在停止。
         while self.channel_tasks.join_next().await.is_some() {}
         while let Some(ended) = self.refusals.join_next_with_id().await {
             self.note_ended("reply", ended);
         }
-        // It gives up at the stop, which was triggered above.
+        // 它在停机时放弃，而停机已在上面触发。
         if let Err(error) = self.replacing.await {
             self.shared.failed(
                 None,

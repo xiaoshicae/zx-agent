@@ -1,4 +1,4 @@
-//! The statuses of runs in progress, a row per status message in `zx_im_statuses`.
+//! 进行中的运行的状态，每条状态消息在 `zx_im_statuses` 里占一行。
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use tokio_postgres::Row;
 use super::{Database, Failure};
 use crate::{ChatId, Destination, MessageId, MessageRef, SessionKey, StatusStore, ThreadId};
 
-/// The statuses, kept in the database.
+/// 存在数据库里的状态。
 pub(crate) struct PostgresStatuses {
     database: Arc<Database>,
 }
@@ -73,7 +73,7 @@ impl StatusStore for PostgresStatuses {
     }
 }
 
-/// The status `row` keeps, with the conversation of its run.
+/// `row` 存的状态，连同其运行所在的对话。
 fn kept(row: &Row) -> Result<(SessionKey, MessageRef), Failure> {
     let key = SessionKey {
         platform: row.try_get(0)?,
@@ -95,8 +95,7 @@ mod tests {
     use super::super::test_support::leading;
     use super::*;
 
-    /// The status `id` of a run in the conversation `thread` of chat `C1`, posted in that
-    /// thread.
+    /// 聊天 `C1` 的对话 `thread` 中一次运行的状态 `id`，发在那个线程里。
     fn status(thread: Option<&str>, id: &str) -> (SessionKey, MessageRef) {
         let at = Destination {
             chat: ChatId("C1".into()),
@@ -125,12 +124,12 @@ mod tests {
         let (in_thread, direct) = (status(Some("t1"), "s1"), status(None, "s2"));
         store.insert(&in_thread.0, &in_thread.1).await.unwrap();
         store.insert(&direct.0, &direct.1).await.unwrap();
-        // Kept once, however often it is inserted.
+        // 不管插入多少次，只存一份。
         store.insert(&direct.0, &direct.1).await.unwrap();
         assert_eq!(store.list().await.unwrap(), [in_thread.clone(), direct.clone()]);
 
         store.remove(&in_thread.0, &in_thread.1).await.unwrap();
-        // Forgetting what is not kept succeeds.
+        // 忘掉没有存的状态也算成功。
         store.remove(&in_thread.0, &in_thread.1).await.unwrap();
         assert_eq!(store.list().await.unwrap(), [direct]);
     }

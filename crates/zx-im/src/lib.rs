@@ -1,29 +1,23 @@
-//! zx-im: the IM service of zx-agent, the program `zx-im`. A [`Server`] answers each
-//! conversation on a chat platform, a direct chat or a thread, with its own session of the
-//! agent that `zx-app` configures from config.toml and the agent files, as for the command
-//! line; im.toml says which platforms, who may use them, which chats have an agent or
-//! approvers of their own, and how much runs at once and in a day. The program itself
-//! (`src/main.rs`) only calls [`main`].
+//! zx-im：zx-agent 的 IM 服务，即程序 `zx-im`。[`Server`] 用 agent
+//! 的独立会话回答聊天平台上的每个对话（一个私聊或一个线程），agent 与命令行一样由 `zx-app` 根据
+//! config.toml 和 agent 文件配置；im.toml 说明用哪些平台、谁可以使用、哪些聊天有自己的 agent
+//! 或审批人，以及同时运行与每天运行多少。程序本身（`src/main.rs`）只调用 [`main`]。
 //!
-//! A channel only moves messages; the server owns routing, sessions, the run limit and
-//! approvals. Supporting another platform means implementing the methods of [`ImChannel`] in
-//! a module of `platform`, beside the others, with the helpers there for the duties every
-//! platform has, and a [`PlatformFactory`] that builds the channel from its im.toml section.
-//! A host's own program adds a platform outside this crate with
-//! [`Program::register_platform`].
+//! 通道只负责搬运消息；路由、会话、运行上限与审批归服务。支持新平台，就是在 `platform`
+//! 下与其他平台并列的模块里实现 [`ImChannel`] 的方法，用那里的共用件完成每个平台都有的职责，
+//! 再写一个由 im.toml 中该平台的段建出通道的 [`PlatformFactory`]。宿主自己的程序用
+//! [`Program::register_platform`] 在本 crate 之外添加平台。
 //!
-//! - `channel`: what one platform does for the server ([`ImChannel`]), where it puts what it
-//!   receives ([`Inlet`]), and the words they share
-//! - `backlog`: each message from its arrival until it is handled ([`Backlog`])
-//! - `server`: the server, its configuration and what it reports to the operator
-//! - `platform`: the platforms, Slack and, with the feature `feishu`, Feishu, what they
-//!   share, and the factories that build them from im.toml
-//! - `files`: one record per file, as the program's stores on disk write them
-//! - `postgres`, with the feature `postgres`: the program's stores in Postgres, which the
-//!   replicas of a deployment share
-//! - `program`: the program ([`Program`]): im.toml, its command line, the platforms it
-//!   configures, the operator log and the exit codes
-//! - `test_support`, compiled for tests only: what the unit tests of several modules share
+//! - `channel`：一个平台为服务做的事（[`ImChannel`]）、它放置收到内容的地方（[`Inlet`]），
+//!   以及两者共用的词汇
+//! - `backlog`：每条消息从到达到处理完的保存（[`Backlog`]）
+//! - `server`：服务、它的配置，以及它向运维人员报告的内容
+//! - `platform`：各平台（Slack，以及开启 feature `feishu` 时的飞书）、它们共用的部分，以及由
+//!   im.toml 建出它们的工厂
+//! - `files`：每个文件一条记录，程序在磁盘上的存储这样写入
+//! - `postgres`（feature `postgres`）：程序在 Postgres 中的存储，供一个部署的各副本共用
+//! - `program`：程序（[`Program`]）：im.toml、命令行、它配置的平台、操作日志与退出码
+//! - `test_support`（只在测试时编译）：多个模块的单元测试共用的部分
 
 mod backlog;
 mod channel;
@@ -52,7 +46,7 @@ pub use self::server::{
     ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore, Trigger, Triggers, UsageStore,
 };
 
-/// Run the program with its built-in platforms ([`Program::run`]).
+/// 运行带内置平台的程序（[`Program::run`]）。
 pub async fn main() -> ExitCode {
     Program::new().run().await
 }

@@ -1,6 +1,5 @@
-//! What a chat platform does for the server, [`ImChannel`], where it puts what it receives,
-//! [`Inlet`], and the words they share: who and where, what arrives and what is posted, the
-//! texts of approval cards, and why a call failed.
+//! 聊天平台为服务做的事 [`ImChannel`]、它放置收到内容的地方 [`Inlet`]，以及两者共用的词汇：
+//! 谁与在哪里、收到什么与发出什么、审批卡片的文案，以及调用失败的原因。
 
 use std::fmt;
 use std::sync::Arc;
@@ -13,57 +12,45 @@ use zx_agent::events::ApprovalResult;
 
 use crate::backlog::{self, Backlog, Kept};
 
-/// One chat platform, such as Slack.
+/// 一个聊天平台，例如 Slack。
 ///
-/// The implementation owns the connection and these duties:
-/// - it reconnects on its own;
-/// - it keeps each message in the server's backlog ([`Inlet::keep`]) before it acknowledges
-///   the delivery to the platform, and acknowledges at once, since platforms resend what is
-///   not acknowledged within seconds; a message that cannot be kept leaves its delivery
-///   unacknowledged, for the platform to deliver again;
-/// - only then it passes the delivery's events on ([`Inlet::pass`]), also when the
-///   acknowledgement could not be sent, but not a message the backlog has already: one
-///   delivered again is known, so the first delivery is its only way to the server;
-/// - it passes on direct messages, messages in a group that mention the bot, and replies in
-///   a group's threads, each with its [`ChatKind`] and [`Addressee`]; never the bot's own,
-///   nor a message posted in a group itself that does not mention the bot. The server
-///   decides which to answer;
-/// - it passes on the images attached to a message as [`ImageRef`]s, PNG, JPEG, GIF and
-///   WebP only, and fetches one when the server asks ([`image`](Self::image)): only then,
-///   so that the backlog keeps small records;
-/// - it queues its sends to stay within the platform's rate limits.
+/// 实现拥有连接，并负责以下各项：
+/// - 自行重连；
+/// - 先把每条消息存入服务的 backlog（[`Inlet::keep`]），再向平台确认投递，并且立即确认，
+///   因为平台会重发几秒内没有确认的投递；存不进的消息不确认投递，留给平台再次投递；
+/// - 之后才把投递中的事件转交出去（[`Inlet::pass`]），确认发送失败时也照样转交，但 backlog
+///   里已有的消息不转交：再次投递的消息会被认出来，所以第一次投递是它到达服务的唯一途径；
+/// - 转交私聊消息、群里 @ 机器人的消息和群里线程中的回复，各自带上 [`ChatKind`] 与 [`Addressee`]；
+///   从不转交机器人自己的消息，也不转交直接发在群里、没有 @ 机器人的消息。回答哪些由服务决定；
+/// - 把消息附带的图片以 [`ImageRef`] 转交，只限 PNG、JPEG、GIF 与 WebP，
+///   在服务要时才去取（[`image`](Self::image)）：只在那时取，backlog 的记录就能保持很小；
+/// - 把发送排队，不超出平台的限频。
 ///
-/// [`thread_history`](Self::thread_history), [`chat_history`](Self::chat_history),
-/// [`display_name`](Self::display_name), [`acknowledge`](Self::acknowledge),
-/// [`image`](Self::image) and [`send_file`](Self::send_file) have defaults that do nothing,
-/// for a platform, or an app without the permissions, that cannot.
+/// [`thread_history`](Self::thread_history)、[`chat_history`](Self::chat_history)、
+/// [`display_name`](Self::display_name)、[`acknowledge`](Self::acknowledge)、[`image`](Self::image)
+/// 与 [`send_file`](Self::send_file) 的默认实现什么也不做，供做不到这些的平台或缺少权限的应用使用。
 #[async_trait]
 pub trait ImChannel: Send + Sync {
-    /// Name used in configuration and logs, in the labels of the sessions of its
-    /// conversations ([`SessionKey::labels`](crate::SessionKey::labels)) and in the names of
-    /// the records the server keeps, such as `"slack"`. Unique among the channels of one
-    /// server.
+    /// 在配置与日志、其对话所属会话的标签（[`SessionKey::labels`](crate::SessionKey::labels)）
+    /// 以及服务保存的记录名中使用的名字，例如 `"slack"`。在同一个服务的各通道中唯一。
     fn platform(&self) -> &str;
 
-    /// Receive from the platform into `inlet` until `cancel`, reconnecting as needed.
-    /// Returns `Ok` soon after `cancel`, whatever it is doing, connecting included, once it
-    /// has stopped passing events on: the server's stop waits for it. Returns an error that
-    /// retrying cannot fix, such as rejected credentials; the server then stops.
+    /// 从平台接收内容放进 `inlet`，直到 `cancel`，需要时重连。`cancel`
+    /// 之后无论正在做什么（包括连接），都在停止转交事件后尽快返回 `Ok`：服务停止时要等它。
+    /// 返回的错误是重试也无法修复的，例如凭据被拒；服务随之停止。
     async fn run(&self, inlet: Inlet, cancel: &CancellationToken) -> Result<(), ImError>;
 
-    /// Post `message` to `to`, as a reply in `to.thread` when it is set. Text longer than one
-    /// platform message is split into several; the returned reference is the first.
+    /// 把 `message` 发到 `to`，设了 `to.thread` 时作为其中的回复。
+    /// 超过一条平台消息长度的文本拆成多条；返回的引用指向第一条。
     async fn send(&self, to: &Destination, message: &Post) -> Result<MessageRef, ImError>;
 
-    /// Put `replacement` in the place of the message `posted`, such as the result of an
-    /// approval in the place of its card. Text longer than one platform message replaces it
-    /// with the first part and posts the rest as replies. Text the platform refuses to put in
-    /// place, as for a message deleted since, is posted as a reply instead of lost.
+    /// 用 `replacement` 替换消息 `posted`，例如用审批结果替换它的卡片。
+    /// 超过一条平台消息长度的文本用第一部分替换，其余作为回复发出。
+    /// 平台拒绝替换的文本（例如原消息已被删除）改为作为回复发出，不会丢失。
     async fn update(&self, posted: &MessageRef, replacement: &Replacement) -> Result<(), ImError>;
 
-    /// Post `file` to `to` as an attachment people can open or download, as a reply in
-    /// `to.thread` when it is set. The default posts nothing and says that the platform
-    /// cannot: the server then posts a long answer as text.
+    /// 把 `file` 作为大家能打开或下载的附件发到 `to`，设了 `to.thread` 时作为其中的回复。
+    /// 默认实现什么也不发，并说明平台做不到：服务随后把长回答作为文本发出。
     async fn send_file(&self, _to: &Destination, file: &Attachment) -> Result<(), ImError> {
         Err(ImError::Transport(format!(
             "cannot post {}: {} posts no files",
@@ -72,37 +59,35 @@ pub trait ImChannel: Send + Sync {
         )))
     }
 
-    /// What was said in the thread `at` so far, other bots' messages included, oldest first:
-    /// at most the `limit` latest messages, without the bot's own. Read when the bot is first
-    /// mentioned in a thread someone else started. The default reads nothing.
+    /// 线程 `at` 中到目前为止说过的话，包括其他机器人的消息，从旧到新：最多是最新的 `limit` 条，
+    /// 不含机器人自己的。机器人第一次在别人发起的线程里被 @ 时读取。默认实现什么也不读。
     async fn thread_history(&self, _at: &Destination, _limit: usize) -> Result<Vec<Said>, ImError> {
         Ok(Vec::new())
     }
 
-    /// What was said in the chat of `mention` itself before it, not in the chat's threads,
-    /// other bots' messages included, oldest first: at most the `limit` latest messages,
-    /// without the bot's own. `mention` is a mention of the bot posted in the chat itself,
-    /// read when it starts a conversation; the server keeps what came after the latest
-    /// message meant for the bot among them ([`Said::addressee`]). The default reads nothing.
+    /// 在 `mention` 之前直接发在其所在聊天里（不含聊天中的线程）的话，包括其他机器人的消息，
+    /// 从旧到新：最多是最新的 `limit` 条，不含机器人自己的。`mention` 是直接发在聊天里 @
+    /// 机器人的消息，在它发起对话时读取；
+    /// 服务只保留其中最后一条发给机器人的消息之后的内容（[`Said::addressee`]）。
+    /// 默认实现什么也不读。
     async fn chat_history(&self, _mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
         Ok(Vec::new())
     }
 
-    /// The name people see for `user`, or `None` when the platform gives none. The default
-    /// knows no names; the server then shows the user's ID.
+    /// `user` 在别人眼中显示的名字，平台不提供时为 `None`。默认实现不知道任何名字；
+    /// 服务随后显示用户的 ID。
     async fn display_name(&self, _user: &UserId) -> Result<Option<String>, ImError> {
         Ok(None)
     }
 
-    /// Show that `message` was taken in, such as with a reaction: a message steered into a
-    /// run that is already answering. The default shows nothing.
+    /// 表示 `message` 已被接收，例如加一个表情回应：用于作为插话进入正在回答的运行的消息。
+    /// 默认实现什么也不显示。
     async fn acknowledge(&self, _message: &MessageRef) -> Result<(), ImError> {
         Ok(())
     }
 
-    /// The bytes of `image`, attached to `message`, as the platform keeps them: asked for when
-    /// the server answers the message. Fails on a file larger than `max_bytes`, read no
-    /// further. The default fetches nothing: a platform that passes on no images.
+    /// `message` 附带的 `image` 在平台上保存的字节：服务回答这条消息时才来要。文件大于 `max_bytes`
+    /// 时失败，不再继续读。默认实现什么也不取：适用于不转交图片的平台。
     async fn image(&self, _message: &MessageRef, image: &ImageRef, _max_bytes: usize) -> Result<Vec<u8>, ImError> {
         Err(ImError::Transport(format!(
             "{} cannot fetch the image {}",
@@ -112,8 +97,7 @@ pub trait ImChannel: Send + Sync {
     }
 }
 
-/// Where a channel puts what it receives ([`ImChannel::run`]): each message is kept in the
-/// server's backlog first, then the events go on to the server.
+/// 通道放置收到内容的地方（[`ImChannel::run`]）：每条消息先存入服务的 backlog，然后事件再交给服务。
 pub struct Inlet {
     platform: String,
     events: mpsc::Sender<Inbound>,
@@ -121,8 +105,8 @@ pub struct Inlet {
 }
 
 impl Inlet {
-    /// Where the channel named `platform` ([`ImChannel::platform`]) puts what it receives:
-    /// messages are kept in `backlog`, events passed on to `events`.
+    /// 名为 `platform`（[`ImChannel::platform`]）的通道放置收到内容的地方：消息存入 `backlog`，
+    /// 事件转交给 `events`。
     pub fn new(platform: impl Into<String>, events: mpsc::Sender<Inbound>, backlog: Arc<dyn Backlog>) -> Self {
         Self {
             platform: platform.into(),
@@ -131,14 +115,11 @@ impl Inlet {
         }
     }
 
-    /// Keep `event` in the backlog, before the channel acknowledges its delivery:
-    /// [`Kept::New`] for an event to pass on, [`Kept::Again`] for a message the backlog has
-    /// already, delivered again, which is not. A click is not kept, and is always new. An error
-    /// when the message cannot be kept: the channel then leaves the delivery unacknowledged,
-    /// for the platform to deliver it again.
+    /// 在通道确认投递之前把 `event` 存入 backlog：要转交的事件返回 [`Kept::New`]；backlog 里已有、
+    /// 再次投递的消息返回 [`Kept::Again`]，不转交。点击不保存，总是新的。消息存不进时报错：
+    /// 通道随后不确认这次投递，留给平台再次投递。
     ///
-    /// Not limited in time: a message kept after its time ran out would be known when it is
-    /// delivered again, and wait for the next start instead of being handled now.
+    /// 不限时：超时后才存入的消息在再次投递时会被认出来，于是要等到下次启动才处理，而不是现在处理。
     pub async fn keep(&self, event: &Inbound) -> Result<Kept, ImError> {
         let Some((key, record)) = backlog::record(&self.platform, event) else {
             return Ok(Kept::New);
@@ -149,8 +130,7 @@ impl Inlet {
             .map_err(|error| ImError::Transport(format!("cannot keep message {}: {error}", key.message)))
     }
 
-    /// Pass `event` on to the server, once its delivery is acknowledged; false when the
-    /// server no longer reads: it is stopping.
+    /// 投递确认后把 `event` 转交给服务；服务不再读取（正在停止）时返回 false。
     pub async fn pass(&self, event: Inbound) -> bool {
         self.events.send(event).await.is_ok()
     }
@@ -171,35 +151,35 @@ macro_rules! id {
 }
 
 id!(
-    /// A chat: a channel, a group or a direct conversation.
+    /// 一个聊天：频道、群或私聊。
     ChatId
 );
 id!(
-    /// A thread, named by its root message: the replies to that message form the thread.
+    /// 一个线程，以其根消息命名：对那条消息的回复构成线程。
     ThreadId
 );
 id!(
-    /// A platform user.
+    /// 一个平台用户。
     UserId
 );
 id!(
-    /// A message.
+    /// 一条消息。
     MessageId
 );
 id!(
-    /// One approval request; unique across conversations.
+    /// 一次审批请求；在所有对话中唯一。
     ApprovalId
 );
 
-/// Where a message goes, or where an inbound one was posted.
+/// 消息发往的地方，或收到的消息所在的地方。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
     pub chat: ChatId,
-    /// The root message of the thread; `None` for a message posted in the chat itself.
+    /// 线程的根消息；直接发在聊天里的消息为 `None`。
     pub thread: Option<ThreadId>,
 }
 
-/// A posted message, for [`ImChannel::update`].
+/// 一条已发出的消息，供 [`ImChannel::update`] 使用。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageRef {
     pub at: Destination,
@@ -207,8 +187,7 @@ pub struct MessageRef {
 }
 
 impl MessageRef {
-    /// The thread this message is in, or starts when it was posted in the chat itself: where
-    /// the parts after the first of a long text go.
+    /// 这条消息所在的线程，或者它直接发在聊天里时由它开启的线程：长文本第一部分之后的部分发到这里。
     pub(crate) fn thread(&self) -> Destination {
         Destination {
             chat: self.at.chat.clone(),
@@ -217,57 +196,53 @@ impl MessageRef {
     }
 }
 
-/// The kind of chat a message was posted in, which sets what one conversation is.
+/// 消息所在聊天的类型，它决定一个对话的范围。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatKind {
-    /// One person and the bot: the whole chat is one conversation.
+    /// 一个人和机器人：整个聊天是一个对话。
     Direct,
-    /// A channel or a group: each thread is a conversation.
+    /// 频道或群：每个线程是一个对话。
     Group,
 }
 
-/// Whom a message is meant for, as its mentions tell.
+/// 按消息中的 @ 判断它是发给谁的。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Addressee {
-    /// The bot: the message mentions it, or was posted in a direct chat.
+    /// 机器人：消息 @ 了它，或发在私聊里。
     Bot,
-    /// Other people: the message mentions someone, but not the bot.
+    /// 其他人：消息 @ 了某人，但不是机器人。
     Others,
-    /// Nobody in particular: the message mentions no one.
+    /// 不特指谁：消息没有 @ 任何人。
     Nobody,
 }
 
-/// A message someone posted earlier, as [`ImChannel::thread_history`] and
-/// [`ImChannel::chat_history`] read it.
+/// 别人早先发的一条消息，由 [`ImChannel::thread_history`] 与 [`ImChannel::chat_history`] 读出。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     pub id: MessageId,
     pub sender: UserId,
     pub text: String,
-    /// Whom it was meant for, as its mentions tell; never the bot for another bot's message,
-    /// which starts no conversation.
+    /// 按其中的 @ 判断它发给谁；其他机器人的消息从不算发给机器人，不会发起对话。
     pub addressee: Addressee,
 }
 
-/// An image attached to a message, by what the platform calls it: the server asks the
-/// channel for its bytes only when it answers the message ([`ImChannel::image`]).
+/// 消息附带的图片，以平台对它的称呼表示：
+/// 服务只在回答这条消息时才向通道要它的字节（[`ImChannel::image`]）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ImageRef {
-    /// What the channel fetches it by, such as Slack's private URL of the file.
+    /// 通道据以取图的标识，例如 Slack 中文件的私有 URL。
     pub key: String,
-    /// What people call it, such as its file name: the model reads it when it cannot see the
-    /// image.
+    /// 人们对它的称呼，例如文件名：模型看不到图片时读这个名字。
     pub name: String,
 }
 
-/// An event from the platform.
+/// 来自平台的一个事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
-    /// A message someone posted, a person or another bot; see [`ImChannel`] for which
-    /// messages a channel passes on.
+    /// 某人（一个人或另一个机器人）发的消息；通道转交哪些消息见 [`ImChannel`]。
     Message {
         id: MessageId,
         at: Destination,
@@ -275,10 +250,10 @@ pub enum Inbound {
         addressee: Addressee,
         sender: UserId,
         text: String,
-        /// The images attached, in the order they were posted.
+        /// 附带的图片，按发出的顺序排列。
         images: Vec<ImageRef>,
     },
-    /// A click on a button of an approval card. `at` is where the card was posted.
+    /// 点击审批卡片上的按钮。`at` 是卡片发出的位置。
     Decision {
         at: Destination,
         user: UserId,
@@ -287,41 +262,41 @@ pub enum Inbound {
     },
 }
 
-/// A file the server posts in a conversation ([`ImChannel::send_file`]).
+/// 服务在对话中发出的文件（[`ImChannel::send_file`]）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attachment {
-    /// The file's name as people see it, with its extension, such as `report.md`.
+    /// 人们看到的文件名，带扩展名，例如 `report.md`。
     pub name: String,
     pub bytes: Vec<u8>,
 }
 
-/// What the server posts ([`ImChannel::send`]).
+/// 服务发出的内容（[`ImChannel::send`]）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Post {
-    /// Plain text; may contain code blocks.
+    /// 纯文本；可以含代码块。
     Text(String),
-    /// A card that shows `card` with an "allow once" and a "deny" button, whose clicks come
-    /// back as [`Inbound::Decision`] with this `id`.
+    /// 显示 `card` 的卡片，带“允许一次”与“拒绝”两个按钮，点击以带这个 `id` 的 [`Inbound::Decision`]
+    /// 传回。
     ApprovalRequest { id: ApprovalId, card: ApprovalCard },
 }
 
-/// What an approval card shows of the request, open and once closed.
+/// 审批卡片在打开时与关闭后显示的请求内容。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalCard {
     pub tool: String,
-    /// The command, or the call's arguments, shortened for reading at a glance.
+    /// 命令或调用的参数，已截短以便一眼看清。
     pub summary: String,
-    /// Why the policy asks.
+    /// 策略询问的原因。
     pub reason: String,
 }
 
-/// What the server puts in the place of a message it posted ([`ImChannel::update`]).
+/// 服务用来替换它发出的某条消息的内容（[`ImChannel::update`]）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Replacement {
-    /// Plain text; may contain code blocks. The answer of a run, in the place of its status.
+    /// 纯文本；可以含代码块。运行的回答，替换它的状态消息。
     Text(String),
-    /// How an approval ended, in the place of its card, which shows `card` again; `user` is
-    /// who clicked, `None` when nobody decided (timeout, cancellation, failure).
+    /// 审批的结局，替换它的卡片，并再次显示 `card`；`user` 是点击的人，没有人决定时（超时、取消、
+    /// 失败）为 `None`。
     ApprovalResolved {
         id: ApprovalId,
         card: ApprovalCard,
@@ -330,27 +305,26 @@ pub enum Replacement {
     },
 }
 
-/// A button of an approval card.
+/// 审批卡片上的一个按钮。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     AllowOnce,
     Deny,
 }
 
-/// Texts of approval cards, for every platform. The defaults are English, like
-/// [`Replies`](crate::Replies); a deployment sets its users' language, for example in im.toml,
-/// the configuration of the program `zx-im` (`[cardLabels]`, fields in camelCase, each
-/// optional).
+/// 审批卡片的文案，所有平台通用。默认是英文，与 [`Replies`](crate::Replies) 一样；
+/// 部署方设成其用户的语言，例如在程序 `zx-im` 的配置 im.toml 里（`[cardLabels]`，字段用 camelCase，
+/// 各项可选）。
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct CardLabels {
-    /// Heads a card; followed by the tool's name.
+    /// 卡片的标题；后接工具名。
     pub title: String,
-    /// Followed by the reason the policy gave.
+    /// 后接策略给出的原因。
     pub reason: String,
     pub allow_once: String,
     pub deny: String,
-    /// Replace the buttons once decided; followed by who decided, in parentheses.
+    /// 决定后替换按钮；后接括号里的决定人。
     pub allowed: String,
     pub denied: String,
     pub timed_out: String,
@@ -373,7 +347,7 @@ impl Default for CardLabels {
 }
 
 impl CardLabels {
-    /// The label of a closed card: what happened to the call.
+    /// 已关闭卡片的标签：调用的结局。
     pub(crate) fn outcome(&self, result: ApprovalResult) -> &str {
         match result {
             ApprovalResult::AllowOnce | ApprovalResult::AllowSession | ApprovalResult::Remembered => &self.allowed,
@@ -384,21 +358,18 @@ impl CardLabels {
     }
 }
 
-/// A callback that a channel calls with what it goes on after, for an operator to see: each
-/// failed attempt to reach its platform, and what it gave up on without failing a call.
+/// 通道遇到问题但继续运行时调用的回调，传入发生的事，供运维人员查看：每次连接平台失败的尝试，
+/// 以及它放弃了却没有让调用失败的事。
 pub type ErrorReport = Arc<dyn Fn(&ImError) + Send + Sync>;
 
-/// Why a channel call or the server failed. The server returns the error of a channel that
-/// fails, and its own: settings it refuses, such as two channels with one platform name,
-/// sessions it cannot read as it starts, and a channel that stops while it serves.
+/// 通道调用或服务失败的原因。服务返回失败的通道的错误，以及它自己的错误：
+/// 它拒绝的设置（例如两个通道用了同一个平台名）、启动时读不出的会话，以及服务期间停止的通道。
 #[derive(Debug, thiserror::Error)]
 pub enum ImError {
-    /// Settings or credentials that the platform or the server rejects; retrying does not
-    /// help.
+    /// 平台或服务拒绝的设置或凭据；重试无济于事。
     #[error("configuration error: {0}")]
     Config(String),
-    /// The platform could not be reached or refused the call, or a channel stopped; a later
-    /// attempt may succeed.
+    /// 平台连不上或拒绝了调用，或者某个通道停止了；之后再试可能成功。
     #[error("{0}")]
     Transport(String),
 }

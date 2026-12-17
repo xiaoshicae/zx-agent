@@ -1,5 +1,4 @@
-//! Where a conversation posts and reports, the session it holds while it serves, and how the
-//! model reads what people said there.
+//! 对话往哪里发消息和报告、服务期间持有的会话，以及模型如何读取人们在那里说的话。
 
 use std::sync::Arc;
 
@@ -19,28 +18,25 @@ use super::render::Ending;
 use super::{Replies, RunEnd, RunRecord, SessionKey, Shared, timed};
 use crate::{Addressee, Attachment, Destination, ImChannel, ImageRef, MessageRef, Post, Replacement, Said, UserId};
 
-/// Messages read before the first answer of a conversation, from a thread the bot is first
-/// mentioned in or from a chat it is mentioned in: enough to follow a discussion, few enough
-/// not to crowd the context.
+/// 对话第一次回答之前读取的消息数，来自机器人第一次被 @ 的线程，或它被 @ 的聊天：足以跟上讨论，
+/// 又少到不会挤占上下文。
 const HISTORY_MESSAGES: usize = 50;
-/// The kind of the custom messages that record what people said without the bot answering.
+/// 记录人们所说、机器人未回答的内容的自定义消息的类型。
 const SAID_TYPE: &str = "im_message";
-/// The file an answer too long to read as messages is posted as.
+/// 太长、不适合以消息阅读的回答所发出的文件名。
 const ANSWER_FILE: &str = "answer.md";
-/// The most images of one message the model sees: a few screenshots, while the requests
-/// that carry them, each image up to 4.5 MiB, stay well within what the model APIs take.
+/// 模型能看到的单条消息中的图片最多几张：几张截图，同时携带它们的请求（每张图片最大 4.5 MiB）
+/// 也远在模型 API 接受的范围内。
 const MAX_IMAGES: usize = 4;
-/// The largest image file fetched from a platform, before it is fitted to the model APIs'
-/// limits: more than a phone's photograph takes.
+/// 从平台取回的图片文件的最大大小（在按模型 API 的上限调整之前）：比手机拍的照片还大。
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
-/// The session while the conversation holds it. Dropping it closes the session, which frees
-/// its place in the store and everything set up for it.
+/// 对话持有期间的会话。丢弃它会关闭会话，释放它在存储中的位置以及为它准备的一切。
 pub(super) struct Opened {
-    // Shared with the task that reads the current run, as a Session is meant to be:
-    // meanwhile the worker steers, cancels and takes queued input through it.
+    // 按 Session 的设计用法，与读取当前运行的任务共用：期间 worker 经它插话、
+    // 取消运行和取走排队的输入。
     pub(super) session: Session,
-    /// Keeps the session open until it is closed there.
+    /// 让会话保持打开，直到经它关闭。
     agent: Agent,
 }
 
@@ -51,20 +47,16 @@ impl Drop for Opened {
 }
 
 impl Opened {
-    /// Whether the session is still open: not once it was closed while the conversation held
-    /// it, as a session closes itself when it can no longer write its records. Asks this
-    /// handle, not the agent's table, which may hold the session opened again elsewhere.
+    /// 会话是否仍然打开：在对话持有期间被关闭后就不是了，会话在无法再写记录时会自行关闭。
+    /// 问的是这个句柄，而不是 agent 的表，后者可能保存着在别处重新打开的同一个会话。
     pub(super) fn still_open(&self) -> bool {
         !self.session.is_closed()
     }
 
-    /// What people asked after the run's last look at the queue, which starts the next run.
-    /// A message an extension queued goes back to the queue, which that run takes before its
-    /// first request. [`SessionError::Closed`] for a session that was closed while the
-    /// conversation held it.
+    /// 运行最后一次查看队列之后人们提的问题，它们会开始下一次运行。扩展排进队列的消息回到队列，
+    /// 那次运行会在第一次请求前取走它。会话在对话持有期间被关闭时返回 [`SessionError::Closed`]。
     pub(super) fn leftover(&self) -> Result<Vec<Asked>, SessionError> {
-        // The loop looks for input at the end of each step, so a message steered after the
-        // last look waits in the queue.
+        // 循环在每个步骤结束时查看输入，所以在最后一次查看之后发进的插话留在队列里。
         let queued = self.session.take_queued()?;
         let mut asked = Vec::new();
         for message in queued {
@@ -76,9 +68,8 @@ impl Opened {
         Ok(asked)
     }
 
-    /// What people asked after the run's last look at the queue, from a session that closed
-    /// meanwhile: it takes no more input, and its queues outlive it. A message an extension
-    /// queued for that session goes with it.
+    /// 运行最后一次查看队列之后人们提的问题，取自期间已关闭的会话：它不再接收输入，
+    /// 它的队列比它存续得久。扩展为该会话排进队列的消息随它一起丢弃。
     pub(super) fn taken_back(&self) -> Vec<Asked> {
         let queues = self.session.queues();
         let queued = queues.take_all();
@@ -92,13 +83,12 @@ impl Opened {
     }
 }
 
-/// What a person asked the bot: the text as the model reads it, and who sent it.
+/// 一个人问机器人的内容：模型读到的文本，以及发送人。
 pub(super) struct Asked(pub(super) PendingInput);
 
 impl Asked {
-    /// Several messages as one prompt, with the images of all, which holds what each held
-    /// until the session records it; the sender of the last message is whom the answer is
-    /// for.
+    /// 把几条消息合成一个提示词，带上所有图片，并持有每条消息原本持有的东西，直到会话记录下它；
+    /// 回答是给最后一条消息的发送人的。
     pub(super) fn joined(asked: Vec<Self>) -> PendingInput {
         let mut texts = Vec::with_capacity(asked.len());
         let mut images = Vec::new();
@@ -127,14 +117,14 @@ impl Asked {
     }
 }
 
-/// How the task of a running conversation ended: a prompt's run, or `/compact`'s.
+/// 运行中的对话的任务如何结束：提示词的运行，或 `/compact` 的。
 pub(super) enum Finished {
     Run(RunReport),
     Compaction(compaction::Report),
 }
 
 impl Finished {
-    /// Whether it ended because it was cancelled: by `/cancel`, by `/new` or by the stop.
+    /// 是否因为被取消而结束：被 `/cancel`、`/new` 或停机取消。
     pub(super) fn cancelled(&self) -> bool {
         match self {
             Self::Run(report) => report.outcome == RunOutcome::Cancelled,
@@ -142,7 +132,7 @@ impl Finished {
         }
     }
 
-    /// What its responses used, those of failed attempts and summaries included.
+    /// 它的各次回应的用量，包括失败的尝试与摘要的回应。
     pub(super) fn usage(&self) -> &Usage {
         match self {
             Self::Run(report) => &report.usage,
@@ -150,8 +140,7 @@ impl Finished {
         }
     }
 
-    /// What the operator's metrics count of it, a run of the conversation `key` that took
-    /// `duration_ms`.
+    /// 运维人员的指标对它统计的内容：对话 `key` 的一次运行，用时 `duration_ms`。
     pub(super) fn record(&self, key: &SessionKey, duration_ms: u64) -> RunRecord {
         let (end, model_requests) = match self {
             Self::Run(report) => (RunEnd::Prompt(report.outcome), report.model_requests),
@@ -167,20 +156,19 @@ impl Finished {
     }
 }
 
-/// The message that says that the conversation's work goes on ([`Replies::working`]), which
-/// what ends the work takes the place of.
+/// 说明对话的工作还在进行的消息（[`Replies::working`]），工作结束时的内容会取代它。
 pub(super) enum Status {
-    /// Posting it failed: what ends the work is posted on its own.
+    /// 发送它失败了：工作结束时的内容单独发出。
     Missing,
-    /// Nothing was posted after it: what ends the work replaces it.
+    /// 它之后没有发过别的：工作结束时的内容替换它。
     Latest(MessageRef),
-    /// An approval card was posted after it: an answer goes below the card, where it is read
-    /// last, and the status says so ([`Replies::answer_below`]); a notice replaces it.
+    /// 它之后发了一张审批卡片：回答发在卡片下面，这样最后读到，
+    /// 状态说明这一点（[`Replies::answer_below`]）；通知则替换它。
     Covered(MessageRef),
 }
 
 impl Status {
-    /// An approval card was posted after the status.
+    /// 状态之后发了一张审批卡片。
     pub(super) fn cover(&mut self) {
         *self = match std::mem::replace(self, Self::Missing) {
             Self::Latest(posted) | Self::Covered(posted) => Self::Covered(posted),
@@ -189,8 +177,8 @@ impl Status {
     }
 }
 
-/// Where the conversation posts and reports. Separate from the worker (`worker.rs`) so that
-/// posting borrows only these fields while the worker's own state stays with the worker.
+/// 对话往哪里发消息和报告。与 worker（`worker.rs`）分开，这样发送只借用这些字段，worker
+/// 自己的状态仍归 worker。
 pub(super) struct Outlet {
     pub(super) key: SessionKey,
     pub(super) to: Destination,
@@ -199,21 +187,20 @@ pub(super) struct Outlet {
 }
 
 impl Outlet {
-    /// Post text in the conversation. A failure is reported to the operator and returns `None`.
+    /// 在对话中发文本。失败会报告给运维人员，并返回 `None`。
     pub(super) async fn post(&self, text: String) -> Option<MessageRef> {
         self.send(&Post::Text(text)).await
     }
 
-    /// Post `message` in the conversation. A failure is reported to the operator and returns
-    /// `None`.
+    /// 在对话中发 `message`。失败会报告给运维人员，并返回 `None`。
     async fn send(&self, message: &Post) -> Option<MessageRef> {
         self.shared
             .bounded(Some(&self.key), "post", self.channel.send(&self.to, message))
             .await
     }
 
-    /// Whether the day's usage, of all chats or of this conversation's, leaves no room for
-    /// new work here; the conversation is then told so ([`Replies::daily_limit`]).
+    /// 当天的用量（所有聊天的或本对话所在聊天的）是否已没有余量在这里开始新工作；
+    /// 是的话告诉对话（[`Replies::daily_limit`]）。
     pub(super) async fn daily_limit_refuses(&self) -> bool {
         let reached = self.shared.daily_limit_reached(&self.key.platform, &self.key.chat);
         if reached {
@@ -222,13 +209,13 @@ impl Outlet {
         reached
     }
 
-    /// Count `usage`, what work of this conversation used, as the day's.
+    /// 把本对话的工作所用的 `usage` 计入当天。
     pub(super) async fn spend(&self, usage: &Usage) {
         self.shared.spend(&self.key, usage).await;
     }
 
-    /// Post that the work goes on ([`Replies::working`]), kept before the work goes on:
-    /// should the process end from here on, the next start replaces it.
+    /// 发出工作还在进行的消息（[`Replies::working`]），并在工作继续之前保存下来：此后进程若结束，
+    /// 下次启动会替换它。
     pub(super) async fn post_status(&self) -> Status {
         match self.post(self.replies().working.clone()).await {
             Some(status) => {
@@ -239,8 +226,7 @@ impl Outlet {
         }
     }
 
-    /// Replace a posted message; false when it was not replaced. A failure is reported to the
-    /// operator.
+    /// 替换一条已发的消息；没有替换时为 false。失败会报告给运维人员。
     pub(super) async fn replace(&self, posted: &MessageRef, replacement: &Replacement) -> bool {
         let act = format!("update message {}", posted.id);
         self.shared
@@ -249,15 +235,13 @@ impl Outlet {
             .is_some()
     }
 
-    /// Open the conversation's session, or create its first one. Only that first session,
-    /// created for `mention`, records what was said before it ([`Self::said_before`]), which
-    /// is read before the session is made: a session either starts with what came before or
-    /// is not made. A session the conversation has already, such as one `/new` started, is
-    /// opened as it is, however little it holds.
+    /// 打开对话的会话，或创建它的第一个会话。只有为 `mention`
+    /// 创建的第一个会话会记录在它之前说过的内容（[`Self::said_before`]），
+    /// 这些内容在创建会话之前读取：会话要么带着之前的内容开始，要么不创建。对话已有的会话（例如
+    /// `/new` 开始的）原样打开，不管里面内容多少。
     ///
-    /// A session the store no longer has, such as one whose file was removed, is reported
-    /// and replaced as if the conversation were new; any other failure is the caller's to
-    /// report, and the next message tries again.
+    /// 存储里已经没有的会话（例如文件被删除的），报告后当作新对话替换；其他失败由调用方报告，
+    /// 下一条消息会再试。
     pub(super) async fn open(&self, mention: Option<&MessageRef>) -> Result<Opened, String> {
         let shared = &self.shared;
         if let Some(id) = shared.session_of(&self.key) {
@@ -283,8 +267,7 @@ impl Outlet {
         Ok(opened)
     }
 
-    /// Whether the store still has the conversation's session `id`. A store that cannot
-    /// tell counts as having it, so that a passing failure never starts a new session.
+    /// 存储里是否还有对话的会话 `id`。无法判断的存储算作有，这样一时的失败永远不会开始新会话。
     async fn still_kept(&self, id: &str) -> bool {
         let query = TranscriptQuery {
             labels: self.key.labels(),
@@ -296,21 +279,20 @@ impl Outlet {
         }
     }
 
-    /// Create a session with the conversation's labels, which is its latest one from now
-    /// on; the earlier ones are kept.
+    /// 创建一个带对话标签的会话，从此它就是对话最新的会话；之前的会话保留。
     pub(super) async fn create(&self) -> Result<Opened, String> {
         let options = SessionOptions {
             labels: self.key.labels(),
             ..SessionOptions::new(&self.shared.cwd)
         };
         let created = self.shared.agent_of(&self.key).create_session(options).await;
-        // The whole chain of causes.
+        // 完整的原因链。
         let session = created.map_err(|error| format!("{error:#}"))?;
         self.shared.go_on_in(&self.key, session.id());
         Ok(self.hold(session))
     }
 
-    /// `session`, as the conversation holds it.
+    /// 对话所持有的 `session`。
     fn hold(&self, session: Session) -> Opened {
         Opened {
             session,
@@ -318,21 +300,19 @@ impl Outlet {
         }
     }
 
-    /// A new session in place of `open`, the one held so far, said in the conversation: the
-    /// session the conversation holds from now on. Created at once, it is the conversation's
-    /// latest session whatever happens before the next message: a conversation that is
-    /// released, or a process that restarts, goes on in it. A session that cannot be created
-    /// is reported in the conversation, which then stays in `open`, as it does when `stop`,
-    /// the server stopping, ends the wait.
+    /// 取代 `open`（此前持有的会话）的新会话，并在对话中说明：这是对话从此持有的会话。它立即创建，
+    /// 所以不管下一条消息之前发生什么，它都是对话最新的会话：对话被释放或进程重启后，
+    /// 都在它里面继续。无法创建会话时在对话中报告，对话仍留在 `open` 中；`stop`（服务端停止）
+    /// 结束等待时也是如此。
     pub(super) async fn start_over(&self, open: Option<Opened>, stop: &CancellationToken) -> Option<Opened> {
         let created = tokio::select! {
-            // The command stays in the backlog, for the next start.
+            // 命令留在 backlog 中，等下次启动。
             () = stop.cancelled() => return open,
             created = self.create() => created,
         };
         match created {
             Ok(opened) => {
-                // The session held so far is closed here; it stays in the store.
+                // 此前持有的会话在这里关闭；它仍留在存储中。
                 drop(open);
                 self.post(self.replies().new_session.clone()).await;
                 Some(opened)
@@ -344,9 +324,9 @@ impl Outlet {
         }
     }
 
-    /// Answer `/cancel`, which dropped `dropped` inputs that were asked: that it cancelled them
-    /// ([`Replies::cancelled`]), or, with none dropped, that there was nothing to cancel
-    /// ([`Replies::nothing_to_cancel`]).
+    /// 回答 `/cancel`，它丢弃了 `dropped` 条已提出的输入：
+    /// 说明已取消它们（[`Replies::cancelled`]），
+    /// 一条也没丢弃时说明没有可取消的（[`Replies::nothing_to_cancel`]）。
     pub(super) async fn answer_cancel(&self, dropped: usize) {
         let replies = self.replies();
         let text = if dropped == 0 {
@@ -357,21 +337,20 @@ impl Outlet {
         self.post(text).await;
     }
 
-    /// Tell the conversation, and the operator, that its session could not be opened.
+    /// 告诉对话和运维人员，它的会话打不开。
     pub(super) async fn cannot_open(&self, error: &str) {
         self.post(format!("{}{error}", self.replies().cannot_open)).await;
         self.failed(format!("cannot open the session: {error}"));
     }
 
-    /// Post the card of an approval request. An error says why nobody can decide.
+    /// 发出审批请求的卡片。错误说明为什么没人能做决定。
     pub(super) async fn post_card(&self, card: &Post) -> Result<MessageRef, String> {
         let post = self.channel.send(&self.to, card);
         timed("post the approval request", post).await
     }
 
-    /// Run `prompt` in `session` to its end, as the task of a run does. Its approvals, and the
-    /// answers it goes on from, go to the worker through `updates`; `stop`, the server
-    /// stopping, cancels the run, which is still read to its end.
+    /// 在 `session` 中把 `prompt` 运行到结束，就像运行的任务那样。它的审批，以及它接着继续的回答，
+    /// 经 `updates` 交给 worker；`stop`（服务端停止）取消这次运行，运行仍会被读到结束。
     pub(super) fn run(
         &self,
         session: &Session,
@@ -390,8 +369,8 @@ impl Outlet {
         }
     }
 
-    /// Summarize the earlier part of `session` to the compaction's end, as the task of
-    /// `/compact` does; `stop` cancels it as it cancels a run.
+    /// 摘要 `session` 的较早部分，直到摘要结束，就像 `/compact` 的任务那样；`stop`
+    /// 像取消运行一样取消它。
     pub(super) fn compact(
         &self,
         session: &Session,
@@ -405,8 +384,8 @@ impl Outlet {
         }
     }
 
-    /// Put `ending` where the status was, or, for an answer once a card covers the status,
-    /// below the card; post it on its own when no status was posted.
+    /// 把 `ending` 放到状态所在的位置；若是回答且状态已被卡片盖住，则放到卡片下面；
+    /// 没有发过状态时单独发出。
     pub(super) async fn end(&self, ending: Ending, status: Status) {
         let ending = match ending {
             Ending::Answer(answer) if answer.chars().count() > self.shared.long_answer_chars.get() => {
@@ -425,9 +404,8 @@ impl Outlet {
         }
     }
 
-    /// Post `answer`, too long to read as messages, as a Markdown file: what ends the work is
-    /// then a note that says so, or the answer itself when the file could not be posted, which
-    /// is reported to the operator.
+    /// 把太长、不适合以消息阅读的 `answer` 以 Markdown 文件发出：
+    /// 工作结束时的内容就是一条说明此事的提示；文件发不出时则是回答本身，并报告给运维人员。
     async fn attach(&self, answer: String) -> Ending {
         let file = Attachment {
             name: ANSWER_FILE.into(),
@@ -441,17 +419,14 @@ impl Outlet {
         }
     }
 
-    /// Replace the status `posted` with `text`, or post `text` when the status could not be
-    /// replaced.
+    /// 用 `text` 替换状态 `posted`，状态无法替换时发出 `text`。
     async fn replace_status(&self, text: String, posted: MessageRef) {
-        // Forgotten first: should the process end between the two, the status still says
-        // the work goes on, as it did before statuses were kept; the other order could have
-        // the next start replace this text.
+        // 先忘掉：进程若在两步之间结束，状态仍说工作还在进行，就像保存状态之前那样；
+        // 反过来的顺序可能让下次启动替换掉这段文字。
         self.shared.forget_status(&self.key, &posted).await;
         let replacement = Replacement::Text(text);
-        // Forgotten, the status would say the work goes on for good. An update that failed
-        // after the platform took it, as one that timed out may have, shows the text twice:
-        // better than never.
+        // 状态已经忘掉，不另发的话它会一直说工作还在进行。
+        // 平台已经收下却仍算失败的更新（超时的更新可能如此）会让文字出现两次：总比从不出现好。
         if !self.replace(&posted, &replacement).await
             && let Replacement::Text(text) = replacement
         {
@@ -459,17 +434,15 @@ impl Outlet {
         }
     }
 
-    /// Post `answer` below what covers the status `posted`, and have the status say so. An
-    /// answer that could not be posted replaces the status instead.
+    /// 把 `answer` 发在盖住状态 `posted` 的内容下面，并让状态说明这一点。回答发不出时改为替换状态。
     async fn answer_below(&self, answer: String, posted: MessageRef) {
-        // Forgotten first, as in `replace_status`.
+        // 先忘掉，同 `replace_status`。
         self.shared.forget_status(&self.key, &posted).await;
         let message = Post::Text(answer);
         let text = if self.send(&message).await.is_some() {
             self.replies().answer_below.clone()
         } else if let Post::Text(answer) = message {
-            // Not posted: the answer takes the status's place, above the card, rather than
-            // nowhere.
+            // 没发出：回答占据状态的位置，在卡片上面，总比哪里都没有好。
             answer
         } else {
             unreachable!("the answer is posted as text");
@@ -481,8 +454,7 @@ impl Outlet {
         self.shared.failed(Some(&self.key), error);
     }
 
-    /// `text` as the model reads it: in a group, after its sender's name, since several
-    /// people talk there.
+    /// 模型读到的 `text`：在群里前面加上发送人的名字，因为那里有好几个人说话。
     pub(super) async fn attributed(&self, sender: &UserId, text: &str) -> String {
         if self.key.thread.is_none() {
             return text.to_string();
@@ -491,10 +463,9 @@ impl Outlet {
         format!("{name}: {text}")
     }
 
-    /// The images of `message` the model can see, fetched from the platform and fitted to the
-    /// model APIs' limits, and a line for each one it cannot, which says why: one beyond
-    /// [`MAX_IMAGES`], one that is not an image the APIs take, and one that could not be
-    /// fetched within the outbound timeout, which is also reported to the operator.
+    /// `message` 中模型能看到的图片，从平台取回并按模型 API 的上限调整；看不到的每张写一行原因：
+    /// 超出 [`MAX_IMAGES`] 的、不是 API 接受的图片的，
+    /// 以及没能在出站超时内取回的（后者也报告给运维人员）。
     pub(super) async fn images(&self, message: &MessageRef, attached: &[ImageRef]) -> (Vec<Image>, Vec<String>) {
         let mut images = Vec::new();
         let mut notes = Vec::new();
@@ -521,8 +492,7 @@ impl Outlet {
         (images, notes)
     }
 
-    /// Show the sender that a message reached the run that is answering. A failure is
-    /// reported to the operator.
+    /// 向发送人表示消息已送到正在回答的运行。失败会报告给运维人员。
     pub(super) async fn acknowledge(&self, message: &MessageRef) {
         let act = format!("acknowledge message {}", message.id);
         self.shared
@@ -530,16 +500,13 @@ impl Outlet {
             .await;
     }
 
-    /// What was said before `mention`, the mention of the bot that starts the conversation's
-    /// first session, as the model reads it: the first answer then knows the talk it joins.
-    /// In a thread someone else started, the thread; for a mention posted in the chat itself,
-    /// which starts its thread, what was said in the chat since the bot was last mentioned
-    /// there, by the messages the platform keeps, not by a mark of the server's own. Nothing
-    /// in a direct chat, and nothing when the platform cannot give it, which is reported.
+    /// `mention`（开始对话第一个会话的那次 @ 机器人）之前说过的内容，按模型读取的形式：
+    /// 这样第一次回答就知道它加入的是什么讨论。在别人开的线程里，读这个线程；对直接发在聊天里、
+    /// 会开出线程的 @，读机器人上次在那里被 @ 之后聊天里说的内容，依据平台保存的消息，
+    /// 而不是服务端自己的标记。私聊里没有，平台给不出时也没有，后者会报告。
     ///
-    /// A thread is read up to now, which can be well after `mention` when the session waited
-    /// for a run slot; what came after it is cut off, as it reaches the session as messages
-    /// of its own. When `mention` is not among the messages read, all of them are kept.
+    /// 线程读到现在为止，会话等运行名额时这可能比 `mention` 晚很多；其后的内容被截掉，
+    /// 因为它们会作为单独的消息进入会话。读到的消息里没有 `mention` 时，全部保留。
     async fn said_before(&self, mention: &MessageRef) -> Vec<String> {
         let Some(thread) = &self.key.thread else {
             return Vec::new();
@@ -553,7 +520,7 @@ impl Outlet {
             let history = self.shared.bounded(Some(&self.key), "read the thread", read).await;
             history.map(|history| before(history, mention))
         };
-        // A failure was reported; the conversation goes on without the earlier messages.
+        // 失败已报告；对话在没有之前消息的情况下继续。
         let Some(history) = history else {
             return Vec::new();
         };
@@ -569,7 +536,7 @@ impl Outlet {
     }
 }
 
-/// The messages of `history` before `mention`; all of them when `mention` is not among them.
+/// `history` 中 `mention` 之前的消息；`mention` 不在其中时为全部。
 fn before(mut history: Vec<Said>, mention: &MessageRef) -> Vec<Said> {
     if let Some(position) = history.iter().position(|said| said.id == mention.id) {
         history.truncate(position);
@@ -577,9 +544,8 @@ fn before(mut history: Vec<Said>, mention: &MessageRef) -> Vec<Said> {
     history
 }
 
-/// The messages of `history` after the latest one meant for the bot: what was said since the
-/// bot was last mentioned, which that mention's conversation has not read. All of them when
-/// none is meant for the bot.
+/// `history` 中最近一条发给机器人的消息之后的消息：机器人上次被 @ 之后说的内容，那次 @
+/// 的对话还没有读过。没有发给机器人的消息时为全部。
 fn since_last_mention(mut history: Vec<Said>) -> Vec<Said> {
     if let Some(last) = history.iter().rposition(|said| said.addressee == Addressee::Bot) {
         history.drain(..=last);
@@ -587,18 +553,17 @@ fn since_last_mention(mut history: Vec<Said>) -> Vec<Said> {
     history
 }
 
-/// What the model reads of `image` when it cannot see it, and why.
+/// 模型看不到 `image` 时读到的关于它的内容，以及原因。
 fn unusable(image: &ImageRef, reason: &str) -> String {
     format!("[image {} could not be used: {reason}]", image.name)
 }
 
-/// What the model reads of `image`, attached to a message the bot does not answer, whose
-/// images it does not fetch.
+/// 模型读到的关于 `image` 的内容，该图片附在机器人不回答的消息上，这类消息的图片不取回。
 pub(super) fn unshown(image: &ImageRef) -> String {
     format!("[image {} not shown]", image.name)
 }
 
-/// `text` with `notes` after it, a line each.
+/// `text` 后接 `notes`，每条一行。
 pub(super) fn with_notes(text: &str, notes: &[String]) -> String {
     if notes.is_empty() {
         return text.to_string();
@@ -611,8 +576,7 @@ pub(super) fn with_notes(text: &str, notes: &[String]) -> String {
     }
 }
 
-/// What someone said without the bot answering, as the session records it: the model reads
-/// it with the next prompt.
+/// 有人说了话而机器人没有回答，按会话记录的形式：模型在下一个提示词时读到它。
 pub(super) fn said(content: String) -> CustomMessage {
     CustomMessage {
         custom_type: CustomType::new(SAID_TYPE).expect("the constant is not blank"),

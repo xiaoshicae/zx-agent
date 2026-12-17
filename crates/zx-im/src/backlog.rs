@@ -1,9 +1,8 @@
-//! The backlog: each message a channel receives, kept from its arrival until it is handled,
-//! so that a crash, a kill or a stop loses none, and a message delivered again is known for
-//! one. The trait [`Backlog`], the server's default [`MemoryBacklog`], and what a message is
-//! kept as.
+//! backlog：通道收到的每条消息从到达起一直保存到处理完，这样崩溃、被杀或停止都不会丢消息，
+//! 再次投递的消息也能认出来。包括 trait [`Backlog`]、服务的默认实现 [`MemoryBacklog`]，
+//! 以及消息保存成的形式。
 //!
-//! - `files`: the backlog of the program `zx-im`, a file per message
+//! - `files`：程序 `zx-im` 的 backlog，每条消息一个文件
 
 mod files;
 
@@ -18,17 +17,15 @@ use zx_util::sync::lock;
 pub(crate) use self::files::BacklogFiles;
 use crate::{Addressee, ChatId, ChatKind, Destination, ImageRef, Inbound, MessageId, ThreadId, UserId};
 
-/// Handled messages a [`MemoryBacklog`] remembers, to know them when they are delivered
-/// again: platforms redeliver only for a short while, and this covers far more messages than
-/// arrive in that time.
+/// [`MemoryBacklog`] 记住的已处理消息数，用来在它们再次投递时认出来：平台只在很短的时间内重新投递，
+/// 而这个数目远超这段时间里到达的消息。
 const REMEMBERED: usize = 1024;
-/// How long a backlog that outlives the process knows a handled message, so that a delivery
-/// of it again is not handled twice: Slack retries a delayed event "once per hour for 24
-/// hours" (Events API, "Delayed events retry"), longer than its other retries and Feishu's.
+/// 比进程活得久的 backlog 记住一条已处理消息的时长，使它再次投递时不被处理两次：Slack
+/// 对延迟的事件“每小时重试一次，持续 24 小时”（Events API，“Delayed events retry”），
+/// 比它的其他重试和飞书的重试都长。
 pub(crate) const HANDLED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// A message, as the backlog names it: the platform it arrived on, its chat, and its ID
-/// there.
+/// backlog 对一条消息的称呼：它到达的平台、所在的聊天，以及它在那里的 ID。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MessageKey {
     pub platform: String,
@@ -36,51 +33,44 @@ pub struct MessageKey {
     pub message: MessageId,
 }
 
-/// Whether a message is new to the backlog ([`Backlog::keep`]).
+/// 一条消息对 backlog 来说是否是新的（[`Backlog::keep`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
-    /// Kept now: the message is to be handled.
+    /// 刚存入：这条消息要处理。
     New,
-    /// Kept already, or handled lately: the platform delivered it again, and it is not
-    /// handled twice.
+    /// 已经存过，或最近处理过：平台再次投递了它，不处理两次。
     Again,
 }
 
-/// Keeps each message from its arrival until it is handled
-/// ([`ServerConfig::backlog`](crate::ServerConfig::backlog)).
+/// 把每条消息从到达起保存到处理完（[`ServerConfig::backlog`](crate::ServerConfig::backlog)）。
 ///
-/// A channel keeps a message before it acknowledges the delivery
-/// ([`Inlet::keep`](crate::Inlet::keep)). The server completes it once it is handled: written
-/// into its session, answered without a run, as a command or a refusal is, or dropped on
-/// purpose, as `/cancel` drops what was steered. What the server has not handled when it
-/// stops stays pending; as it starts, the server handles what is pending, in the order kept,
-/// before anything new. The backlog does not read a message's `record`, which is the
-/// server's.
+/// 通道先存入消息，再确认投递（[`Inlet::keep`](crate::Inlet::keep)）。
+/// 服务处理完一条消息后将它标为完成：写进它的会话、不经运行就作了回答（如命令或拒绝），
+/// 或有意丢弃（如 `/cancel` 丢弃插话）。服务停止时还没处理的消息保持待处理；
+/// 服务启动时先按存入顺序处理待处理的消息，再处理新消息。backlog 不读消息的 `record`，
+/// 那是服务的数据。
 #[async_trait]
 pub trait Backlog: Send + Sync {
-    /// Keep the message `key`, described by `record`. [`Kept::Again`], keeping nothing, when
-    /// `key` is pending, or was completed lately: how lately is the backlog's to say, but at
-    /// least as long as platforms deliver a message again.
+    /// 存入由 `record` 描述的消息 `key`。`key` 正待处理或最近已完成时返回 [`Kept::Again`]，
+    /// 什么也不存：多近算“最近”由 backlog 决定，但至少要覆盖平台会再次投递消息的时长。
     async fn keep(&self, key: &MessageKey, record: &str) -> Result<Kept, String>;
 
-    /// The message `key` is handled. Completing a message that is not pending succeeds.
+    /// 消息 `key` 已处理完。完成一条不在待处理中的消息也算成功。
     async fn complete(&self, key: &MessageKey) -> Result<(), String>;
 
-    /// The messages pending, with their records, in the order kept. The server calls this
-    /// once, before any channel runs.
+    /// 待处理的消息及其记录，按存入顺序排列。服务在任何通道运行之前调用一次。
     async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String>;
 }
 
-/// A [`Backlog`] in memory, the server's default: it knows a message delivered again while
-/// the process lives, and keeps nothing across a restart, so a crash, a kill or a stop loses
-/// what is not handled yet.
+/// 内存中的 [`Backlog`]，服务的默认实现：进程存活期间能认出再次投递的消息，重启后什么也不保留，
+/// 所以崩溃、被杀或停止会丢失还没处理的消息。
 pub struct MemoryBacklog {
     kept: Mutex<Memory>,
 }
 
-/// What a [`MemoryBacklog`] holds.
+/// [`MemoryBacklog`] 保存的内容。
 struct Memory {
-    /// The messages pending, in the order kept. As many as the server's limits let wait.
+    /// 待处理的消息，按存入顺序排列。数量以服务的上限允许排队的为限。
     pending: Vec<(MessageKey, String)>,
     handled: Seen,
 }
@@ -119,7 +109,7 @@ impl Backlog for MemoryBacklog {
     }
 }
 
-/// Messages handled recently, the oldest forgotten first.
+/// 最近处理过的消息，最早的先忘掉。
 struct Seen {
     order: VecDeque<MessageKey>,
     keys: HashSet<MessageKey>,
@@ -127,7 +117,7 @@ struct Seen {
 }
 
 impl Seen {
-    /// Remember the last `capacity` messages.
+    /// 记住最近的 `capacity` 条消息。
     fn new(capacity: usize) -> Self {
         Self {
             order: VecDeque::new(),
@@ -140,7 +130,7 @@ impl Seen {
         self.keys.contains(key)
     }
 
-    /// Remember `key`, forgetting the oldest beyond the capacity.
+    /// 记住 `key`，超出容量时忘掉最早的。
     fn insert(&mut self, key: &MessageKey) {
         if !self.keys.insert(key.clone()) {
             return;
@@ -154,24 +144,23 @@ impl Seen {
     }
 }
 
-/// What the backlog keeps of a message besides its key: the rest of [`Inbound::Message`].
+/// backlog 在键之外为消息保存的内容：[`Inbound::Message`] 的其余部分。
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Record {
-    /// `None` for a message posted in the chat itself.
+    /// 直接发在聊天里的消息为 `None`。
     thread: Option<String>,
     chat_kind: ChatKind,
     addressee: Addressee,
     sender: String,
     text: String,
-    /// The images attached, by what the platform calls them, not their bytes, which the
-    /// channel fetches when the message is answered.
+    /// 附带的图片，存的是平台对它们的称呼而非字节；回答这条消息时由通道去取字节。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     images: Vec<ImageRef>,
 }
 
-/// The key and the record the backlog keeps for `event`, which arrived on `platform`; `None`
-/// for a click, which is not kept: approvals end with the process that asked.
+/// 从 `platform` 到达的 `event` 在 backlog 中保存的键与记录；点击返回 `None`，不保存：
+/// 审批随发起它的进程一起结束。
 pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, String)> {
     match event {
         Inbound::Message {
@@ -203,8 +192,7 @@ pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, Str
     }
 }
 
-/// The message `key` that `record` describes, as it arrived; an error for a record that is
-/// not one.
+/// `record` 描述的消息 `key`，还原为到达时的样子；记录不是消息时报错。
 pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Inbound, String> {
     let record: Record = serde_json::from_str(record)
         .map_err(|error| format!("the backlog's record of message {} is not one: {error}", key.message))?;
@@ -240,7 +228,7 @@ mod tests {
         backlog.complete(&key("m1")).await.unwrap();
         assert_eq!(backlog.pending().await.unwrap(), [(key("m2"), "two".to_string())]);
         assert_eq!(backlog.keep(&key("m1"), "one").await, Ok(Kept::Again));
-        // Completing what is not pending changes nothing.
+        // 完成不在待处理中的消息不改变任何东西。
         backlog.complete(&key("m3")).await.unwrap();
         assert_eq!(backlog.pending().await.unwrap().len(), 1);
     }

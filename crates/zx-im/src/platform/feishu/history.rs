@@ -1,7 +1,6 @@
-//! What was said before the bot's first answer in a conversation, read through the message
-//! APIs: a topic, or a group since the bot was last mentioned there. Reading a group's
-//! messages as the app needs the permission to read every group message
-//! (`im:message.group_msg`), as the documentation of these APIs says.
+//! 对话中机器人第一次回答之前说过的话，经消息 API 读取：一个话题，或群里自上次 @ 机器人以来的消息。
+//! 以应用身份读取群消息需要读取群里全部消息的权限（`im:message.group_msg`），这些 API
+//! 的文档里写明了这一点。
 
 use reqwest::Method;
 use serde_json::Value;
@@ -11,15 +10,13 @@ use super::events::text_and_images;
 use crate::platform::report;
 use crate::{Addressee, Destination, ImError, MessageId, MessageRef, Said, UserId};
 
-/// Messages asked for in one page of the message list: the most it gives (`page_size`,
-/// "取值范围：1 ～ 50").
+/// 消息列表一页要取的消息数：它给出的上限（`page_size`，“取值范围：1 ～ 50”）。
 const PAGE_MESSAGES: &str = "50";
 
 impl FeishuChannel {
-    /// The topic of `at`, oldest first, at most the `limit` latest messages: its root, read by
-    /// itself for the topic it names, and one page of the topic's messages, the latest first.
-    /// A root that names no topic, such as a message quoted by a reply outside topics, is all
-    /// there is.
+    /// `at` 所在的话题，从旧到新，最多是最新的 `limit` 条消息：单独读取根消息以得到它指向的话题，
+    /// 再读取话题消息的一页（最新的在前）。
+    /// 根消息不指向任何话题时（例如话题之外的回复所引用的消息），就只有根消息本身。
     pub(super) async fn topic_history(&self, at: &Destination, limit: usize) -> Result<Vec<Said>, ImError> {
         let Some(root) = &at.thread else {
             return Ok(Vec::new());
@@ -31,7 +28,7 @@ impl FeishuChannel {
             let page = self
                 .list(&[("container_id_type", "thread"), ("container_id", topic)])
                 .await?;
-            // The documentation does not say whether the root is among them.
+            // 文档没有说明根消息是否在其中。
             let replies = items(&page).filter(|item| item["message_id"] != root["message_id"]);
             latest.extend(replies.filter_map(|item| self.said(item, me)));
         }
@@ -41,18 +38,16 @@ impl FeishuChannel {
         Ok(latest)
     }
 
-    /// What was said in the group of `mention` itself before it, oldest first, at most the
-    /// `limit` latest messages: the mention is read for its time, then one page of the
-    /// group's messages up to that time, the latest first. A topic is in the page by its root
-    /// only ("通过 chat 容器类型仅能获取到话题的根消息").
+    /// `mention` 所在群里在它之前说过的话，从早到晚，至多最新的 `limit` 条：先读这条 @ 消息取得
+    /// 它的时间，再读群里截至那时的一页消息，最新的在前。话题在这一页里只有根消息（“通过 chat
+    /// 容器类型仅能获取到话题的根消息”）。
     pub(super) async fn group_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
         let me = self.me().await;
         let found = self.message(&mention.id).await?;
         let sent = sent_ms(&found)
             .ok_or_else(|| ImError::Transport(format!("feishu: message {} has no create_time", mention.id)))?;
-        // `end_time` counts seconds: the one after the mention's keeps its second in, whether
-        // the bound is inclusive or not; what came after it within that second is left out
-        // below.
+        // `end_time` 以秒计：取 @ 消息所在秒的下一秒，无论边界是否包含在内，都能把那一秒纳入；
+        // 那一秒内在 @ 之后到来的消息在下面剔除。
         let end = (sent / 1000 + 1).to_string();
         let chat = mention.at.chat.0.as_str();
         let page = self
@@ -73,27 +68,26 @@ impl FeishuChannel {
         Ok(latest)
     }
 
-    /// The message `id` as the message API gives it.
+    /// 消息 API 给出的消息 `id`。
     async fn message(&self, id: &MessageId) -> Result<Value, ImError> {
         let path = format!("/open-apis/im/v1/messages/{}", id.0);
         let answer = self.api(Method::GET, &path, &[], None).await?;
-        // A merged forward comes first, the messages it holds after it.
+        // 合并转发的消息在前，它包含的消息在后。
         answer["data"]["items"]
             .get(0)
             .cloned()
             .ok_or_else(|| ImError::Transport(format!("feishu {path}: no message in the answer")))
     }
 
-    /// One page of the messages of the chat or topic `container` names, the latest first.
+    /// `container` 指向的聊天或话题中消息的一页，最新的在前。
     async fn list(&self, container: &[(&str, &str)]) -> Result<Value, ImError> {
         let mut args = vec![("sort_type", "ByCreateTimeDesc"), ("page_size", PAGE_MESSAGES)];
         args.extend_from_slice(container);
         Ok(self.api(Method::GET, "/open-apis/im/v1/messages", &args, None).await?)
     }
 
-    /// The bot's open_id, which a mention of it names, asked for once from the bot
-    /// information API, which needs no permission, only the bot capability. `None` when it
-    /// cannot be had, which is reported: no message is then taken as meant for the bot.
+    /// 机器人的 open_id（@ 它时用的标识），向机器人信息 API 问一次；这个 API 不需要权限，
+    /// 只需要机器人能力。拿不到时为 `None`，并会报告：此时不把任何消息当作发给机器人的。
     async fn me(&self) -> Option<&str> {
         if let Some(me) = self.me.get() {
             return Some(me.as_str());
@@ -116,12 +110,11 @@ impl FeishuChannel {
         }
     }
 
-    /// What `item`, a message as the message APIs give it, says, who said it and for whom;
-    /// `None` for one deleted, posted by this app, or without text, such as an image or a
-    /// card.
+    /// `item`（消息 API 给出的一条消息）说了什么、谁说的、对谁说的；已删除的、本应用发的，
+    /// 或没有文本的（例如图片或卡片）为 `None`。
     fn said(&self, item: &Value, me: Option<&str>) -> Option<Said> {
         let sender = &item["sender"];
-        // An app posts with its App ID.
+        // 应用以其 App ID 发消息。
         let own = sender["sender_type"] == "app" && sender["id"] == self.config.app_id.as_str();
         if own || item["deleted"] == true {
             return None;
@@ -132,7 +125,7 @@ impl FeishuChannel {
         if text.is_empty() {
             return None;
         }
-        // A mention names the open_id of whom it mentions, a bot's too.
+        // @ 写的是被 @ 者的 open_id，机器人也一样。
         let addressee = if sender["sender_type"] != "user" {
             Addressee::Others
         } else if me.is_some_and(|me| mentions.iter().any(|mention| mention["id"] == me)) {
@@ -151,7 +144,7 @@ impl FeishuChannel {
     }
 }
 
-/// The messages of a list answer.
+/// 列表回应中的消息。
 fn items(page: &Value) -> impl Iterator<Item = &Value> {
     page["data"]["items"].as_array().into_iter().flatten()
 }

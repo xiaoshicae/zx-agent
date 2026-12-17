@@ -1,5 +1,4 @@
-//! What arrives over Socket Mode, messages and button clicks, a thread's history,
-//! and the escaped text and blocks the channel posts.
+//! 经 Socket Mode 到达的内容（消息与按钮点击）、线程的历史，以及通道发出的转义后的文本与 block。
 
 use serde_json::{Value, json};
 use zx_agent::events::ApprovalResult;
@@ -11,22 +10,22 @@ use crate::{
     MessageId, Said, ThreadId, UserId,
 };
 
-/// The types of the files passed on as images: those the model APIs take.
+/// 作为图片转交的文件类型：模型 API 接受的那些。
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// The bot as `auth.test` names it, which tells its own posts from everyone else's.
+/// `auth.test` 给出的机器人身份，用来区分它自己发的消息与其他人发的。
 #[derive(Default)]
 pub(super) struct Me {
-    /// Its user ID, which a mention of it names.
+    /// 它的用户 ID，@ 它时用的就是这个。
     pub(super) user: Option<String>,
-    /// Its bot ID, which its posts carry, some of them without its user ("bot_message": "it
-    /// has no associated user"). Other bots are heard only once it is known.
+    /// 它的 bot ID，它发的消息都带着，其中有些不带它的用户（“bot_message”：“it has no associated
+    /// user”）。知道这个 ID 之后才会听到其他机器人。
     pub(super) bot: Option<String>,
 }
 
 impl Me {
-    /// Whether `message` is said by someone else: not an edit or a join, not the bot's own
-    /// post, and another bot's only when the bot can tell it from its own.
+    /// `message` 是否是别人说的话：不是编辑或加入，不是机器人自己发的；
+    /// 另一个机器人的消息只在机器人能把它与自己的区分开时才算。
     fn hears(&self, message: &Value) -> bool {
         let mine = |own: &Option<String>, field: &str| own.is_some() && message[field].as_str() == own.as_deref();
         let own = mine(&self.user, "user") || mine(&self.bot, "bot_id");
@@ -34,15 +33,14 @@ impl Me {
     }
 }
 
-/// A message to pass on: a direct message, a channel message that mentions the bot, or a
-/// reply in a channel's thread. Another bot's reply in a thread is passed on as meant for
-/// others, whatever it mentions: bots are heard, and start no conversation and no answer.
+/// 要转交的消息：私聊消息、@ 了机器人的频道消息，或频道线程中的回复。另一个机器人在线程中的回复无论
+/// @ 了谁，都作为发给其他人的消息转交：机器人的话会被听到，但不发起对话，也不引发回答。
 ///
-/// A mention can arrive twice, as `app_mention` and as a channel `message`; both are the
-/// message with its channel and `ts`, which the backlog knows the second time.
+/// 一次 @ 可能到达两次，分别作为 `app_mention` 和频道的 `message`；两者都是带有其频道与 `ts`
+/// 的同一条消息，第二次到达时 backlog 能认出来。
 pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
-    // Socket Mode payloads are "identical to the typical Events API payloads", which wrap the
-    // event; the page's own example shows the bare event, so both are accepted.
+    // Socket Mode 的负载“identical to the typical Events API payloads”，即事件外面有一层包装；
+    // 但该页自己的示例给出的是不带包装的事件，所以两种都接受。
     let event = if payload["event"].is_object() {
         &payload["event"]
     } else {
@@ -54,15 +52,14 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
         _ => return None,
     };
     let by_bot = event.get("bot_id").is_some();
-    // Every direct message is meant for the bot, so none there is taken from a bot.
+    // 私聊里的每条消息都是发给机器人的，所以私聊里不接收机器人发的消息。
     if !me.hears(event) || (by_bot && chat_kind == ChatKind::Direct) {
         return None;
     }
     let sender = speaker(event)?;
     let channel = event["channel"].as_str()?;
     let ts = event["ts"].as_str()?;
-    // A message without text has nothing for the model: not passed on, like one without a
-    // sender.
+    // 没有文本的消息对模型没有内容：不转交，与没有发送者的消息一样。
     let raw = text_of(event)?;
     let bot = me.user.as_deref();
     let thread = event["thread_ts"].as_str().map(|ts| ThreadId(ts.into()));
@@ -71,7 +68,7 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
         (ChatKind::Direct, _) | (ChatKind::Group, Some("app_mention")) => Addressee::Bot,
         (ChatKind::Group, _) => addressee(&raw, bot),
     };
-    // Talk in the channel itself is none of the bot's business unless it is mentioned.
+    // 频道里直接说的话与机器人无关，除非 @ 了它。
     if chat_kind == ChatKind::Group && thread.is_none() && addressee != Addressee::Bot {
         return None;
     }
@@ -89,9 +86,8 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
     })
 }
 
-/// The images attached to `message`: its files of the types the model APIs take, by their
-/// private URLs, which need the bot token. A file whose URL Slack has not given, as for one
-/// just shared into a Slack Connect channel, is left out.
+/// `message` 附带的图片：其中模型 API 接受的类型的文件，以私有 URL 表示，访问需要 bot token。Slack
+/// 没有给出 URL 的文件（例如刚分享进 Slack Connect 频道的文件）不包括在内。
 fn images(message: &Value) -> Vec<ImageRef> {
     let Some(files) = message["files"].as_array() else {
         return Vec::new();
@@ -115,13 +111,13 @@ fn images(message: &Value) -> Vec<ImageRef> {
         .collect()
 }
 
-/// Who posted `message`: its user, or for an integration, which has none, its bot ID.
+/// `message` 的发送者：它的用户；集成没有用户，用其 bot ID。
 fn speaker(message: &Value) -> Option<&str> {
     message["user"].as_str().or_else(|| message["bot_id"].as_str())
 }
 
-/// What `message` says: its text, or with none what its attachments say, where integrations
-/// put theirs. `None` without a text field.
+/// `message` 说了什么：它的文本；没有文本时用其附件的内容，集成把内容放在附件里。没有 text 字段时为
+/// `None`。
 fn text_of(message: &Value) -> Option<String> {
     let text = message["text"].as_str()?;
     let attached = if text.trim().is_empty() {
@@ -132,9 +128,8 @@ fn text_of(message: &Value) -> Option<String> {
     Some(attached.unwrap_or_else(|| text.to_string()))
 }
 
-/// What the attachments of `message` say, a line each: of an attachment its `pretext`,
-/// `title` and `text`, or without them its `fallback`, the "plain text summary of the
-/// attachment". `None` when they say nothing.
+/// `message` 的附件说了什么，每个附件一行：取附件的 `pretext`、`title` 与 `text`，没有这些时取
+/// `fallback`，即“plain text summary of the attachment”。附件什么也没说时为 `None`。
 fn attached_text(message: &Value) -> Option<String> {
     fn said(value: &Value) -> Option<&str> {
         value.as_str().map(str::trim).filter(|text| !text.is_empty())
@@ -154,7 +149,7 @@ fn attached_text(message: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// Whom a channel message is meant for, by its user mentions (`<@U…>`).
+/// 按其中 @ 用户的标记（`<@U…>`）判断频道消息是发给谁的。
 fn addressee(text: &str, bot: Option<&str>) -> Addressee {
     if bot.is_some_and(|bot| text.contains(&format!("<@{bot}>"))) {
         Addressee::Bot
@@ -165,9 +160,8 @@ fn addressee(text: &str, bot: Option<&str>) -> Addressee {
     }
 }
 
-/// What was said in a `conversations.replies` or `conversations.history` answer, in the
-/// answer's order, other bots' messages among it: the bot's own posts, edits and joins, and
-/// messages without a sender or text, left out.
+/// `conversations.replies` 或 `conversations.history` 回应中说过的话，按回应中的顺序，
+/// 包括其他机器人的消息：剔除机器人自己发的消息、编辑与加入，以及没有发送者或文本的消息。
 pub(super) fn history(answer: &Value, me: &Me) -> Vec<Said> {
     let Some(messages) = answer["messages"].as_array() else {
         return Vec::new();
@@ -177,7 +171,7 @@ pub(super) fn history(answer: &Value, me: &Me) -> Vec<Said> {
         .filter(|message| me.hears(message))
         .filter_map(|message| {
             let raw = text_of(message)?;
-            // As when it arrives: a bot's message starts nothing, whatever it mentions.
+            // 与消息到达时一样：机器人的消息无论 @ 了谁，都不发起任何事。
             let addressee = if message.get("bot_id").is_some() {
                 Addressee::Others
             } else {
@@ -193,7 +187,7 @@ pub(super) fn history(answer: &Value, me: &Me) -> Vec<Said> {
         .collect()
 }
 
-/// Clicks on the card buttons of a `block_actions` payload.
+/// `block_actions` 负载中对卡片按钮的点击。
 pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
     if payload["type"] != "block_actions" {
         return Vec::new();
@@ -206,11 +200,11 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
     ) else {
         return Vec::new();
     };
-    // Older cards, or other senders, may leave the thread out of the value.
+    // 较早的卡片或其他发送者可能没有在 value 里放线程。
     let fallback = payload["message"]["thread_ts"]
         .as_str()
         .or_else(|| payload["container"]["thread_ts"].as_str());
-    // A payload without actions has nothing to decide.
+    // 没有 action 的负载没有什么要决定的。
     let actions = payload["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
     actions
         .iter()
@@ -238,7 +232,7 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
         .collect()
 }
 
-/// The text with mentions of the bot removed.
+/// 去掉了 @ 机器人的文本。
 fn without_mention(text: &str, bot: Option<&str>) -> String {
     match bot {
         Some(bot) => text.replace(&format!("<@{bot}>"), "").trim().to_string(),
@@ -246,12 +240,12 @@ fn without_mention(text: &str, bot: Option<&str>) -> String {
     }
 }
 
-/// Slack writes `&`, `<` and `>` as entities in message text.
+/// Slack 在消息文本中把 `&`、`<` 与 `>` 写成实体。
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-/// `&`, `<` and `>` as entities, so that text is never read as a mention or a link.
+/// 把 `&`、`<` 与 `>` 写成实体，使文本永远不会被当作 @ 或链接。
 pub(super) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
@@ -260,7 +254,7 @@ pub(super) fn escape(text: &str) -> String {
     escaped
 }
 
-/// Write `c` as message text: `&`, `<` and `>` as entities.
+/// 把 `c` 写成消息文本：`&`、`<` 与 `>` 写成实体。
 fn push_escaped(out: &mut String, c: char) {
     match c {
         '&' => out.push_str("&amp;"),
@@ -270,21 +264,19 @@ fn push_escaped(out: &mut String, c: char) {
     }
 }
 
-/// Escaped text in parts of at most `max` characters, never cut inside an entity: the first
-/// part and the rest.
+/// 把转义后的文本拆成每段最多 `max` 个字符，从不在实体中间切开：第一段与其余各段。
 pub(super) fn split(text: &str, max: usize) -> (String, Vec<String>) {
     split_text(text, max, push_escaped)
 }
 
-/// What a card shows of the request `card`, open and once closed: escaped, within the length
-/// of a section block.
+/// 卡片在打开时与关闭后显示的请求 `card` 的内容：已转义，不超过 section block 的长度。
 pub(super) fn card_request(labels: &CardLabels, card: &ApprovalCard) -> String {
     let head = format!("*{}*: `{}`\n```", escape(&labels.title), escape(&card.tool));
     let tail = format!("```\n{}: {}", escape(&labels.reason), escape(&card.reason));
     let room = MAX_SECTION_CHARS.saturating_sub(head.chars().count() + tail.chars().count() + 1);
     let (mut summary, rest) = split(&card.summary, room);
-    // A part ends before the room does when the next entity would not fit, so whether the
-    // request was cut shows in the parts left, not in this part's length.
+    // 下一个实体放不下时，这一段在用满空间之前就结束，所以请求是否被截断要看剩下的段，
+    // 而不是这一段的长度。
     if !rest.is_empty() {
         summary.push('…');
     }
@@ -305,19 +297,19 @@ pub(super) fn button(label: &str, action: &str, value: &str, style: &str) -> Val
     })
 }
 
-/// The escaped result line of a closed card: what happened, and a mention of who decided.
+/// 已关闭卡片的结果行，已转义：发生了什么，以及 @ 决定人。
 pub(super) fn resolution(labels: &CardLabels, user: Option<&UserId>, result: ApprovalResult) -> String {
     let what = labels.outcome(result);
-    // The mention is markup and stays as it is; only the label is text.
+    // @ 是标记，保持原样；只有标签是文本。
     match user {
         Some(user) => format!("{} (<@{user}>)", escape(what)),
         None => escape(what),
     }
 }
 
-/// Whether `message` is what someone said: edits, deletions and joins carry a subtype, but a
-/// thread reply also sent to the channel carries `thread_broadcast`, an integration's post
-/// `bot_message` and a message with files `file_share`, and these are said like any other.
+/// `message` 是否是某人说的话：编辑、删除与加入带有 subtype，但同时发到频道的线程回复带
+/// `thread_broadcast`，集成发的消息带 `bot_message`，带文件的消息带 `file_share`，
+/// 这些与其他消息一样都算说的话。
 fn is_talk(message: &Value) -> bool {
     match message.get("subtype") {
         None => true,
@@ -331,7 +323,7 @@ fn is_talk(message: &Value) -> bool {
 mod tests {
     use super::*;
 
-    /// A card for a bash call of `summary`, as the policy asks `why`.
+    /// 为 `summary` 的 bash 调用生成的卡片，策略询问的原因是 `why`。
     fn bash(summary: &str) -> ApprovalCard {
         ApprovalCard {
             tool: "bash".into(),
@@ -340,7 +332,7 @@ mod tests {
         }
     }
 
-    /// The parts of a split in order.
+    /// 拆分后的各段，按顺序排列。
     fn parts((first, rest): (String, Vec<String>)) -> Vec<String> {
         let mut parts = vec![first];
         parts.extend(rest);
@@ -357,7 +349,7 @@ mod tests {
     #[test]
     fn a_split_prefers_the_last_line_break_of_the_part() {
         assert_eq!(parts(split("aaaa\nbbbb", 7)), ["aaaa\n", "bbbb"]);
-        // A line break in the first half would leave too short a part; the cut is hard.
+        // 在前一半里换行会让一段太短；硬切。
         assert_eq!(parts(split("a\nbbbbbbb", 6)), ["a\nbbbb", "bbb"]);
     }
 
@@ -378,8 +370,8 @@ mod tests {
 
     #[test]
     fn a_cut_request_ends_with_an_ellipsis_when_an_entity_ends_its_part_early() {
-        // The room for the request here (2974) is no multiple of the four characters of
-        // `&lt;`, so the part that fits ends two characters before the room does.
+        // 这里留给请求的空间（2974）不是 `&lt;` 的四个字符的整数倍，
+        // 所以放得下的那一段比空间少两个字符就结束了。
         let labels = CardLabels {
             title: "T".into(),
             reason: "R".into(),

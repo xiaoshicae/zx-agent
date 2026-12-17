@@ -1,5 +1,4 @@
-//! The Web API: calls with a token, rate limits waited out, and Slack's refusals told apart
-//! from calls that got no answer.
+//! Web API：带 token 的调用、等过限频，以及区分 Slack 的拒绝与没有收到回应的调用。
 
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
@@ -10,9 +9,8 @@ use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, asked_wait};
 use crate::{Attachment, Destination, ImError, MessageId, MessageRef, ThreadId};
 
 impl SlackChannel {
-    /// Call a Web API method with `token`, its arguments in the query (`args`) or in a JSON
-    /// `body`. A rate limit is waited out and retried. As an [`ImError`], a refusal that
-    /// retrying cannot fix is a configuration error.
+    /// 用 `token` 调用 Web API 方法，参数放在 query（`args`）或 JSON `body` 中。
+    /// 遇到限频时等待后重试。转成 [`ImError`] 时，重试也无法修复的拒绝是配置错误。
     pub(super) async fn call(
         &self,
         method: &str,
@@ -23,9 +21,8 @@ impl SlackChannel {
         self.call_retrying(method, token, args, body, RATE_LIMIT_RETRIES).await
     }
 
-    /// [`Self::call`], waiting out a rate limit at most `rate_limit_retries` times
-    /// (`RateLimitWaits`): after those, with none, or for a wait over the budget, the limit is
-    /// the call's error.
+    /// [`Self::call`]，最多为限频等待 `rate_limit_retries` 次（`RateLimitWaits`）：次数用完、
+    /// 不允许等待，或等待超出预算时，限频就是调用的错误。
     async fn call_retrying(
         &self,
         method: &str,
@@ -69,8 +66,8 @@ impl SlackChannel {
         }
     }
 
-    /// One page of the thread `thread` of `at`'s chat: the one `cursor` names, or the first
-    /// when it is empty. A rate limit is waited out at most `rate_limit_retries` times.
+    /// `at` 所在聊天的线程 `thread` 的一页：`cursor` 指向的那一页，为空时是第一页。最多为限频等待
+    /// `rate_limit_retries` 次。
     pub(super) async fn replies_page(
         &self,
         at: &Destination,
@@ -93,13 +90,12 @@ impl SlackChannel {
             .map_err(ImError::from)
     }
 
-    /// The page of the chat of `mention` that ends just before it: the messages posted in the
-    /// chat itself, the latest first, at most [`HISTORY_PAGE_MESSAGES`]. A rate limit is waited
-    /// out.
+    /// `mention` 所在聊天中紧接在它之前结束的一页：直接发在聊天里的消息，最新的在前，最多
+    /// [`HISTORY_PAGE_MESSAGES`] 条。遇到限频时等待。
     pub(super) async fn history_page(&self, mention: &MessageRef) -> Result<Value, ImError> {
         let page_size = HISTORY_PAGE_MESSAGES.to_string();
-        // `latest` leaves the mention out: "If a message has the same timestamp as oldest or
-        // latest it will not be included in the list".
+        // `latest` 把 @ 消息本身排除在外：“If a message has the same timestamp as oldest or latest
+        // it will not be included in the list”。
         let args = [
             ("channel", mention.at.chat.0.as_str()),
             ("latest", mention.id.0.as_str()),
@@ -136,9 +132,8 @@ impl SlackChannel {
         })
     }
 
-    /// Post `file` to `to` in the three steps of an external upload: an address to upload
-    /// to, the bytes sent there, then the file shared in the chat, in its thread when `to`
-    /// names one.
+    /// 按外部上传的三个步骤把 `file` 发到 `to`：取得上传地址，把字节发到那里，
+    /// 再把文件分享到聊天中（`to` 指明了线程时分享到线程里）。
     pub(super) async fn upload(&self, to: &Destination, file: &Attachment) -> Result<(), ImError> {
         let token = &self.config.bot_token;
         let length = file.bytes.len().to_string();
@@ -149,7 +144,7 @@ impl SlackChannel {
                 "slack files.getUploadURLExternal: no upload_url or file_id in the answer".into(),
             ));
         };
-        // The address authorizes the upload: Slack's examples send no token with it.
+        // 地址本身就授权了上传：Slack 的示例上传时不带 token。
         let sent = self
             .http
             .post(upload_url)
@@ -158,7 +153,7 @@ impl SlackChannel {
             .send()
             .await
             .map_err(|error| ImError::Transport(format!("slack file upload: {error}")))?;
-        // "a non-200 response indicates a failure" (files.getUploadURLExternal).
+        // “a non-200 response indicates a failure”（files.getUploadURLExternal）。
         if sent.status() != StatusCode::OK {
             return Err(ImError::Transport(format!("slack file upload: HTTP {}", sent.status())));
         }
@@ -171,9 +166,9 @@ impl SlackChannel {
         Ok(())
     }
 
-    /// Replace a posted message. Without `blocks`, Slack removes the message's blocks and
-    /// shows `text` (chat.update: "If the `text` argument is provided and `blocks` are not
-    /// provided, the `blocks` will be removed").
+    /// 替换已发出的消息。不带 `blocks` 时，Slack 删除消息的 block 并显示 `text`（chat.update：“If
+    /// the `text` argument is provided and `blocks` are not provided, the `blocks` will be
+    /// removed”）。
     pub(super) async fn edit(&self, posted: &MessageRef, text: &str, blocks: Option<Value>) -> Result<(), CallError> {
         let mut body = json!({"channel": posted.at.chat.0, "ts": posted.id.0, "text": text});
         if let Some(blocks) = blocks {
@@ -185,16 +180,16 @@ impl SlackChannel {
     }
 }
 
-/// Why a Web API call failed.
+/// Web API 调用失败的原因。
 pub(super) enum CallError {
-    /// Slack answered with `ok: false`: it refused the call, for the reason `code` names.
+    /// Slack 回应 `ok: false`：它拒绝了调用，原因由 `code` 指明。
     Refused { method: String, code: String },
-    /// No answer came that says how the call went.
+    /// 没有收到能说明调用结果的回应。
     Failed(ImError),
 }
 
 impl From<CallError> for ImError {
-    /// A refusal that retrying cannot fix is a configuration error.
+    /// 重试也无法修复的拒绝是配置错误。
     fn from(error: CallError) -> Self {
         match error {
             CallError::Refused { method, code } if SETUP_ERRORS.contains(&code.as_str()) => {

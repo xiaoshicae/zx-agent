@@ -1,11 +1,10 @@
-//! What a chat has of its own: an agent that answers its conversations, also after a restart,
-//! approvers who alone decide there, settings a server is not made with, and the server that
-//! runs on once its lists no longer hold such a chat.
+//! 聊天自己的设置：回答其对话的 agent（重启后也是）、只有他们能在那里作决定的审批人、
+//! 服务器构建时没有的设置，以及名单不再含这样的聊天后服务器照常运行。
 
 use super::*;
 
-/// An agent of a chat's own: it answers with `steps` of a model of its own, and keeps its
-/// sessions in `store`, where the server's agent keeps them.
+/// 聊天自己的 agent：用自己的模型以 `steps` 回答，会话存在 `store` 中，与服务器的 agent
+/// 存放会话的地方相同。
 fn own_agent(store: &Arc<MemoryStore>, steps: Vec<FauxStep>) -> (Agent, Arc<FauxProvider>) {
     let provider = Arc::new(FauxProvider::new(steps));
     let mut config = config(provider.clone(), Vec::new());
@@ -15,8 +14,7 @@ fn own_agent(store: &Arc<MemoryStore>, steps: Vec<FauxStep>) -> (Agent, Arc<Faux
     (Agent::new(config).unwrap(), provider)
 }
 
-/// What `chat` of the fake platform has of its own: `agent`, and `approver` as its only
-/// approver.
+/// 假平台上 `chat` 自己的设置：`agent`，以及作为唯一审批人的 `approver`。
 fn own_settings(chat: &str, agent: Option<Agent>, approver: Option<&str>) -> ChatConfig {
     ChatConfig {
         platform: PLATFORM.into(),
@@ -27,8 +25,7 @@ fn own_settings(chat: &str, agent: Option<Agent>, approver: Option<&str>) -> Cha
     }
 }
 
-/// A server over `store` whose model answers with `steps`, where the direct chat has the
-/// agent `own` of its own.
+/// 基于 `store` 的服务器，其模型以 `steps` 回答，私聊有自己的 agent `own`。
 fn start_with_own_agent(store: &Arc<MemoryStore>, steps: Vec<FauxStep>, own: Agent) -> Harness {
     let mut setup = Setup {
         steps,
@@ -47,7 +44,7 @@ async fn a_chat_with_an_agent_of_its_own_is_answered_by_it() {
     h.say_directly("d1", "hello").await;
     let status = h.posted(&direct(), text(&h.replies.working)).await;
     h.updated(&status, text("from the chat's agent")).await;
-    // The other chat keeps the server's agent.
+    // 另一个聊天仍用服务器的 agent。
     h.say("m1", None, "hello").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.updated(&status, text("from the server's agent")).await;
@@ -66,8 +63,8 @@ async fn a_conversation_with_a_chat_s_own_agent_goes_on_in_its_session_after_a_r
     h.updated(&status, text("one")).await;
     h.stop().await.unwrap();
 
-    // A new server over the same store, as after a restart: the session the chat's agent
-    // made is found where the server's agent looks.
+    // 基于同一存储的新服务器，如同重启之后：聊天的 agent 建的会话，在服务器的 agent
+    // 查找的地方就能找到。
     let (own, provider) = own_agent(&store, vec![FauxStep::text("two")]);
     let mut h = start_with_own_agent(&store, Vec::new(), own);
     h.say_directly("d2", "second").await;
@@ -91,7 +88,7 @@ async fn in_a_chat_with_approvers_of_its_own_only_they_decide() {
     h.say("m1", None, "run echo").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     let (id, card) = h.card(&thread("m1")).await;
-    // The server's approver is not one of the chat's.
+    // 服务器的审批人不是这个聊天的审批人。
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
     h.posted(&thread("m1"), text(&h.replies.not_approver)).await;
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
@@ -117,8 +114,8 @@ async fn a_server_runs_after_a_chat_with_settings_of_its_own_left_its_lists() {
         ..Setup::default()
     };
     setup.config.chats = vec![own_settings(DIRECT, None, Some(OTHER))];
-    // Replaced before the server runs, as a reload does on a replica that waits for its turn
-    // to serve: the lists no longer hold the chat whose settings the server was made with.
+    // 在服务器运行前替换，就像等待轮到自己服务的副本收到重载时那样：
+    // 名单不再含服务器构建时带有设置的那个聊天。
     let mut h = start_after(setup, |access| {
         access.replace(
             vec![(PLATFORM.into(), ChatId(CHAT.into()))],

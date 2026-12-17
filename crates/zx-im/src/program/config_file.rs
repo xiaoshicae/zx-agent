@@ -1,5 +1,4 @@
-//! im.toml, the configuration of the IM service: the server's sections, checked, and a section
-//! for each platform, which only that platform can check.
+//! im.toml，IM 服务的配置：服务端的各段（已检查），以及每个平台一段，只有那个平台能检查。
 
 use std::collections::HashSet;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -12,8 +11,7 @@ use zx_app::config::{Credentials, Holds, expand_table, read_text};
 
 use crate::{CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Replies, ServerConfig, Trigger, UserId};
 
-/// The sections of im.toml that are the server's; each of the others configures the platform
-/// registered under its name.
+/// im.toml 中属于服务端的段；其余每段配置以其名字登记的平台。
 const SERVER_SECTIONS: [&str; 7] = [
     "access",
     "limits",
@@ -23,14 +21,14 @@ const SERVER_SECTIONS: [&str; 7] = [
     "schedules",
     "chats",
 ];
-/// The shortest interval of a schedule: each time it posts in the chat and runs the model, so
-/// more often than once a minute is noise and cost rather than watch.
+/// 定时任务的最短间隔：每次都会在聊天里发消息并运行模型，所以比每分钟一次更频繁就只是噪音和成本，
+/// 而不是盯守。
 const MIN_SCHEDULE_SECS: u64 = 60;
 
 type ServedChats = Vec<(String, ChatId)>;
 type Approvers = Vec<(String, UserId)>;
 
-/// The IM service configuration file: the server's sections, and a section for each platform.
+/// IM 服务的配置文件：服务端的各段，以及每个平台一段。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct ConfigFile {
@@ -38,28 +36,28 @@ pub(super) struct ConfigFile {
     #[serde(default)]
     pub(super) limits: LimitsSection,
     sessions: SessionsSection,
-    /// Texts the server posts besides answers; each field is optional, the defaults English.
+    /// 服务端在回答之外发出的文案；每个字段都可选，默认为英文。
     #[serde(default)]
     pub(super) replies: Replies,
-    /// Texts of approval cards on every platform; each field optional, the defaults English.
+    /// 各平台审批卡片上的文案；每个字段都可选，默认为英文。
     #[serde(default)]
     pub(super) card_labels: CardLabels,
-    /// Conversations the server starts at fixed intervals, `[[schedules]]`.
+    /// 服务端按固定间隔开始的对话，`[[schedules]]`。
     #[serde(default)]
     schedules: Vec<ScheduleSection>,
-    /// Chats with an agent, approvers or a daily limit of their own, `[[chats]]`.
+    /// 有自己的 agent、审批人或每日上限的聊天，`[[chats]]`。
     #[serde(default)]
     chats: Vec<ChatSection>,
-    /// The section of each platform, by its name: what is left of the file but the server's,
-    /// its placeholders not replaced, which the platform does.
+    /// 各平台的段，按名字区分：文件中除服务端各段以外剩下的部分，其中的占位符没有替换，
+    /// 由平台自己替换。
     #[serde(skip)]
     pub(super) platforms: Vec<(String, toml::Table)>,
-    /// The credentials of the server's sections: the connection string of Postgres.
+    /// 服务端各段中的凭据：Postgres 的连接串。
     #[serde(skip)]
     pub(super) credentials: Credentials,
 }
 
-/// The server's sections of a file, checked against the configured platforms.
+/// 文件中服务端的各段，已对照配置的平台检查。
 pub(super) struct ServerSections {
     pub(super) served_chats: ServedChats,
     pub(super) approvers: Approvers,
@@ -70,8 +68,8 @@ pub(super) struct ServerSections {
 }
 
 impl ConfigFile {
-    /// Its server's sections, checked as a start checks them, with `platforms` the configured
-    /// ones: a reload checks a file as the start would, so that a restart does not fail.
+    /// 文件中服务端的各段，按启动时的方式检查，`platforms` 为配置的平台：重读时与启动一样检查文件，
+    /// 这样重启不会失败。
     pub(super) fn server_sections(&self, platforms: &HashSet<&str>) -> Result<ServerSections> {
         let (served_chats, approvers) = access(&self.access, platforms)?;
         let chats = chats(&self.chats, &served_chats, platforms)?;
@@ -87,8 +85,8 @@ impl ConfigFile {
         })
     }
 
-    /// The file `text` holds: its server's sections, checked, their placeholders replaced, and
-    /// the others, which only the platforms they name can check.
+    /// `text` 中的文件：服务端的各段（已检查，占位符已替换），以及其余各段，
+    /// 只有它们指定的平台能检查。
     pub(super) fn parse(text: &str) -> Result<Self> {
         let mut server = toml::Table::new();
         let mut platforms = Vec::new();
@@ -110,8 +108,7 @@ impl ConfigFile {
     }
 }
 
-/// What each string of the server's sections holds: the connection string of Postgres is a
-/// credential, with the password it may hold.
+/// 服务端各段中每个字符串的性质：Postgres 的连接串可能含有密码，是凭据。
 fn holds(keys: &[&str]) -> Holds {
     match keys {
         ["sessions", "postgresUrl"] => Holds::Credential,
@@ -122,9 +119,9 @@ fn holds(keys: &[&str]) -> Holds {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct AccessSection {
-    /// Chats the bot answers in, as `platform:id`.
+    /// 机器人在其中回答的聊天，写作 `platform:id`。
     chats: Vec<String>,
-    /// Users who may approve, as `platform:id`.
+    /// 可以审批的用户，写作 `platform:id`。
     #[serde(default)]
     approvers: Vec<String>,
 }
@@ -137,42 +134,41 @@ pub(super) struct LimitsSection {
     max_pending_messages: Option<NonZeroUsize>,
     max_pending_bytes: Option<NonZeroUsize>,
     idle_secs: Option<NonZeroU64>,
-    /// Characters beyond which an answer is posted as a file.
+    /// 回答超过这个字符数时以文件发出。
     long_answer_chars: Option<NonZeroUsize>,
-    /// What the work of all chats may use in a day: tokens, input plus output, and cost.
+    /// 所有聊天的工作一天可以用多少：token（输入加输出）与成本。
     daily_tokens: Option<NonZeroU64>,
     daily_cost: Option<f64>,
 }
 
 impl LimitsSection {
-    /// What the work of all chats may use in a day, checked.
+    /// 所有聊天的工作一天可以用多少，已检查。
     fn daily(&self) -> Result<DailyLimit> {
         daily_limit(self.daily_tokens, self.daily_cost, "limits")
     }
 }
 
-/// Where the sessions and the program's stores are kept: `dir` or `postgresUrl`.
+/// 会话与程序的各存储放在哪里：`dir` 或 `postgresUrl`。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SessionsSection {
-    /// A directory of files, on a disk of the process's own or a persistent volume.
+    /// 一个存放文件的目录，在进程自己的磁盘或持久卷上。
     dir: Option<PathBuf>,
-    /// The connection string of Postgres, which the replicas of a deployment share, its
-    /// placeholders replaced: a credential.
+    /// Postgres 的连接串，部署的各副本共用，占位符已替换：是凭据。
     postgres_url: Option<String>,
 }
 
-/// Where the sessions and the program's stores are kept, as `[sessions]` says.
+/// 会话与程序的各存储放在哪里，按 `[sessions]` 所写。
 #[derive(Debug, PartialEq)]
 pub(super) enum SessionsIn {
-    /// Files in this directory.
+    /// 这个目录里的文件。
     Dir(PathBuf),
-    /// Postgres, at the connection string `url`, which may hold a password.
+    /// 连接串为 `url` 的 Postgres，连接串里可能有密码。
     Postgres { url: String },
 }
 
 impl SessionsSection {
-    /// Where the section keeps the sessions: a directory or Postgres, one of them.
+    /// 这一段把会话放在哪里：目录或 Postgres，二者选一。
     fn sessions_in(&self) -> Result<SessionsIn> {
         match (&self.dir, &self.postgres_url) {
             (Some(dir), None) => Ok(SessionsIn::Dir(dir.clone())),
@@ -185,41 +181,38 @@ impl SessionsSection {
     }
 }
 
-/// One of `[[schedules]]`: a conversation started in `chat` every `every_secs`.
+/// `[[schedules]]` 中的一项：每隔 `every_secs` 在 `chat` 里开始一个对话。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ScheduleSection {
-    /// Unique among the schedules: the source of its conversations is `schedule:<name>`.
+    /// 在定时任务中唯一：它的对话的来源是 `schedule:<name>`。
     name: String,
-    /// A served chat, as `platform:id`.
+    /// 一个服务的聊天，写作 `platform:id`。
     chat: String,
     every_secs: u64,
-    /// What the model is asked.
+    /// 向模型提的问题。
     prompt: String,
-    /// What the post that opens each thread says; the name by default.
+    /// 开启每个线程的那条消息写什么；默认为名字。
     title: Option<String>,
 }
 
-/// One of `[[chats]]`: what a chat the server serves has of its own.
+/// `[[chats]]` 中的一项：服务端所服务的某个聊天自己的设置。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ChatSection {
-    /// A served chat, as `platform:id`, given once among the chats.
+    /// 一个服务的聊天，写作 `platform:id`，在各聊天中只出现一次。
     chat: String,
-    /// The agent of its conversations, by name: `agents/<agent>.md` in the zx-agent home, or
-    /// a built-in agent.
+    /// 它的对话所用的 agent，按名字：zx-agent 主目录下的 `agents/<agent>.md`，或一个内置 agent。
     agent: Option<String>,
-    /// Who may approve in it, as `platform:id` on its platform, in place of
-    /// `access.approvers`.
+    /// 谁可以在其中审批，写作其平台上的 `platform:id`，取代 `access.approvers`。
     approvers: Option<Vec<String>>,
-    /// What its work may use in a day: tokens, input plus output, and cost.
+    /// 它的工作一天可以用多少：token（输入加输出）与成本。
     daily_tokens: Option<NonZeroU64>,
     daily_cost: Option<f64>,
 }
 
-/// A chat of `[[chats]]`, checked: what it has of its own, its agent by name. Two are equal
-/// when the file gives them alike, the approvers in the same order: a reload compares what a
-/// file gives a chat with what the start read.
+/// `[[chats]]` 中的一个聊天，已检查：它自己的设置，agent 按名字给出。文件给出的内容相同、
+/// 审批人顺序也相同时，两者相等：重读时把文件给某个聊天的设置与启动时读到的比较。
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct OwnChat {
     pub(super) platform: String,
@@ -229,9 +222,9 @@ pub(super) struct OwnChat {
     pub(super) daily: DailyLimit,
 }
 
-/// The chats of the file with settings of their own, checked: each names a chat among
-/// `served_chats`, on one of `platforms`, once, and gives an agent, approvers, those on the
-/// chat's platform, or a daily limit. Whether the agent exists is known once it is built.
+/// 文件中有自己设置的聊天，已检查：每项指定 `served_chats` 中、位于 `platforms` 之一上的一个聊天，
+/// 只出现一次，并给出 agent、审批人（须在该聊天的平台上）或每日上限。agent
+/// 是否存在要到构建它时才知道。
 fn chats(sections: &[ChatSection], served_chats: &ServedChats, platforms: &HashSet<&str>) -> Result<Vec<OwnChat>> {
     let mut given = HashSet::new();
     let mut chats = Vec::with_capacity(sections.len());
@@ -267,15 +260,15 @@ fn chats(sections: &[ChatSection], served_chats: &ServedChats, platforms: &HashS
     Ok(chats)
 }
 
-/// What work may use in a day for `field`: `tokens` and `cost`, as the limit takes them. What
-/// it refuses is said of the key of `field` that gave it.
+/// `field` 规定的一天工作可用量：`tokens` 与 `cost`，按上限接受的形式。拒绝的值会指明是 `field`
+/// 的哪个键给出的。
 fn daily_limit(tokens: Option<NonZeroU64>, cost: Option<f64>, field: &str) -> Result<DailyLimit> {
     DailyLimit::new(tokens, cost).map_err(|error| match error {
         InvalidDailyLimit::Cost(cost) => anyhow::anyhow!("{field}.dailyCost: a positive amount, not {cost}"),
     })
 }
 
-/// The users of the `platform:id` entries `listed` for `field`, each on `platform`.
+/// 为 `field` 列出的 `platform:id` 条目 `listed` 中的用户，各自在 `platform` 上。
 fn approvers_on(listed: &[String], platform: &str, platforms: &HashSet<&str>, field: &str) -> Result<Vec<UserId>> {
     let mut users = Vec::with_capacity(listed.len());
     for (on, id) in entries(listed, platforms, field)? {
@@ -288,9 +281,8 @@ fn approvers_on(listed: &[String], platform: &str, platforms: &HashSet<&str>, fi
     Ok(users)
 }
 
-/// The schedules of the file, checked: each with its interval and the trigger it asks for.
-/// Each names a chat among `served_chats`, on one of `platforms`, and has a unique name, a
-/// prompt and an interval of at least a minute.
+/// 文件中的定时任务，已检查：每项带着它的间隔和它请求的触发。每项指定 `served_chats` 中、位于
+/// `platforms` 之一上的一个聊天，并有唯一的名字、提示词和至少一分钟的间隔。
 fn schedules(
     sections: &[ScheduleSection],
     served_chats: &ServedChats,
@@ -324,14 +316,14 @@ fn schedules(
     Ok(schedules)
 }
 
-/// The IM service configuration file at `path`, read as config.toml is: a regular UTF-8 file
-/// within a size limit. Read at the start and on each reload: one small, bounded read.
+/// `path` 处的 IM 服务配置文件，与 config.toml 的读法相同：大小在上限以内的普通 UTF-8 文件。
+/// 在启动和每次重读时读取：一次小而有界的读取。
 pub(super) fn read_file(path: &Path) -> Result<ConfigFile> {
     let text = read_text(path)?;
     ConfigFile::parse(&text).with_context(|| format!("invalid IM service configuration {}", path.display()))
 }
 
-/// The chats the bot answers in and the users who may approve, each on a configured platform.
+/// 机器人在其中回答的聊天与可以审批的用户，各自在一个已配置的平台上。
 fn access(section: &AccessSection, platforms: &HashSet<&str>) -> Result<(ServedChats, Approvers)> {
     let served_chats = entries(&section.chats, platforms, "access.chats")?
         .into_iter()
@@ -344,8 +336,7 @@ fn access(section: &AccessSection, platforms: &HashSet<&str>) -> Result<(ServedC
     Ok((served_chats, approvers))
 }
 
-/// The server's settings that the file gives: its limits over the defaults, its texts, and
-/// who may use the server.
+/// 文件给出的服务端设置：覆盖默认值的上限、文案，以及谁可以使用服务端。
 pub(super) fn server_config(
     limits: &LimitsSection,
     replies: Replies,
@@ -369,8 +360,8 @@ pub(super) fn server_config(
     }
 }
 
-/// The chat the `platform:id` entry `chat` names for `field`: one among `served_chats`, on
-/// one of `platforms`.
+/// 为 `field` 给出的 `platform:id` 条目 `chat` 所指的聊天：`served_chats` 中、位于 `platforms`
+/// 之一上的一个。
 fn served_chat(
     chat: &str,
     served_chats: &ServedChats,
@@ -386,12 +377,12 @@ fn served_chat(
     Ok(served)
 }
 
-/// Split `platform:id` entries, each naming a configured platform ([`entry`]).
+/// 拆分 `platform:id` 条目，每个都须指定一个已配置的平台（[`entry`]）。
 fn entries(entries: &[String], platforms: &HashSet<&str>, field: &str) -> Result<Vec<(String, String)>> {
     entries.iter().map(|listed| entry(listed, platforms, field)).collect()
 }
 
-/// Split the `platform:id` entry `entry` of `field`, which names a configured platform.
+/// 拆分 `field` 的 `platform:id` 条目 `entry`，它须指定一个已配置的平台。
 fn entry(entry: &str, platforms: &HashSet<&str>, field: &str) -> Result<(String, String)> {
     let (platform, id) = entry
         .split_once(':')
@@ -404,7 +395,7 @@ fn entry(entry: &str, platforms: &HashSet<&str>, field: &str) -> Result<(String,
     Ok((platform.to_string(), id.to_string()))
 }
 
-/// The server's sections of a file that configures no platform.
+/// 一个不配置任何平台的文件中服务端的各段。
 #[cfg(test)]
 pub(super) const SERVER: &str = "[access]\nchats = []\n[sessions]\ndir = \"d\"\n";
 
@@ -427,7 +418,7 @@ mod tests {
 
     #[test]
     fn the_deployment_example_is_a_valid_configuration() {
-        // The im.toml that the Kubernetes deployment starts from, read as --config is read.
+        // Kubernetes 部署起步用的 im.toml，按读取 --config 的方式读取。
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kubernetes/im/im.example.toml");
         if let Err(error) = read_file(&path) {
             panic!("{error:#}");
@@ -454,8 +445,7 @@ mod tests {
         assert!(error.to_string().contains("not configured"), "{error}");
     }
 
-    /// The schedules of a file that serves slack:C1, with `schedules` after its server's
-    /// sections.
+    /// 服务 slack:C1 的文件中的定时任务，`schedules` 跟在服务端各段之后。
     fn checked_schedules(schedules: &str) -> Result<Vec<(Duration, Trigger)>> {
         let config = format!("[access]\nchats = [\"slack:C1\"]\n[sessions]\ndir = \"d\"\n{schedules}");
         let file = ConfigFile::parse(&config)?;
@@ -504,8 +494,7 @@ mod tests {
         }
     }
 
-    /// The chats of a file that serves slack:C1 and feishu:oc_1, with `chats` after its
-    /// server's sections.
+    /// 服务 slack:C1 与 feishu:oc_1 的文件中的聊天，`chats` 跟在服务端各段之后。
     fn checked_chats(chats: &str) -> Result<Vec<OwnChat>> {
         let platforms = HashSet::from(["slack", "feishu"]);
         let config = format!("[access]\nchats = [\"slack:C1\", \"feishu:oc_1\"]\n[sessions]\ndir = \"d\"\n{chats}");
@@ -526,7 +515,7 @@ mod tests {
             daily: DailyLimit::default(),
         };
         assert_eq!(checked_chats(PROD).unwrap(), [prod]);
-        // Either is enough: the chat keeps the server's other.
+        // 有其中一项就够了：另一项沿用服务端的。
         let agent_only = checked_chats(&PROD.replace("approvers = [\"slack:U9\"]\n", "")).unwrap();
         assert_eq!(
             (agent_only[0].agent.as_deref(), &agent_only[0].approvers),
@@ -619,7 +608,7 @@ mod tests {
             sessions(&format!("postgresUrl = \"{url}\"\n")).unwrap(),
             SessionsIn::Postgres { url: url.into() }
         );
-        // Written as it is, the connection string is a credential all the same.
+        // 即使原样写出，连接串也同样是凭据。
         let written = file(&format!("postgresUrl = \"{url}\"\n")).unwrap();
         assert_eq!(written.credentials.values, [url]);
         for (section, expected) in [
@@ -657,7 +646,7 @@ mod tests {
 
     #[test]
     fn an_unknown_key_before_the_first_section_is_refused() {
-        // After a section, it would be that section's.
+        // 放在某一段之后，它就属于那一段了。
         let error = format!("{:#}", ConfigFile::parse(&format!("typo = 1\n{SERVER}")).err().unwrap());
         assert!(error.contains("unknown key `typo`"), "{error}");
     }
@@ -678,7 +667,7 @@ mod tests {
 
     #[test]
     fn the_approval_timeout_is_not_a_limit_of_im_toml() {
-        // It is config.toml's, shared with chat and acp.
+        // 它属于 config.toml，与 chat 和 acp 共用。
         assert!(ConfigFile::parse(&format!("{SERVER}[limits]\napprovalTimeoutSecs = 60\n")).is_err());
     }
 }

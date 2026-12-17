@@ -1,8 +1,6 @@
-//! Opening the WebSocket a platform delivers its events over: directly, or through the tunnel
-//! that an HTTP proxy opens with `CONNECT` (RFC 9110, section 9.3.6) when the given proxies
-//! route its address through one. TLS, for `wss://`, runs inside the tunnel, end to end with
-//! the platform. The environment's proxies are for HTTP clients: without proxies of its own,
-//! a WebSocket goes directly, as it always has.
+//! 打开平台投递事件所用的 WebSocket：直连，或者在给定的代理把它的地址路由到某个 HTTP 代理时，
+//! 经该代理用 `CONNECT`（RFC 9110，第 9.3.6 节）打开的隧道。`wss://` 的 TLS 在隧道内运行，
+//! 与平台端到端加密。环境中的代理是给 HTTP 客户端用的：没有自己的代理时，WebSocket 一如既往地直连。
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -15,12 +13,11 @@ use zx_agent::ai::{Proxies, Proxy};
 
 use super::Socket;
 
-/// Most bytes of a proxy's answer to `CONNECT`: a status line and a few headers.
+/// 代理对 `CONNECT` 回应的最大字节数：一个状态行加几个头部。
 const MAX_ANSWER_BYTES: usize = 8 * 1024;
 
-/// Open the WebSocket at `url`, through `proxy`'s tunnel when it routes the address through
-/// one. Errors are tungstenite's; a tunnel that is not opened is an I/O error saying why.
-/// Bounded by the caller.
+/// 打开 `url` 处的 WebSocket，`proxy` 把该地址路由到某个代理时经其隧道打开。错误是 tungstenite 的；
+/// 隧道没打开时是说明原因的 I/O 错误。时限由调用方控制。
 pub(super) async fn open_socket(url: &str, proxy: &Proxy) -> Result<(Socket, Response), Error> {
     let request = url.into_client_request()?;
     let tunnel = match proxy {
@@ -34,9 +31,8 @@ pub(super) async fn open_socket(url: &str, proxy: &Proxy) -> Result<(Socket, Res
     tokio_tungstenite::client_async_tls_with_config(request, stream, None, None).await
 }
 
-/// The proxy `proxies` routes the address of `request` through, and the address as
-/// `CONNECT` names it, `host:port`; `None` when it goes directly, as an address that is
-/// not a WebSocket's does, for tungstenite to refuse.
+/// `proxies` 为 `request` 的地址选用的代理，以及 `CONNECT` 所用的地址形式 `host:port`；直连时为
+/// `None`，不是 WebSocket 的地址也是如此，留给 tungstenite 去拒绝。
 fn tunnel_of<'a>(request: &Request, proxies: &'a Proxies) -> Option<(&'a str, String)> {
     let uri = request.uri();
     let scheme = uri.scheme_str()?;
@@ -51,17 +47,16 @@ fn tunnel_of<'a>(request: &Request, proxies: &'a Proxies) -> Option<(&'a str, St
     Some((proxy, format!("{host}:{port}")))
 }
 
-/// A connection to the proxy at `proxy`, an `http://` URL, that it tunnels to `destination`;
-/// its credentials go with the request when the URL carries them.
+/// 到 `proxy`（一个 `http://` URL）处代理的连接，由代理建立通往 `destination` 的隧道；URL
+/// 带凭据时随请求一起发送。
 async fn open_tunnel(proxy: &str, destination: &str) -> Result<TcpStream, Error> {
-    // Checked when the configuration was; the error does not quote the URL, which may hold
-    // a password.
+    // 已在检查配置时检查过；报错不引用 URL，因为其中可能有密码。
     let proxy = reqwest::Url::parse(proxy).map_err(|error| no_tunnel(format!("invalid proxy: {error}")))?;
     let host = proxy.host_str().ok_or_else(|| no_tunnel("the proxy has no host"))?;
     let port = proxy
         .port_or_known_default()
         .ok_or_else(|| no_tunnel("the proxy has no port"))?;
-    // A socket address takes an IPv6 address without the brackets of a URL.
+    // socket 地址里的 IPv6 地址不带 URL 中的方括号。
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let mut stream = TcpStream::connect((host, port)).await?;
     let authorization = match basic_credentials(&proxy) {
@@ -77,8 +72,8 @@ async fn open_tunnel(proxy: &str, destination: &str) -> Result<TcpStream, Error>
     Ok(stream)
 }
 
-/// The status of the proxy's answer to `CONNECT`, read to the empty line that ends it, and
-/// no further: until the client speaks, a proxy that opened the tunnel sends nothing more.
+/// 代理对 `CONNECT` 回应的状态，读到结束回应的空行为止，不再往后读：在客户端开口之前，
+/// 打开了隧道的代理不会再发送任何东西。
 async fn answer_status(stream: &mut TcpStream) -> Result<u16, Error> {
     let mut answer = Vec::new();
     let mut chunk = [0; 1024];
@@ -100,8 +95,7 @@ async fn answer_status(stream: &mut TcpStream) -> Result<u16, Error> {
     if end + 4 != answer.len() {
         return Err(no_tunnel("the proxy sent more than its answer to CONNECT"));
     }
-    // `HTTP/1.1 200 Connection established`; an answer that is not text, or whose status is
-    // not a number, is not HTTP.
+    // `HTTP/1.1 200 Connection established`；不是文本或状态不是数字的回应不是 HTTP。
     let status = std::str::from_utf8(&answer)
         .ok()
         .and_then(|text| text.strip_prefix("HTTP/1."))
@@ -110,8 +104,8 @@ async fn answer_status(stream: &mut TcpStream) -> Result<u16, Error> {
     status.ok_or_else(|| no_tunnel("the proxy's answer to CONNECT is not HTTP"))
 }
 
-/// The user and password `proxy` carries, as `Proxy-Authorization: Basic` sends them:
-/// `user:password`, their escapes decoded, in base64 (RFC 7617); `None` without either.
+/// `proxy` 带的用户名与密码，按 `Proxy-Authorization: Basic` 发送的形式：`user:password`，
+/// 解码其中的转义，再做 base64 编码（RFC 7617）；两者都没有时为 `None`。
 fn basic_credentials(proxy: &reqwest::Url) -> Option<String> {
     if proxy.username().is_empty() && proxy.password().is_none() {
         return None;
@@ -122,8 +116,7 @@ fn basic_credentials(proxy: &reqwest::Url) -> Option<String> {
     Some(STANDARD.encode(pair))
 }
 
-/// `text`, a user or password as a URL writes it, with each `%XX` escape turned back into
-/// the byte it stands for.
+/// 把 `text`（以 URL 写法写出的用户名或密码）中的每个 `%XX` 转义还原成它代表的字节。
 fn unescaped(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -132,7 +125,7 @@ fn unescaped(text: &str) -> Vec<u8> {
         let escaped = text
             .get(index + 1..index + 3)
             .filter(|hex| byte == b'%' && hex.bytes().all(|digit| digit.is_ascii_hexdigit()))
-            // Two hex digits always parse.
+            // 两个十六进制数字总能解析。
             .and_then(|hex| u8::from_str_radix(hex, 16).ok());
         match escaped {
             Some(value) => {
@@ -148,7 +141,7 @@ fn unescaped(text: &str) -> Vec<u8> {
     decoded
 }
 
-/// A tunnel that was not opened, as tungstenite reports a connection that failed.
+/// 没打开的隧道，按 tungstenite 报告连接失败的方式报告。
 fn no_tunnel(reason: impl Into<String>) -> Error {
     tungstenite::Error::Io(std::io::Error::other(reason.into()))
 }
@@ -191,7 +184,7 @@ mod tests {
     #[test]
     fn the_credentials_are_the_decoded_user_and_password_in_base64() {
         let url = |text: &str| reqwest::Url::parse(text).unwrap();
-        // RFC 7617's example, with the space escaped as a URL writes it.
+        // RFC 7617 的例子，其中的空格按 URL 的写法转义。
         assert_eq!(
             basic_credentials(&url("http://Aladdin:open%20sesame@proxy:3128")).as_deref(),
             Some("QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
@@ -200,13 +193,13 @@ mod tests {
             basic_credentials(&url("http://token@proxy:3128")).as_deref(),
             Some("dG9rZW46")
         );
-        // `a@b:c`: the user's escapes are decoded too.
+        // `a@b:c`：用户名中的转义也会解码。
         assert_eq!(
             basic_credentials(&url("http://a%40b:c@proxy:3128")).as_deref(),
             Some("YUBiOmM=")
         );
         assert_eq!(basic_credentials(&url("http://proxy:3128")), None);
-        // A `%` without two hex digits after it stands for itself.
+        // 后面没有两个十六进制数字的 `%` 代表它自己。
         assert_eq!(unescaped("100%+1%2"), b"100%+1%2");
         assert_eq!(unescaped("p%40ss%2F"), b"p@ss/");
     }

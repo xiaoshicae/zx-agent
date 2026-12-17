@@ -1,6 +1,5 @@
-//! Messages through the server and the backlog: the receipt each message carries until it is
-//! handled, the task that completes handled messages in the backlog, and what an earlier
-//! process left pending, read as the server starts.
+//! 经过服务端与 backlog 的消息：每条消息在处理完之前携带的回执、在 backlog
+//! 中把已处理消息标为完成的任务，以及服务端启动时读取的早先进程留下的待处理内容。
 
 use std::sync::Arc;
 
@@ -12,13 +11,11 @@ use super::{ServerEvent, ServerSink, Shared, timed};
 use crate::backlog;
 use crate::{Backlog, Inbound, MessageKey};
 
-/// A message's place in the backlog, which the message carries until it is handled: written
-/// into its session, answered without a run, or dropped on purpose. Dropping the receipt
-/// completes the message ([`Backlog::complete`]), unless the server is stopping or the task
-/// that held it panicked: what it has not handled by then stays pending, for the next start,
-/// as what a crash leaves does.
+/// 消息在 backlog 中的位置，消息一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
+/// 丢弃回执会把消息标为完成（[`Backlog::complete`]），除非服务端正在停止或持有它的任务 panic 了：
+/// 那时还没处理的留作待处理，等下次启动，与崩溃留下的一样。
 pub(super) struct Receipt {
-    /// Taken as the receipt is dropped.
+    /// 丢弃回执时取走。
     key: Option<MessageKey>,
     handled: mpsc::UnboundedSender<MessageKey>,
     stop: CancellationToken,
@@ -26,19 +23,18 @@ pub(super) struct Receipt {
 
 impl Drop for Receipt {
     fn drop(&mut self) {
-        // A task that panics drops what it holds while unwinding.
+        // panic 的任务在栈展开时会丢弃它持有的东西。
         if self.stop.is_cancelled() || std::thread::panicking() {
             return;
         }
         if let Some(key) = self.key.take() {
-            // Fails only once the completing task has failed, which is reported; the message
-            // is then handled again at the next start.
+            // 只有在标记完成的任务已经失败（会报告）之后才会失败；这条消息会在下次启动时再处理。
             self.handled.send(key).ok();
         }
     }
 }
 
-/// Makes the receipts of the messages the router takes ([`Receipt`]).
+/// 为 router 接收的消息制作回执（[`Receipt`]）。
 pub(super) struct Receipts {
     handled: mpsc::UnboundedSender<MessageKey>,
     stop: CancellationToken,
@@ -53,8 +49,7 @@ impl Receipts {
         }
     }
 
-    /// The receipt of input that the backlog does not keep, such as a trigger's prompt:
-    /// dropping it completes nothing.
+    /// backlog 不保存的输入（例如触发的提示词）的回执：丢弃它不标记任何东西完成。
     pub(super) fn unkept(&self) -> Receipt {
         Receipt {
             key: None,
@@ -64,14 +59,12 @@ impl Receipts {
     }
 }
 
-/// Start the task that completes in `backlog` each message whose receipt is dropped, and
-/// return the receipts' maker with it. The task ends once the maker and every receipt are
-/// gone. Each call may take the outbound timeout; a failure is reported to `sink`, and that
-/// message is handled again at the next start.
+/// 启动在 `backlog` 中把回执被丢弃的每条消息标为完成的任务，并返回回执的制作者。
+/// 制作者和所有回执都消失后任务结束。每次调用最多可用出站超时；失败报告给 `sink`，
+/// 那条消息会在下次启动时再处理。
 ///
-/// The receipts' queue is unbounded, as dropping a receipt cannot wait. It holds at most one
-/// key per message kept and not yet completed, and channels keep one message at a time, no
-/// faster than the backlog writes.
+/// 回执的队列不设上限，因为丢弃回执不能等待。它最多为每条已保存而未完成的消息存一个键，
+/// 而通道一次保存一条消息，不会比 backlog 的写入更快。
 pub(super) fn complete_handled(
     backlog: Arc<dyn Backlog>,
     sink: Arc<dyn ServerSink>,
@@ -89,11 +82,10 @@ pub(super) fn complete_handled(
     (Receipts { handled, stop }, task)
 }
 
-/// What an earlier process left pending in `backlog`, in the order kept: each message with
-/// the platform it arrived on. A record that is not a message is reported and stays pending;
-/// nothing when the backlog cannot be read, which is reported.
+/// 早先的进程留在 `backlog` 中的待处理内容，按保存的顺序：每条消息连同它到达的平台。
+/// 不是消息的记录会报告并留作待处理；backlog 读不出时为空，并报告。
 pub(super) async fn left_pending(shared: &Shared, backlog: &dyn Backlog) -> Vec<(String, Inbound)> {
-    // A failure was reported; what is pending stays for the next start.
+    // 失败已报告；待处理的内容留到下次启动。
     let pending = shared
         .bounded(None, "read the backlog", backlog.pending())
         .await

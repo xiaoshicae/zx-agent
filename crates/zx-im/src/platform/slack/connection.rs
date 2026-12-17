@@ -1,5 +1,5 @@
-//! The Socket Mode connection: opening it, keepalive pings, and the envelopes that arrive
-//! over it, each acknowledged once its message is kept, before it is handled.
+//! Socket Mode 连接：打开连接、保活 ping，以及经连接到达的信封；每个信封在其消息存入后、
+//! 处理之前确认。
 
 use futures::SinkExt;
 use serde_json::{Value, json};
@@ -12,8 +12,7 @@ use crate::platform::{Connection, Ended, Keepalive, Socket, keep, next_message, 
 use crate::{ImError, Inbound, Inlet};
 
 impl SlackChannel {
-    /// Ask for the Socket Mode connection's address and open it. An error is a failure that
-    /// retrying cannot fix.
+    /// 请求 Socket Mode 连接的地址并打开它。返回的错误是重试也无法修复的失败。
     pub(super) async fn connect(&self) -> Result<Connection<Socket>, ImError> {
         let answer = match self
             .call("apps.connections.open", &self.config.app_token, &[], None)
@@ -41,7 +40,7 @@ impl SlackChannel {
         })
     }
 
-    /// Receive over one Socket Mode connection until it ends.
+    /// 在一个 Socket Mode 连接上接收，直到它结束。
     pub(super) async fn receive(
         &self,
         mut socket: Socket,
@@ -50,13 +49,12 @@ impl SlackChannel {
         cancel: &CancellationToken,
     ) -> Ended {
         let mut keepalive = Keepalive::new(self.config.ping_interval);
-        // A WebSocket ping, which Slack answers with a pong.
+        // WebSocket ping，Slack 会回一个 pong。
         let ping = Message::Ping(Bytes::new());
         loop {
             let text = match next_message(&mut socket, &mut keepalive, &ping, cancel).await {
                 Ok(Message::Text(text)) => text,
-                // tungstenite answers pings itself, and the pongs answer ours; Slack sends no
-                // binary frames.
+                // tungstenite 自己回应 ping，pong 则是对我们的 ping 的回应；Slack 不发二进制帧。
                 Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_)) => continue,
                 Ok(Message::Close(_)) => return Ended::Closed,
                 Err(ended) => return ended,
@@ -75,7 +73,7 @@ impl SlackChannel {
         }
     }
 
-    /// `text` as a JSON frame; one that is not is reported and dropped.
+    /// 把 `text` 解析为 JSON 帧；不是 JSON 的报告后丢弃。
     fn frame_of(&self, text: &str) -> Option<Value> {
         match serde_json::from_str(text) {
             Ok(frame) => Some(frame),
@@ -90,8 +88,8 @@ impl SlackChannel {
     }
 }
 
-/// Acknowledge the envelope of `frame`, if it has one. Slack redelivers what is not
-/// acknowledged in time, so this comes as soon as its message is kept, before any handling.
+/// 确认 `frame` 的信封（如果有）。Slack 会重新投递没有及时确认的内容，所以消息一存入就确认，
+/// 在任何处理之前。
 async fn acknowledge(socket: &mut Socket, frame: &Value) -> Result<(), tungstenite::Error> {
     if let Some(id) = frame["envelope_id"].as_str() {
         let ack = json!({ "envelope_id": id }).to_string();
@@ -100,16 +98,15 @@ async fn acknowledge(socket: &mut Socket, frame: &Value) -> Result<(), tungsteni
     Ok(())
 }
 
-/// What a Socket Mode envelope asks for.
+/// Socket Mode 信封要求做的事。
 enum Envelope {
-    /// Slack closes the connection soon; another is to be opened.
+    /// Slack 即将关闭连接；要另开一个。
     Disconnect,
-    /// The messages and clicks to pass on: none for `hello`, and for envelope types this bot
-    /// does not subscribe to.
+    /// 要转交的消息与点击：`hello` 以及本机器人没有订阅的信封类型没有。
     Events(Vec<Inbound>),
 }
 
-/// What `frame` asks for.
+/// `frame` 要求做的事。
 fn envelope(frame: &Value, me: &Me) -> Envelope {
     match frame["type"].as_str() {
         Some("disconnect") => Envelope::Disconnect,

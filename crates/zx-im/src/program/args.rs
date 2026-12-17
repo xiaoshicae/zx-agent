@@ -1,6 +1,5 @@
-//! The command line of `zx-im`. Everything that describes the environment rather than one
-//! invocation is in config.toml (`zx_app::config::Config`), the service's own settings are in
-//! im.toml; what the command line says over the agent and config.toml is [`Overrides`].
+//! `zx-im` 的命令行。描述环境而非单次调用的内容都在 config.toml（`zx_app::config::Config`），
+//! 服务自己的设置在 im.toml；命令行优先于 agent 与 config.toml 的部分是 [`Overrides`]。
 
 use std::path::PathBuf;
 
@@ -19,8 +18,8 @@ pub(crate) struct Args {
     #[arg(long)]
     config: PathBuf,
 
-    // The options from here on are those of zx-agent's `run` and `chat`, with the same help:
-    // zx-app does not use clap, and the two programs share no code.
+    // 从这里起的选项与 zx-agent 的 `run`、`chat` 相同，帮助文字也一样：zx-app 不用 clap，
+    // 两个程序也不共用代码。
     /// Model id passed to the provider. Defaults to ZX_MODEL, else model in config.toml.
     #[arg(long)]
     model: Option<String>,
@@ -56,9 +55,8 @@ pub(crate) struct Args {
 }
 
 impl Args {
-    /// The IM service configuration file, and what the other options say over the agent and
-    /// config.toml, as the application takes it and checks it. A run is one prompt: the
-    /// messages one run answers.
+    /// IM 服务的配置文件，以及其他选项中优先于 agent 与 config.toml
+    /// 的部分，由应用接收并检查。一次运行对应一个提示词：一次运行所回答的那些消息。
     pub(super) fn into_parts(self) -> (PathBuf, Overrides) {
         let Self {
             config,
@@ -72,7 +70,7 @@ impl Args {
         } = self;
         let overrides = Overrides {
             model,
-            // The approvers in the chat answer what asks: zx-im never skips them.
+            // 聊天里的审批人回答询问：zx-im 从不跳过他们。
             asking: Asking::AsConfigured,
             cwd,
             tools,
@@ -102,7 +100,7 @@ mod tests {
         let (_, overrides) = parts(&["--config", "im.toml", "--model", "m", "--max-model-requests", "3"]).unwrap();
         assert_eq!(overrides.max_model_requests, Some(3));
         assert!(Args::try_parse_from(["zx-im", "--model", "m"]).is_err());
-        // Each conversation has a file of its own.
+        // 每个对话有自己的文件。
         assert!(Args::try_parse_from(["zx-im", "--config", "im.toml", "--session", "s.jsonl"]).is_err());
     }
 

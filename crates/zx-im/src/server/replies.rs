@@ -1,75 +1,70 @@
-//! What the server says besides the model's answers: the reply texts, and the prompt section
-//! that tells the model how its answers reach people.
+//! 服务端在模型回答之外说的话：回复文案，以及告诉模型其回答如何送达人的提示词段落。
 
 use serde::Deserialize;
 
-/// The prompt section that tells the model what it cannot see of a conversation the server
-/// runs: whose words a message carries, and that of all it writes only its answers are
-/// posted, not the text before a tool call. The agent's instructions name no host, so the
-/// host that builds the agent adds it.
+/// 告诉模型它在服务端运行的对话中看不到的情况的提示词段落：一条消息是谁说的，
+/// 以及它写的所有内容中只有回答会发出，工具调用前的文字不会。agent 的指令不提任何宿主，所以由构建
+/// agent 的宿主加上这一段。
 pub(crate) const CONVERSATION_SECTION: &str = "conversation";
 pub(crate) const CONVERSATION: &str = "You talk with people through a chat platform. In a group several people write, \
      and each message starts with its sender's name. Only your final answer to a message is posted there, not the \
      text you write before a tool call nor a tool's output, so the final answer must be complete on its own.";
 
-/// Texts the server posts besides the model's answers. The defaults are English; a
-/// deployment sets its users' language, for example in im.toml, the configuration of the
-/// program `zx-im` (`[replies]`, fields in camelCase, each optional).
+/// 服务端在模型回答之外发出的文案。默认为英文；部署时设成其用户的语言，例如在程序 `zx-im` 的配置
+/// im.toml 中（`[replies]`，字段用 camelCase，每个都可选）。
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Replies {
-    /// Posted when a run starts, and again when it goes on after an answer; replaced by the
-    /// answer that follows, or by how the run ended.
+    /// 运行开始时发出，运行在一个回答之后继续时再次发出；由随后的回答或运行的结束方式替换。
     pub working: String,
-    /// Replaces [`working`](Self::working) when an approval card was posted after it: the
-    /// answer is then posted below the card, where it is read last.
+    /// 在 [`working`](Self::working) 之后发了审批卡片时替换它：此时回答发在卡片下面，这样最后读到。
     pub answer_below: String,
-    /// Stands in for an answer too long to read as messages, which is posted as a file
-    /// ([`ServerConfig::long_answer_chars`](super::ServerConfig::long_answer_chars)).
+    /// 代替太长、不适合以消息阅读的回答，
+    /// 该回答以文件发出（[`ServerConfig::long_answer_chars`](super::ServerConfig::long_answer_chars)）。
     pub answer_attached: String,
-    /// Posted when a conversation waits for a free run slot.
+    /// 对话在等空闲的运行名额时发出。
     pub queued: String,
-    /// The server or conversation has no capacity for this message; it was not accepted.
+    /// 服务端或对话没有余量处理这条消息；它没有被接受。
     pub overloaded: String,
-    /// The only answer in a chat the server does not serve.
+    /// 在服务端不服务的聊天里唯一的回答。
     pub unauthorized: String,
-    /// The answer to a click by someone who is not an approver.
+    /// 对非审批人点击的回答。
     pub not_approver: String,
-    /// A run cancelled with `/cancel`, and the answer to `/cancel` while waiting for a slot.
+    /// 用 `/cancel` 取消的运行，以及在等名额时对 `/cancel` 的回答。
     pub cancelled: String,
-    /// The answer to `/cancel` when nothing runs.
+    /// 没有运行时对 `/cancel` 的回答。
     pub nothing_to_cancel: String,
-    /// The answer to `/new`: the conversation goes on in a new session.
+    /// 对 `/new` 的回答：对话在新会话里继续。
     pub new_session: String,
-    /// `/compact` summarized the earlier part of the conversation.
+    /// `/compact` 摘要了对话的较早部分。
     pub compacted: String,
-    /// The answer to `/compact` when nothing is old enough to summarize.
+    /// 没有足够旧、可以摘要的内容时对 `/compact` 的回答。
     pub nothing_to_compact: String,
-    /// The answer to `/compact` while a task runs or waits, or no run slot is free.
+    /// 有任务在运行或等待，或没有空闲运行名额时对 `/compact` 的回答。
     pub busy: String,
-    /// The answer to a message or `/compact` that would start work once the day's usage is
-    /// used up ([`ServerConfig::daily`](super::ServerConfig::daily)).
+    /// 当天用量已用完时，对会开始工作的消息或 `/compact`
+    /// 的回答（[`ServerConfig::daily`](super::ServerConfig::daily)）。
     pub daily_limit: String,
-    /// A run that completed without text.
+    /// 没有文本就完成的运行。
     pub no_answer: String,
-    /// Appended to an answer cut off at the output limit.
+    /// 附在因输出上限被截断的回答后面。
     pub truncated: String,
-    /// Appended when the model request budget ran out.
+    /// 模型请求预算用尽时附加。
     pub model_request_limit: String,
-    /// Appended when the token budget ran out.
+    /// token 预算用尽时附加。
     pub token_budget: String,
-    /// Appended when the cost budget ran out.
+    /// 成本预算用尽时附加。
     pub cost_budget: String,
-    /// A run that reached its time limit.
+    /// 达到时间上限的运行。
     pub timed_out: String,
-    /// Followed by the error of a failed run.
+    /// 后接失败运行的错误。
     pub failed: String,
-    /// Followed by the error of a session that could not be opened.
+    /// 后接打不开的会话的错误。
     pub cannot_open: String,
-    /// A run that the stop cancelled.
+    /// 被停机取消的运行。
     pub stopped: String,
-    /// Replaces, as the server starts, a status that an earlier process left behind when it
-    /// ended without replacing it; see [`ServerConfig::statuses`](super::ServerConfig::statuses).
+    /// 服务端启动时，替换早先进程结束时没来得及替换而留下的状态；见
+    /// [`ServerConfig::statuses`](super::ServerConfig::statuses)。
     pub interrupted: String,
 }
 

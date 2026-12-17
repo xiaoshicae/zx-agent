@@ -1,6 +1,5 @@
-//! The long connection: its address and settings, opening it, pings and the silence that
-//! means it died, acknowledging events, and joining the fragments of one message. The
-//! frames themselves are in `frame.rs`.
+//! 长连接：它的地址与设置、打开连接、ping 与表示连接已断的静默、确认事件，
+//! 以及拼接一条消息的各个分片。帧本身在 `frame.rs`。
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -19,36 +18,35 @@ use super::frame::Frame;
 use crate::platform::{Connection, Ended, Keepalive, MAX_INTERVAL, Socket, keep, next_message, open_socket, report};
 use crate::{ImError, Inlet};
 
-/// The prefix of every error of the long connection.
+/// 长连接所有错误的前缀。
 pub(super) const PREFIX: &str = "feishu long connection";
-/// Where the long connection's address is requested (Go SDK `ws/const.go`).
+/// 请求长连接地址的位置（Go SDK `ws/const.go`）。
 const ENDPOINT_PATH: &str = "/callback/ws/endpoint";
-/// Frame methods (Go SDK `ws/const.go`): control frames carry pings and pongs.
+/// 帧的方法（Go SDK `ws/const.go`）：控制帧承载 ping 与 pong。
 const CONTROL: i32 = 0;
 const DATA: i32 = 1;
-/// Endpoint codes the Go SDK retries: 1 (system busy) and 1000040343. Any other non-zero
-/// code ends the client (`ws/client_transport.go`).
+/// Go SDK 会重试的端点错误码：1（系统繁忙）与 1000040343。
+/// 其他非零错误码都会让客户端结束（`ws/client_transport.go`）。
 const RETRY_CODES: [i64; 2] = [1, 1_000_040_343];
-/// Handshake refusal for too many connections, with status 514 (`ws/const.go`).
+/// 连接数过多时的握手拒绝，状态为 514（`ws/const.go`）。
 const EXCEED_CONN_LIMIT: &str = "1000040350";
-/// Ping interval until the server sends its own (`ws/client.go`).
+/// 服务端发来自己的 ping 间隔之前使用的间隔（`ws/client.go`）。
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(120);
-/// Fragments of one message wait this long for the rest; the Go SDK keeps them for five
-/// seconds after each fragment (`ws/client_message.go`).
+/// 一条消息的分片等待其余分片的时长；Go SDK 在每个分片到达后保留五秒（`ws/client_message.go`）。
 const FRAGMENT_TTL: Duration = Duration::from_secs(5);
-/// Most messages with fragments waiting at once, and most fragments of one message.
+/// 同时有分片在等待的消息数上限，以及一条消息的分片数上限。
 const MAX_PARTIAL: usize = 64;
 const MAX_FRAGMENTS: usize = 64;
-/// What the acknowledgement of an event carries: the Go SDK's answer for a handled event.
+/// 事件确认中携带的内容：Go SDK 对已处理事件的回应。
 const ACK_PAYLOAD: &[u8] = br#"{"code":200,"headers":null,"data":null}"#;
 
-/// Settings the server sends with the address and in pongs.
+/// 服务端随地址以及在 pong 中发来的设置。
 #[derive(Clone, Copy)]
 pub(super) struct ClientConfig {
     pub(super) ping_interval: Duration,
-    /// Wait between reconnection attempts; until the server sets it, a backoff is used.
+    /// 两次重连尝试之间的等待；服务端设置之前使用退避。
     pub(super) reconnect: Option<Duration>,
-    /// Random delay before the first reconnection, at most this long.
+    /// 第一次重连前的随机延迟，最多这么长。
     pub(super) nonce: Duration,
 }
 
@@ -63,8 +61,7 @@ impl Default for ClientConfig {
 }
 
 impl ClientConfig {
-    /// Apply what `value` sets. A missing or zero interval keeps the current one: the Go
-    /// SDK would set it to zero.
+    /// 应用 `value` 中的设置。间隔缺失或为零时保持当前值：Go SDK 会把它设为零。
     fn update(&mut self, value: &Value) {
         let seconds = |key: &str| {
             value[key]
@@ -84,19 +81,19 @@ impl ClientConfig {
     }
 }
 
-/// A failure worth retrying: `reason` after [`PREFIX`].
+/// 值得重试的失败：[`PREFIX`] 后接 `reason`。
 fn later(reason: impl Display) -> Connection<Link> {
     Connection::Later(format!("{PREFIX}: {reason}"))
 }
 
-/// One open long connection, and what it keeps while frames come in.
+/// 一个已打开的长连接，以及收帧期间它保存的内容。
 pub(super) struct Link {
     socket: Socket,
-    /// The `service_id` of the address, which pings carry.
+    /// 地址中的 `service_id`，ping 会携带它。
     service: i32,
     fragments: Fragments,
-    /// The first ping goes out at once, and twice the ping interval plus a margin of
-    /// silence counts as a dead connection (`ws/client_session.go`).
+    /// 第一次 ping 立即发出；静默超过两倍 ping
+    /// 间隔再加一点余量就算连接已断（`ws/client_session.go`）。
     keepalive: Keepalive,
 }
 
@@ -111,20 +108,18 @@ impl Link {
     }
 }
 
-/// What a frame from the server carries.
+/// 服务端的帧携带的内容。
 enum Received {
-    /// The settings in a pong.
+    /// pong 中的设置。
     Settings(Value),
-    /// An event, or a fragment of one.
+    /// 一个事件，或事件的一个分片。
     Event(Frame),
-    /// Pings from the server, empty pongs, and `card` frames, which the Go SDK drops: card
-    /// clicks arrive as events.
+    /// 服务端的 ping、空的 pong，以及 Go SDK 丢弃的 `card` 帧：卡片点击作为事件到达。
     Other,
 }
 
 impl FeishuChannel {
-    /// Ask for the long connection's address and open it. An error is a failure that
-    /// retrying cannot fix.
+    /// 请求长连接的地址并打开它。返回的错误是重试也无法修复的失败。
     pub(super) async fn connect(&self, config: &mut ClientConfig) -> Result<Connection<Link>, ImError> {
         let url = self.api_base.at(ENDPOINT_PATH, &[]);
         let body = json!({
@@ -132,8 +127,8 @@ impl FeishuChannel {
             "AppSecret": self.config.app_secret,
             "ClientAssertion": "",
         });
-        // `locale` as the Go SDK's `fetchEndpoint` sends it (`ws/client_transport.go`); it
-        // decides the language of `msg` in the answer, which ends up in the error.
+        // 按 Go SDK 的 `fetchEndpoint` 的方式发送 `locale`（`ws/client_transport.go`）；
+        // 它决定回应中 `msg` 的语言，而 `msg` 最终会出现在报错里。
         let response = match self.http.post(url).header("locale", "zh").json(&body).send().await {
             Ok(response) if response.status() == StatusCode::OK => response,
             Ok(response) => return Ok(later(format!("HTTP {}", response.status()))),
@@ -152,7 +147,7 @@ impl FeishuChannel {
                 return Err(ImError::Config(format!("{PREFIX}: code {code}: {detail}")));
             }
         }
-        // The address carries a ticket: it is used, never shown.
+        // 地址里带有票据：只使用，从不显示。
         let Some(address) = answer["data"]["URL"].as_str() else {
             return Ok(later("no address in the answer"));
         };
@@ -160,16 +155,15 @@ impl FeishuChannel {
         self.open_socket(address, config.ping_interval).await
     }
 
-    /// Open the WebSocket at `address`, to be pinged every `ping_interval`. A refused handshake is a
-    /// configuration error when the platform says the app may not connect, or has too many
-    /// connections.
+    /// 打开 `address` 处的 WebSocket，之后每隔 `ping_interval` ping 一次。
+    /// 平台表示应用不允许连接或连接数过多时，握手被拒是配置错误。
     async fn open_socket(&self, address: &str, ping_interval: Duration) -> Result<Connection<Link>, ImError> {
         let service = service_id(address);
         match tokio::time::timeout(self.config.request_timeout, open_socket(address, &self.config.proxy)).await {
             Ok(Ok((socket, _))) => Ok(Connection::Open(Box::new(Link::new(socket, service, ping_interval)))),
             Ok(Err(tungstenite::Error::Http(response))) => {
                 let status = response.status();
-                // A code that is not text is as good as none.
+                // 不是文本的错误码等于没有。
                 let auth = response
                     .headers()
                     .get("Handshake-Autherrcode")
@@ -191,7 +185,7 @@ impl FeishuChannel {
         }
     }
 
-    /// Receive over one connection until it ends.
+    /// 在一个连接上接收，直到它结束。
     pub(super) async fn receive(
         &self,
         mut link: Link,
@@ -203,7 +197,7 @@ impl FeishuChannel {
         loop {
             let bytes = match next_message(&mut link.socket, &mut link.keepalive, &ping_frame, cancel).await {
                 Ok(Message::Binary(bytes)) => bytes,
-                // The Go SDK reads only binary messages; anything else still shows life.
+                // Go SDK 只读二进制消息；其他消息仍表明连接存活。
                 Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
                 Ok(Message::Close(_)) => return Ended::Closed,
                 Err(ended) => return ended,
@@ -221,7 +215,7 @@ impl FeishuChannel {
             match received(frame) {
                 Received::Settings(settings) => {
                     config.update(&settings);
-                    // A new interval counts from the last ping, not after the old one.
+                    // 新的间隔从上一次 ping 算起，而不是在旧间隔结束之后。
                     link.keepalive.set_interval(config.ping_interval);
                 }
                 Received::Event(frame) => {
@@ -234,28 +228,26 @@ impl FeishuChannel {
         }
     }
 
-    /// Keep the messages of an event frame, acknowledge it and pass its events on, once its
-    /// message is complete. `Err` says how the connection ended.
+    /// 事件帧的消息完整后，存入其中的消息、确认这一帧并转交其中的事件。`Err` 说明连接是怎样结束的。
     async fn deliver(&self, link: &mut Link, mut frame: Frame, inlet: &Inlet) -> Result<(), Ended> {
-        // Taken out, so that a fragment is kept, and a whole message delivered, without a copy.
+        // 取出来，这样保存分片、投递完整消息时都不用复制。
         let payload = std::mem::take(&mut frame.payload);
         let Some(payload) = link.fragments.add(&frame, payload, Instant::now()) else {
             return Ok(());
         };
         let delivery = keep(inlet, self.events(&payload), self.config.on_error.as_ref()).await;
-        // Acknowledged before anything is handled: Feishu redelivers what is not acknowledged
-        // in time.
+        // 在处理任何内容之前确认：飞书会重新投递没有及时确认的内容。
         let acknowledgement = link.socket.send(Message::binary(acknowledge(frame).encode()));
         delivery.finish(inlet, acknowledgement).await
     }
 }
 
-/// What `frame` carries.
+/// `frame` 携带的内容。
 fn received(frame: Frame) -> Received {
     match (frame.method, frame.header("type")) {
         (CONTROL, Some("pong")) if !frame.payload.is_empty() => match serde_json::from_slice(&frame.payload) {
             Ok(settings) => Received::Settings(settings),
-            // Settings that cannot be read leave the current ones, as an empty pong does.
+            // 读不出的设置不改变当前设置，与空 pong 一样。
             Err(_) => Received::Other,
         },
         (DATA, Some("event")) => Received::Event(frame),
@@ -263,7 +255,7 @@ fn received(frame: Frame) -> Received {
     }
 }
 
-/// The ping that keeps the long connection alive.
+/// 维持长连接存活的 ping。
 fn ping(service: i32) -> Frame {
     Frame {
         service,
@@ -273,17 +265,15 @@ fn ping(service: i32) -> Frame {
     }
 }
 
-/// The acknowledgement of a data frame: the frame itself, with the time spent appended as
-/// `biz_rt` and a success code as payload (`ws/client_message.go`).
+/// 数据帧的确认：就是那一帧本身，附加上耗时 `biz_rt`，负载为成功码（`ws/client_message.go`）。
 fn acknowledge(mut frame: Frame) -> Frame {
-    // Acknowledged on arrival, before any handling.
+    // 到达即确认，在任何处理之前。
     frame.headers.push(("biz_rt".into(), "0".into()));
     frame.payload = ACK_PAYLOAD.to_vec();
     frame
 }
 
-/// The `service_id` query parameter of the connection address, which pings carry; 0 when
-/// absent or not a number.
+/// 连接地址中的 query 参数 `service_id`，ping 会携带它；缺失或不是数字时为 0。
 fn service_id(address: &str) -> i32 {
     address
         .split_once('?')
@@ -294,7 +284,7 @@ fn service_id(address: &str) -> i32 {
         .unwrap_or(0)
 }
 
-/// A random wait below `nonce`.
+/// 小于 `nonce` 的随机等待。
 pub(super) fn jitter(nonce: Duration) -> Duration {
     let millis = u64::try_from(nonce.as_millis()).unwrap_or(u64::MAX);
     if millis == 0 {
@@ -303,7 +293,7 @@ pub(super) fn jitter(nonce: Duration) -> Duration {
     Duration::from_millis(random_u64() % millis)
 }
 
-/// Fragments of messages split over several frames, by `message_id`.
+/// 拆分到多帧的消息的分片，按 `message_id` 存放。
 #[derive(Default)]
 struct Fragments {
     partial: HashMap<String, Partial>,
@@ -315,11 +305,10 @@ struct Partial {
 }
 
 impl Fragments {
-    /// The whole payload once `frame`, whose payload is `payload`, completes its message;
-    /// `None` while parts are missing, or when the frame's fragment headers are unusable.
+    /// 负载为 `payload` 的 `frame` 补全了它的消息时，返回完整的负载；
+    /// 还缺部分或这一帧的分片头部无法使用时为 `None`。
     fn add(&mut self, frame: &Frame, payload: Vec<u8>, now: Instant) -> Option<Vec<u8>> {
-        // A fragment header that is not a number makes the frame unusable, as a missing
-        // `seq` or `message_id` does.
+        // 分片头部不是数字时这一帧无法使用，与缺少 `seq` 或 `message_id` 一样。
         let sum: usize = match frame.header("sum") {
             None => 1,
             Some(sum) => sum.parse().ok()?,
@@ -372,7 +361,7 @@ mod tests {
         }
     }
 
-    /// Add `frame` with its payload taken out, as `deliver` does.
+    /// 添加取出了负载的 `frame`，与 `deliver` 的做法一样。
     fn add(fragments: &mut Fragments, mut frame: Frame, now: Instant) -> Option<Vec<u8>> {
         let payload = std::mem::take(&mut frame.payload);
         fragments.add(&frame, payload, now)

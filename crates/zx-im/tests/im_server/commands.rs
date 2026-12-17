@@ -1,5 +1,4 @@
-//! The commands of a conversation, `/new`, `/cancel` and `/compact`, with nothing running and
-//! during a run or a compaction.
+//! 对话的命令 `/new`、`/cancel` 与 `/compact`，分别在没有运行时、运行中与摘要中发出。
 
 use super::*;
 
@@ -38,7 +37,7 @@ async fn compact_summarizes_the_earlier_talk_as_work_of_its_own() {
             FauxStep::compute(|request| FauxStep::text(zx_testing::summary_of_the_source(request))),
             FauxStep::text("third"),
         ],
-        // Everything before the latest prompt is old enough to summarize.
+        // 最新提问之前的所有内容都足够旧，可以摘要。
         keep_recent_bytes: Some(1),
         ..Setup::default()
     });
@@ -56,8 +55,7 @@ async fn compact_summarizes_the_earlier_talk_as_work_of_its_own() {
     h.say_directly("d4", "three").await;
     let status = h.posted(&direct(), working).await;
     h.updated(&status, text("third")).await;
-    // The command went to no model as a prompt, and the next answer read the summary in
-    // place of the first turn.
+    // 命令没有作为提问发给模型，下一个回答读到的是摘要，而不是第一个回合。
     let requests = h.requests();
     assert_eq!(requests.len(), 4);
     let read = requests[3].join("\n");
@@ -73,7 +71,7 @@ async fn compact_says_when_there_is_nothing_to_summarize() {
         ..Setup::default()
     });
     let nothing: Post = text(&h.replies.nothing_to_compact);
-    // A conversation without a session gets none for the command.
+    // 没有会话的对话不会为这条命令得到会话。
     h.say("m1", None, "/compact").await;
     h.posted(&thread("m1"), nothing).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 0);
@@ -84,15 +82,14 @@ async fn compact_says_when_there_is_nothing_to_summarize() {
 
     h.say_directly("d2", "/compact").await;
 
-    // One turn is the latest talk, which a summary leaves as it is: no request is made.
+    // 只有一个回合，就是最近的对话内容，摘要会原样保留它：不发请求。
     let status = h.posted(&direct(), working).await;
     h.updated(&status, text(&h.replies.nothing_to_compact)).await;
     assert_eq!(h.requests().len(), 1);
     h.stop().await.unwrap();
 }
 
-/// A direct chat of two turns whose `/compact` waits at `gate` for its summary: the server,
-/// and the status of the compaction under way.
+/// 两个回合的私聊，其 `/compact` 在 `gate` 处等摘要：返回服务器，以及进行中的摘要的状态消息。
 async fn compacting(gate: &Arc<Gate>, more: Vec<FauxStep>) -> (Harness, MessageRef) {
     let mut steps = vec![FauxStep::text("first"), FauxStep::text("second")];
     steps.extend(more);
@@ -122,7 +119,7 @@ async fn cancel_stops_a_compaction_like_a_run() {
     h.say_directly("d4", "/cancel").await;
 
     h.updated(&status, text(&h.replies.cancelled)).await;
-    // Nothing was summarized: the next answer reads the talk as it was.
+    // 什么都没摘要：下一个回答读到的对话内容保持原样。
     assert_eq!(h.requests().len(), 2);
     h.stop().await.unwrap();
 }
@@ -157,7 +154,7 @@ async fn compact_during_a_run_says_that_the_conversation_is_busy() {
     h.say("m2", Some("m1"), "/compact").await;
 
     h.posted(&thread("m1"), text(&h.replies.busy)).await;
-    // The run goes on as it was: it still ends by `/cancel`.
+    // 运行照旧继续：仍由 `/cancel` 结束。
     h.say("m3", Some("m1"), "/cancel").await;
     loop {
         match h.next().await {
@@ -216,13 +213,11 @@ async fn a_conversation_released_after_new_goes_on_in_the_new_session() {
     h.say_directly("d1", "first").await;
     let status = h.posted(&direct(), working.clone()).await;
     h.updated(&status, text("one")).await;
-    // The idle time passes before `/new`, so the new session is later than the first one's
-    // last record by more than the clock's resolution.
+    // `/new` 之前先过了空闲时间，所以新会话比第一个会话的最后一条记录晚，差距超过时钟的精度。
     assert_eq!(h.event().await, released);
     h.say_directly("d2", "/new").await;
     h.posted(&direct(), text(&h.replies.new_session)).await;
-    // Released again, the conversation remembers nothing: only the new session, which it
-    // held until now, says that `/new` was asked for.
+    // 再次释放后，对话什么都不记得：只有它一直持有到现在的新会话说明曾经要求过 `/new`。
     assert_eq!(h.event().await, released);
     h.say_directly("d3", "second").await;
     let status = h.posted(&direct(), working).await;
@@ -260,11 +255,11 @@ async fn the_stop_does_not_wait_for_the_session_new_is_making() {
         ..Setup::default()
     });
     let backlog = h.backlog.clone();
-    // The new session's setup waits at the gate, which stays shut.
+    // 新会话的设置在关口处等待，关口一直不开。
     h.say_as(ASKER, "m1", "slow-thread", Addressee::Bot, "/new").await;
     tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
     tokio::time::timeout(WAIT, h.stop()).await.unwrap().unwrap();
-    // Nothing was made: the command waits for the next start.
+    // 什么都没建：命令等下次启动。
     assert_eq!(pending(&backlog).await, ["m1"]);
 }
 
@@ -276,7 +271,7 @@ async fn new_during_a_run_cancels_it_and_then_starts_over() {
     });
     h.say_directly("d1", "run echo").await;
     let status = h.posted(&direct(), text(&h.replies.working)).await;
-    // The card shows that the run is waiting, its request answered.
+    // 卡片显示运行正在等待，其请求已得到回答。
     let (id, card) = h.card(&direct()).await;
     h.say_directly("d2", "/new").await;
     let closed = Replacement::ApprovalResolved {
@@ -308,8 +303,7 @@ async fn a_message_that_arrives_while_new_cancels_a_run_is_answered_in_the_new_s
     let status = h.posted(&direct(), text(&replies.working)).await;
     let (id, card) = h.card(&direct()).await;
     h.say_directly("d2", "/new").await;
-    // The cancelled run closes its card, and the platform holds that update back: the
-    // conversation is busy with it, its run not yet seen to have ended.
+    // 被取消的运行关闭它的卡片，平台压着这个更新不回：对话因此正忙，还没看到运行结束。
     let closed = Replacement::ApprovalResolved {
         card: echo_card(),
         id,
@@ -318,8 +312,7 @@ async fn a_message_that_arrives_while_new_cancels_a_run_is_answered_in_the_new_s
     };
     h.updated(&card, closed).await;
     h.say_directly("d3", "again").await;
-    // The router passes messages on in the order it got them: once it has refused this one,
-    // the one before it waits in the conversation's inbox.
+    // 路由按收到的顺序转交消息：一旦它拒绝了这一条，前一条就在对话的收件箱里等着。
     h.say_in("C2", "m1", None, "hello").await;
     let elsewhere = Destination {
         chat: ChatId("C2".into()),
@@ -357,8 +350,7 @@ async fn new_starts_its_session_also_when_the_one_it_leaves_was_closed_meanwhile
         result: ApprovalResult::Cancelled,
     };
     h.updated(&card, closed).await;
-    // Closed under the conversation while its cancelled run ends, as a session closes itself
-    // when it can no longer write its records.
+    // 在被取消的运行结束期间，会话在对话不知情时被关闭，就像会话无法再写入记录时自行关闭那样。
     let left = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&left));
     release.cancel();
@@ -384,8 +376,7 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
     let status = h.posted(&direct(), text(&replies.working)).await;
     let (id, card) = h.card(&direct()).await;
     h.say_directly("d2", "/cancel").await;
-    // The cancelled run closes its card, and the platform holds that update back: the
-    // conversation is busy with it, its run not yet seen to have ended.
+    // 被取消的运行关闭它的卡片，平台压着这个更新不回：对话因此正忙，还没看到运行结束。
     let closed = Replacement::ApprovalResolved {
         card: echo_card(),
         id,
@@ -394,8 +385,7 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
     };
     h.updated(&card, closed).await;
     h.say_directly("d3", "again").await;
-    // The router passes messages on in the order it got them: once it has refused this one,
-    // the one before it waits in the conversation's inbox.
+    // 路由按收到的顺序转交消息：一旦它拒绝了这一条，前一条就在对话的收件箱里等着。
     h.say_in("C2", "m1", None, "hello").await;
     let elsewhere = Destination {
         chat: ChatId("C2".into()),

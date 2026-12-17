@@ -1,6 +1,6 @@
 use super::*;
 
-/// The chat itself, where a trigger's title opens its thread.
+/// 聊天本身，触发的标题在这里开出它的线程。
 fn the_chat() -> Destination {
     Destination {
         chat: ChatId(CHAT.into()),
@@ -8,7 +8,7 @@ fn the_chat() -> Destination {
     }
 }
 
-/// The trigger of an hourly schedule in the served chat.
+/// 服务的聊天中每小时一次的定时触发。
 fn hourly() -> Trigger {
     Trigger {
         platform: PLATFORM.into(),
@@ -36,7 +36,7 @@ async fn a_trigger_opens_a_thread_with_its_title_and_answers_its_prompt_there() 
             source: "schedule:hourly".into()
         }
     );
-    // The prompt is the source's, under its own name: nobody's on the platform.
+    // 提问属于来源，署它自己的名字：不属于平台上的任何人。
     assert_eq!(h.requests()[0], ["user:schedule:hourly: look around"]);
     h.stop().await.unwrap();
 }
@@ -156,7 +156,7 @@ async fn a_trigger_whose_title_cannot_be_posted_is_reported_and_dropped() {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("open a thread in C1"), "{error}"),
         other => panic!("expected a failure, got {other:?}"),
     }
-    // Without its thread, the trigger asks nothing.
+    // 开不出线程时，触发什么都不问。
     assert!(h.requests().is_empty());
     let (sent, _) = h.stop_and_take().await;
     assert!(sent.is_empty(), "{sent:?}");

@@ -1,9 +1,8 @@
-//! The statuses of running work kept for a restart: kept, forgotten, replaced by the answer,
-//! left by an earlier process, and a store that fails.
+//! 为重启而保存的进行中工作的状态消息：保存、忘掉、被回答替换、先前进程留下的，以及出错的存储。
 
 use super::*;
 
-/// A status that an earlier process left in thread `root`.
+/// 先前进程在线程 `root` 中留下的状态消息。
 fn left_in(root: &str, id: &str) -> MessageRef {
     MessageRef {
         at: thread(root),
@@ -126,7 +125,7 @@ async fn the_stop_gives_up_replacing_left_statuses_and_keeps_them() {
         updates: Updates::Hang,
         ..Setup::default()
     });
-    // The platform never answers this update.
+    // 平台从不应答这次更新。
     h.updated(&left, text(&h.replies.interrupted)).await;
     let statuses = h.statuses.clone().unwrap();
     h.stop().await.unwrap();

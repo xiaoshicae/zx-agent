@@ -1,6 +1,5 @@
-//! What every conversation shares: the settings, who may use the server, the agents and the
-//! sessions they keep open, what chats have of their own, the run slots, the day's usage, the
-//! statuses, the names of users, and the outbound timeout with its report.
+//! 所有对话共用的部分：设置、谁可以使用服务端、各 agent 及它们保持打开的会话、聊天自己的设置、
+//! 运行名额、当天用量、状态、用户的名字，以及出站超时及其报告。
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
@@ -22,27 +21,24 @@ use super::{ChatConfig, DailyLimit, Replies, ServerConfig, ServerEvent, ServerSi
 use crate::platform::RATE_LIMIT_BUDGET;
 use crate::{ChatId, ImChannel, ImError, MessageRef, UserId};
 
-/// Limit for each call the server waits for ([`timed`]): long enough for a platform's
-/// rate-limit queue, short enough that a platform that stopped answering does not hold a
-/// conversation for minutes.
+/// 服务端等待的每次调用的时限（[`timed`]）：足够容纳平台的限频排队，
+/// 又短到停止响应的平台不会把一个对话拖住好几分钟。
 const OUTBOUND_TIMEOUT: Duration = Duration::from_secs(30);
 
-// A call that a platform rate limits fails as such before the server stops waiting for it.
+// 被平台限频的调用在服务端停止等待之前就以限频失败。
 const _: () = assert!(RATE_LIMIT_BUDGET.as_secs() < OUTBOUND_TIMEOUT.as_secs());
 
-/// Settings and resources every conversation reads.
+/// 每个对话都读取的设置与资源。
 pub(super) struct Shared {
-    /// Makes the session of each conversation in a chat without an agent of its own, and
-    /// keeps it open while the conversation holds it; finds the session of every
-    /// conversation, which every agent keeps in its store.
+    /// 为没有自己 agent 的聊天里的每个对话制作会话，并在对话持有期间保持它打开；
+    /// 查找每个对话的会话，每个 agent 都把会话存在它的存储里。
     agent: Agent,
-    /// Where new sessions work.
+    /// 新会话的工作目录。
     pub(super) cwd: PathBuf,
     pub(super) sink: Arc<dyn ServerSink>,
-    /// The chats served and the approvers of the chats without their own, which the host may
-    /// replace while the server runs.
+    /// 服务的聊天，以及没有自己审批人的聊天的审批人，宿主可以在服务端运行期间替换。
     access: Access,
-    /// What chats have of their own, by platform and chat.
+    /// 聊天自己的设置，按平台与聊天区分。
     chats: HashMap<String, HashMap<ChatId, OwnSettings>>,
     pub(super) replies: Replies,
     pub(super) max_conversations: NonZeroUsize,
@@ -50,26 +46,22 @@ pub(super) struct Shared {
     pub(super) max_pending_bytes: NonZeroUsize,
     pub(super) idle: Duration,
     pub(super) long_answer_chars: NonZeroUsize,
-    /// Run slots of all conversations. Tokio's semaphore is fair: it hands permits out in
-    /// the order they were requested.
+    /// 所有对话的运行名额。Tokio 的信号量是公平的：按请求的顺序发放许可。
     pub(super) run_slots: Arc<Semaphore>,
-    /// What the work of all chats may use in a day, what the work of the day used, and where
-    /// that is kept beyond the process, if anywhere.
+    /// 所有聊天的工作一天可以用多少、当天的工作用了多少，以及在进程之外保存在哪里（如果有的话）。
     daily: DailyLimit,
     used: Mutex<DayUsage>,
     usage_store: Option<Arc<dyn UsageStore>>,
     statuses: Option<Arc<dyn StatusStore>>,
-    /// The names of users looked up so far, by platform; a user's ID stands for a name the
-    /// platform did not give. As many as there are people writing to the bot.
+    /// 到目前为止查到的用户名字，按平台区分；平台没给名字时用用户的 ID 代替。
+    /// 数量与给机器人写消息的人数相同。
     names: Mutex<HashMap<(String, UserId), String>>,
-    /// The session each conversation the bot took part in goes on in: its latest. Read from
-    /// the store's headers once, at the start, and kept as the server makes sessions; only
-    /// this process makes sessions for these conversations. As many as there are
-    /// conversations the bot ever took part in.
+    /// 机器人参与过的每个对话继续所在的会话：它最新的会话。启动时从存储的头部读一次，
+    /// 之后随服务端创建会话更新；只有本进程为这些对话创建会话。数量与机器人参与过的对话数相同。
     sessions: Mutex<HashMap<SessionKey, String>>,
 }
 
-/// What a chat has of its own ([`ChatConfig`]), as conversations look it up.
+/// 某个聊天自己的设置（[`ChatConfig`]），供对话查找。
 struct OwnSettings {
     agent: Option<Agent>,
     approvers: Option<HashSet<UserId>>,
@@ -77,12 +69,11 @@ struct OwnSettings {
 }
 
 impl Shared {
-    /// What the conversations share, from everything in `config` but the lists, which `access`
-    /// holds, and the backlog.
+    /// 各对话共用的部分，取自 `config` 中除名单（由 `access` 持有）和 backlog 以外的一切。
     pub(super) fn new(config: ServerConfig, agent: Agent, access: Access, sink: Arc<dyn ServerSink>) -> Self {
         let ServerConfig {
             cwd,
-            // Taken into `access` before.
+            // 之前已放进 `access`。
             served_chats: _,
             approvers: _,
             chats,
@@ -96,7 +87,7 @@ impl Shared {
             usage_store,
             replies,
             statuses,
-            // The channels' and the receipts', through the router.
+            // 归通道与回执使用，经由 router。
             backlog: _,
         } = config;
         Self {
@@ -121,8 +112,7 @@ impl Shared {
         }
     }
 
-    /// Find the session of each conversation the store holds: the most recently started
-    /// of those with its labels. Run once, before any message is routed.
+    /// 找出存储中每个对话的会话：带有其标签的会话中最近开始的那个。只运行一次，在路由任何消息之前。
     pub(super) async fn index_sessions(&self) -> Result<(), ImError> {
         let headers = self
             .agent
@@ -130,7 +120,7 @@ impl Shared {
             .await
             .map_err(|error| ImError::Config(format!("cannot read the sessions of the conversations: {error:#}")))?;
         let mut sessions = lock(&self.sessions);
-        // Most recently started first: the first of a conversation is its latest.
+        // 最近开始的排在最前：对话的第一个就是它最新的。
         for header in headers {
             if let Some(key) = SessionKey::of_labels(&header.labels) {
                 sessions.entry(key).or_insert(header.id);
@@ -139,18 +129,18 @@ impl Shared {
         Ok(())
     }
 
-    /// The session the conversation `key` goes on in, if the bot ever took part in it.
+    /// 对话 `key` 继续所在的会话，如果机器人参与过它的话。
     pub(super) fn session_of(&self, key: &SessionKey) -> Option<String> {
         lock(&self.sessions).get(key).cloned()
     }
 
-    /// The conversation `key` goes on in the session `id` from now on: one just made for it.
+    /// 对话 `key` 从此在会话 `id` 中继续：这是刚为它创建的会话。
     pub(super) fn go_on_in(&self, key: &SessionKey, id: &str) {
         lock(&self.sessions).insert(key.clone(), id.to_string());
     }
 
-    /// The name people see for `user` on `channel`, asked once and then remembered. The user's
-    /// ID when the platform gives no name; a failed lookup is reported against `key`, once.
+    /// `channel` 上的 `user` 给人看的名字，只问一次，之后记住。平台不给名字时用用户的 ID；
+    /// 查询失败会针对 `key` 报告一次。
     pub(super) async fn name_of(&self, channel: &dyn ImChannel, key: &SessionKey, user: &UserId) -> String {
         let known = (channel.platform().to_string(), user.clone());
         if let Some(name) = lock(&self.names).get(&known) {
@@ -167,13 +157,13 @@ impl Shared {
         name
     }
 
-    /// Take `name` as the name of `user` on `platform`, which is then never looked up: the
-    /// source of a trigger, which is no user of the platform.
+    /// 把 `name` 当作 `platform` 上 `user` 的名字，此后不再查询：用于触发的来源，
+    /// 它不是平台上的用户。
     pub(super) fn name_is(&self, platform: &str, user: &UserId, name: &str) {
         lock(&self.names).insert((platform.to_string(), user.clone()), name.to_string());
     }
 
-    /// The agent whose sessions the conversation `key` is: its chat's own, else the server's.
+    /// 对话 `key` 的会话所属的 agent：其聊天自己的，否则是服务端的。
     pub(super) fn agent_of(&self, key: &SessionKey) -> &Agent {
         match self.own(key).and_then(|own| own.agent.as_ref()) {
             Some(agent) => agent,
@@ -181,9 +171,8 @@ impl Shared {
         }
     }
 
-    /// Whether a click by `user` decides approvals in the conversation `key`: whether the
-    /// user is among the approvers of its chat, or, for a chat without approvers of its own,
-    /// among the server's on its platform.
+    /// `user` 的点击能否决定对话 `key` 中的审批：用户是否在其聊天的审批人中，
+    /// 或者对没有自己审批人的聊天，是否在服务端该平台的审批人中。
     pub(super) fn is_approver(&self, key: &SessionKey, user: &UserId) -> bool {
         match self.own(key).and_then(|own| own.approvers.as_ref()) {
             Some(approvers) => approvers.contains(user),
@@ -191,32 +180,31 @@ impl Shared {
         }
     }
 
-    /// Whether the server answers in the chat `chat` on `platform`.
+    /// 服务端是否在 `platform` 上的聊天 `chat` 里回答。
     pub(super) fn serves(&self, platform: &str, chat: &ChatId) -> bool {
         self.access.serves(platform, chat)
     }
 
-    /// What the chat of the conversation `key` has of its own, if anything.
+    /// 对话 `key` 所在聊天自己的设置，如果有的话。
     fn own(&self, key: &SessionKey) -> Option<&OwnSettings> {
         self.own_chat(&key.platform, &key.chat)
     }
 
-    /// What the chat `chat` on `platform` has of its own, if anything.
+    /// `platform` 上聊天 `chat` 自己的设置，如果有的话。
     fn own_chat(&self, platform: &str, chat: &ChatId) -> Option<&OwnSettings> {
         self.chats.get(platform)?.get(chat)
     }
 
-    /// Whether the work of today used up what the work of all chats, or of the chat `chat` on
-    /// `platform`, may use in a day: then no work starts there.
+    /// 今天的工作是否已用完所有聊天的工作、或 `platform` 上聊天 `chat` 的工作一天可用的量：
+    /// 是的话那里不再开始工作。
     pub(super) fn daily_limit_reached(&self, platform: &str, chat: &ChatId) -> bool {
         let (all, in_chat) = lock(&self.used).used(today(), platform, chat);
         let own = self.own_chat(platform, chat).map(|own| own.daily);
         self.daily.reached_by(all) || own.is_some_and(|daily| daily.reached_by(in_chat))
     }
 
-    /// Count `usage`, what work of the conversation `key` used, as the day's, and keep it in
-    /// the usage store when there is one. A failure to keep it is reported; the day is counted
-    /// here all the same.
+    /// 把对话 `key` 的工作所用的 `usage` 计入当天，有用量存储时也存进去。保存失败会报告；
+    /// 这里照样计入当天。
     pub(super) async fn spend(&self, key: &SessionKey, usage: &Usage) {
         let day = today();
         let used = ChatUsage::of(&key.platform, &key.chat, usage);
@@ -227,8 +215,7 @@ impl Shared {
         }
     }
 
-    /// Count on from what the usage store kept of today, as the server starts. An error when
-    /// the store cannot say.
+    /// 服务端启动时，从用量存储保存的今天的用量接着计。存储给不出时返回错误。
     pub(super) async fn load_usage(&self) -> Result<(), ImError> {
         let Some(store) = &self.usage_store else {
             return Ok(());
@@ -248,8 +235,8 @@ impl Shared {
         });
     }
 
-    /// `operation` within the outbound timeout. A failure, or the time running out, is
-    /// reported to the operator against `key` as [`timed`] words it, and leaves nothing.
+    /// 在出站超时内执行 `operation`。失败或超时会按 [`timed`] 的措辞针对 `key` 报告给运维人员，
+    /// 不留下任何结果。
     pub(super) async fn bounded<T, E: Display>(
         &self,
         key: Option<&SessionKey>,
@@ -269,7 +256,7 @@ impl Shared {
         self.statuses.as_deref()
     }
 
-    /// Keep the status of a run that starts. A failure is reported; the run goes on.
+    /// 保存刚开始的运行的状态。失败会报告；运行继续。
     pub(super) async fn keep_status(&self, key: &SessionKey, status: &MessageRef) {
         if let Some(statuses) = self.statuses() {
             let act = format!("keep status {}", status.id);
@@ -277,7 +264,7 @@ impl Shared {
         }
     }
 
-    /// Forget a status about to be replaced. A failure is reported.
+    /// 忘掉即将被替换的状态。失败会报告。
     pub(super) async fn forget_status(&self, key: &SessionKey, status: &MessageRef) {
         if let Some(statuses) = self.statuses() {
             let act = format!("forget status {}", status.id);
@@ -286,10 +273,9 @@ impl Shared {
     }
 }
 
-/// `operation` within the outbound timeout, which every server has: each call to a channel
-/// but its `run`, to the status store, to the usage store, and to the backlog but its `keep`.
-/// The error says what could not be done: `cannot <act>: <error>`, or `cannot <act>: took
-/// longer than <timeout>`.
+/// 在出站超时内执行 `operation`，每个服务端都有这个超时：用于对通道除 `run` 以外的每次调用、
+/// 对状态存储、对用量存储，以及对 backlog 除 `keep` 以外的每次调用。错误说明什么没做成：
+/// `cannot <act>: <error>`，或 `cannot <act>: took longer than <timeout>`。
 pub(super) async fn timed<T, E: Display>(
     act: &str,
     operation: impl Future<Output = Result<T, E>>,
@@ -301,8 +287,7 @@ pub(super) async fn timed<T, E: Display>(
     }
 }
 
-/// The settings of `chats` by platform and chat, which the server checked to be given once
-/// each.
+/// `chats` 的设置，按平台与聊天区分，服务端已检查过每个只给出一次。
 fn own_settings(chats: Vec<ChatConfig>) -> HashMap<String, HashMap<ChatId, OwnSettings>> {
     let mut grouped: HashMap<String, HashMap<ChatId, OwnSettings>> = HashMap::new();
     for ChatConfig {

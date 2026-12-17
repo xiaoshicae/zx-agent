@@ -1,4 +1,4 @@
-//! Input admission, and context recorded without starting a run.
+//! 输入的接纳，以及不启动运行的上下文记录。
 
 use zx_agent::Session;
 use zx_agent::input::{Input, PendingInput};
@@ -16,8 +16,8 @@ impl Worker {
         }
     }
 
-    /// Whether the bot answers `incoming`: it mentions the bot (every direct message does), or
-    /// it mentions no one and comes from the person the bot just answered.
+    /// 机器人是否回答 `incoming`：消息 @ 了机器人（私聊消息都算），或者没有 @
+    /// 任何人且来自机器人刚回答过的人。
     fn answers(&self, incoming: &Incoming) -> bool {
         match incoming.addressee {
             Addressee::Bot => true,
@@ -35,8 +35,7 @@ impl Worker {
                 Command::Compact => self.compact().await,
             };
         }
-        // The images of what the bot answers are fetched; of the rest, the model reads their
-        // names.
+        // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
         let (images, notes) = if answer {
             self.out.images(&incoming.message, &incoming.images).await
         } else {
@@ -50,7 +49,7 @@ impl Worker {
         };
         let Some(permit) = permit else {
             self.out.failed(Limit::Pending.refusal().into());
-            // Talk the bot only records is refused without a word in the conversation.
+            // 机器人只记录的闲谈被拒绝时，不在对话里回复。
             if answer {
                 self.out.post(self.out.replies().overloaded.clone()).await;
             }
@@ -74,8 +73,7 @@ impl Worker {
         self.answering = Some(incoming.sender);
         let asked = Asked(PendingInput::held(input, hold));
         let taken = match &mut self.phase {
-            // A run that `/cancel` or `/new` stopped takes no more input: what is asked now
-            // runs next.
+            // 被 `/cancel` 或 `/new` 停止的运行不再接收输入：现在的提问接下来运行。
             Phase::Running(Running {
                 after: AfterRun::Cancel | AfterRun::Renew,
                 asked: later,
@@ -98,19 +96,17 @@ impl Worker {
                 false
             }
         };
-        // Steered into the run, or kept for the next one: either way it will be answered.
+        // 插进运行，或留给下一次运行：无论哪种都会得到回答。
         if taken {
             self.out.acknowledge(&incoming.message).await;
         }
     }
 
-    /// Write the messages heard but not answered into the session when the conversation holds
-    /// it. A run that holds it, or waits for a slot, writes them when it next opens or ends; a
-    /// released session, or one that closed while the conversation held it, is opened again
-    /// for them once a run slot is free, as for a run. A conversation without a session yet,
-    /// such as after a mention that was only `/cancel`, drops them: its first session, made
-    /// for the next mention, starts with what the thread holds then, them included, on a
-    /// platform that reads threads.
+    /// 对话持有会话时，把听到但未回答的消息写进会话。持有会话或在等名额的运行，
+    /// 在下次打开或结束时写入它们；已释放的会话，或在对话持有期间自行关闭的会话，
+    /// 会在有空闲运行名额时为它们重新打开，与运行时一样。还没有会话的对话（例如 @ 机器人的消息只是
+    /// `/cancel`）丢弃它们：在能读线程的平台上，为下一次 @
+    /// 新建的第一个会话会从当时线程里的内容开始，其中也包括它们。
     pub(super) async fn record_heard(&mut self) {
         if self.heard.is_empty() {
             return;
@@ -123,7 +119,7 @@ impl Worker {
             Phase::Idle { .. } if self.out.shared.session_of(&self.out.key).is_some() => {
                 self.begin(None, Vec::new(), None).await;
             }
-            // Dropping them returns their share of the budget and takes them out of the backlog.
+            // 丢弃它们会归还它们占用的预算份额，并把它们移出 backlog。
             Phase::Idle { .. } => self.heard.clear(),
             Phase::Waiting(_) | Phase::Running(_) => {}
         }
@@ -134,7 +130,7 @@ impl Worker {
             if let Err(error) = session.append_custom_message(message).await {
                 self.out.failed(format!("cannot record a message: {error}"));
             }
-            // Recorded, or reported as not: the message is handled.
+            // 已记录，或已报告未能记录：这条消息处理完毕。
             drop(hold);
         }
     }

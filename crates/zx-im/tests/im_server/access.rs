@@ -1,8 +1,8 @@
-//! Who may use the server, replaced while it runs: the chats it answers in and the approvers.
+//! 谁可以使用服务器，在运行中替换：服务器回答的聊天与审批人。
 
 use super::*;
 
-/// The thread under message `root` in the chat `chat`.
+/// 聊天 `chat` 中消息 `root` 下的线程。
 fn thread_in(chat: &str, root: &str) -> Destination {
     Destination {
         chat: ChatId(chat.into()),
@@ -30,7 +30,7 @@ async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
     let status = h.posted(&thread_in("C2", "m2"), text(&h.replies.working)).await;
     h.updated(&status, text("hello from C2")).await;
 
-    // The approver taken off the list decides nothing; the one put on it does.
+    // 从名单上去掉的审批人什么都决定不了；新加上的可以。
     h.say("m3", None, "run echo").await;
     let status = h.posted(&thread("m3"), text(&h.replies.working)).await;
     let (id, card) = h.card(&thread("m3")).await;

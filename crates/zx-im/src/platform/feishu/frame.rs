@@ -1,5 +1,5 @@
-//! Frames of the long connection: the protobuf message `pbbp2.Frame` of the official Go SDK
-//! (`ws/pbbp2.pb.go`), encoded by hand since it is one small message:
+//! 长连接的帧：官方 Go SDK 的 protobuf 消息 `pbbp2.Frame`（`ws/pbbp2.pb.go`），因为只是一个小消息，
+//! 所以手写编码：
 //!
 //! ```text
 //! Frame  { 1 SeqID uint64, 2 LogID uint64, 3 service int32, 4 method int32,
@@ -8,8 +8,7 @@
 //! Header { 1 key string, 2 value string }
 //! ```
 //!
-//! Every field is written, zero values included, so that a decoder that requires them is
-//! satisfied; unknown fields are skipped when reading.
+//! 每个字段都写出，包括零值，以满足要求这些字段必须存在的解码器；读取时跳过未知字段。
 
 const VARINT: u64 = 0;
 const FIXED64: u64 = 1;
@@ -29,13 +28,13 @@ pub(super) struct Frame {
     pub(super) log_id_new: String,
 }
 
-/// Why bytes are not a frame.
+/// 字节不构成帧的原因。
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("malformed frame: {0}")]
 pub(super) struct FrameError(&'static str);
 
 impl Frame {
-    /// The value of the first header named `key`.
+    /// 第一个名为 `key` 的头部的值。
     pub(super) fn header(&self, key: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -47,7 +46,7 @@ impl Frame {
         let mut out = Vec::with_capacity(self.payload.len() + 64);
         put_varint_field(&mut out, 1, self.seq_id);
         put_varint_field(&mut out, 2, self.log_id);
-        // int32 is a varint of the value sign-extended to 64 bits.
+        // int32 编码为符号扩展到 64 位后的值的 varint。
         put_varint_field(&mut out, 3, i64::from(self.service).cast_unsigned());
         put_varint_field(&mut out, 4, i64::from(self.method).cast_unsigned());
         for (key, value) in &self.headers {
@@ -103,7 +102,7 @@ fn text(bytes: &[u8]) -> Result<String, FrameError> {
     String::from_utf8(bytes.to_vec()).map_err(|_| FrameError("a string field is not UTF-8"))
 }
 
-/// An int32 field keeps the low 32 bits of its varint.
+/// int32 字段取其 varint 的低 32 位。
 fn int32(value: u64) -> i32 {
     let [a, b, c, d, ..] = value.to_le_bytes();
     i32::from_le_bytes([a, b, c, d])
@@ -115,11 +114,11 @@ fn low_byte(value: u64) -> u8 {
 
 fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
-        // The low seven bits, with the continuation bit set.
+        // 低七位，并置上续位。
         out.push((low_byte(value) & 0x7f) | 0x80);
         value >>= 7;
     }
-    // Below 0x80 now, so it fits in one byte.
+    // 此时小于 0x80，一个字节放得下。
     out.push(low_byte(value));
 }
 
@@ -130,7 +129,7 @@ fn put_varint_field(out: &mut Vec<u8>, field: u64, value: u64) {
 
 fn put_bytes_field(out: &mut Vec<u8>, field: u64, bytes: &[u8]) {
     put_varint(out, (field << 3) | LENGTH_DELIMITED);
-    // usize fits in u64 on every supported target.
+    // 在所有支持的目标上 usize 都能放进 u64。
     put_varint(out, bytes.len() as u64);
     out.extend_from_slice(bytes);
 }
@@ -220,7 +219,7 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_skipped() {
-        // Field 15 as a varint, then field 16 as three length-delimited bytes.
+        // 字段 15 为 varint，然后字段 16 为三个字节、带长度前缀（length-delimited）的数据。
         let mut bytes = vec![0x78, 0x05, 0x82, 0x01, 0x03, b'x', b'y', b'z'];
         bytes.extend(sample().encode());
         assert_eq!(Frame::decode(&bytes).unwrap(), sample());

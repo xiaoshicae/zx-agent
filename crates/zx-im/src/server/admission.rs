@@ -1,16 +1,13 @@
-//! A conversation's share of pending input: how many messages, and how many bytes of text,
-//! may wait for its session at once. A message reserves its share when the router takes it
-//! and keeps it through the worker's queues into the session's, held with its receipt from
-//! the backlog, until the session records it or it is dropped. What the operator is told of a
-//! message that is not accepted names the limit it met.
+//! 一个对话的待处理输入份额：同时可以有多少条消息、多少字节文本在等它的会话。消息在 router
+//! 接收时预留份额，经过 worker 的队列一直带进会话的队列，与它在 backlog 中的回执一起持有，
+//! 直到会话记录下它或它被丢弃。不被接受的消息，告诉运维人员时会指明它碰到的上限。
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use zx_util::sync::lock;
 
-/// The limit on one conversation's pending messages and their UTF-8 text bytes. The router and
-/// the worker reserve from it concurrently.
+/// 一个对话待处理消息及其 UTF-8 文本字节数的上限。router 与 worker 会并发地从中预留。
 #[derive(Debug)]
 pub(super) struct InputBudget {
     max_messages: usize,
@@ -18,11 +15,11 @@ pub(super) struct InputBudget {
     used: Mutex<Used>,
 }
 
-/// What a budget has reserved now.
+/// 预算当前已预留的量。
 #[derive(Debug, Default)]
 struct Used {
     messages: usize,
-    /// UTF-8 bytes of their text.
+    /// 其文本的 UTF-8 字节数。
     bytes: usize,
 }
 
@@ -35,8 +32,7 @@ impl InputBudget {
         }
     }
 
-    /// Reserve one message of `bytes`; `None` when either limit would be passed. Dropping the
-    /// permit returns both.
+    /// 为一条 `bytes` 字节的消息预留；会超出任一上限时为 `None`。丢弃许可时两者都归还。
     pub(super) fn try_reserve(self: &Arc<Self>, bytes: usize) -> Option<InputPermit> {
         let mut used = lock(&self.used);
         if used.messages >= self.max_messages || bytes > self.max_bytes - used.bytes {
@@ -50,7 +46,7 @@ impl InputBudget {
         })
     }
 
-    /// Messages and text bytes reserved at this instant.
+    /// 此刻已预留的消息数与文本字节数。
     #[cfg(test)]
     fn reserved(&self) -> (usize, usize) {
         let used = lock(&self.used);
@@ -58,23 +54,23 @@ impl InputBudget {
     }
 }
 
-/// Which limit a message that is not accepted met.
+/// 不被接受的消息碰到的是哪个上限。
 #[derive(Clone, Copy)]
 pub(super) enum Limit {
-    /// The message alone has more text than `max_pending_bytes`.
+    /// 这条消息自己的文本就超过了 `max_pending_bytes`。
     MessageBytes,
-    /// The conversation has `max_pending_messages` messages pending, or no room for the
-    /// message's text within `max_pending_bytes`.
+    /// 对话已有 `max_pending_messages` 条待处理消息，或 `max_pending_bytes`
+    /// 以内已放不下这条消息的文本。
     Pending,
-    /// The conversation's inbox is full: its worker takes input in slower than it comes.
+    /// 对话的收件箱满了：它的 worker 接收输入比输入到来得慢。
     Inbox,
-    /// `max_conversations` conversations are served.
+    /// 已在服务 `max_conversations` 个对话。
     Conversations,
 }
 
 impl Limit {
-    /// What the operator is told of a message not accepted for this limit, which names the
-    /// setting of [`ServerConfig`](super::ServerConfig) that sets it.
+    /// 消息因这个上限不被接受时告诉运维人员的内容，其中指明设置它的
+    /// [`ServerConfig`](super::ServerConfig) 字段。
     pub(super) fn refusal(self) -> &'static str {
         match self {
             Self::MessageBytes => "message not accepted: its text is longer than max_pending_bytes",
@@ -87,8 +83,8 @@ impl Limit {
     }
 }
 
-/// One message's share of an [`InputBudget`], returned when it is dropped. It moves with the
-/// message and is never copied, so moving a message between queues admits nothing new.
+/// 一条消息在 [`InputBudget`] 中的份额，丢弃时归还。它随消息移动、从不复制，
+/// 所以消息在队列之间移动不会多占份额。
 #[derive(Debug)]
 pub(super) struct InputPermit {
     budget: Arc<InputBudget>,
@@ -96,9 +92,8 @@ pub(super) struct InputPermit {
 }
 
 impl InputPermit {
-    /// This share resized to `bytes`, the text of the message as the session will record it,
-    /// which may have grown by the sender's name; `None`, the share returned, when the budget
-    /// has no room for the larger text.
+    /// 把这份额度调整为 `bytes`，即会话将记录的消息文本的大小，可能因加上发送人的名字而变大；
+    /// 预算放不下更大的文本时为 `None`，份额被归还。
     pub(super) fn resize(mut self, bytes: usize) -> Option<Self> {
         {
             let mut used = lock(&self.budget.used);

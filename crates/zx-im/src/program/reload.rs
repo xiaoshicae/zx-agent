@@ -1,12 +1,9 @@
-//! The lists of im.toml, read again while the program runs: on SIGHUP, its `[access]`
-//! replaces the server's lists, once its server's sections pass the checks of a start. A
-//! replica that waits for its turn to serve reloads too, and serves with what it read. What
-//! chats have of their own stays as the start read it: a chat the new lists no longer hold
-//! only leaves its settings unused, in the replica that leads and in the one that takes over.
-//! A reload does not start to serve a chat with other settings than the file gives it: a chat
-//! that the file newly serves, with a `[[chats]]` entry other than the one in effect, stays off
-//! the lists until a restart. A chat served already stays served with the settings in effect
-//! when the file changes them. The log names both ([`plan`]).
+//! 程序运行期间重读 im.toml 的名单：收到 SIGHUP 时，只要服务端各段通过启动时的检查，就用其中的
+//! `[access]` 替换服务端的名单。等待轮到自己服务的副本也会重读，并按读到的内容服务。
+//! 聊天自己的设置保持启动时读到的样子：新名单里不再有的聊天只是不再用到它的设置，
+//! 在为主的副本和接手的副本里都是如此。重读不会让一个聊天按与文件所给不同的设置开始服务：
+//! 文件新加服务的聊天，若其 `[[chats]]` 条目与生效中的不同，在重启前不进名单。
+//! 文件改了已服务聊天的设置时，该聊天继续按生效中的设置服务。日志会指明这两种情况（[`plan`]）。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -19,20 +16,18 @@ use super::config_file::{OwnChat, ServerSections, read_file};
 use super::log;
 use crate::{Access, ChatId, UserId};
 
-/// What the start settled and every reload goes by: where im.toml is, the `platforms` the
-/// server runs, and what `[[chats]]` gave chats of their own, in effect until a restart.
+/// 启动时确定、每次重读都依据的内容：im.toml 在哪里、服务端运行的 `platforms`，以及 `[[chats]]`
+/// 给各聊天的自己的设置，重启前一直生效。
 pub(super) struct Started {
     pub(super) path: PathBuf,
     pub(super) platforms: Vec<String>,
     pub(super) chats: Vec<OwnChat>,
 }
 
-/// Read the im.toml of `started` again on each SIGHUP until `cancel`, and give `access` its
-/// lists, but for the chats that wait for a restart ([`plan`]). The signal is listened for
-/// before this returns, so that a SIGHUP from then on reloads rather than ends the process. A
-/// file that cannot be read, or whose server's sections fail the checks, leaves the lists as
-/// they are, and the log says why. Without a way to listen for the signal, that is logged,
-/// nothing reloads and there is no task.
+/// 每次收到 SIGHUP 都重读 `started` 的 im.toml，直到 `cancel`，并把名单交给 `access`，
+/// 等待重启的聊天除外（[`plan`]）。本函数返回之前就开始监听信号，这样此后的 SIGHUP 会触发重读，
+/// 而不是结束进程。文件读不出，或服务端各段没通过检查时，名单保持不变，日志说明原因。
+/// 无法监听信号时，记录下来，不做任何重读，也没有任务。
 pub(super) fn on_hangup(started: Started, access: Access, cancel: CancellationToken) -> Option<JoinHandle<()>> {
     match signal(SignalKind::hangup()) {
         Ok(hangups) => Some(tokio::spawn(reload_on(hangups, started, access, cancel))),
@@ -46,7 +41,7 @@ pub(super) fn on_hangup(started: Started, access: Access, cancel: CancellationTo
     }
 }
 
-/// Reload the file of `started` on each of `hangups`, until `cancel`.
+/// 每收到一次 `hangups` 就重读 `started` 的文件，直到 `cancel`。
 async fn reload_on(mut hangups: Signal, started: Started, access: Access, cancel: CancellationToken) {
     loop {
         tokio::select! {
@@ -57,13 +52,13 @@ async fn reload_on(mut hangups: Signal, started: Started, access: Access, cancel
                 }
             }
         }
-        // A small, bounded read of the file, as rare as the signal.
+        // 对文件的一次小而有界的读取，与信号一样少见。
         reload(&started, &access);
     }
 }
 
-/// Read the im.toml of `started` again and give `access` the lists it plans, or log why not;
-/// the log names each chat whose own settings wait for a restart.
+/// 重读 `started` 的 im.toml，把它规划的名单交给 `access`，否则记录原因；
+/// 日志指明每个自己的设置要等重启的聊天。
 fn reload(started: &Started, access: &Access) {
     let Started { path, platforms, chats } = started;
     let names: HashSet<&str> = platforms.iter().map(String::as_str).collect();
@@ -91,33 +86,29 @@ fn reload(started: &Started, access: &Access) {
     }
 }
 
-/// What a reload does with the file it read: the lists it gives the server, and the chats
-/// whose own settings wait for a restart, which it tells the operator.
+/// 一次重读如何处理读到的文件：交给服务端的名单，以及自己的设置要等重启的聊天，后者会告知运维人员。
 struct Plan {
     served_chats: Vec<(String, ChatId)>,
     approvers: Vec<(String, UserId)>,
-    /// Chats the file serves that were not served, with other settings of their own than
-    /// those in effect: left off the served chats, and served after a restart.
+    /// 文件服务、此前未服务、且自己的设置与生效中的不同的聊天：不放进服务的聊天，重启后才服务。
     held_back: Vec<(String, ChatId)>,
-    /// Chats served before and after, whose own settings the file changes: served with those
-    /// in effect until a restart.
+    /// 重读前后都服务、文件改了其自己设置的聊天：重启前按生效中的设置服务。
     changed: Vec<(String, ChatId)>,
 }
 
-/// What a reload of `file` does in a server that answers where `was_served` says, with the
-/// chats' own settings `in_effect`, those of the start.
+/// 在按 `was_served` 回答、各聊天自己的设置为 `in_effect`（即启动时的设置）的服务端里，重读 `file`
+/// 会做什么。
 ///
-/// The server serves a chat with the settings in effect, whatever the file gives it. So a
-/// chat that the file serves with other settings of its own is left off the lists when it was
-/// not served, to be served after a restart, and stays served when it was, with the settings
-/// in effect; the plan names both. The settings are the same when the file gives the chat the
-/// entry of `[[chats]]` that the start read, or none as the start read none ([`OwnChat`]).
+/// 不管文件给出什么，服务端都按生效中的设置服务一个聊天。所以文件以不同的自己的设置服务的聊天，
+/// 若此前未服务，就不放进名单，等重启后服务；若此前已服务，就继续按生效中的设置服务；
+/// 计划会指明这两种情况。文件给该聊天的 `[[chats]]` 条目与启动时读到的相同，
+/// 或像启动时一样没有给出时，设置就算相同（[`OwnChat`]）。
 fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file: ServerSections) -> Plan {
     let ServerSections {
         served_chats: listed,
         approvers,
         chats,
-        // A restart's, like the chats' own settings.
+        // 属于重启才生效的，与聊天自己的设置一样。
         daily: _,
         schedules: _,
         sessions: _,
@@ -132,7 +123,7 @@ fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file:
         if own(&chats, &platform, &chat) == own(in_effect, &platform, &chat) {
             plan.served_chats.push((platform, chat));
         } else if was_served(&platform, &chat) {
-            // Named and served: one copy for each list.
+            // 既要指明也要服务：两个名单各一份。
             plan.changed.push((platform.clone(), chat.clone()));
             plan.served_chats.push((platform, chat));
         } else {
@@ -142,7 +133,7 @@ fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file:
     plan
 }
 
-/// What `chats` give the chat `chat` on `platform` of its own, if anything.
+/// `chats` 给 `platform` 上聊天 `chat` 的自己的设置，如果有的话。
 fn own<'a>(chats: &'a [OwnChat], platform: &str, chat: &ChatId) -> Option<&'a OwnChat> {
     chats.iter().find(|own| own.platform == platform && own.chat == *chat)
 }
@@ -152,11 +143,10 @@ mod tests {
     use super::super::config_file::ConfigFile;
     use super::*;
 
-    /// The agent and the approver that slack:C2 has of its own.
+    /// slack:C2 自己的 agent 与审批人。
     const PROD: &str = "[[chats]]\nchat = \"slack:C2\"\nagent = \"prod\"\napprovers = [\"slack:U9\"]\n";
 
-    /// The server's sections of an im.toml that serves `chats` on slack, where U1 approves,
-    /// with `own` after them.
+    /// 在 slack 上服务 `chats`、由 U1 审批的 im.toml 中服务端的各段，后接 `own`。
     fn file(chats: &[&str], own: &str) -> ServerSections {
         let listed: Vec<String> = chats.iter().map(|chat| format!("\"slack:{chat}\"")).collect();
         let text = format!(
@@ -167,8 +157,7 @@ mod tests {
         file.server_sections(&HashSet::from(["slack"])).unwrap()
     }
 
-    /// What a reload of `file` does in a server that serves `served` on slack and was started
-    /// with `start`.
+    /// 在 slack 上服务 `served`、以 `start` 启动的服务端里，重读 `file` 会做什么。
     fn planned(served: &[&str], start: &ServerSections, file: ServerSections) -> Plan {
         let was_served = |platform: &str, chat: &ChatId| platform == "slack" && served.contains(&chat.0.as_str());
         plan(was_served, &start.chats, file)
@@ -198,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_new_chat_with_the_settings_in_effect_is_served() {
-        // Taken off the lists by an earlier reload, with its entry, and now back with it.
+        // 被早先的一次重读连同其条目移出名单，现在又带着这个条目回来了。
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], PROD));
         assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
@@ -208,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_new_chat_without_the_settings_in_effect_for_it_is_held_back_and_named() {
-        // Back on the lists without the entry the start read: it would be served with that one.
+        // 回到名单上，却没有启动时读到的那个条目：否则它会按那个条目服务。
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], ""));
         assert_eq!(plan.served_chats, [slack("C1")]);

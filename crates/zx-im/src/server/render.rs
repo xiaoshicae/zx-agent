@@ -1,4 +1,4 @@
-//! The text that replaces a run's status message once the conversation's work has ended.
+//! 对话的工作结束后替换运行状态消息的文字。
 
 use zx_agent::compaction;
 use zx_agent::events::{Budget, RunOutcome, RunReport};
@@ -6,17 +6,16 @@ use zx_agent::events::{Budget, RunOutcome, RunReport};
 use super::Replies;
 use super::outlet::Finished;
 
-/// What ends a piece of work in the conversation.
+/// 对话中一项工作结束时的内容。
 #[derive(Debug, PartialEq)]
 pub(super) enum Ending {
-    /// The model's answer, with a note when the run stopped short of finishing it.
+    /// 模型的回答，运行没能把它完成时附上说明。
     Answer(String),
-    /// How the work ended when it gave no answer: cancelled, timed out, failed, without text,
-    /// or a compaction's result.
+    /// 工作没有给出回答时的结束方式：被取消、超时、失败、没有文本，或摘要的结果。
     Notice(String),
 }
 
-/// What ends the work that `ended`: its answer, or why it gave none.
+/// 以 `ended` 结束的工作的结束内容：它的回答，或它为什么没有回答。
 pub(super) fn ending_of(ended: Result<Finished, String>, replies: &Replies) -> Ending {
     match ended {
         Ok(Finished::Run(report)) => render(&report, replies),
@@ -25,7 +24,7 @@ pub(super) fn ending_of(ended: Result<Finished, String>, replies: &Replies) -> E
     }
 }
 
-/// What ends a run.
+/// 一次运行结束时的内容。
 fn render(report: &RunReport, replies: &Replies) -> Ending {
     let answer = report.final_text.trim();
     let noted = |note: &str| {
@@ -51,14 +50,14 @@ fn render(report: &RunReport, replies: &Replies) -> Ending {
                 noted(reached)
             }
         }
-        // The last answer in the session may be an earlier run's, so it is not repeated.
+        // 会话里的最后一个回答可能属于更早的运行，所以不重复它。
         RunOutcome::TimedOut => Ending::Notice(replies.timed_out.clone()),
         RunOutcome::Cancelled => Ending::Notice(replies.cancelled.clone()),
         RunOutcome::Failed => Ending::Notice(failure(report.error.as_deref(), replies)),
     }
 }
 
-/// The text that replaces the status message at the end of `/compact`.
+/// `/compact` 结束时替换状态消息的文字。
 fn render_compaction(report: &compaction::Report, replies: &Replies) -> String {
     match report.outcome {
         compaction::Outcome::Completed => replies.compacted.clone(),
@@ -68,12 +67,11 @@ fn render_compaction(report: &compaction::Report, replies: &Replies) -> String {
     }
 }
 
-/// That the work failed, with `error` when there is one.
+/// 说明工作失败，有 `error` 时带上它。
 fn failure(error: Option<&str>, replies: &Replies) -> String {
     match error {
         Some(error) => format!("{}{error}", replies.failed),
-        // The reply leads into the error; without one, drop the separator it ends with,
-        // whatever the reply's language.
+        // 回复文案后面引出错误；没有错误时，不管回复是什么语言，都去掉它结尾的分隔符。
         None => replies
             .failed
             .trim_end_matches(|c: char| c.is_whitespace() || c == ':' || c == '\u{ff1a}')
@@ -130,7 +128,7 @@ mod tests {
             render(&report(exhausted(Budget::Tokens, false), "part", None), &replies),
             Ending::Answer(format!("part\n\n{}", replies.token_budget))
         );
-        // Cut off as well: both are said.
+        // 同时也被截断了：两者都要说明。
         assert_eq!(
             render(&report(exhausted(Budget::Cost, true), "part", None), &replies),
             Ending::Answer(format!("part\n\n{}\n{}", replies.truncated, replies.cost_budget))
@@ -176,9 +174,9 @@ mod tests {
             shown(Outcome::Failed, Some("no summary")),
             format!("{}no summary", replies.failed)
         );
-        // Without an error the reply does not end with the separator that leads into one.
+        // 没有错误时，回复不以引出错误的分隔符结尾。
         assert_eq!(shown(Outcome::Failed, None), "The run failed");
-        // A cancelled one is told as a cancelled run is: by the stop when the server stops.
+        // 被取消的摘要与被取消的运行一样说明：服务端停止时说是停机取消的。
         assert!(Finished::Compaction(ended(Outcome::Cancelled, None)).cancelled());
         assert!(!Finished::Compaction(ended(Outcome::Completed, None)).cancelled());
         assert!(Finished::Run(report(RunOutcome::Cancelled, "", None)).cancelled());
