@@ -1,5 +1,5 @@
-//! The JSON body of a Chat Completions request, the conversion options recorded with each
-//! request, and the body rebuilt from them for the request audit (pi: transform-messages.ts).
+//! Chat Completions 请求的 JSON 请求体、随每个请求记录的转换选项，
+//! 以及为请求审计由这些选项重建的请求体（pi: transform-messages.ts）。
 
 use std::borrow::Cow;
 
@@ -15,36 +15,32 @@ use zx_ai::{
 use crate::accumulate::REASONING_TEXT_FIELDS;
 use crate::config::{BodyOptions, ReasoningFormat, SystemUpdates};
 
-/// The name of this conversion in the recorded options.
+/// 本转换在记录的选项中的名字。
 const FORMAT: &str = "openai-chat-completions";
-/// The version of this conversion in the recorded options, the only one replayed.
+/// 本转换在记录的选项中的版本，只重放这一个版本。
 const VERSION: u32 = 3;
 
-/// The result of a tool call that returned images and no text, whose images follow the
-/// results (pi: openai-completions).
+/// 返回了图片而没有文字的工具调用的结果，其图片放在各结果之后（pi: openai-completions）。
 const SEE_ATTACHED: &str = "(see attached image)";
 
-/// The text that opens the user message carrying the images of tool results, which a tool
-/// message cannot (pi: openai-completions).
+/// 携带工具结果图片的用户消息的开头文字；工具消息本身不能携带图片（pi: openai-completions）。
 const ATTACHED_IMAGES: &str = "Attached image(s) from tool result:";
 
-/// `options` as recorded with each request.
+/// 随每个请求记录的 `options`。
 pub(crate) fn provider_options(options: &BodyOptions) -> Value {
     record_options(FORMAT, VERSION, options).expect("strings, numbers, booleans and a JSON map serialize")
 }
 
-/// Rebuild the JSON body of a Chat Completions request from a recorded request and the
-/// provider options recorded with it, for the request audit. Credentials, URLs and HTTP
-/// headers are not in it. Rejects another conversion, any version but this one and an option
-/// it does not know, rather than apply a different conversion.
+/// 为请求审计，由记录的请求与随它记录的 provider 选项重建 Chat Completions 请求的 JSON 请求体。
+/// 其中没有凭据、URL 与 HTTP 头部。拒绝其他转换、本版本以外的任何版本以及它不认识的选项，
+/// 而不是套用另一种转换。
 pub fn replay_body(request: &Request, provider: &str, provider_options: &Value) -> anyhow::Result<Value> {
     let options: BodyOptions = recorded_options(FORMAT, VERSION, provider_options).map_err(anyhow::Error::msg)?;
     options.check()?;
     Ok(build_body(request, &options, provider))
 }
 
-/// The JSON body of a streaming Chat Completions request to `provider`, the name its
-/// answers are recorded under.
+/// 发给 `provider` 的流式 Chat Completions 请求的 JSON 请求体，`provider` 是记录其回答所用的名字。
 pub(crate) fn build_body(request: &Request, options: &BodyOptions, provider: &str) -> Value {
     let messages = convert_messages(request, options, provider);
 
@@ -80,19 +76,19 @@ pub(crate) fn build_body(request: &Request, options: &BodyOptions, provider: &st
     {
         body["prompt_cache_key"] = json!(key);
     }
-    // Checked when the provider is built: none replaces a field set above.
+    // 构建 provider 时已检查：没有一个会替换上面设置的字段。
     for (field, value) in &options.extra_fields {
         body[field.as_str()] = value.clone();
     }
-    // After the extra fields, which a request without a level sends as they are.
+    // 放在额外字段之后；不带级别的请求原样发送额外字段。
     if let Some(reasoning) = request.reasoning {
         apply_reasoning(&mut body, reasoning, options.reasoning_format);
     }
     body
 }
 
-/// Write `reasoning` into `body` as `format` says. The level alone decides the fields of
-/// the format, so what the extra fields put there goes first ([`ReasoningFormat`]).
+/// 按 `format` 把 `reasoning` 写进 `body`。格式的字段只由级别决定，
+/// 所以先去掉额外字段放在那里的值（[`ReasoningFormat`]）。
 fn apply_reasoning(body: &mut Value, reasoning: Reasoning, format: ReasoningFormat) {
     if let Some(sent) = body.as_object_mut() {
         for field in format.fields() {
@@ -113,16 +109,14 @@ fn apply_reasoning(body: &mut Value, reasoning: Reasoning, format: ReasoningForm
     }
 }
 
-/// Convert the transcript, keeping tool calls and results paired.
+/// 转换会话记录，保持工具调用与结果成对。
 ///
-/// Providers reject a tool call without a result and a result without its call. A run
-/// cancelled between them leaves such gaps, so missing results get a placeholder and
-/// unmatched results are dropped.
+/// provider 拒绝没有结果的工具调用，也拒绝没有对应调用的结果。
+/// 在两者之间被取消的运行会留下这样的缺口，所以缺少的结果补一个占位，不匹配的结果丢弃。
 ///
-/// Reasoning is sent back only to the provider and model that produced it. System messages
-/// follow `options.system_updates`. A tool message takes text only, so the images of tool
-/// results follow the results in a user message of their own; to a model that takes no
-/// images, a note goes in their place.
+/// 推理只发回给生成它的 provider 与模型。system 消息按 `options.system_updates` 处理。
+/// 工具消息只接受文字，所以工具结果的图片放在各结果之后的一条单独的用户消息中；对不接受图片的模型，
+/// 用一段说明代替图片。
 fn convert_messages(request: &Request, options: &BodyOptions, provider: &str) -> Vec<Value> {
     let (messages, model) = (&request.messages, request.model.as_str());
     let mut out = Vec::new();
@@ -135,7 +129,7 @@ fn convert_messages(request: &Request, options: &BodyOptions, provider: &str) ->
             out.push(json!({ "role": "system", "content": prompt.render() }));
         }
     }
-    // Inline mode: the prompt so far; the first system message is sent in full.
+    // 内联模式：到目前为止的提示词；第一条 system 消息完整发送。
     let mut prompt = SystemPrompt::default();
     for message in messages {
         match message {
@@ -181,8 +175,8 @@ fn convert_messages(request: &Request, options: &BodyOptions, provider: &str) ->
     out
 }
 
-/// The body entry of an assistant message and the ids of the tool calls it makes, or nothing
-/// for an empty failed or aborted attempt, which carries nothing for the model.
+/// assistant 消息的请求体条目及其发出的工具调用的 id；空的失败或中止尝试对模型没有任何内容，
+/// 返回空。
 fn assistant_entry(assistant: &AssistantMessage, provider: &str, model: &str) -> Option<(Value, Vec<String>)> {
     let text = assistant.text();
     let calls: Vec<_> = assistant.tool_calls().collect();
@@ -211,8 +205,7 @@ fn assistant_entry(assistant: &AssistantMessage, provider: &str, model: &str) ->
     Some((entry, calls.into_iter().map(|call| call.id.clone()).collect()))
 }
 
-/// The reasoning to send back with an assistant message: the field it arrived in and its
-/// text. Reasoning is meaningful only to the model that produced it.
+/// 随 assistant 消息发回的推理：它所在的字段与文字。推理只对生成它的模型有意义。
 fn replayed_reasoning(assistant: &AssistantMessage, provider: &str, model: &str) -> Option<(&'static str, String)> {
     if assistant.provider != provider || assistant.model != model {
         return None;
@@ -235,10 +228,9 @@ fn replayed_reasoning(assistant: &AssistantMessage, provider: &str, model: &str)
     Some((field, text.join("\n")))
 }
 
-/// Give every assistant message the `reasoning_content` field once one of them carries it,
-/// empty where there was none: thinking-mode servers can reject a history in which only
-/// some answers carry reasoning (the provider example in docs/CONFIGURATION.md quotes such a
-/// rejection).
+/// 一旦某条 assistant 消息带有 `reasoning_content` 字段，就给每条 assistant 消息都加上它，
+/// 没有推理的为空：thinking 模式的服务端可能拒绝只有部分回答带推理的历史（docs/CONFIGURATION.md
+/// 中的 provider 示例引用了这样的拒绝）。
 fn fill_missing_reasoning(messages: &mut [Value]) {
     const FIELD: &str = "reasoning_content";
     if !messages.iter().any(|message| message.get(FIELD).is_some()) {
@@ -251,8 +243,8 @@ fn fill_missing_reasoning(messages: &mut [Value]) {
     }
 }
 
-/// End a run of tool results: a placeholder for each call of `pending` without one, then the
-/// images of the results, `attached`, in a user message.
+/// 结束一串工具结果：为 `pending` 中每个没有结果的调用补一个占位，然后把各结果的图片 `attached`
+/// 放进一条用户消息。
 fn close_tool_results(out: &mut Vec<Value>, pending: &mut Vec<String>, attached: &mut Vec<Value>) {
     for id in pending.drain(..) {
         out.push(json!({ "role": "tool", "tool_call_id": id, "content": MISSING_TOOL_RESULT }));
@@ -264,8 +256,7 @@ fn close_tool_results(out: &mut Vec<Value>, pending: &mut Vec<String>, attached:
     }
 }
 
-/// The content of a user message: its text, or its images and then its text; to a model
-/// that takes no images, the text with a note in their place.
+/// 用户消息的内容：它的文字，或先图片后文字；对不接受图片的模型，是文字加上代替图片的说明。
 fn user_content(text: &str, images: &[Image], takes_images: bool) -> Value {
     if images.is_empty() {
         return json!(text);
@@ -280,8 +271,7 @@ fn user_content(text: &str, images: &[Image], takes_images: bool) -> Value {
     Value::Array(parts)
 }
 
-/// The text a tool message carries for `result`: to a model that takes no images, a note in
-/// place of its images.
+/// 工具消息为 `result` 携带的文字：对不接受图片的模型，用一段说明代替其中的图片。
 fn tool_result_text(result: &ToolResultMessage, takes_images: bool) -> Cow<'_, str> {
     match (result.content.is_empty(), result.images.is_empty()) {
         (_, false) if !takes_images => Cow::Owned(with_note(&result.content, TOOL_IMAGES_OMITTED)),
@@ -291,7 +281,7 @@ fn tool_result_text(result: &ToolResultMessage, takes_images: bool) -> Cow<'_, s
     }
 }
 
-/// An image as a content part, in a data URL.
+/// 以 data URL 表示的图片内容片段。
 fn image_part(image: &Image) -> Value {
     let url = format!("data:{};base64,{}", image.mime_type, image.data);
     json!({ "type": "image_url", "image_url": { "url": url } })

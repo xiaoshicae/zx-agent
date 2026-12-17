@@ -1,8 +1,7 @@
-//! How a request fails at an OpenAI-compatible server: the failures that its error statuses,
-//! bodies and chunks report. What every HTTP provider shares, such as the transport's failures
-//! and the Retry-After hint, is in `zx_ai_http::failure`.
+//! 请求在 OpenAI 兼容的服务端如何失败：服务端的错误状态、响应体与分块所报告的失败。每个 HTTP
+//! provider 共用的部分，例如传输层的失败与 Retry-After 提示，在 `zx_ai_http::failure` 中。
 //!
-//! - `kind`: what kind of failure a server's status, error code or wording reports
+//! - `kind`：服务端的状态码、错误码或措辞报告的是哪一种失败
 
 pub(crate) mod kind;
 
@@ -17,11 +16,9 @@ use zx_ai_http::failure::{
 
 use crate::config::OpenAiConfig;
 
-/// The failure of a response with an error status, of the kind that the status, the body's
-/// error code and its wording report ([`kind::of_status`]), with the server's Retry-After
-/// hint. The text is the message of the body's error object, or else the body. A hint the
-/// client cannot read is left to the local backoff, and a body that cannot be read only loses
-/// its excerpt; the status still decides.
+/// 带错误状态的响应的失败，种类由状态码、响应体的错误码与措辞决定（[`kind::of_status`]），
+/// 并带上服务端的 Retry-After 提示。文字是响应体中错误对象的消息，没有时为响应体本身。
+/// 客户端读不懂的提示交给本地退避，无法读取的响应体只是少了摘录；种类仍由状态码决定。
 pub(crate) async fn http_failure(response: reqwest::Response, config: &OpenAiConfig) -> Failure {
     let status = response.status().as_u16();
     let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
@@ -43,8 +40,8 @@ pub(crate) async fn http_failure(response: reqwest::Response, config: &OpenAiCon
     Failure::error(provider_error, status_message(status, &text))
 }
 
-/// What a JSON body under a success status says: its error object, or else that the server
-/// did not stream. A body that cannot be read only loses its excerpt.
+/// 成功状态下的 JSON 响应体说明了什么：它的错误对象，没有时说明服务端没有以流式回应。
+/// 无法读取的响应体只是少了摘录。
 pub(crate) async fn json_body_failure(response: reqwest::Response, config: &OpenAiConfig) -> Failure {
     let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
@@ -54,7 +51,7 @@ pub(crate) async fn json_body_failure(response: reqwest::Response, config: &Open
     unstreamed_failure(&bytes)
 }
 
-/// The error object of a body or chunk, when it has one.
+/// 响应体或分块中的错误对象，如果有的话。
 pub(crate) fn error_object(body: &Value) -> Option<&Value> {
     body.get("error").filter(|error| !error.is_null())
 }
@@ -67,8 +64,7 @@ fn error_code(error: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The failure that an error object, in a body or in a stream chunk, reports, of the kind
-/// that its code or its wording says ([`kind::of_error`]).
+/// 错误对象（在响应体或流分块中）报告的失败，种类由它的错误码或措辞决定（[`kind::of_error`]）。
 pub(crate) fn provider_failure(error: &Value) -> Failure {
     let text = error
         .get("message")

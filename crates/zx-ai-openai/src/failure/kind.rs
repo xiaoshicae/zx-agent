@@ -1,12 +1,11 @@
-//! What kind of failure ([`ProviderErrorKind`]) a server reports: the HTTP status and the
-//! error codes of OpenAI-compatible services decide, and the wording of the error where they
-//! do not (pi: packages/ai/src/utils/retry.ts and overflow.ts). The kernel acts on the kind
-//! alone, so the codes and phrases of services are known here and nowhere else.
+//! 服务端报告的是哪一种失败（[`ProviderErrorKind`]）：由 HTTP 状态码与 OpenAI
+//! 兼容服务的错误码决定，它们决定不了时看错误的措辞（pi: packages/ai/src/utils/retry.ts 与
+//! overflow.ts）。内核只依据种类行事，所以各服务的错误码与措辞只在这里出现，别处都不知道。
 
 use zx_ai::ProviderErrorKind;
 
-/// Phrases that say the request was too long for the model, for failures without a code that
-/// says so. Generic wording only, not one message per service.
+/// 说明请求对模型来说过长的措辞，用于没有错误码说明这一点的失败。只收通用的措辞，
+/// 不为每个服务各收一条消息。
 const OVERFLOW_TEXT: &[&str] = &[
     "context length",
     "context_length",
@@ -20,7 +19,7 @@ const OVERFLOW_TEXT: &[&str] = &[
     "too many tokens",
 ];
 
-/// Wording of a refusal that someone has to fix: credentials, permissions and quota.
+/// 需要有人处理的拒绝的措辞：凭据、权限与配额。
 const ACCESS_TEXT: &[&str] = &[
     "401",
     "403",
@@ -31,18 +30,17 @@ const ACCESS_TEXT: &[&str] = &[
     "billing",
 ];
 
-/// Wording of rate limiting, throttling included. It can mention tokens too ("too many
-/// tokens, please wait"), so it is never taken for an overflow.
+/// 限频的措辞，包括节流。它也可能提到 token（"too many tokens, please wait"），
+/// 所以从不当作上下文溢出。
 const RATE_LIMIT_TEXT: &[&str] = &["429", "rate limit", "rate_limit", "too many requests", "throttl"];
 
-/// Wording of a service that says it timed out itself.
+/// 服务自己说超时了的措辞。
 const TIMEOUT_TEXT: &[&str] = &["timed out"];
 
-/// Wording of a service that fails, is overloaded or cannot be reached for now. A gateway's
-/// timeout is the gateway's status, a 504, which is a failing service's. Phrases that name a
-/// failure, not a word that any text may hold: "connection" or "temporarily" alone would take
-/// an error about connection pooling, or an account temporarily disabled, for an outage that
-/// a retry may get past (pi: `RETRYABLE_ERROR_PATTERNS`).
+/// 服务暂时出错、过载或无法访问的措辞。网关的超时是网关的状态码 504，属于服务出错。
+/// 只收说明失败的短语，而不是任何文字都可能含有的单词：单独的 "connection" 或 "temporarily"
+/// 会把关于连接池的错误或被暂时停用的账户误当成重试可能越过的故障（pi:
+/// `RETRYABLE_ERROR_PATTERNS`）。
 const UNAVAILABLE_TEXT: &[&str] = &[
     "overloaded",
     "server_busy",
@@ -64,14 +62,12 @@ const UNAVAILABLE_TEXT: &[&str] = &[
     "network error",
 ];
 
-/// The kind of failure of a response with the error status `status`, the error code `code`
-/// and the body `text`. A request too long for the model comes first: a 413, an overflow
-/// code, or overflow wording under a status that does not say otherwise. Then a refusal of
-/// credentials, permissions or quota, by its status or its code; otherwise the status decides.
+/// 错误状态为 `status`、错误码为 `code`、响应体为 `text` 的响应属于哪一种失败。
+/// 请求对模型过长的判断最先：413、表示溢出的错误码，或在状态码没有另作说明时出现的溢出措辞。
+/// 然后是按状态码或错误码判断的凭据、权限或配额被拒；其余由状态码决定。
 pub(crate) fn of_status(status: u16, code: Option<&str>, text: &str) -> ProviderErrorKind {
     let by_code = code.and_then(of_code);
-    // Refused credentials, a timeout, rate limiting and a server's failure are about something
-    // other than the request's size, whatever their wording mentions.
+    // 凭据被拒、超时、限频与服务端出错都与请求的大小无关，不论措辞里提到什么。
     let status_decides = matches!(status, 401 | 403 | 408 | 429 | 500..=599);
     if status == 413
         || by_code == Some(ProviderErrorKind::ContextOverflow)
@@ -90,21 +86,19 @@ pub(crate) fn of_status(status: u16, code: Option<&str>, text: &str) -> Provider
     }
 }
 
-/// The kind of failure that an error object reports, in a body under a success status or in
-/// the stream: what its `code` says when the code is a known one, otherwise what its wording
-/// `text` says.
+/// 错误对象（在成功状态下的响应体中或在流中）报告的是哪一种失败：错误码已知时看 `code` 怎么说，
+/// 否则看措辞 `text` 怎么说。
 pub(crate) fn of_error(code: Option<&str>, text: &str) -> ProviderErrorKind {
     match code.and_then(of_code) {
         Some(kind) => kind,
-        // A code that is not a known one says nothing either way.
+        // 未知的错误码说明不了任何一种。
         None => of_wording(&text.to_lowercase()),
     }
 }
 
-/// The kind of failure of a response that the service ended with `reason`, a finish reason
-/// that is not an answer's. A reason that names an overflow is one, since some services end
-/// a response to a request that does not fit that way (`model_context_window_exceeded`); any
-/// other reason is a refusal, whatever it is called, so that none of them is retried.
+/// 服务以 `reason`（不是回答应有的结束原因）结束的响应属于哪一种失败。指明溢出的原因就是溢出，
+/// 因为有些服务这样结束对放不下的请求的响应（`model_context_window_exceeded`）；
+/// 其他任何原因都是拒绝，不论叫什么，这样它们都不会被重试。
 pub(crate) fn of_finish_reason(reason: &str) -> ProviderErrorKind {
     if says_overflow(&reason.to_lowercase()) {
         ProviderErrorKind::ContextOverflow
@@ -113,8 +107,8 @@ pub(crate) fn of_finish_reason(reason: &str) -> ProviderErrorKind {
     }
 }
 
-/// The kind that the error code `code` says, for the codes that say one. Codes, not vendor
-/// names: any service may use them.
+/// 错误码 `code` 所说明的种类，仅限能说明种类的错误码。这里是错误码，不是厂商名字：
+/// 任何服务都可能使用它们。
 fn of_code(code: &str) -> Option<ProviderErrorKind> {
     let kind = match code.to_ascii_lowercase().as_str() {
         "context_length_exceeded" | "model_context_window_exceeded" | "request_too_large" => {
@@ -133,9 +127,8 @@ fn of_code(code: &str) -> Option<ProviderErrorKind> {
     Some(kind)
 }
 
-/// The kind that the lowercased wording `text` of an error says: an overflow first, then a
-/// refusal of credentials, permissions or quota, rate limiting, a timeout and an unavailable
-/// service.
+/// 错误的小写措辞 `text` 所说明的种类：先看溢出，然后依次是凭据、权限或配额被拒，限频，超时，
+/// 服务不可用。
 fn of_wording(text: &str) -> ProviderErrorKind {
     if says_overflow(text) {
         ProviderErrorKind::ContextOverflow
@@ -152,20 +145,18 @@ fn of_wording(text: &str) -> ProviderErrorKind {
     }
 }
 
-/// Whether the lowercased `text` says the request was too long for the model: one of the
-/// overflow phrases, and no wording of rate limiting.
+/// 小写的 `text` 是否说明请求对模型过长：含有某个溢出短语，且没有限频的措辞。
 fn says_overflow(text: &str) -> bool {
     !mentions_any(text, RATE_LIMIT_TEXT) && mentions_any(text, OVERFLOW_TEXT)
 }
 
-/// Whether the lowercased `text` mentions one of `patterns`, as [`mentions`] decides.
+/// 小写的 `text` 是否提到 `patterns` 之一，由 [`mentions`] 判断。
 fn mentions_any(text: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|pattern| mentions(text, pattern))
 }
 
-/// Whether `text` contains `pattern`. A number must stand alone, with no letter or digit
-/// right before or after it, so status codes do not match inside request ids such as
-/// `9d500a1b`.
+/// `text` 是否包含 `pattern`。数字必须独立出现，紧挨的前后不能是字母或数字，这样状态码不会匹配到
+/// `9d500a1b` 这类请求 id 里面。
 fn mentions(text: &str, pattern: &str) -> bool {
     if !pattern.bytes().all(|byte| byte.is_ascii_digit()) {
         return text.contains(pattern);
@@ -183,7 +174,7 @@ mod tests {
 
     #[test]
     fn status_codes_in_wording_match_only_as_whole_numbers() {
-        // Request ids are hex strings, which can contain digits such as "500" or "401".
+        // 请求 id 是十六进制字符串，可能含有 "500" 或 "401" 这样的数字。
         assert_eq!(
             of_error(None, "HTTP 400: unknown model (request_id: 9d500a1b-0c2e)"),
             ProviderErrorKind::Other
@@ -294,7 +285,7 @@ mod tests {
 
     #[test]
     fn throttling_and_other_failures_are_not_overflow() {
-        // Throttling may mention tokens, and a server error is not about the request's size.
+        // 节流可能提到 token，而服务端错误与请求的大小无关。
         assert_eq!(
             of_status(429, None, "too many tokens, please wait"),
             ProviderErrorKind::RateLimited
@@ -338,7 +329,7 @@ mod tests {
 
     #[test]
     fn a_failed_request_is_not_taken_for_an_unavailable_service() {
-        // The words this client used for its own failures say nothing about a server's error.
+        // 本客户端描述自身失败所用的词，说明不了服务端的错误。
         assert_eq!(
             of_error(None, "Request failed validation: unknown parameter"),
             ProviderErrorKind::Other
@@ -347,8 +338,8 @@ mod tests {
 
     #[test]
     fn an_overflow_is_never_taken_for_a_transient_failure_whatever_else_the_error_says() {
-        // Every overflow phrase and code is an overflow, including those that only the
-        // overflow tables know: a transient phrase next to them does not make it transient.
+        // 每个溢出短语与错误码都算溢出，包括只有溢出表才认识的那些：
+        // 旁边出现的暂时性短语不会让它变成暂时性失败。
         for text in [
             "Internal server error: your input exceeds the context window of this model",
             "Service unavailable: prompt is too long for the model",
