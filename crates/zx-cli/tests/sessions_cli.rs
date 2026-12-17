@@ -1,6 +1,5 @@
-//! Session navigation in the compiled program: chat keeps every conversation in a session
-//! directory under the home directory, `--resume` continues one, and `zx-agent sessions`
-//! lists them. Every test has its own home directory.
+//! 在编译出的程序中浏览会话：chat 把每段对话保存在主目录下的会话目录中，`--resume` 继续其中一段，
+//! `zx-agent sessions` 列出它们。每个测试有自己的主目录。
 
 mod common;
 
@@ -20,7 +19,7 @@ use self::common::zx_agent_in;
 
 const KEY_VAR: &str = "ZX_SESSIONS_TEST_KEY";
 
-/// A home directory and a working directory, apart from each other.
+/// 一个主目录与一个工作目录，彼此分开。
 struct Dirs {
     home: tempfile::TempDir,
     work: tempfile::TempDir,
@@ -34,13 +33,12 @@ impl Dirs {
         }
     }
 
-    /// The working directory as session headers record it.
+    /// 会话头部记录的工作目录。
     fn cwd(&self) -> PathBuf {
         self.work.path().canonicalize().unwrap()
     }
 
-    /// Where chat keeps this working directory's sessions by default, spelled out as pi
-    /// spells it.
+    /// chat 默认保存这个工作目录会话的位置，按 pi 的写法拼出。
     fn session_dir(&self) -> PathBuf {
         zx_testing::program::session_dir(self.home.path(), &self.cwd())
     }
@@ -105,7 +103,7 @@ async fn chat_keeps_each_conversation_in_its_own_file_under_the_home_directory()
     prompts.sort();
     assert_eq!(prompts, [["again"], ["hello"]]);
     for path in &files {
-        // Named <UTC time>_<session ID>.jsonl.
+        // 命名为 <UTC 时间>_<会话 ID>.jsonl。
         let id = zx_testing::read_session_file(path).unwrap().header().id.clone();
         let name = path.file_name().unwrap().to_str().unwrap();
         assert!(name.ends_with(&format!("_{id}.jsonl")), "{name}");
@@ -177,7 +175,7 @@ async fn resume_continues_the_most_recent_session_of_this_working_directory() {
     let dir = dirs.session_dir();
     write_session_file(&dir, "aaaa0001", &dirs.cwd(), 1_000, "older");
     let newer = write_session_file(&dir, "bbbb0002", &dirs.cwd(), 2_000, "newer");
-    // Most recent of all, but started in another directory.
+    // 是所有会话中最近的，但在另一个目录开始。
     write_session_file(&dir, "cccc0003", Path::new("/elsewhere"), 3_000, "elsewhere");
     let server = MockServer::start(vec![Reply::text("ok")]).await;
 
@@ -234,7 +232,7 @@ async fn sessions_lists_the_most_recent_first_and_reports_unreadable_files() {
     let dir = dirs.session_dir();
     write_session_file(&dir, "aaaa0001-old", &dirs.cwd(), 1_000, "fix the build\nthen test");
     write_session_file(&dir, "bbbb0002-new", &dirs.cwd(), 2_000, "deploy");
-    // Started in another directory, whose name leads to the same session directory.
+    // 在另一个目录开始，但该目录的名字映射到同一个会话目录。
     write_session_file(&dir, "cccc0003-far", Path::new("/elsewhere"), 3_000, "elsewhere");
     std::fs::write(dir.join("broken.jsonl"), "not json\n").unwrap();
 

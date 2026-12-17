@@ -1,28 +1,24 @@
-//! The ACP agent: an editor or a terminal client drives sessions over stdio with the Agent
-//! Client Protocol (JSON-RPC, one message per line). The client renders everything, so this
-//! module only maps between the protocol and `Session`; it answers the requests:
+//! ACP agent：编辑器或终端客户端经 stdio 用 Agent Client Protocol（JSON-RPC，每行一条消息）
+//! 驱动会话。界面全由客户端渲染，所以本模块只在协议与 `Session` 之间做映射；它处理以下请求：
 //!
-//! - `sessions`: the sessions a client loads, resumes and lists
-//! - `turn`: a prompt's turn: the run it starts, read to its end
-//! - `updates`: run events as session updates, and the replay of a loaded session
-//! - `permissions`: approvals as permission requests
-//! - `commands`: the agent's slash commands, which a prompt that starts with one runs
-//! - `options`: the session's configuration options, the model and the reasoning level
-//! - `usage`: how full the model's context is
-//! - `models`: the models config.toml lists, which those two use
+//! - `sessions`：客户端加载、恢复与列出的会话
+//! - `turn`：一个提示词的回合：它启动的运行，一直读到结束
+//! - `updates`：把运行事件转成会话更新，以及重放加载的会话
+//! - `permissions`：把审批转成权限请求
+//! - `commands`：agent 的斜杠命令，以命令开头的提示词会运行它
+//! - `options`：会话的配置选项，即模型与推理级别
+//! - `usage`：模型的上下文用了多少
+//! - `models`：config.toml 列出的模型，供上面两项使用
 //!
-//! Sessions are kept as files, one per session in the directory chat uses for the same
-//! working directory, so that a client can list them and load one again in a later process:
-//! `session/load` replays the conversation to the client before it goes on, `session/resume`
-//! goes on without the replay. A session works in the directory it was created for, also
-//! after it was loaded again. `session/close` closes a session: its turn, if it has one, is
-//! cancelled, and its file is closed for another process to open, at once when it is idle,
-//! else when the cancelled turn has ended. The file stays, to be loaded or resumed again.
+//! 会话保存为文件，每个会话一个，放在 chat 为同一工作目录使用的目录里，这样客户端能列出它们，
+//! 并在之后的进程里再次加载：`session/load` 先把对话重放给客户端再继续，`session/resume`
+//! 不重放直接继续。会话在创建时所在的目录里工作，再次加载后也一样。`session/close` 关闭会话：
+//! 它若有回合，则取消该回合；它的文件随之关闭，供其他进程打开：会话空闲时立即关闭，
+//! 否则在被取消的回合结束时关闭。文件保留下来，以便再次加载或恢复。
 //!
-//! SIGINT and SIGTERM stop the agent: the turns in progress are cancelled and read to their
-//! end, and the sessions close as the process leaves.
+//! SIGINT 与 SIGTERM 让 agent 停止：取消进行中的回合并读到结束，会话在进程退出时关闭。
 //!
-//! Stdout is the protocol channel: nothing else in this process may print there.
+//! stdout 是协议通道：本进程的其他部分都不能向它输出。
 
 mod commands;
 mod models;
@@ -64,38 +60,34 @@ use crate::cli::AcpArgs;
 use crate::process::{EXIT_COMPLETED, cancel_on_signals, with_telemetry};
 
 struct Host {
-    /// The agent of every session, which also holds the sessions the client has open: the
-    /// client's approval is asked for its calls. With it, where the sessions are kept, which
-    /// is the session files chat keeps too, or memory with `--no-session`.
+    /// 所有会话的 agent，客户端打开的会话也由它持有：其中的调用要征求客户端的审批。
+    /// 与之一起的还有会话的保存位置：与 chat 相同的会话文件，或在 `--no-session` 时保存在内存里。
     configured: ConfiguredAgent,
-    /// The models config.toml lists, shared with the turns, which run as tasks of their own.
+    /// config.toml 列出的模型，与各回合共享，因为回合在各自的任务里运行。
     models: Arc<Models>,
-    /// Cancelled when the process is told to stop: every turn then cancels its run.
+    /// 进程被要求停止时取消：此时每个回合都取消自己的运行。
     stop: CancellationToken,
-    /// Each turn holds a sender of this channel while it runs, and nothing is ever sent:
-    /// the stop drops the one sender that outlives the turns, and has waited for them once
-    /// the channel is closed.
+    /// 每个回合运行时持有这个通道的一个发送端，通道里从不发送任何东西：
+    /// 停止时丢弃那个比所有回合都活得久的发送端，通道关闭时就说明已等到所有回合结束。
     turns: mpsc::WeakSender<()>,
-    /// What the client advertised in `initialize` that the agent may only send to a client
-    /// that did.
+    /// 客户端在 `initialize` 中声明的能力：agent 只能向声明过的客户端发送相应内容。
     client: OnceLock<ClientSupport>,
 }
 
 impl Host {
-    /// What the client presents: what it advertised, or nothing before `initialize`.
+    /// 客户端能展示什么：它声明过的能力；`initialize` 之前则什么都没有。
     fn client(&self) -> ClientSupport {
-        // Before `initialize` the client advertised nothing.
+        // `initialize` 之前客户端什么都没有声明。
         self.client.get().copied().unwrap_or_default()
     }
 
-    /// The session `id` when the client has it open.
+    /// 客户端已打开的会话 `id`。
     fn session(&self, id: &SessionId) -> Option<Session> {
         self.configured.agent().session(&id.0)
     }
 
-    /// The error for a request about session `id` when the client does not have it open:
-    /// never opened, closed by the client, or closed by itself when its record could no
-    /// longer be written.
+    /// 请求涉及的会话 `id` 未被客户端打开时的错误：从未打开、被客户端关闭，
+    /// 或因记录无法再写入而自行关闭。
     fn not_open(&self, id: &SessionId) -> Error {
         let why = if self.keeps_files() {
             "it is not open; session/load or session/resume opens it"
@@ -105,14 +97,12 @@ impl Host {
         sessions::unknown_session(&id.0, why)
     }
 
-    /// Whether sessions are kept as files, where a later request or process finds them
-    /// again: not with `--no-session`.
+    /// 会话是否保存为文件，让之后的请求或进程能再找到：`--no-session` 时不保存。
     fn keeps_files(&self) -> bool {
         self.configured.place().is_persistent()
     }
 
-    /// `initialize`: what the agent can do; sessions can be loaded, listed and resumed when
-    /// they are kept as files.
+    /// `initialize`：agent 能做什么；会话保存为文件时，可以加载、列出与恢复会话。
     fn initialize(
         &self,
         request: &InitializeRequest,
@@ -132,7 +122,7 @@ impl Host {
         )
     }
 
-    /// `session/new`: a session for the client's project directory, whatever `--cwd` says.
+    /// `session/new`：为客户端的项目目录建一个会话，不管 `--cwd` 是什么。
     async fn new_session(
         &self,
         request: &NewSessionRequest,
@@ -145,7 +135,7 @@ impl Host {
         })
     }
 
-    /// `session/load`: the replay is sent before the response, as the protocol has it.
+    /// `session/load`：按协议的规定，先发送重放，再发送响应。
     async fn load_session(
         &self,
         request: &LoadSessionRequest,
@@ -158,7 +148,7 @@ impl Host {
         })
     }
 
-    /// `session/resume`: the session goes on from its file, with nothing replayed.
+    /// `session/resume`：会话从它的文件接着进行，不重放任何内容。
     async fn resume_session(
         &self,
         request: &ResumeSessionRequest,
@@ -171,7 +161,7 @@ impl Host {
         })
     }
 
-    /// `session/list`: the sessions kept for a working directory.
+    /// `session/list`：为某个工作目录保存的会话。
     async fn list_sessions(
         &self,
         request: &ListSessionsRequest,
@@ -181,17 +171,14 @@ impl Host {
         responder.respond_with_result(result.map(ListSessionsResponse::new).map_err(protocol_error))
     }
 
-    /// `session/prompt`: the turn runs outside the dispatch loop, so cancellations and
-    /// permission answers keep arriving; the response is sent when the turn ends. A prompt
-    /// with neither text nor images is refused, as `run` refuses an empty one, and so is one
-    /// with an image that cannot be fitted to the model APIs' limits. A prompt that is one of
-    /// the agent's commands runs the command instead, which takes no images; `/compact` is a
-    /// turn of its own, taken and cancelled as a prompt's is.
+    /// `session/prompt`：回合在分派循环之外运行，这样取消与权限回答能继续到达；回合结束时发送响应。
+    /// 既无文本也无图片的提示词被拒绝，与 `run` 拒绝空提示词一样；含有无法适配模型 API
+    /// 限制的图片的提示词也被拒绝。提示词是 agent 的命令时改为运行该命令，命令不接受图片；
+    /// `/compact` 自成一个回合，与提示词的回合一样被接管和取消。
     ///
-    /// The images are fitted and the session is taken for the turn here, in the dispatch
-    /// loop: a `session/cancel` that follows the prompt at once then finds the turn, though it
-    /// has not run yet, and the loop waits only while the images of a prompt are fitted. A
-    /// session that is busy or closed answers the prompt at once.
+    /// 适配图片与为回合接管会话都在这里、在分派循环里完成：紧跟在提示词之后的 `session/cancel`
+    /// 因此能找到这个回合（尽管它还没开始运行），而循环只在适配提示词的图片时等待。
+    /// 会话忙碌或已关闭时立即回答这个提示词。
     async fn prompt(
         &self,
         request: &PromptRequest,
@@ -205,7 +192,7 @@ impl Host {
             Ok(prompt) => prompt,
             Err(why) => return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, why)),
         };
-        // The kernel takes any input; an empty one would reach the model as a message.
+        // 内核接受任何输入；空输入会作为一条消息发到模型。
         if prompt.is_empty() {
             return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, "the prompt is empty"));
         }
@@ -236,7 +223,7 @@ impl Host {
         };
         let updates = Updates::new(cx.clone(), session_id, session.cwd().to_path_buf(), self.client());
         let turn = Turn::new(session, updates, self.stop.clone(), Arc::clone(&self.models));
-        // None once the stop has waited for the turns: this one then ends with the process.
+        // 停止过程已等到所有回合结束时为 None：此时这个回合随进程一起结束。
         let in_progress = self.turns.upgrade();
         cx.spawn(async move {
             let answer = turn.answer(running).await;
@@ -246,9 +233,8 @@ impl Host {
         })
     }
 
-    /// `session/set_config_option`: change the model or the reasoning level of an idle
-    /// session; the response has every option as it is then. A new model may have another
-    /// context window, so the usage follows.
+    /// `session/set_config_option`：修改空闲会话的模型或推理级别；响应里是修改后的全部选项。
+    /// 新模型的上下文窗口可能不同，所以随后发送用量。
     fn set_config_option(
         &self,
         request: &SetSessionConfigOptionRequest,
@@ -268,16 +254,15 @@ impl Host {
         }
     }
 
-    /// `session/cancel`: abort the session's turn, if it has one.
+    /// `session/cancel`：中止会话的回合（如果有）。
     fn cancel(&self, notification: &CancelNotification) {
         if let Some(session) = self.session(&notification.session_id) {
             session.cancel();
         }
     }
 
-    /// `session/close`: abort the session's turn, if it has one, and close the session: its
-    /// file is free at once when it is idle, else when the aborted turn has ended. A session
-    /// this process does not have open has nothing to free, so closing one succeeds too.
+    /// `session/close`：中止会话的回合（如果有）并关闭会话：会话空闲时它的文件立即释放，
+    /// 否则在被中止的回合结束时释放。本进程没有打开的会话没有什么需要释放，所以关闭它也算成功。
     fn close_session(
         &self,
         request: &CloseSessionRequest,
@@ -292,12 +277,10 @@ pub(crate) async fn run(args: AcpArgs) -> Result<u8> {
     with_telemetry(async move |telemetry| serve(args, telemetry.map(Telemetry::hook)).await).await
 }
 
-/// Serve the client on stdio until it closes the connection, or until SIGINT or SIGTERM.
+/// 经 stdio 为客户端服务，直到客户端关闭连接，或收到 SIGINT 或 SIGTERM。
 ///
-/// A signal cancels the turns in progress, and the connection is served until they have
-/// ended, so that each session records how its turn ended; whether the client still reads
-/// the answers is not waited for. The sessions close as the connection and the agent are
-/// dropped on the way out, before what remains of the traces is exported.
+/// 收到信号时取消进行中的回合，并继续服务连接直到这些回合结束，让每个会话记录下回合如何结束；
+/// 不等待客户端是否还在读取回答。退出时丢弃连接与 agent，会话随之关闭，之后才导出剩余的追踪数据。
 async fn serve(args: AcpArgs, traces: Option<TraceHook>) -> Result<u8> {
     let app = connect(args.agent.overrides()).await?.set_traces(traces);
     let place = if args.no_session {
@@ -305,7 +288,7 @@ async fn serve(args: AcpArgs, traces: Option<TraceHook>) -> Result<u8> {
     } else {
         SessionPlace::home()?
     };
-    // The client answers: each approval request becomes a `session/request_permission`.
+    // 由客户端回答：每个审批请求变成一个 `session/request_permission`。
     let approvals = Approvals::Person("the client must approve shell commands");
     let configured = app.build(Builtin::Assistant.name(), app.model(), &place, approvals)?;
     let models = Arc::new(Models::new(app.models()));
@@ -323,8 +306,8 @@ async fn serve(args: AcpArgs, traces: Option<TraceHook>) -> Result<u8> {
     tokio::select! {
         served = &mut connection => served.context("the ACP connection failed")?,
         () = stop.cancelled() => {
-            // Every turn cancels its run now (`Turn::answer`). Without this sender, the
-            // channel closes when the last of them has ended.
+            // 现在每个回合都取消自己的运行（`Turn::answer`）。没有了这个发送端，
+            // 最后一个回合结束时通道就关闭。
             drop(turns);
             tokio::select! {
                 served = &mut connection => served.context("the ACP connection failed")?,
@@ -335,8 +318,7 @@ async fn serve(args: AcpArgs, traces: Option<TraceHook>) -> Result<u8> {
     Ok(EXIT_COMPLETED)
 }
 
-/// The connection to the client on stdio, each request and notification handled by `host`,
-/// until the client closes it.
+/// 经 stdio 与客户端的连接，每个请求与通知都由 `host` 处理，直到客户端关闭连接。
 async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
     let on_initialize = Arc::clone(&host);
     let on_new = Arc::clone(&host);
@@ -354,10 +336,9 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
             async move |request: InitializeRequest, responder, _cx| on_initialize.initialize(&request, responder),
             agent_client_protocol::on_receive_request!(),
         )
-        // Opening a session sets it up, which can take long, as starting its container does;
-        // listing reads every session of a directory. They run outside the dispatch loop, so
-        // that the messages of the other sessions keep arriving meanwhile. A client uses a
-        // session only once it has the answer.
+        // 打开会话要装配它，可能耗时较长，例如启动它的容器；列出会话要读取目录里的每个会话。
+        // 它们在分派循环之外运行，这样其他会话的消息在此期间能继续到达。
+        // 客户端拿到回答之后才使用会话。
         .on_receive_request(
             async move |request: NewSessionRequest, responder, cx| {
                 let host = Arc::clone(&on_new);
@@ -420,9 +401,8 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         .await
 }
 
-/// Answer a request that opened a session, with its configuration options, then offer the
-/// session's commands and say how full its context is: the client knows the session from
-/// the answer on.
+/// 回答打开了会话的请求，附上会话的配置选项，然后提供会话的命令并告知其上下文用了多少：
+/// 客户端从收到回答起才知道这个会话。
 fn opened<T: JsonRpcResponse>(
     responder: Responder<T, V1>,
     cx: &ConnectionTo<Client>,
@@ -433,8 +413,8 @@ fn opened<T: JsonRpcResponse>(
     match result {
         Ok(session) => {
             let id = SessionId::new(session.id());
-            // None while a turn runs, as when a client loads a session this process runs:
-            // its options cannot be read then, and the response leaves them out.
+            // 有回合在运行时为 None，例如客户端加载本进程正在运行的会话：此时读不到它的选项，
+            // 响应里不含选项。
             let options = options::of(&session, models).ok();
             responder.respond(response(id.clone(), options))?;
             commands::offer(cx, &id);
@@ -445,18 +425,17 @@ fn opened<T: JsonRpcResponse>(
     }
 }
 
-/// The error a failed request answers with. An error the protocol defines, such as an
-/// unknown session, keeps its code; anything else is an internal error whose message is the
-/// whole chain of causes. Clients show the message: the SDK's own conversion from `anyhow`
-/// would send a generic one, with only the outermost cause in `data`.
+/// 请求失败时回答的错误。协议定义的错误（如未知会话）保留其错误码；其他错误都是内部错误，
+/// 消息为完整的原因链。客户端会显示消息：SDK 自带的 `anyhow` 转换只会发送一条笼统的消息，`data`
+/// 里也只有最外层的原因。
 fn protocol_error(error: anyhow::Error) -> Error {
     error
         .downcast::<Error>()
         .unwrap_or_else(|error| Error::new(ErrorCode::INTERNAL_ERROR, format!("{error:#}")))
 }
 
-/// What the agent offers: images in prompts, closing sessions, which frees them also in
-/// memory, and loading, listing and resuming sessions when it keeps their files.
+/// agent 提供的能力：提示词里的图片、关闭会话（同时在内存中释放它），以及在保存会话文件时加载、
+/// 列出与恢复会话。
 fn agent_capabilities(kept: bool) -> AgentCapabilities {
     let mut sessions = SessionCapabilities::new().close(SessionCloseCapabilities::new());
     if kept {
@@ -470,8 +449,7 @@ fn agent_capabilities(kept: bool) -> AgentCapabilities {
         .session_capabilities(sessions)
 }
 
-/// The protocol's kinds for the built-in tools; everything else, MCP tools included, is
-/// `Other`, which clients show without an icon.
+/// 内置工具在协议里的类别；其他工具（包括 MCP 工具）都是 `Other`，客户端显示时不带图标。
 fn tool_kind(name: &str) -> ToolKind {
     match name {
         BASH => ToolKind::Execute,

@@ -1,4 +1,4 @@
-//! Where a chat keeps its conversations, and which session it opens first.
+//! chat 把对话保存在哪里，以及先打开哪个会话。
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -10,18 +10,18 @@ use zx_app::{SessionPlace, resolve_cwd};
 use crate::render::visible;
 use crate::session_file;
 
-/// Where conversations are kept.
+/// 对话保存在哪里。
 pub(super) struct Storage {
-    /// Where the first conversation is kept: memory with `--no-session`, the file `--session`
-    /// names, else the session files under the home directory.
+    /// 第一个对话保存在哪里：`--no-session` 时在内存中，有 `--session` 时在它指明的文件中，
+    /// 否则在主目录下的会话文件中。
     pub(super) place: SessionPlace,
-    /// `--session`'s file: /new creates a file beside it for the next conversation.
+    /// `--session` 的文件：/new 在它旁边为下一个对话创建文件。
     original: Option<PathBuf>,
 }
 
 impl Storage {
-    /// Where /new keeps the next conversation when that is not where the first one is: a new
-    /// file beside `--session`'s.
+    /// 下一个对话与第一个不在同一处保存时，/new 把它保存在哪里：`--session`
+    /// 的文件旁边的一个新文件。
     pub(super) fn beside(&self) -> Option<SessionPlace> {
         self.original
             .as_deref()
@@ -29,19 +29,19 @@ impl Storage {
     }
 }
 
-/// The session a conversation opens with.
+/// 对话开始时打开的会话。
 pub(super) enum First {
-    /// A session to continue, by its ID: the one `--resume` named, the latest one of this
-    /// directory, or the one `--session`'s file holds already.
+    /// 要继续的会话，按 ID 指定：`--resume` 指明的那个、本目录最近的那个，或 `--session`
+    /// 的文件中已有的那个。
     Resume(String),
-    /// A new session.
+    /// 新会话。
     Fresh,
-    /// A new session, because `--resume` found none of this directory; the line says so.
+    /// 新会话，因为 `--resume` 在本目录中一个会话也没找到；显示的那一行会说明这一点。
     NothingToResume(String),
 }
 
 impl First {
-    /// The session to open, when an earlier one is continued.
+    /// 继续之前的会话时要打开的会话。
     pub(super) fn id(&self) -> Option<&str> {
         match self {
             Self::Resume(id) => Some(id),
@@ -49,7 +49,7 @@ impl First {
         }
     }
 
-    /// A line to show about the choice, once the conversation is built.
+    /// 对话构建好后，关于这次选择要显示的一行。
     pub(super) fn notice(&self) -> Option<String> {
         match self {
             Self::NothingToResume(line) => Some(line.clone()),
@@ -58,21 +58,19 @@ impl First {
     }
 }
 
-/// Where the command line keeps a chat's conversations: `--no-session`, `--session` and
-/// `--resume` exclude each other.
+/// 命令行指定的 chat 对话保存位置：`--no-session`、`--session` 与 `--resume` 互斥。
 pub(super) enum Keeping<'a> {
-    /// `--no-session`: in memory.
+    /// `--no-session`：在内存中。
     Memory,
-    /// `--session`: in this file, continuing the session it holds.
+    /// `--session`：在这个文件中，继续其中的会话。
     File(PathBuf),
-    /// In the session files of the home directory, continuing the session `--resume` names,
-    /// when it is given.
+    /// 在主目录的会话文件中；给出 `--resume` 时继续它指明的会话。
     Home(Option<Resume<'a>>),
 }
 
 impl<'a> Keeping<'a> {
-    /// Where `--no-session`, `--session` and `--resume` keep the conversations. The parser
-    /// refuses `--no-session` with either of the others, and `--resume` with `--session`.
+    /// `--no-session`、`--session` 与 `--resume` 决定的对话保存位置。解析器拒绝 `--no-session`
+    /// 与另外两个中的任何一个同时出现，也拒绝 `--resume` 与 `--session` 同时出现。
     pub(super) fn of(no_session: bool, session: Option<PathBuf>, resume: Option<&'a Option<String>>) -> Self {
         match (no_session, session) {
             (true, _) => Self::Memory,
@@ -82,20 +80,19 @@ impl<'a> Keeping<'a> {
     }
 }
 
-/// The session `--resume` continues, of those started in the working directory.
+/// `--resume` 要继续的会话，从在工作目录中启动的会话里选。
 pub(super) enum Resume<'a> {
-    /// The most recent one.
+    /// 最近的那个。
     Latest,
-    /// The one whose ID starts with this.
+    /// ID 以此开头的那个。
     Prefix(&'a str),
 }
 
-/// Where the conversations are kept, and the session to open first: as `keeping` says, in
-/// `cwd`, the command line's working directory.
+/// 对话保存在哪里，以及先打开的会话：按 `keeping` 的指定，在命令行的工作目录 `cwd` 中。
 pub(super) async fn opening(keeping: Keeping<'_>, cwd: Option<&Path>) -> Result<(Storage, First)> {
     let (place, original, first) = match keeping {
         Keeping::Memory => (SessionPlace::memory(), None, First::Fresh),
-        // `--session` continues the session its file holds, or starts the file.
+        // `--session` 继续其文件中的会话，或新建这个文件。
         Keeping::File(path) => {
             let (place, held) = session_file::open(&path, cwd).await?;
             (place, Some(path), held.map_or(First::Fresh, First::Resume))
@@ -112,8 +109,7 @@ pub(super) async fn opening(keeping: Keeping<'_>, cwd: Option<&Path>) -> Result<
     Ok((Storage { place, original }, first))
 }
 
-/// The session `--resume` opens among those started in this working directory, or why there
-/// is none to resume.
+/// `--resume` 在本工作目录中启动的会话里打开的那个，或没有可恢复会话的原因。
 async fn resume_target(place: &SessionPlace, cwd: Option<&Path>, resume: Resume<'_>) -> Result<First> {
     let cwd = resolve_cwd(cwd)?;
     let list = place.started_in(&cwd).await?;
@@ -134,8 +130,7 @@ async fn resume_target(place: &SessionPlace, cwd: Option<&Path>, resume: Resume<
     }
 }
 
-/// The one session of `list` whose ID starts with `prefix`. Fails when none or several match,
-/// or when `prefix` is empty.
+/// `list` 中 ID 以 `prefix` 开头的唯一会话。没有匹配、匹配多个或 `prefix` 为空时失败。
 fn session_with_id_prefix<'a>(list: &'a TranscriptList, prefix: &str) -> Result<&'a ListedTranscript> {
     if prefix.is_empty() {
         bail!("an empty session ID matches every session");
@@ -148,7 +143,7 @@ fn session_with_id_prefix<'a>(list: &'a TranscriptList, prefix: &str) -> Result<
     }
 }
 
-/// For /new with `--session`: a new file beside the original.
+/// 用于带 `--session` 时的 /new：原文件旁边的一个新文件。
 fn new_file(original: &Path) -> PathBuf {
     let mut name = original
         .file_stem()

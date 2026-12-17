@@ -1,7 +1,6 @@
-//! What a finished tool call shows in the client. A client renders a text block as Markdown,
-//! which joins lines and reads `#`, `-` or `*` at a line's start as markup, so the output of
-//! a built-in tool and a failure go into a fenced code block; a change to a file goes as the
-//! protocol's diffs, which a client shows in its own diff view.
+//! 结束的工具调用在客户端里显示什么。客户端把文本块渲染为 Markdown，会合并行，并把行首的 `#`、`-`
+//! 或 `*` 当作标记，所以内置工具的输出与失败信息放进围栏代码块；对文件的修改则用协议的 diff 发送，
+//! 客户端用自己的 diff 视图显示。
 
 use std::path::Path;
 
@@ -13,19 +12,17 @@ use zx_agent::builtin::tools::{BASH, FIND, GREP, LS, READ_FILE, READ_OUTPUT, WRI
 use super::call_file;
 use crate::render::patch_of;
 
-/// The built-in tools whose result is output to show as it is, not prose.
+/// 结果是要原样显示的输出、而不是行文的内置工具。
 const OUTPUT_TOOLS: [&str; 6] = [BASH, READ_FILE, GREP, FIND, LS, READ_OUTPUT];
 
-/// The fewest backticks a Markdown code fence takes.
+/// Markdown 代码围栏最少需要的反引号数。
 const MIN_FENCE: usize = 3;
 
-/// What `result` of a call with `args` shows besides its images, made of the text the model
-/// received and the result's details; a relative file path is taken against `cwd`.
+/// 带 `args` 的调用的 `result` 除图片外显示的内容，由模型收到的文本与结果的详情构成；相对文件路径以
+/// `cwd` 为基准。
 ///
-/// A change that has a patch, an edit's or a write's over a text file, is one diff per hunk;
-/// any other write is a diff of the new file. A failure and the output of a built-in tool
-/// are a code block. The text of any other tool, and the text beside images, which
-/// describes them, is left as it is.
+/// 有补丁的修改（对文本文件的编辑或写入）每个 hunk 一个 diff；其他写入是新文件的 diff。
+/// 失败信息与内置工具的输出是代码块。其他工具的文本，以及图片旁描述图片的文本，保持原样。
 pub(super) fn result_content(result: &ToolResultMessage, args: Option<&Value>, cwd: &Path) -> Vec<ToolCallContent> {
     let ToolResultMessage {
         tool_name: name,
@@ -54,8 +51,7 @@ pub(super) fn result_content(result: &ToolResultMessage, args: Option<&Value>, c
     shown
 }
 
-/// A change to `file` as one diff per hunk of its `patch`, or the patch as a code block when
-/// it was cut or the file is not known.
+/// 对 `file` 的修改，其 `patch` 每个 hunk 一个 diff；补丁被截断或不知道文件时，把补丁显示为代码块。
 fn patch_content(patch: &str, file: Option<&Path>) -> Vec<ToolCallContent> {
     match (file, hunks(patch)) {
         (Some(file), Some(hunks)) => hunks
@@ -66,8 +62,7 @@ fn patch_content(patch: &str, file: Option<&Path>) -> Vec<ToolCallContent> {
     }
 }
 
-/// A write without a patch as a diff of the whole new file: the file is new, or what it
-/// replaced could not be compared.
+/// 没有补丁的写入显示为整个新文件的 diff：文件是新建的，或无法与它替换掉的内容比较。
 fn new_file(args: Option<&Value>, file: Option<&Path>) -> Vec<ToolCallContent> {
     let written = args.and_then(|args| args.get("content")).and_then(Value::as_str);
     match (file, written) {
@@ -76,13 +71,12 @@ fn new_file(args: Option<&Value>, file: Option<&Path>) -> Vec<ToolCallContent> {
     }
 }
 
-/// `text` as a tool call shows it, which a client renders as Markdown.
+/// 工具调用显示的 `text`，客户端把它渲染为 Markdown。
 pub(super) fn text_content(text: &str) -> ToolCallContent {
     ToolCallContent::Content(Content::new(ContentBlock::Text(TextContent::new(text))))
 }
 
-/// The language a client highlights the output of `name` in: a read file's extension when it
-/// is plain letters and digits, else none.
+/// 客户端高亮 `name` 的输出所用的语言：所读文件的扩展名只含字母与数字时用它，否则没有。
 fn language(name: &str, file: Option<&Path>) -> String {
     if name != READ_FILE {
         return String::new();
@@ -94,8 +88,8 @@ fn language(name: &str, file: Option<&Path>) -> String {
         .to_string()
 }
 
-/// `text` as a fenced code block in `language`. The fence is longer than any run of
-/// backticks in `text`, so no line of it ends the block.
+/// 把 `text` 写成 `language` 的围栏代码块。围栏比 `text` 中任何一串连续的反引号都长，
+/// 所以其中没有哪一行会结束代码块。
 fn fenced(text: &str, language: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
@@ -108,14 +102,14 @@ fn fenced(text: &str, language: &str) -> String {
     format!("{fence}{language}\n{text}\n{fence}")
 }
 
-/// One hunk of a patch: the lines it replaced and the lines it became.
+/// 补丁的一个 hunk：它替换掉的行与替换后的行。
 #[derive(Debug, Default, PartialEq)]
 struct Hunk {
     old: String,
     new: String,
 }
 
-/// The side of a hunk the last line went to, which `\ No newline at end of file` refers to.
+/// 上一行归入 hunk 的哪一侧，`\ No newline at end of file` 指的就是它。
 #[derive(Clone, Copy)]
 enum Side {
     Old,
@@ -123,8 +117,8 @@ enum Side {
     Both,
 }
 
-/// The hunks of a unified `patch`, or `None` when a line after the first hunk header is not
-/// part of a hunk, as the note on a patch cut to its limit is not.
+/// unified 格式的 `patch` 中的各个 hunk；第一个 hunk 头部之后有一行不属于任何 hunk 时为 `None`，
+/// 例如补丁截断到上限时附加的说明。
 fn hunks(patch: &str) -> Option<Vec<Hunk>> {
     let mut hunks: Vec<Hunk> = Vec::new();
     let mut last = Side::Both;

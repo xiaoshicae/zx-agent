@@ -1,6 +1,5 @@
-//! The `acp` subcommand against the local fake model, driven by a hand-written ACP client:
-//! JSON-RPC over the process's stdio, one message per line, so the wire format is what a real
-//! client sees. No paid APIs.
+//! 用手写的 ACP 客户端驱动 `acp` 子命令，对接本地的假模型：经进程的 stdio 收发 JSON-RPC，
+//! 每行一条消息，因此线上格式与真实客户端看到的一致。不调用付费 API。
 
 mod common;
 
@@ -21,20 +20,19 @@ use self::common::zx_agent_in;
 
 const KEY_VAR: &str = "ZX_ACP_TEST_KEY";
 
-/// A client on the other end of the agent's stdio.
+/// 位于 agent 的 stdio 另一端的客户端。
 struct Acp {
     child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     next_id: u64,
-    /// Messages read while waiting for something else, in arrival order.
+    /// 等待别的消息时读到的消息，按到达顺序排列。
     inbox: VecDeque<Value>,
-    /// The agent's home directory, where its sessions go: its own, unless a test shares one
-    /// between two processes.
+    /// agent 的主目录，会话存放在这里：每个 agent 各有一个，除非测试让两个进程共用一个。
     _home: Option<tempfile::TempDir>,
 }
 
-/// The session files in `dir`, by name.
+/// `dir` 中的会话文件，按名字排列。
 fn session_files(dir: &Path) -> Vec<String> {
     zx_testing::program::session_files(dir)
         .iter()
@@ -42,7 +40,7 @@ fn session_files(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The text of every message in a model request, in order; tool calls have none.
+/// 一次模型请求中每条消息的文本，按顺序排列；工具调用没有文本。
 fn texts(request: &Value) -> Vec<&str> {
     request["messages"]
         .as_array()
@@ -57,12 +55,12 @@ impl Acp {
         Self::start_in(server, cwd, args, None).await
     }
 
-    /// Start the agent with `home` as its home directory, or one of its own.
+    /// 启动 agent，以 `home` 为主目录，或给它一个自己的主目录。
     async fn start_in(server: &MockServer, cwd: &Path, args: &[&str], home: Option<&Path>) -> Self {
         Self::start_configured(server, cwd, args, home, "idleTimeoutSecs = 10").await
     }
 
-    /// [`Acp::start_in`], with `rest` after the provider keys of its config.toml.
+    /// [`Acp::start_in`]，在其 config.toml 的 provider 键之后加上 `rest`。
     async fn start_configured(server: &MockServer, cwd: &Path, args: &[&str], home: Option<&Path>, rest: &str) -> Self {
         let own = match home {
             Some(_) => None,
@@ -99,7 +97,7 @@ impl Acp {
         self.stdin.write_all(line.as_bytes()).await.unwrap();
     }
 
-    /// Every line on stdout must be a protocol message.
+    /// stdout 上的每一行都必须是协议消息。
     async fn read(&mut self) -> Value {
         let line = tokio::time::timeout(Duration::from_secs(8), self.lines.next_line())
             .await
@@ -109,7 +107,7 @@ impl Acp {
         serde_json::from_str(&line).unwrap_or_else(|error| panic!("not a JSON-RPC message ({error}): {line}"))
     }
 
-    /// The next message, inbox first.
+    /// 下一条消息，先取收件箱里的。
     async fn next(&mut self) -> Value {
         match self.inbox.pop_front() {
             Some(message) => message,
@@ -117,7 +115,7 @@ impl Acp {
         }
     }
 
-    /// Send a request and wait for its response, keeping everything else for `next`.
+    /// 发送请求并等待它的响应，其他消息都留给 `next`。
     async fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
@@ -126,8 +124,8 @@ impl Acp {
         self.response(id).await
     }
 
-    /// The response to request `id`, from the inbox if it arrived while waiting for something
-    /// else; everything read before it is kept for `next`.
+    /// 请求 `id` 的响应；若它在等待别的消息时已到达，则从收件箱中取。在它之前读到的消息都留给
+    /// `next`。
     async fn response(&mut self, id: u64) -> Value {
         let answers = |message: &Value| message.get("method").is_none() && message["id"] == json!(id);
         if let Some(at) = self.inbox.iter().position(answers) {
@@ -142,7 +140,7 @@ impl Acp {
         }
     }
 
-    /// Close `session_id`; the response.
+    /// 关闭 `session_id`；返回响应。
     async fn close(&mut self, session_id: &str) -> Value {
         self.request("session/close", json!({"sessionId": session_id})).await
     }
@@ -156,14 +154,13 @@ impl Acp {
         self.write(json!({"jsonrpc": "2.0", "id": id, "result": result})).await;
     }
 
-    /// Initialize as a client that presents notices and compactions, as Zed does; the
-    /// response, with the agent's capabilities.
+    /// 以能显示提示与摘要的客户端身份初始化（与 Zed 相同）；返回响应，其中有 agent 的能力。
     async fn initialize(&mut self) -> Value {
         self.initialize_as(json!({"session": {"notices": {}, "compaction": {}}}))
             .await
     }
 
-    /// Initialize as a client with `capabilities`; the response.
+    /// 以具有 `capabilities` 的客户端身份初始化；返回响应。
     async fn initialize_as(&mut self, capabilities: Value) -> Value {
         let initialized = self
             .request(
@@ -175,13 +172,13 @@ impl Acp {
         initialized
     }
 
-    /// Initialize and create a session in `cwd`; the session ID.
+    /// 初始化并在 `cwd` 中创建会话；返回会话 ID。
     async fn session(&mut self, cwd: &Path) -> String {
         self.initialize().await;
         self.create(cwd).await
     }
 
-    /// Create a session in `cwd`; its ID. The agent then offers the session's commands.
+    /// 在 `cwd` 中创建会话；返回其 ID。随后 agent 会提供该会话的命令。
     async fn create(&mut self, cwd: &Path) -> String {
         let created = self.request("session/new", json!({"cwd": cwd, "mcpServers": []})).await;
         let id = created["result"]["sessionId"]
@@ -192,8 +189,7 @@ impl Acp {
         id
     }
 
-    /// Load `session_id` in `cwd`; the response. The replayed updates wait in the inbox; the
-    /// commands offered after a successful load do not.
+    /// 在 `cwd` 中加载 `session_id`；返回响应。回放的更新留在收件箱里；加载成功后提供的命令则不留。
     async fn load(&mut self, session_id: &str, cwd: &Path) -> Value {
         let loaded = self
             .request(
@@ -207,7 +203,7 @@ impl Acp {
         loaded
     }
 
-    /// Resume `session_id` in `cwd`, without a replay; the response.
+    /// 在 `cwd` 中恢复 `session_id`，不回放；返回响应。
     async fn resume(&mut self, session_id: &str, cwd: &Path) -> Value {
         let resumed = self
             .request(
@@ -221,8 +217,8 @@ impl Acp {
         resumed
     }
 
-    /// The message right after a response that opened `session_id`: the commands the agent
-    /// offers for it, `/name` with its input and `/compact` without one.
+    /// 紧跟在打开 `session_id` 的响应之后的消息：agent 为该会话提供的命令，即带输入的 `/name`
+    /// 与不带输入的 `/compact`。
     async fn expect_commands(&mut self, session_id: &str) {
         let message = self.read().await;
         assert_eq!(message["method"], "session/update", "{message}");
@@ -239,12 +235,12 @@ impl Acp {
         assert!(commands[1]["input"].is_null(), "{message}");
     }
 
-    /// List the sessions with `params`; the response.
+    /// 用 `params` 列出会话；返回响应。
     async fn list(&mut self, params: Value) -> Value {
         self.request("session/list", params).await
     }
 
-    /// The updates that arrived before the last response, in order.
+    /// 在最后一个响应之前到达的更新，按顺序排列。
     fn replayed(&mut self) -> Vec<Value> {
         self.inbox
             .drain(..)
@@ -255,19 +251,19 @@ impl Acp {
             .collect()
     }
 
-    /// Forget the updates of the turns so far.
+    /// 丢掉到目前为止各回合的更新。
     fn discard_updates(&mut self) {
         self.inbox.clear();
     }
 
-    /// The next `session/update`, skipping nothing: tests assert the order of updates.
+    /// 下一个 `session/update`，不跳过任何消息：测试要断言更新的顺序。
     async fn next_update(&mut self) -> Value {
         let message = self.next().await;
         assert_eq!(message["method"], "session/update", "{message}");
         message["params"]["update"].clone()
     }
 
-    /// The next message that is a request from the agent: its ID and params.
+    /// 下一条来自 agent 的请求消息：它的 ID 与参数。
     async fn next_request(&mut self, method: &str) -> (Value, Value) {
         let message = self.next().await;
         assert_eq!(message["method"], method, "{message}");
@@ -275,7 +271,7 @@ impl Acp {
         (message["id"].clone(), message["params"].clone())
     }
 
-    /// Updates until the response to the prompt, then the response.
+    /// 收集更新直到提示词的响应到达，再返回该响应。
     async fn prompt(&mut self, session_id: &str, text: &str) -> Value {
         self.request(
             "session/prompt",
@@ -334,7 +330,7 @@ async fn a_shell_call_asks_the_client_and_runs_once_allowed() {
     assert_eq!(call["toolCallId"], "c1");
     assert_eq!(call["title"], "bash: printf approved > marker");
     assert_eq!(call["kind"], "execute");
-    // The default status, pending, is left out on the wire.
+    // 默认状态 pending 在线上省略不写。
     assert!(call.get("status").is_none(), "{call}");
     assert_eq!(call["rawInput"]["command"], "printf approved > marker");
 
@@ -342,7 +338,7 @@ async fn a_shell_call_asks_the_client_and_runs_once_allowed() {
     assert_eq!(params["sessionId"], session);
     assert_eq!(params["toolCall"]["toolCallId"], "c1");
     assert_eq!(params["toolCall"]["title"], "bash: printf approved > marker");
-    // Why it asks, the auto-approval it missed included, until the result takes its place.
+    // 说明为什么询问（包括为何没有自动批准），直到结果取代它。
     assert_eq!(
         params["toolCall"]["content"][0]["content"]["text"],
         "the agent requires tool approval; not auto-approved: it contains '>', which can change what the shell runs"
@@ -436,12 +432,12 @@ async fn cancel_ends_the_turn_as_cancelled_and_the_session_goes_on() {
     assert!(acp.finish().await.success());
 }
 
-/// A model answer that begins and then never ends: a turn that is not cancelled does not end.
+/// 开始之后永不结束的模型回答：不被取消的回合不会结束。
 fn stalled_answer() -> Reply {
     Reply::Stall(vec![text_chunk("partial")])
 }
 
-/// The request that starts a turn of `session` with `text`, as request `id`.
+/// 以 `text` 开始 `session` 一个回合的请求，请求编号为 `id`。
 fn prompt_request(id: u64, session: &str, text: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "session/prompt",
         "params": {"sessionId": session, "prompt": [{"type": "text", "text": text}]}})
@@ -455,8 +451,7 @@ async fn a_cancel_right_behind_its_prompt_ends_the_turn_as_cancelled() {
     let session = acp.session(dir.path()).await;
     let prompt = prompt_request(5, &session, "first");
     let cancel = json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}});
-    // One write, so that the agent reads the cancellation right behind the prompt, before
-    // the turn has made any progress.
+    // 一次写入，让 agent 紧接着提示词读到取消，此时回合还没有任何进展。
     acp.stdin
         .write_all(format!("{prompt}\n{cancel}\n").as_bytes())
         .await
@@ -468,7 +463,7 @@ async fn a_cancel_right_behind_its_prompt_ends_the_turn_as_cancelled() {
     assert!(acp.finish().await.success());
 }
 
-/// How the agent exited once it was sent SIGTERM.
+/// agent 收到 SIGTERM 后如何退出。
 #[cfg(unix)]
 async fn terminated(acp: &mut Acp) -> ExitStatus {
     zx_testing::signal(&acp.child, "-TERM").await;
@@ -488,7 +483,7 @@ async fn sigterm_ends_an_idle_agent() {
 
     let status = terminated(&mut acp).await;
 
-    // An exit code, not a death by the signal: the agent stopped by itself.
+    // 有退出码，而不是被信号杀死：agent 是自己停下的。
     assert_eq!(status.code(), Some(0), "{status:?}");
 }
 
@@ -507,8 +502,8 @@ async fn sigterm_cancels_the_turn_in_progress_before_the_agent_exits() {
     let status = terminated(&mut acp).await;
 
     assert_eq!(status.code(), Some(0), "{status:?}");
-    // Cancelled rather than dropped: the session holds the answer as far as it got, marked
-    // as aborted, which only a run that is read to its end records.
+    // 是被取消而不是被丢弃：会话里保存了已生成部分的回答，标记为已中止，
+    // 只有读到结束的运行才会记录这一点。
     let files = zx_testing::program::session_files(&session_dir(home.path(), &cwd));
     assert_eq!(files.len(), 1, "{files:?}");
     let aborted: Vec<Value> = zx_testing::read_lines(&files[0])
@@ -573,8 +568,7 @@ async fn a_file_write_shows_as_a_diff_and_an_auto_approved_command_asks_nobody()
     assert_eq!(done["content"][0]["newText"], "one\n");
     assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "one\n");
 
-    // pwd is auto-approved: the call goes straight to in_progress without a question, in the
-    // session's directory rather than the agent's.
+    // pwd 自动批准：调用直接进入 in_progress，不询问，并在会话的目录而不是 agent 的目录中执行。
     let pwd = acp.next_update().await;
     assert_eq!(pwd["sessionUpdate"], "tool_call", "{pwd}");
     assert_eq!(pwd["title"], "bash: pwd");
@@ -724,15 +718,14 @@ async fn a_session_is_kept_in_the_directory_of_its_cwd_and_loaded_with_its_histo
     let response = first.prompt(&id, "hello").await;
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
     first.finish().await;
-    // One file per session, named after it, in the directory chat uses for this cwd.
+    // 每个会话一个文件，以会话命名，放在 chat 为这个 cwd 使用的目录里。
     let files = session_files(&session_dir(home.path(), &cwd));
     assert!(
         files.len() == 1 && files[0].ends_with(&format!("_{id}.jsonl")),
         "{files:?}"
     );
 
-    // A later process loads it: the conversation is replayed before the response, and the
-    // next turn goes on from there, the model seeing the earlier one.
+    // 之后的进程加载它：对话在响应之前回放，下一个回合从那里继续，模型能看到之前的回合。
     let server = MockServer::start(vec![Reply::text("still here")]).await;
     let mut second = Acp::start_in(&server, &cwd, &[], Some(home.path())).await;
     let initialized = second.initialize().await;
@@ -793,7 +786,7 @@ async fn loading_replays_a_tool_call_with_its_result() {
     assert_eq!(replay.len(), 3, "{replay:?}");
     assert_eq!(replay[0]["sessionUpdate"], "user_message_chunk");
     assert_eq!(text_of(&replay[0]), "read it");
-    // The call comes as one update, with its result: the client never saw it run.
+    // 调用作为一个更新到达，带着结果：客户端从未看到它执行。
     let call = &replay[1];
     assert_eq!(call["sessionUpdate"], "tool_call", "{call}");
     assert_eq!(call["toolCallId"], "c1");
@@ -804,7 +797,7 @@ async fn loading_replays_a_tool_call_with_its_result() {
         call["locations"][0]["path"],
         cwd.join("notes.txt").display().to_string()
     );
-    // Output as a code block in the file's language, which a client renders as it is.
+    // 输出写成该文件语言的代码块，客户端按原样渲染。
     let shown = call["content"][0]["content"]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("{call}"));
@@ -853,8 +846,7 @@ async fn a_session_started_in_another_directory_is_neither_loaded_nor_resumed() 
         "unknown session {id}: no such session in {}",
         session_dir(home.path(), &elsewhere).display()
     );
-    // Asked twice: a refused session is not left open, where the next request would find it
-    // whatever directory it names.
+    // 请求两次：被拒绝的会话不会保持打开，否则下一个请求无论指定哪个目录都会找到它。
     for _ in 0..2 {
         for refused in [second.load(&id, &elsewhere).await, second.resume(&id, &elsewhere).await] {
             assert_eq!(refused["error"]["code"], -32602, "{refused}");
@@ -862,7 +854,7 @@ async fn a_session_started_in_another_directory_is_neither_loaded_nor_resumed() 
         }
     }
     assert!(second.replayed().is_empty(), "nothing of it is replayed");
-    // In the directory it started in, it is loaded: the refusals left its file free.
+    // 在它开始时的目录里可以加载：之前的拒绝没有占用它的文件。
     let loaded = second.load(&id, &cwd).await;
     assert!(loaded.get("error").is_none(), "{loaded}");
     let replay: Vec<String> = second
@@ -888,7 +880,7 @@ async fn a_live_session_is_neither_loaded_nor_resumed_for_another_directory() {
         "unknown session {id}: no such session in {}",
         session_dir(home.path(), &elsewhere).display()
     );
-    // Open in this process or not, a session belongs to the directory it works in.
+    // 无论是否在本进程中打开，会话都属于它工作的目录。
     for refused in [acp.load(&id, &elsewhere).await, acp.resume(&id, &elsewhere).await] {
         assert_eq!(refused["error"]["code"], -32602, "{refused}");
         assert_eq!(refused["error"]["message"], unknown.as_str(), "{refused}");
@@ -913,7 +905,7 @@ async fn no_session_keeps_no_file_and_offers_no_loading() {
         capabilities.get("list").is_none_or(Value::is_null) && capabilities.get("resume").is_none_or(Value::is_null),
         "{initialized}"
     );
-    // Closing is offered all the same: it frees a session in memory too.
+    // 照样提供关闭：它也会释放内存中的会话。
     assert_eq!(capabilities["close"], json!({}), "{initialized}");
     let id = acp.create(&cwd).await;
     let response = acp.prompt(&id, "hello").await;
@@ -948,7 +940,7 @@ async fn a_live_session_is_replayed_in_place() {
         files.len() == 1 && files[0].ends_with(&format!("_{id}.jsonl")),
         "{files:?}"
     );
-    // A session this process holds is replayed as it is; its file stays open once.
+    // 本进程持有的会话按原样回放；它的文件只打开一次。
     acp.discard_updates();
     let loaded = acp.load(&id, &cwd).await;
     assert!(loaded.get("error").is_none(), "{loaded}");
@@ -988,8 +980,8 @@ async fn sessions_are_listed_most_recent_first_with_their_first_prompt() {
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().canonicalize().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
-    // Session files that say when they were last written: the order of the listing does not
-    // depend on when the test runs. By their IDs alone the order would be the other one.
+    // 会话文件里写明最后写入的时间：列表的顺序不取决于测试何时运行。只按 ID 排的话，
+    // 顺序会是反过来的。
     let dir = session_dir(home.path(), &cwd);
     write_session_file(&dir, "aaaa0001", &cwd, 1_000, "first question");
     write_session_file(&dir, "bbbb0002", &cwd, 2_000, "second question");
@@ -1017,12 +1009,12 @@ async fn sessions_are_listed_most_recent_first_with_their_first_prompt() {
     assert_eq!(sessions[0]["cwd"], cwd.display().to_string());
     assert_eq!(sessions[0]["updatedAt"], "1970-01-01T00:00:02.000Z", "{listed}");
     assert!(listed["result"]["nextCursor"].is_null(), "{listed}");
-    // Without a directory the agent's own is listed; another directory has none.
+    // 不指定目录时列出 agent 自己的目录；另一个目录里没有会话。
     let all = acp.list(json!({})).await;
     assert_eq!(all["result"]["sessions"].as_array().unwrap().len(), 2, "{all}");
     let none = acp.list(json!({"cwd": elsewhere.path().canonicalize().unwrap()})).await;
     assert_eq!(none["result"]["sessions"], json!([]), "{none}");
-    // A listing is one page: no cursor of ours exists.
+    // 列表只有一页：我们不存在任何游标。
     let paged = acp.list(json!({"cwd": cwd, "cursor": "page-2"})).await;
     assert_eq!(paged["error"]["code"], -32602, "{paged}");
     acp.finish().await;
@@ -1052,7 +1044,7 @@ async fn a_listing_names_the_session_files_it_cannot_read_on_stderr() {
     write_session_file(&dir, "aaaa0001", &cwd, 1_000, "first question");
     std::fs::write(dir.join("broken.jsonl"), "not json\n").unwrap();
     write_config(&home.path().join(".zx-agent"), &fake_model_config(KEY_VAR, "", ""));
-    // The harness passes stderr through, so this agent is driven by hand.
+    // 测试设施会把 stderr 透传出去，所以这个 agent 由手工驱动。
     let mut child = zx_agent_in(&cwd, Home::User(home.path()))
         .args(["acp", "--model", "mock-model"])
         .stdin(Stdio::piped())
@@ -1062,8 +1054,7 @@ async fn a_listing_names_the_session_files_it_cannot_read_on_stderr() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    // Each request waits for its answer: the protocol takes no other request before
-    // `initialize` is answered.
+    // 每个请求都等到回答：`initialize` 得到回答之前，协议不接受其他请求。
     let mut ask = async |id: u64, method: &str, params: Value| -> Value {
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         stdin.write_all(format!("{request}\n").as_bytes()).await.unwrap();
@@ -1118,7 +1109,7 @@ async fn resume_continues_a_session_without_replaying_it() {
     let requests = server.requests();
     let texts = texts(&requests[0].body);
     assert!(texts.ends_with(&["hello", "hi there", "and now?"]), "{texts:?}");
-    // Resuming a session this process holds changes nothing; an unknown one is refused.
+    // 恢复本进程持有的会话不改变任何东西；未知的会话被拒绝。
     let again = second.resume(&id, &cwd).await;
     assert!(again.get("error").is_none(), "{again}");
     let unknown = second.resume("no-such-session", &cwd).await;
@@ -1148,8 +1139,7 @@ async fn the_name_command_names_the_session_without_a_model_request() {
     );
     assert!(first.inbox.is_empty(), "{:?}", first.inbox);
     assert_eq!(server.requests().len(), 1, "the command is no prompt");
-    // Listed by its name instead of its first prompt, also by a later process: the name is
-    // in the session file.
+    // 按名字而不是第一条提示词列出，之后的进程也一样：名字保存在会话文件里。
     let listed = first.list(json!({"cwd": cwd})).await;
     assert_eq!(listed["result"]["sessions"][0]["title"], "排查 nginx 502", "{listed}");
     first.finish().await;
@@ -1185,7 +1175,7 @@ async fn the_name_command_needs_a_name_and_other_slashes_reach_the_model() {
     acp.finish().await;
 }
 
-/// The ID of the record that holds the prompt `text`, in the one session file of `dir`.
+/// `dir` 中唯一的会话文件里，保存提示词 `text` 的记录的 ID。
 fn prompt_record(dir: &Path, text: &str) -> String {
     let file = &zx_testing::program::session_files(dir)[0];
     std::fs::read_to_string(file)
@@ -1202,7 +1192,7 @@ async fn the_compact_command_summarizes_and_a_load_still_replays_every_turn() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().canonicalize().unwrap();
-    // Everything before the latest prompt is old enough to summarize.
+    // 最新的提示词之前的内容都足够旧，可以做摘要。
     write_agent(
         &home.path().join(".zx-agent"),
         "assistant",
@@ -1216,7 +1206,7 @@ async fn the_compact_command_summarizes_and_a_load_still_replays_every_turn() {
         assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
     }
     first.finish().await;
-    // The summary cites a record of the session, as the model's does.
+    // 摘要引用会话里的一条记录，与模型生成的摘要一样。
     let cited = prompt_record(&session_dir(home.path(), &cwd), "one");
     let server = MockServer::start(vec![Reply::text(&summary_json(&cited))]).await;
     let mut second = Acp::start_in(&server, &cwd, &["--tools", ""], Some(home.path())).await;
@@ -1240,8 +1230,7 @@ async fn the_compact_command_summarizes_and_a_load_still_replays_every_turn() {
         .collect();
     let compaction = |status: &str| ("compaction_update".to_string(), status.to_string());
     assert_eq!(shown, [compaction("in_progress"), compaction("completed")]);
-    // The summary stands in for the first turn in what the model reads, not in what the
-    // person is shown: a load replays every turn.
+    // 摘要在模型读到的内容中代替第一个回合，而不是在给人看的内容中：加载时会回放每个回合。
     let loaded = second.load(&id, &cwd).await;
     assert!(loaded.get("error").is_none(), "{loaded}");
     let replay: Vec<String> = second
@@ -1285,7 +1274,7 @@ async fn a_client_that_presents_no_notices_or_compactions_is_sent_none() {
     first.initialize_as(json!({})).await;
     let id = first.create(&cwd).await;
 
-    // Nothing is old enough yet: the answer to the command is an agent message.
+    // 还没有足够旧的内容：命令的回答是一条 agent 消息。
     let response = first.prompt(&id, "/compact").await;
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
     let updates = first.replayed();
@@ -1301,7 +1290,7 @@ async fn a_client_that_presents_no_notices_or_compactions_is_sent_none() {
     }
     first.finish().await;
 
-    // A compaction that runs sends no compaction updates.
+    // 执行的摘要不发送摘要更新。
     let cited = prompt_record(&session_dir(home.path(), &cwd), "one");
     let server = MockServer::start(vec![Reply::text(&summary_json(&cited))]).await;
     let mut second = Acp::start_in(&server, &cwd, &["--tools", ""], Some(home.path())).await;
@@ -1332,7 +1321,7 @@ async fn closing_a_session_frees_its_file_for_another_process() {
     let id = first.create(&cwd).await;
     let response = first.prompt(&id, "hello").await;
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
-    // While the first process holds the session, a second cannot open its file.
+    // 第一个进程持有该会话时，第二个进程打不开它的文件。
     let mut second = Acp::start_in(&server, &cwd, &[], Some(home.path())).await;
     second.initialize().await;
     let refused = second.load(&id, &cwd).await;
@@ -1346,7 +1335,7 @@ async fn closing_a_session_frees_its_file_for_another_process() {
     assert_eq!(closed["result"], json!({}), "{closed}");
     let gone = first.prompt(&id, "still there?").await;
     assert_eq!(gone["error"]["code"], -32602, "{gone}");
-    // The second process opens it now, with the conversation so far.
+    // 现在第二个进程能打开它，并带着到目前为止的对话。
     let loaded = second.load(&id, &cwd).await;
     assert!(loaded.get("error").is_none(), "{loaded}");
     let replay: Vec<String> = second
@@ -1372,7 +1361,7 @@ async fn closing_a_session_cancels_its_turn() {
     let closed = acp.close(&session).await;
 
     assert_eq!(closed["result"], json!({}), "{closed}");
-    // The turn's own response may come before or after the close's.
+    // 回合本身的响应可能在关闭的响应之前或之后到达。
     let answer = acp.response(50).await;
     assert_eq!(answer["result"]["stopReason"], "cancelled", "{answer}");
     let gone = acp.prompt(&session, "again").await;
@@ -1388,7 +1377,7 @@ async fn closing_a_session_the_agent_does_not_hold_succeeds() {
     let session = acp.session(dir.path()).await;
     assert_eq!(acp.close(&session).await["result"], json!({}));
 
-    // Closed already, or never opened: there is nothing to free.
+    // 已经关闭，或者从未打开：没有可释放的东西。
     for id in [session.as_str(), "no-such-session"] {
         let closed = acp.close(id).await;
         assert_eq!(closed["result"], json!({}), "{closed}");
@@ -1397,19 +1386,19 @@ async fn closing_a_session_the_agent_does_not_hold_succeeds() {
     assert!(acp.finish().await.success());
 }
 
-/// A PNG of one transparent pixel, in base64.
+/// 一个透明像素的 PNG，base64 编码。
 const ONE_PIXEL_PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
-/// The provider keys of the harness and a model that takes images.
+/// 测试设施的 provider 键，以及一个接受图片的模型。
 const SEEING: &str = "idleTimeoutSecs = 10\n[[models]]\nid = \"mock-model\"\ninput = [\"text\", \"image\"]";
 
-/// A prompt block of an image whose base64 is `data`.
+/// 一个图片提示块，其 base64 为 `data`。
 fn image_block(data: &str) -> Value {
     json!({"type": "image", "data": data, "mimeType": "image/png"})
 }
 
-/// The content part an OpenAI-compatible request carries for [`ONE_PIXEL_PNG`].
+/// OpenAI 兼容请求为 [`ONE_PIXEL_PNG`] 携带的内容部分。
 fn image_part() -> Value {
     json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{ONE_PIXEL_PNG}")}})
 }
@@ -1432,7 +1421,7 @@ async fn images_in_a_prompt_reach_a_model_that_takes_them() {
         )
         .await;
     assert_eq!(with_text["result"]["stopReason"], "end_turn", "{with_text}");
-    // An image alone is a prompt too.
+    // 只有一张图片也是提示词。
     let alone = acp
         .request(
             "session/prompt",
@@ -1459,7 +1448,7 @@ async fn an_image_that_cannot_be_used_is_refused_before_any_request() {
     let mut acp = Acp::start(&server, dir.path(), &[]).await;
     let session = acp.session(dir.path()).await;
 
-    // Only the PNG's signature: there is no picture to decode.
+    // 只有 PNG 的签名：没有可以解码的图像。
     let broken = acp
         .request(
             "session/prompt",
@@ -1553,7 +1542,7 @@ async fn an_image_a_tool_reads_shows_in_its_call() {
         json!({"type": "image", "data": ONE_PIXEL_PNG, "mimeType": "image/png"}),
         "{ended}"
     );
-    // The model saw the image, after the result's text, in a message of its own.
+    // 模型看到了图片，位于结果文本之后，单独成一条消息。
     let requests = server.requests();
     let sent = requests[1].body["messages"].as_array().unwrap();
     assert_eq!(
@@ -1563,14 +1552,14 @@ async fn an_image_a_tool_reads_shows_in_its_call() {
     assert!(acp.finish().await.success());
 }
 
-/// Two models, the second with a context window, after the provider keys of config.toml.
+/// 两个模型（第二个有上下文窗口），写在 config.toml 的 provider 键之后。
 const TWO_MODELS: &str =
     "idleTimeoutSecs = 10\n[[models]]\nid = \"mock-model\"\n[[models]]\nid = \"next-model\"\ncontextWindow = 2000";
 
-/// The reasoning levels the reasoning option offers.
+/// 推理选项提供的推理等级。
 const LEVELS: [&str; 7] = ["default", "off", "minimal", "low", "medium", "high", "xhigh"];
 
-/// The ID, current value and choices of each configuration option in `options`.
+/// `options` 中每个配置选项的 ID、当前值与可选值。
 fn options_of(options: &Value) -> Vec<(String, String, Vec<String>)> {
     let options = options.as_array().unwrap_or_else(|| panic!("no options: {options}"));
     options
@@ -1591,7 +1580,7 @@ fn options_of(options: &Value) -> Vec<(String, String, Vec<String>)> {
 }
 
 impl Acp {
-    /// Set option `id` of `session` to `value`; the response.
+    /// 把 `session` 的选项 `id` 设为 `value`；返回响应。
     async fn set_option(&mut self, session: &str, id: &str, value: &str) -> Value {
         self.request(
             "session/set_config_option",
@@ -1631,7 +1620,7 @@ async fn a_session_offers_the_model_and_the_reasoning_level_as_options() {
     );
     assert_eq!(options[0]["category"], "model", "{options}");
     assert_eq!(options[1]["category"], "thought_level", "{options}");
-    // A session opened again shows its options too.
+    // 重新打开的会话也显示它的选项。
     let resumed = acp.resume(&session, dir.path()).await;
     assert_eq!(options_of(&resumed["result"]["configOptions"]).len(), 2, "{resumed}");
     assert!(acp.finish().await.success());
@@ -1744,7 +1733,7 @@ async fn an_option_does_not_change_while_a_turn_runs() {
     assert!(acp.finish().await.success());
 }
 
-/// Three models: two with a context window, and one without.
+/// 三个模型：两个有上下文窗口，一个没有。
 const WINDOWED: &str = "idleTimeoutSecs = 10\n[[models]]\nid = \"mock-model\"\ncontextWindow = 1000\n\
      [[models]]\nid = \"next-model\"\ncontextWindow = 2000\n[[models]]\nid = \"unmeasured\"";
 
@@ -1755,7 +1744,7 @@ async fn the_usage_follows_the_context_of_a_model_with_a_window() {
     let mut acp = Acp::start_configured(&server, dir.path(), &["--tools", ""], None, WINDOWED).await;
     let session = acp.session(dir.path()).await;
 
-    // Right after the commands: the system prompt, estimated.
+    // 紧跟在命令之后：估算的系统提示词用量。
     let opened = acp.next_update().await;
     assert_eq!(opened["sessionUpdate"], "usage_update", "{opened}");
     assert_eq!(opened["size"], 1000, "{opened}");
@@ -1773,14 +1762,14 @@ async fn the_usage_follows_the_context_of_a_model_with_a_window() {
         ["agent_message_chunk", "usage_update", "usage_update"],
         "{updates:?}"
     );
-    // The answer measured its request: 10 prompt and 2 completion tokens.
+    // 回答测得了它的请求：10 个提示 token 与 2 个生成 token。
     let answered = &updates[1];
     assert_eq!(
         (answered["used"].as_u64(), answered["size"].as_u64()),
         (Some(12), Some(1000))
     );
-    // The end of the turn adds an estimate from the bytes of the messages after the answer:
-    // there are none, but even an empty list serializes to a few bytes.
+    // 回合结束时，按回答之后各消息的字节数加上一个估算值：这里没有消息，但即使是空列表，
+    // 序列化后也有几个字节。
     let ended = &updates[2];
     let used = ended["used"].as_u64().unwrap();
     assert!((12..20).contains(&used), "{ended}");
@@ -1793,7 +1782,7 @@ async fn the_usage_follows_the_context_of_a_model_with_a_window() {
         (switched["used"].as_u64(), switched["size"].as_u64()),
         (Some(used), Some(2000))
     );
-    // Without a window there is nothing to measure against.
+    // 没有窗口时，没有可以对照衡量的基准。
     acp.set_option(&session, "model", "unmeasured").await;
     acp.prompt(&session, "again").await;
     let updates = acp.replayed();

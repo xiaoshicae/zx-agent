@@ -1,4 +1,4 @@
-//! The `zx-agent` command. All of it is in the library, `zx_cli`.
+//! `zx-agent` 命令。代码全在库 `zx_cli` 中。
 
 use std::process::ExitCode;
 

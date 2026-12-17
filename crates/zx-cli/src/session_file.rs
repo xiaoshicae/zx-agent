@@ -1,5 +1,5 @@
-//! `--session`: a file that holds one session. run and chat continue the session it holds, in
-//! the directory that session started in, or start one in a file that does not exist yet.
+//! `--session`：保存一个会话的文件。run 与 chat 在该会话开始时的目录里继续文件中的会话；
+//! 文件尚不存在时，在其中开始一个新会话。
 
 use std::path::Path;
 
@@ -7,12 +7,10 @@ use anyhow::{Result, bail};
 use zx_agent::transcript::{ListedTranscript, TranscriptQuery};
 use zx_app::{SessionPlace, resolve_cwd};
 
-/// The file `path`, opened: where it keeps its session ([`SessionPlace::file`]), and the ID
-/// of the session it holds already, which then continues; `None` for a file that does not
-/// exist yet.
+/// 打开文件 `path`：返回它保存会话的位置（[`SessionPlace::file`]），以及文件里已有会话的
+/// ID（随后继续该会话）；文件尚不存在时为 `None`。
 ///
-/// Fails for a file that cannot be read as a session, and when `cwd`, the directory `--cwd`
-/// gave, is another than the one the session works in.
+/// 文件不能作为会话读取时失败；`cwd`（`--cwd` 给出的目录）不是该会话工作的目录时也失败。
 pub(crate) async fn open(path: &Path, cwd: Option<&Path>) -> Result<(SessionPlace, Option<String>)> {
     let place = SessionPlace::file(path);
     let Some(held) = held_session(&place).await? else {
@@ -22,8 +20,7 @@ pub(crate) async fn open(path: &Path, cwd: Option<&Path>) -> Result<(SessionPlac
     Ok((place, Some(held.id)))
 }
 
-/// The session `place`, a file, holds; `None` for a file that does not exist yet. A file that
-/// cannot be read as a session is an error.
+/// 文件 `place` 中保存的会话；文件尚不存在时为 `None`。文件不能作为会话读取时报错。
 async fn held_session(place: &SessionPlace) -> Result<Option<ListedTranscript>> {
     let list = place.store().list(&TranscriptQuery::default()).await?;
     if let Some(unreadable) = list.unreadable.first() {
@@ -32,17 +29,15 @@ async fn held_session(place: &SessionPlace) -> Result<Option<ListedTranscript>> 
     Ok(list.transcripts.into_iter().next())
 }
 
-/// Refuse `--cwd`'s directory, `explicit`, when it is another than `session_cwd`, where the
-/// session to continue works: a session goes on in the directory it started in, and `--cwd`
-/// is where new ones work. Without `--cwd` nothing is asked; with it, two synchronous reads
-/// of metadata, as the subcommand starts.
+/// `--cwd` 给出的目录 `explicit` 不是 `session_cwd`（要继续的会话工作的目录）时拒绝：
+/// 会话在它开始时的目录里继续，`--cwd` 是新会话工作的目录。没有 `--cwd` 时不做检查；
+/// 有时在子命令启动时同步读两次元数据。
 fn check_session_cwd(explicit: Option<&Path>, session_cwd: &str) -> Result<()> {
     let Some(explicit) = explicit else {
         return Ok(());
     };
     let asked = resolve_cwd(Some(explicit))?;
-    // A recorded directory that is gone is not the one asked for either; opening the
-    // session says that it is gone.
+    // 记录的目录已不存在时，也不是所要求的目录；打开会话时会报告它已不存在。
     let same = Path::new(session_cwd)
         .canonicalize()
         .is_ok_and(|recorded| recorded == asked);

@@ -1,6 +1,5 @@
-//! The command line: the subcommands and their arguments. Everything that describes the
-//! environment rather than one invocation is in config.toml (`zx_app::config::Config`);
-//! what one invocation says over it is [`Overrides`].
+//! 命令行：子命令及其参数。描述环境而不是单次调用的内容都在 config.toml
+//! 中（`zx_app::config::Config`）；单次调用在其之上指定的内容是 [`Overrides`]。
 
 use std::path::PathBuf;
 
@@ -16,9 +15,9 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
-    /// This command line, once checked for the one conflict the parser cannot state, which
-    /// depends on an option's value: `--deltas` adds to the events of `--output jsonl`, and
-    /// would do nothing in text mode. The error is the parser's usage error for a conflict.
+    /// 检查过一项冲突之后的这条命令行；解析器表达不了这项冲突，因为它取决于选项的值：`--deltas`
+    /// 是在 `--output jsonl`
+    /// 的事件之外再加事件，在文本模式下不起作用。错误是解析器针对冲突给出的用法错误。
     pub(crate) fn checked(self) -> Result<Self, clap::Error> {
         let (subcommand, output, deltas) = match &self.command {
             Command::Run(args) => ("run", args.output, args.deltas),
@@ -35,12 +34,11 @@ impl Cli {
     }
 }
 
-/// The usage error for arguments of `subcommand` that cannot go together, which `message`
-/// names: shown as the parser shows its own, with the usage of the subcommand, or of the
-/// program should it have none of that name.
+/// `subcommand` 的参数不能同时使用时的用法错误，由 `message`
+/// 指明：与解析器自己的错误显示方式相同，附子命令的用法；没有这个名字的子命令时附整个程序的用法。
 fn conflict(subcommand: &str, message: &str) -> clap::Error {
     let mut program = Cli::command();
-    // Built, each subcommand knows the name it is run under, which its usage line shows.
+    // build 之后，每个子命令都知道自己运行时的名字，用法行会显示它。
     program.build();
     match program.find_subcommand_mut(subcommand) {
         Some(named) => named.error(ErrorKind::ArgumentConflict, message),
@@ -147,8 +145,7 @@ pub(crate) enum ColorArg {
     Never,
 }
 
-/// What `--cwd` means to `acp`, where the client names the directory of every session it
-/// creates.
+/// `--cwd` 对 `acp` 的含义；在 `acp` 中，客户端为它创建的每个会话指明目录。
 const ACP_CWD_HELP: &str = "Directory whose sessions session/list shows when the client names none. Defaults to \
                             the current directory. A session works in the directory its client creates it for";
 
@@ -173,11 +170,10 @@ pub(crate) struct SessionsArgs {
     pub(crate) cwd: Option<PathBuf>,
 }
 
-// zx-im has these options but --dangerously-skip-approvals, with the same help: zx-app does
-// not use clap, and the two programs share no code.
-/// What one invocation says over the agent and config.toml: the model, the working directory,
-/// the tools, the limits of each prompt (a run is one prompt; `None` keeps the agent's value)
-/// and whether anything asks before it runs.
+// zx-im 有这些选项（--dangerously-skip-approvals 除外），帮助文本相同：zx-app 不用 clap，
+// 两个程序也不共用代码。
+/// 单次调用在 agent 与 config.toml 之上指定的内容：模型、工作目录、工具、每个提示词的上限（一次 run
+/// 就是一个提示词；`None` 保留 agent 的值），以及运行前是否需要询问。
 #[derive(Args)]
 pub(crate) struct AgentArgs {
     /// Model id passed to the provider. Defaults to ZX_MODEL, else model in config.toml.
@@ -213,7 +209,7 @@ pub(crate) struct AgentArgs {
     #[arg(long)]
     pub(crate) cost_budget: Option<f64>,
 
-    // The one permission the command line sets, for one invocation, which says so on stderr.
+    // 命令行设置的唯一一项权限，只对单次调用有效，并会在 stderr 上声明。
     /// Run every tool call without asking, wherever commands run: bash commands, the tools of
     /// MCP servers and those the agent's permissions.ask lists. Its deny rules and the denied
     /// commands still apply. Refused as root unless execution in config.toml isolates
@@ -224,7 +220,7 @@ pub(crate) struct AgentArgs {
 }
 
 impl AgentArgs {
-    /// What these arguments say, as the application takes it and checks it.
+    /// 这些参数所指定的内容，交给应用接收并检查。
     pub(crate) fn overrides(self) -> Overrides {
         let asking = if self.dangerously_skip_approvals {
             Asking::Never
@@ -248,11 +244,11 @@ impl AgentArgs {
 mod tests {
     use super::*;
 
-    /// The subcommands that run an agent, with what follows the options: `run`'s prompt.
+    /// 运行 agent 的子命令，附带选项之后的内容：`run` 的提示词。
     const RUNNING: [&[&str]; 3] = [&["run", "go"], &["chat"], &["acp"]];
 
-    /// What `zx-agent <name> <options>` says over the agent, for the `subcommand` of
-    /// [`RUNNING`] that `name` begins.
+    /// `zx-agent <name> <options>` 在 agent 之上指定的内容；`subcommand` 是 [`RUNNING`] 中以 `name`
+    /// 开头的那一项。
     fn agent_args(subcommand: &[&str], options: &[&str]) -> AgentArgs {
         let args = ["zx-agent", subcommand[0]]
             .into_iter()
@@ -318,7 +314,7 @@ mod tests {
         ] {
             let error = checked(args).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
-            // The code of a usage error, as for the conflicts the parser finds.
+            // 用法错误的退出码，与解析器发现冲突时相同。
             assert_eq!(error.exit_code(), 2, "{args:?}");
             let shown = error.to_string();
             assert!(
@@ -341,7 +337,7 @@ mod tests {
 
     #[test]
     fn acp_takes_no_session_file() {
-        // Each session of acp has a file of its own.
+        // acp 的每个会话都有自己的文件。
         assert!(Cli::try_parse_from(["zx-agent", "acp", "--session", "s.jsonl"]).is_err());
     }
 
@@ -353,7 +349,7 @@ mod tests {
             let cwd = subcommand.get_arguments().find(|arg| arg.get_id() == "cwd").unwrap();
             cwd.get_help().unwrap().to_string()
         };
-        // The client names the directory of each session it creates.
+        // 客户端为它创建的每个会话指明目录。
         assert!(cwd_help("acp").contains("session/list"), "{}", cwd_help("acp"));
         for subcommand in ["run", "chat"] {
             assert_eq!(
@@ -386,9 +382,9 @@ mod tests {
             let args = ["zx-agent", "chat", "--model", "m"].iter().chain(conflict);
             assert!(Cli::try_parse_from(args).is_err(), "{conflict:?}");
         }
-        // run keeps its store: a file only when --session names one.
+        // run 保留它的存储：只有 --session 指明文件时才是文件。
         assert!(Cli::try_parse_from(["zx-agent", "run", "--model", "m", "--resume", "go"]).is_err());
-        // chat starts from no copy of another session.
+        // chat 不从其他会话的副本开始。
         assert!(Cli::try_parse_from(["zx-agent", "chat", "--model", "m", "--fork", "0b7c"]).is_err());
     }
 

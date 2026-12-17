@@ -1,5 +1,4 @@
-//! `zx-agent sessions`: the sessions kept for a working directory, chat's and acp's, one
-//! line each, most recent first.
+//! `zx-agent sessions`：为一个工作目录保存的会话（chat 与 acp 的），每个一行，最近的在前。
 
 use anyhow::Result;
 use zx_agent::transcript::{ListedTranscript, TranscriptList};
@@ -10,12 +9,11 @@ use crate::cli::SessionsArgs;
 use crate::process::EXIT_COMPLETED;
 use crate::render::{local_time, preview_text, visible};
 
-/// Characters of a session ID shown in a listing; enough to tell sessions apart, and what
-/// `--resume` accepts as a prefix.
+/// 列表里显示的会话 ID 字符数；足以区分各个会话，也是 `--resume` 接受的前缀长度。
 const SHORT_ID_CHARS: usize = 8;
 
-/// List the sessions started in the working directory on stdout, newest first; their
-/// directory and the files in it that could not be read go to stderr.
+/// 在 stdout 上列出在当前工作目录开始的会话，最新的在前；它们所在的目录以及其中无法读取的文件输出到
+/// stderr。
 pub(crate) async fn run(args: SessionsArgs) -> Result<u8> {
     let cwd = resolve_cwd(args.cwd.as_deref())?;
     let place = SessionPlace::home()?;
@@ -35,8 +33,8 @@ pub(crate) async fn run(args: SessionsArgs) -> Result<u8> {
     Ok(EXIT_COMPLETED)
 }
 
-/// One line per session: short ID, last activity in local time, message count and the
-/// session's name, else its first prompt.
+/// 每个会话一行：短 ID、本地时间的最后活动时间、消息数，
+/// 以及会话的名字（没有名字时为第一条提示词）。
 fn lines(list: &TranscriptList) -> Vec<String> {
     list.transcripts
         .iter()
@@ -52,7 +50,7 @@ fn lines(list: &TranscriptList) -> Vec<String> {
         .collect()
 }
 
-/// The first [`SHORT_ID_CHARS`] of a session ID, as listings show it.
+/// 会话 ID 的前 [`SHORT_ID_CHARS`] 个字符，即列表里显示的形式。
 fn short_id(id: &str) -> String {
     id.chars().take(SHORT_ID_CHARS).collect()
 }

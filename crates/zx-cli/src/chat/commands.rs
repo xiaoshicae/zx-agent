@@ -1,15 +1,14 @@
-//! Slash commands stay in chat and never become model input.
+//! 斜杠命令留在 chat 内处理，从不成为模型的输入。
 
 pub(super) enum Command {
     Empty,
     Prompt(String),
     New,
     Model(Option<String>),
-    /// `/reasoning`: show; `/reasoning <level>`: change; `/reasoning default`: leave it to the
-    /// server.
+    /// `/reasoning`：显示；`/reasoning <level>`：修改；`/reasoning default`：交给服务端决定。
     Reasoning(Option<String>),
     Compact,
-    /// Continue without new input.
+    /// 不带新输入继续。
     Continue,
     Status,
     Quit,
@@ -17,7 +16,7 @@ pub(super) enum Command {
     Invalid(String),
 }
 
-/// Parse one line.
+/// 解析一行。
 pub(super) fn parse(line: String) -> Command {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -30,8 +29,8 @@ pub(super) fn parse(line: String) -> Command {
     builtin(name, rest.trim()).unwrap_or_else(|| unknown(name))
 }
 
-/// The command chat handles itself that `name` names, with `rest`, the text after it: an
-/// invalid one for text a command does not take. `None` for a name that is no command.
+/// `name` 指明的、由 chat 自己处理的命令，`rest` 是它后面的文本：带了命令不接受的文本时为无效命令。
+/// `name` 不是命令时为 `None`。
 fn builtin(name: &str, rest: &str) -> Option<Command> {
     let bare = |command| if rest.is_empty() { command } else { unknown(name) };
     let text = || (!rest.is_empty()).then(|| rest.to_string());
@@ -52,8 +51,7 @@ fn unknown(name: &str) -> Command {
     Command::Invalid(format!("unknown command or arguments: {name}; use /help"))
 }
 
-/// Whether `text` is `/quit` or `/new`, which end the operation that runs; any other line
-/// answers the approval a call waits for.
+/// `text` 是否为 `/quit` 或 `/new`，它们会结束正在运行的操作；其他行都是对调用所等待的审批的回答。
 pub(super) fn ends_the_operation(text: &str) -> bool {
     matches!(builtin(text.trim(), ""), Some(Command::Quit | Command::New))
 }

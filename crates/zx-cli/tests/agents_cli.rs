@@ -1,6 +1,5 @@
-//! Agents through the real CLI and the shared local HTTP fixture: the user's agent files,
-//! which replace the built-in agents, the command line over them, project context, skills,
-//! tool rules and their audit.
+//! 经真实的 CLI 与共用的本地 HTTP 测试夹具测试 agent：用户的 agent 文件（会替换内置的 agent）、
+//! 在它们之上的命令行、项目上下文、skill、工具规则及其审计。
 
 mod common;
 
@@ -24,7 +23,7 @@ fn command(server: &MockServer, dir: &Path, subcommand: &str, args: &[&str]) -> 
     if !agent_home(dir).join("config.toml").exists() {
         config(dir, "");
     }
-    // chat keeps sessions under the home directory by default; never the real one.
+    // chat 默认把会话保存在主目录下；绝不能是真实的主目录。
     let mut command = zx_agent_in(dir, Home::User(&dir.join(".home")));
     command
         .arg(subcommand)
@@ -51,15 +50,15 @@ fn tool_result(server: &MockServer, index: usize) -> String {
     server.requests()[index].tool_result_texts().remove(0)
 }
 
-/// Write the agent that `run` in `dir` uses: `agents/unattended.md` in its zx-agent home,
-/// with `front` over the built-in agent its `extends` names, the unattended one when it names
-/// none, and the instructions of that agent.
+/// 写入 `dir` 中的 `run` 使用的 agent：其 zx-agent 主目录里的 `agents/unattended.md`，内容为
+/// `front`（覆盖在其 `extends` 指定的内置 agent 之上，未指定时为 unattended），以及那个 agent
+/// 的说明。
 fn agent(dir: &Path, front: &str) {
     agent_as(dir, "unattended", front, "");
 }
 
-/// Write `agents/<builtin>.md` in the zx-agent home of runs in `dir`, with `front` (extending
-/// `builtin` unless it says otherwise) and `body`.
+/// 在 `dir` 中运行时的 zx-agent 主目录里写入 `agents/<builtin>.md`，内容为 `front`（除非另有说明，
+/// 扩展 `builtin`）与 `body`。
 fn agent_as(dir: &Path, builtin: &str, front: &str, body: &str) {
     let front = if front.contains("extends") {
         front.to_string()
@@ -69,12 +68,12 @@ fn agent_as(dir: &Path, builtin: &str, front: &str, body: &str) {
     write_agent_file(&agent_home(dir), builtin, &agent_text(&front, body));
 }
 
-/// The zx-agent home of [`command`] run in `dir`: `.zx-agent` in its home directory.
+/// 在 `dir` 中运行的 [`command`] 的 zx-agent 主目录：其主目录下的 `.zx-agent`。
 fn agent_home(dir: &Path) -> std::path::PathBuf {
     dir.join(".home/.zx-agent")
 }
 
-/// Write the config.toml of runs in `dir`: `top`, then the provider settings of these tests.
+/// 写入在 `dir` 中运行时的 config.toml：先是 `top`，然后是这些测试的 provider 设置。
 fn config(dir: &Path, top: &str) {
     write_config(&agent_home(dir), &fake_model_config(KEY_VAR, top, ""));
 }
@@ -83,8 +82,8 @@ fn skill_reply() -> Reply {
     Reply::tool_call("skill-call", "read_skill", &json!({"name": "review"}))
 }
 
-/// An agent with `extra` and the skill `review`, whose body is `SKILL.md` in `dir`: paths
-/// in an agent file are relative to its directory, `agents/` in the zx-agent home.
+/// 带有 `extra` 和 skill `review` 的 agent，skill 正文是 `dir` 中的 `SKILL.md`：agent
+/// 文件里的路径相对于它所在的目录，即 zx-agent 主目录下的 `agents/`。
 fn register_skill(dir: &Path, extra: &str) {
     agent(
         dir,
@@ -92,18 +91,18 @@ fn register_skill(dir: &Path, extra: &str) {
     );
 }
 
-/// A call that prints `source.txt` with bash. A long result of bash is stored; one of
-/// read_file never is, since that tool pages its own output.
+/// 用 bash 输出 `source.txt` 的调用。bash 的长结果会落盘保存；read_file 的结果从不保存，
+/// 因为该工具自己分页输出。
 fn cat_reply() -> Reply {
     Reply::bash("cat", "cat source.txt")
 }
 
-/// What bash returns for `cat` of a file holding `text`, which does not end with a newline.
+/// bash 对内容为 `text`（不以换行结尾）的文件执行 `cat` 时返回的内容。
 fn cat_result(text: &str) -> String {
     format!("{text}\n[exit code: 0]")
 }
 
-/// The ID of the stored result and the offset of the next page, from the footer of `page`.
+/// 从 `page` 的页脚取出已保存结果的 ID 与下一页的偏移量。
 fn footer(page: &str) -> (String, usize) {
     let (_, footer) = page
         .rsplit_once("\n[use read_output with id=\"")
@@ -113,7 +112,7 @@ fn footer(page: &str) -> (String, usize) {
     (id.to_string(), offset)
 }
 
-/// The content of the last tool result in the request `body`.
+/// 请求 `body` 中最后一个工具结果的内容。
 fn last_tool_result(body: &Value) -> &str {
     body["messages"]
         .as_array()
@@ -141,7 +140,7 @@ async fn cli_spills_large_redacted_results_and_pages_them_without_recursive_file
         Reply::text("done"),
     ])
     .await;
-    // run's default agent keeps results inline; enable the paging tool explicitly.
+    // run 的默认 agent 把结果留在原处；这里显式启用分页工具。
     let output = run(
         &server,
         dir.path(),
@@ -149,7 +148,7 @@ async fn cli_spills_large_redacted_results_and_pages_them_without_recursive_file
     )
     .await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    // In place of the long result the model gets its first page, which names the stored one.
+    // 模型拿到的不是长结果，而是它的第一页，其中写出已保存结果的名字。
     let first = tool_result(&server, 1);
     assert!(first.starts_with("value=[REDACTED]\n"), "{first}");
     assert!(first.len() <= 8192);
@@ -162,9 +161,9 @@ async fn cli_spills_large_redacted_results_and_pages_them_without_recursive_file
     let page = last_tool_result(&requests[2].body);
     assert!(page.contains("value=[REDACTED]"));
     assert!(page.len() <= 8192);
-    // The page the model asked for goes on where the first one ended.
+    // 模型请求的那一页从第一页结束处接着往下。
     assert_eq!(footer(page).1, offset + page.rsplit_once('\n').unwrap().0.len());
-    // Paging must not store the page again: exactly one stored result next to the ignore file.
+    // 分页不能把页面再保存一次：ignore 文件旁边恰好只有一个已保存的结果。
     let stored = std::fs::read_dir(dir.path().join(".zx-agent/outputs"))
         .unwrap()
         .filter(|entry| entry.as_ref().unwrap().path().extension() == Some("txt".as_ref()))
@@ -225,7 +224,7 @@ async fn read_file_results_stay_inline_where_other_long_results_are_stored() {
     let server = MockServer::start(vec![read, Reply::text("done")]).await;
     let output = run(&server, dir.path(), &["--tools", "read_file,read_output", "go"]).await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    // read_file pages its own output, so a page of it is not stored for read_output.
+    // read_file 自己分页输出，所以它的一页不会为 read_output 保存。
     assert_eq!(tool_result(&server, 1), "x".repeat(20_000));
     assert!(!dir.path().join(".zx-agent").exists());
 }
@@ -401,9 +400,8 @@ async fn unattended_run_never_opens_a_terminal_approval_for_an_agent_extending_t
 
 #[tokio::test]
 async fn a_configuration_error_exits_2_without_a_model_request_or_session_file() {
-    // One error of each step that comes before the session file, as the config.toml (the
-    // keys before `[provider]`, then the provider's) and the agent's front matter; the rules
-    // themselves are unit tests of the configuration.
+    // 会话文件之前的每一步各取一个错误，例如 config.toml（先是 `[provider]` 之前的键，然后是
+    // provider 的键）与 agent 的 front matter；规则本身由配置的单元测试覆盖。
     for (step, top, provider, front) in [
         ("config.toml", "broken = true", "", None),
         ("agent file", "", "", Some("broken = true")),
@@ -426,7 +424,7 @@ async fn a_configuration_error_exits_2_without_a_model_request_or_session_file()
     }
 }
 
-/// The description printed under `flag` by `<subcommand> --help`.
+/// `<subcommand> --help` 在 `flag` 下输出的说明。
 fn flag_help(subcommand: &str, flag: &str) -> String {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_zx-agent"))
         .args([subcommand, "--help"])
@@ -453,7 +451,7 @@ fn omitted_budget_flags_are_documented_as_agent_values() {
         ("chat", "--timeout-secs"),
         ("chat", "--token-budget"),
     ] {
-        // A parser default here would claim a value that the agent replaces.
+        // 在这里设解析器默认值，会声称一个实际被 agent 替换的值。
         let help = flag_help(subcommand, flag);
         assert!(!help.contains("[default:"), "{subcommand} {flag}: {help}");
         assert!(help.contains("agent"), "{subcommand} {flag}: {help}");
@@ -470,7 +468,7 @@ async fn project_context_is_scoped_to_cwd_and_recorded_in_the_audit_log() {
     std::fs::write(dir.path().join("AGENTS.md"), "OUTSIDE SECRET").unwrap();
     std::fs::write(project.join("AGENTS.md"), "ROOT CONTEXT").unwrap();
     std::fs::write(nested.join("AGENTS.md"), "NESTED CONTEXT").unwrap();
-    // run's default agent does not discover project instructions; opt in explicitly.
+    // run 的默认 agent 不查找项目说明；这里显式开启。
     agent(dir.path(), "[context]\ndiscover = true");
     let server = MockServer::start(vec![Reply::text("ok")]).await;
     let output = run(
@@ -653,7 +651,7 @@ async fn a_project_context_error_names_the_option_that_skips_it() {
 async fn a_users_agent_replaces_the_built_in_one_and_other_files_are_ignored() {
     let dir = tempfile::tempdir().unwrap();
     agent_as(dir.path(), "unattended", "tools = []", "MY OWN INSTRUCTIONS\n");
-    // Not the name of a built-in agent: never read, though it is no agent file at all.
+    // 不是内置 agent 的名字：从不读取，所以它根本不是 agent 文件也无妨。
     write_agent_file(&agent_home(dir.path()), "ops", "not an agent");
     let server = MockServer::start(vec![Reply::text("ok")]).await;
     let output = run(&server, dir.path(), &["go"]).await;

@@ -1,7 +1,6 @@
-//! The agent's slash commands: offered with `available_commands_update` once the client
-//! knows the session, and run instead of a prompt when a prompt starts with one: `/name`,
-//! which names the session, and `/compact`, which summarizes the old part of the
-//! conversation as a turn of its own.
+//! agent 的斜杠命令：客户端知道会话后用 `available_commands_update` 提供；
+//! 提示词以命令开头时运行命令而不是发送提示词：`/name` 给会话命名，`/compact`
+//! 摘要对话中较早的部分，自成一个回合。
 
 use agent_client_protocol::Client;
 use agent_client_protocol::v1::ConnectionTo;
@@ -16,24 +15,23 @@ use zx_agent::transcript::TranscriptName;
 use super::updates;
 use crate::render::preview_text;
 
-/// The command that names the session, without its slash.
+/// 给会话命名的命令，不含斜杠。
 const NAME: &str = "name";
-/// The command that summarizes the old part of the conversation, without its slash.
+/// 摘要对话中较早部分的命令，不含斜杠。
 const COMPACT: &str = "compact";
 
-/// A prompt that is one of the agent's commands.
+/// 属于 agent 命令的提示词。
 pub(super) enum Command {
-    /// `/name <name>`: name the session.
+    /// `/name <name>`：给会话命名。
     Name(TranscriptName),
-    /// `/compact`: summarize the old part of the conversation.
+    /// `/compact`：摘要对话中较早的部分。
     Compact,
-    /// A command without what it needs, or with what it does not take, and how to use it.
+    /// 缺少所需输入或带了不接受的输入的命令，以及它的用法。
     Invalid(&'static str),
 }
 
-/// The command `text` runs, if it starts with one: its first word, slash included, names
-/// the command and the rest is the command's input. Any other text, slashes and all, is a
-/// prompt for the model.
+/// `text` 以命令开头时要运行的命令：第一个词（含斜杠）是命令名，其余是命令的输入。
+/// 其他文本（不论含不含斜杠）都是给模型的提示词。
 pub(super) fn parse(text: &str) -> Option<Command> {
     let text = text.trim();
     let (word, input) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
@@ -48,7 +46,7 @@ pub(super) fn parse(text: &str) -> Option<Command> {
     }
 }
 
-/// Tell the client which commands the session offers.
+/// 告诉客户端会话提供哪些命令。
 pub(super) fn offer(cx: &ConnectionTo<Client>, session_id: &SessionId) {
     let name = AvailableCommand::new(
         NAME,
@@ -68,15 +66,14 @@ pub(super) fn offer(cx: &ConnectionTo<Client>, session_id: &SessionId) {
     );
 }
 
-/// Name `session`, which the client `cx` knows as `session_id`. The turn it answers ends at
-/// once, without a model request.
+/// 给 `session` 命名，客户端 `cx` 称它为 `session_id`。它回答的回合立即结束，不请求模型。
 pub(super) async fn name(
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
     session: &Session,
     name: TranscriptName,
 ) -> Result<PromptResponse> {
-    // The title `session/list` gives the session from now on.
+    // 此后 `session/list` 给出的会话标题。
     let title = preview_text(name.as_str());
     session.set_name(name).await?;
     updates::send(

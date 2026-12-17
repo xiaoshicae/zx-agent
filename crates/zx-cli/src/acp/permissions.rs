@@ -1,5 +1,5 @@
-//! Approvals as `session/request_permission`: the client answers with one of the offered
-//! options, or `cancelled` once it cancelled the turn.
+//! 把审批转成 `session/request_permission`：客户端以提供的某个选项回答，取消回合后则回答
+//! `cancelled`。
 
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
@@ -14,28 +14,26 @@ use zx_agent::policy::ApprovalDecision;
 use super::tool_kind;
 use crate::render::call_label;
 
-/// The option IDs offered with every permission request, in the order they are shown.
+/// 每个权限请求提供的选项 ID，按显示顺序排列。
 const ALLOW_ONCE: &str = "allow-once";
 const ALLOW_SESSION: &str = "allow-session";
 const REJECT_ONCE: &str = "reject-once";
 
-/// A call that waits for approval, as the run announced it.
+/// 等待审批的调用，即运行所宣告的那个。
 pub(super) struct Request {
-    /// The request's ID in the run, which its answer names.
+    /// 请求在运行中的 ID，回答里会指明它。
     pub(super) approval_id: String,
     pub(super) tool_call_id: String,
     pub(super) tool_name: String,
-    /// The arguments the call would run with.
+    /// 调用将要使用的参数。
     pub(super) args: Value,
-    /// Why the call asks, such as what keeps a command from being auto-approved.
+    /// 调用为什么要询问，例如是什么让一条命令不能自动批准。
     pub(super) reason: String,
 }
 
-/// Ask the client to approve `request` of session `session_id`, with why it asks as the call's
-/// content, which its result replaces once it ends. The client's answer goes to
-/// `session` whenever it comes, from a task of its own: the turn keeps being read meanwhile,
-/// so its timeout and its cancellation take effect at once. An answer for a request the run
-/// no longer waits on changes nothing.
+/// 请客户端审批会话 `session_id` 的 `request`，以询问的原因作为调用的内容，调用结束后由其结果替换。
+/// 客户端的回答不论何时到来，都由一个单独的任务交给 `session`：在此期间回合继续被读取，
+/// 所以它的超时与取消立即生效。运行已不再等待的请求，回答了也不会改变什么。
 pub(super) fn ask(
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
@@ -70,14 +68,14 @@ pub(super) fn ask(
                 Ok(response) => decision(&response.outcome),
                 Err(error) => ApprovalDecision::Deny(format!("the permission request failed: {error}")),
             };
-            // The run may have stopped waiting: it timed out, or the turn was cancelled.
+            // 运行可能已不再等待：已超时，或回合被取消。
             drop(session.resolve_approval(&approval_id, decision));
             Ok(())
         }
     })
 }
 
-/// What the client's answer means for the call.
+/// 客户端的回答对调用意味着什么。
 fn decision(outcome: &RequestPermissionOutcome) -> ApprovalDecision {
     match outcome {
         RequestPermissionOutcome::Cancelled => ApprovalDecision::Deny("the client cancelled the turn".into()),
@@ -85,11 +83,10 @@ fn decision(outcome: &RequestPermissionOutcome) -> ApprovalDecision {
             ALLOW_ONCE => ApprovalDecision::AllowOnce,
             ALLOW_SESSION => ApprovalDecision::AllowSession,
             REJECT_ONCE => ApprovalDecision::Deny("rejected by the user".into()),
-            // An option the agent did not offer never authorizes a call either.
+            // agent 没有提供的选项同样永远不会批准调用。
             _ => ApprovalDecision::Deny("the client answered with an option it was not offered".into()),
         },
-        // The protocol may add outcomes: the enum is non-exhaustive, and an unknown one
-        // never authorizes a call.
+        // 协议可能增加新的结果：这个枚举是 non-exhaustive 的，未知的结果永远不会批准调用。
         _ => ApprovalDecision::Deny("the client answered with an unknown outcome".into()),
     }
 }

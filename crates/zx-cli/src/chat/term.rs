@@ -1,28 +1,27 @@
-//! What chat's text mode draws on the terminal: colors, and where the cursor is, so that
-//! every line starts on a line of its own.
+//! chat 的文本模式在终端上绘制的内容：颜色，以及光标位置，让每一行都从新的一行开始。
 //!
-//! Answers go to stdout, everything else to stderr. Both usually share one terminal, so one
-//! bookkeeping covers them; when they are separate, the worst case is a spare blank line.
+//! 回答写到 stdout，其他内容写到 stderr。两者通常共用一个终端，所以用一份记录同时跟踪；两者分开时，
+//! 最坏情况是多出一个空行。
 
 use std::io::Write;
 use std::time::Duration;
 
-/// How a line is colored, when colors are on.
+/// 开启颜色时一行如何着色。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tone {
-    /// Model answers and anything a user must read as is.
+    /// 模型的回答，以及用户必须原样阅读的内容。
     Plain,
-    /// Progress and housekeeping.
+    /// 进度与事务性信息。
     Dim,
-    /// Something to read carefully, such as a call awaiting approval.
+    /// 需要仔细阅读的内容，例如等待审批的调用。
     Strong,
-    /// A call that succeeded, or a line a patch adds.
+    /// 成功的调用，或补丁增加的行。
     Ok,
-    /// Approvals and recoverable problems.
+    /// 审批与可恢复的问题。
     Warn,
-    /// Failures, or a line a patch removes.
+    /// 失败，或补丁删除的行。
     Error,
-    /// The input prompt.
+    /// 输入提示符。
     Prompt,
 }
 
@@ -36,8 +35,8 @@ impl Style {
         Self { color }
     }
 
-    /// Colors go only to an interactive terminal that is not `dumb`, and never when `NO_COLOR`
-    /// is set to a non-empty value (<https://no-color.org>).
+    /// 只对不是 `dumb` 的交互式终端输出颜色；`NO_COLOR`
+    /// 设为非空值时一律不输出（<https://no-color.org>）。
     pub(super) fn auto(stderr_is_terminal: bool) -> Self {
         let color = stderr_is_terminal
             && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
@@ -51,7 +50,7 @@ impl Style {
             Tone::Dim => "2",
             Tone::Strong | Tone::Prompt => "1",
             Tone::Ok => "32",
-            // Bold as well: plain yellow is faint on a light background.
+            // 同时加粗：普通的黄色在浅色背景上很淡。
             Tone::Warn => "1;33",
             Tone::Error => "31",
         };
@@ -65,12 +64,12 @@ impl Style {
 
 pub(super) struct Terminal {
     style: Style,
-    /// Blank lines around answers only on an interactive stdout.
+    /// 只在交互式 stdout 上在回答前后留空行。
     spaced: bool,
-    /// The stream whose last write left its line unfinished.
+    /// 最后一次写入留下未完成行的那个流。
     open_line: Option<Stream>,
     last_line_blank: bool,
-    /// An answer's text is being streamed.
+    /// 正在流式输出回答的文本。
     in_answer: bool,
 }
 
@@ -89,8 +88,8 @@ impl Terminal {
         self.style
     }
 
-    /// A piece of the answer, on stdout. The first piece after [`Self::end_answer`] starts
-    /// on a fresh line, after a blank one on an interactive terminal.
+    /// 回答的一段，写到 stdout。[`Self::end_answer`] 之后的第一段从新的一行开始；
+    /// 在交互式终端上前面先留一个空行。
     pub(super) fn answer_text(&mut self, text: &str) {
         if !self.in_answer {
             self.in_answer = true;
@@ -102,7 +101,7 @@ impl Terminal {
         self.write(Stream::Stdout, text);
     }
 
-    /// The answer is complete: end its line, and leave a blank one on an interactive terminal.
+    /// 回答已完成：结束它所在的行，在交互式终端上再留一个空行。
     pub(super) fn end_answer(&mut self) {
         if !self.in_answer {
             return;
@@ -114,39 +113,37 @@ impl Terminal {
         }
     }
 
-    /// One line on stderr, on a line of its own.
+    /// stderr 上单独占一行的一行文字。
     pub(super) fn line(&mut self, tone: Tone, text: &str) {
         self.ensure_line_start();
         let painted = self.style.paint(tone, text);
         self.write(Stream::Stderr, &format!("{painted}\n"));
     }
 
-    /// A prompt on stderr, without a line ending.
+    /// stderr 上的输入提示符，不带行尾符。
     pub(super) fn prompt(&mut self, text: &str) {
         self.ensure_line_start();
         let painted = self.style.paint(Tone::Prompt, text);
         self.write(Stream::Stderr, &painted);
     }
 
-    /// Text shown after the prompt as if the user had typed it, ending the line.
+    /// 显示在输入提示符之后的文本，就像用户输入的一样，并结束这一行。
     pub(super) fn echo(&mut self, text: &str) {
         self.write(Stream::Stderr, &format!("{text}\n"));
     }
 
-    /// The terminal echoed a line the user typed, so the cursor is at the start of a new
-    /// line, below whatever was drawn.
+    /// 终端回显了用户输入的一行，所以光标位于新一行的开头，在已绘制的内容下方。
     pub(super) fn input_echoed(&mut self) {
         self.open_line = None;
         self.last_line_blank = false;
     }
 
-    /// End an open line, for example before the process exits.
+    /// 结束未完成的行，例如在进程退出前。
     pub(super) fn finish(&mut self) {
         self.ensure_line_start();
     }
 
-    /// End an unfinished line on the stream that left it so, which keeps a piped stdout
-    /// newline-terminated.
+    /// 在留下未完成行的那个流上结束该行，让经管道输出的 stdout 始终以换行结尾。
     fn ensure_line_start(&mut self) {
         if let Some(stream) = self.open_line {
             self.write(stream, "\n");
@@ -164,7 +161,7 @@ impl Terminal {
             return;
         }
         let was_at_line_start = self.open_line.is_none();
-        // A closed stdout or stderr leaves nobody to show more to; prompts still return a report.
+        // stdout 或 stderr 关闭后就没有人可以显示更多内容了；提示仍然返回报告。
         let _ = match stream {
             Stream::Stdout => {
                 let mut stdout = std::io::stdout().lock();
@@ -186,7 +183,7 @@ enum Stream {
     Stderr,
 }
 
-/// `1.2s` under ten seconds, whole seconds beyond.
+/// 十秒以内显示为 `1.2s`，以上显示整秒。
 pub(super) fn elapsed_text(duration: Duration) -> String {
     let secs = duration.as_secs_f64();
     if secs < 10.0 {

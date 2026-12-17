@@ -1,5 +1,5 @@
-//! One turn of a session: the prompt that starts it, its run read to its end with the events
-//! sent to the client, and the stop reason that answers `session/prompt`.
+//! 会话的一个回合：启动它的提示词，把它的运行读到结束、将事件发给客户端，以及回答 `session/prompt`
+//! 的停止原因。
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -19,26 +19,26 @@ use super::models::Models;
 use super::updates::Updates;
 use super::{permissions, usage};
 
-/// What a turn runs: the task a prompt starts, or the compaction `/compact` starts.
+/// 回合运行的内容：提示词启动的任务，或 `/compact` 启动的摘要。
 pub(super) enum Running {
     Task(Run),
     Compaction(Run<compaction::Report>),
 }
 
-/// One turn of a session: the conversation, and the client it reports to and asks.
+/// 会话的一个回合：对话，以及它向之报告、向之询问的客户端。
 pub(super) struct Turn {
     session: Session,
-    /// The client and the session it knows, with what the client presents.
+    /// 客户端与它所知道的会话，以及客户端能展示什么。
     updates: Updates,
-    /// Cancelled when the process is told to stop.
+    /// 进程被要求停止时取消。
     stop: CancellationToken,
-    /// The models config.toml lists, for the context window of each answer's model.
+    /// config.toml 列出的模型，用于查每个回答所用模型的上下文窗口。
     models: Arc<Models>,
 }
 
 impl Turn {
-    /// The turn of `session`, reported to the client through `updates`; `stop` is cancelled
-    /// when the process is told to stop, and `models` gives the context windows.
+    /// `session` 的回合，经 `updates` 向客户端报告；进程被要求停止时取消 `stop`，`models`
+    /// 给出上下文窗口。
     pub(super) fn new(session: Session, updates: Updates, stop: CancellationToken, models: Arc<Models>) -> Self {
         Self {
             session,
@@ -48,10 +48,9 @@ impl Turn {
         }
     }
 
-    /// The response to `session/prompt` once `running`, the turn, has ended: its stop reason,
-    /// or its error. A compaction that found nothing old enough to summarize says so, since
-    /// nothing else would show that it ran. Before the response, the client learns how full
-    /// the context is now, after the tool results of the turn or the summary.
+    /// 回合 `running` 结束后对 `session/prompt` 的响应：它的停止原因或错误。摘要找不到足够旧、
+    /// 可以摘要的内容时会说明这一点，因为没有别的东西能表明它运行过。发送响应之前，
+    /// 先告诉客户端此刻（加上回合的工具结果或摘要之后）上下文用了多少。
     pub(super) async fn answer(mut self, running: Running) -> Result<PromptResponse> {
         let reason = match running {
             Running::Task(mut run) => {
@@ -76,9 +75,8 @@ impl Turn {
         Ok(PromptResponse::new(reason?))
     }
 
-    /// Read `run` to its end: its events go to the client as session updates, and a call
-    /// that waits for approval becomes a permission request. A process that is told to stop
-    /// cancels the run, which is still read to its end.
+    /// 把 `run` 读到结束：它的事件作为会话更新发给客户端，等待审批的调用变成权限请求。
+    /// 进程被要求停止时取消运行，但仍把它读到结束。
     async fn read<T>(&mut self, run: &mut Run<T>) -> Result<()> {
         while let Some(event) = next_event(run, &self.session, &self.stop).await {
             self.updates.emit(&event);
@@ -111,17 +109,16 @@ impl Turn {
     }
 }
 
-/// What a prompt gives the model: its text, and its images fitted to the limits of the model
-/// APIs. The agent advertises images, and neither audio nor embedded context, so clients send
-/// nothing else besides the text and the resource links every agent takes.
+/// 提示词交给模型的内容：它的文本，以及适配到模型 API 限制的图片。agent 声明支持图片，
+/// 不支持音频与嵌入上下文，所以客户端除了文本与所有 agent 都接受的资源链接，不会发送别的内容。
 pub(super) struct Prompt {
     pub(super) text: String,
     pub(super) images: Vec<Image>,
 }
 
 impl Prompt {
-    /// The prompt of `blocks`, its images fitted one by one. An image that cannot be fitted
-    /// fails the prompt, with words for the client that say which and why.
+    /// `blocks` 构成的提示词，图片逐个适配。有图片无法适配时提示词失败，
+    /// 并用给客户端的文字说明是哪张图片以及原因。
     pub(super) async fn of(blocks: &[ContentBlock]) -> Result<Self, String> {
         let mut fitted = Vec::new();
         for block in blocks {
@@ -139,12 +136,12 @@ impl Prompt {
         })
     }
 
-    /// Whether the prompt has neither text nor images.
+    /// 提示词是否既无文本也无图片。
     pub(super) fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.images.is_empty()
     }
 
-    /// The input that starts the prompt's run.
+    /// 启动提示词所对应运行的输入。
     pub(super) fn into_input(self) -> Input {
         Input::User {
             text: self.text,
@@ -154,27 +151,26 @@ impl Prompt {
     }
 }
 
-/// The text of a prompt: its text blocks, one per line, and a line naming each resource link.
+/// 提示词的文本：它的文本块，每块一行，每个资源链接再加一行写明。
 fn prompt_text(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text(text) => Some(Cow::Borrowed(text.text.as_str())),
             ContentBlock::ResourceLink(link) => Some(Cow::Owned(format!("[resource {} ({})]", link.uri, link.name))),
-            // Images go beside the text; the protocol may add block kinds, the enum is
-            // non-exhaustive.
+            // 图片与文本分开放；协议可能增加块的类别，这个枚举是 non-exhaustive 的。
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// How a finished run answers `session/prompt`. Limits that end a turn have a stop reason;
-/// a failed or timed-out run is a request error, with the run's message.
+/// 运行结束后如何回答 `session/prompt`。结束回合的上限有对应的停止原因；
+/// 运行失败或超时则是请求错误，附运行的消息。
 fn stop_reason(report: &RunReport) -> Result<StopReason> {
     match report.outcome {
         RunOutcome::Completed => Ok(StopReason::EndTurn),
-        // The protocol has no reason for a cost limit; tokens are what a cost is paid for.
+        // 协议没有对应成本上限的原因；成本是为 token 支付的。
         RunOutcome::Truncated
         | RunOutcome::BudgetExhausted {
             budget: Budget::Tokens | Budget::Cost,
@@ -193,8 +189,7 @@ fn stop_reason(report: &RunReport) -> Result<StopReason> {
     }
 }
 
-/// How a finished compaction answers the `/compact` that asked for it; a failed one is a
-/// request error, with its message.
+/// 摘要结束后如何回答请求它的 `/compact`；摘要失败则是请求错误，附其消息。
 fn compaction_stop(report: &compaction::Report) -> Result<StopReason> {
     match report.outcome {
         Outcome::Completed | Outcome::Noop => Ok(StopReason::EndTurn),
@@ -224,7 +219,7 @@ mod tests {
         }
     }
 
-    /// The stop reason, or the message of the request error as the client gets it.
+    /// 停止原因，或客户端收到的请求错误的消息。
     fn answer(report: &RunReport) -> Result<StopReason, String> {
         stop_reason(report).map_err(|error| protocol_error(error).message)
     }
@@ -238,7 +233,7 @@ mod tests {
             answer(&report(exhausted(Budget::Tokens, false), None)),
             Ok(StopReason::MaxTokens)
         );
-        // Which budget stopped the turn decides, not whether its last answer was cut off.
+        // 决定结果的是哪个预算让回合停止，而不是最后一个回答是否被截断。
         assert_eq!(
             answer(&report(exhausted(Budget::ModelRequests, true), None)),
             Ok(StopReason::MaxTurnRequests)
@@ -287,7 +282,7 @@ mod tests {
         assert_eq!(prompt_text(&[]), "");
     }
 
-    /// A PNG of one transparent pixel, in base64.
+    /// 一个透明像素的 PNG，base64 编码。
     const ONE_PIXEL_PNG: &str =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 

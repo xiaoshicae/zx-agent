@@ -1,4 +1,4 @@
-//! One process-lifetime input owner, as recommended by Tokio's stdin documentation.
+//! 在整个进程生命周期内唯一的输入所有者，按 Tokio 的 stdin 文档的建议。
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
@@ -8,24 +8,23 @@ use tokio::sync::mpsc;
 
 use super::InputMode;
 
-/// Bound both read-ahead and the size of one input line (including its line ending). Lines
-/// pasted together are joined up to the same size; what is left starts the next message.
+/// 同时限制预读量与单行输入的大小（含行尾符）。一起粘贴的多行合并到同样的大小为止；
+/// 剩下的作为下一条消息的开头。
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const INPUT_QUEUE: usize = 8;
 
-/// One message from the input owner.
+/// 输入所有者发出的一条消息。
 pub(super) enum Line {
-    /// A complete line without its line ending, or several lines that arrived together.
+    /// 一个不含行尾符的完整行，或一起到达的若干行。
     Text(String),
-    /// A line that was read in full but not delivered, with the reason.
+    /// 完整读出但没有交付的一行，附原因。
     Rejected(String),
 }
 
 pub(super) type Lines = mpsc::Receiver<io::Result<Line>>;
 
 pub(super) fn spawn(mode: InputMode) -> Result<Lines> {
-    // A handle of its own: only this thread reads stdin, so the global lock's buffer would hide
-    // whether more input is waiting.
+    // 使用独立的句柄：只有这个线程读 stdin，而全局锁的缓冲区会掩盖是否还有输入在等待。
     let stdin = stdin_handle().context("cannot open terminal input")?;
     let (sender, receiver) = mpsc::channel(INPUT_QUEUE);
     let thread = std::thread::Builder::new()
@@ -39,13 +38,13 @@ pub(super) fn spawn(mode: InputMode) -> Result<Lines> {
                 let line = match read_message(&mut reader, mode) {
                     Ok(Some(text)) => Ok(Line::Text(text)),
                     Ok(None) => break,
-                    // An oversized or non-UTF-8 line has been consumed whole; later lines are intact.
+                    // 过长或非 UTF-8 的行已被整行读掉；之后的行完好。
                     Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(Line::Rejected(error.to_string())),
                     Err(error) => Err(error),
                 };
                 let failed = line.is_err();
                 if sender.blocking_send(line).is_err() {
-                    // The chat exited, so nobody needs further input.
+                    // chat 已退出，不再需要输入。
                     break;
                 }
                 if failed {
@@ -54,8 +53,8 @@ pub(super) fn spawn(mode: InputMode) -> Result<Lines> {
             }
         })
         .context("cannot start terminal input reader")?;
-    // A terminal read cannot be cancelled. This dedicated OS thread lives until EOF
-    // or process exit; it is not a Tokio blocking task that holds runtime shutdown open.
+    // 终端读取无法取消。这个专用的操作系统线程一直存活到 EOF 或进程退出；它不是 Tokio 的阻塞任务，
+    // 不会拖住运行时的关闭。
     drop(thread);
     Ok(receiver)
 }
@@ -75,12 +74,12 @@ fn stdin_handle() -> io::Result<File> {
 
 struct Reader {
     inner: BufReader<File>,
-    /// A line read while joining a paste that did not fit the message; it starts the next one.
+    /// 合并粘贴内容时读到、但放不进这条消息的一行；它作为下一条消息的开头。
     carried: Option<String>,
 }
 
-/// The next message; `None` at EOF. In a terminal, lines that are already waiting when a line
-/// completes were pasted together and form one message, unless the first is a slash command.
+/// 下一条消息；EOF 时为 `None`。在终端里，一行读完时已在等待的行是一起粘贴的，合成一条消息，
+/// 除非第一行是斜杠命令。
 fn read_message(reader: &mut Reader, mode: InputMode) -> io::Result<Option<String>> {
     let first = match reader.carried.take() {
         Some(line) => Some(line),
@@ -105,8 +104,8 @@ fn read_message(reader: &mut Reader, mode: InputMode) -> io::Result<Option<Strin
     Ok(Some(text))
 }
 
-/// Whether another line can be read without blocking. A terminal in its usual mode delivers
-/// whole lines, so this is true only for lines that arrived together, such as a paste.
+/// 能否不阻塞地再读一行。终端在通常模式下按整行交付，所以只有一起到达的行（如粘贴的内容）才会为
+/// true。
 #[cfg(unix)]
 fn input_waiting(reader: &mut BufReader<File>) -> bool {
     use std::os::fd::AsRawFd;
@@ -119,8 +118,8 @@ fn input_waiting(reader: &mut BufReader<File>) -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: `poll` reads one initialized pollfd that outlives the call; a zero timeout returns
-    // at once. The descriptor stays open, owned by `reader`.
+    // SAFETY: `poll` 读取一个已初始化、存活时间长于这次调用的 pollfd；超时为零时立即返回。
+    // 描述符保持打开，归 `reader` 所有。
     let ready = unsafe { libc::poll(&mut poll, 1, 0) };
     ready > 0 && poll.revents & libc::POLLIN != 0
 }
@@ -130,8 +129,8 @@ fn input_waiting(_reader: &mut BufReader<File>) -> bool {
     false
 }
 
-/// The next line without its line ending; `None` at EOF. Oversized and non-UTF-8 lines are
-/// consumed whole and reported as `InvalidData`, so the following line starts intact.
+/// 不含行尾符的下一行；EOF 时为 `None`。过长与非 UTF-8 的行被整行读掉，报告为 `InvalidData`，
+/// 这样下一行从头开始、完好无损。
 fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut bytes = Vec::new();
     let limit = u64::try_from(MAX_LINE_BYTES).expect("one MiB fits in u64") + 1;
@@ -140,7 +139,7 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
         return Ok(None);
     }
     if bytes.len() > MAX_LINE_BYTES {
-        // Skip the rest of the line without buffering it.
+        // 跳过这一行的剩余部分，不缓冲。
         if bytes.last() != Some(&b'\n') {
             reader.skip_until(b'\n')?;
         }

@@ -1,6 +1,5 @@
-//! Crash recovery: a call with side effects is recorded as started before it runs, and the
-//! next run gives every call that an interrupted run left without a result an explicit one,
-//! without running any call again.
+//! 崩溃恢复：有副作用的调用在执行前记录为已开始；对于被中断的运行留下的、没有结果的每个调用，
+//! 下一次运行给出明确的结果，且不重新执行任何调用。
 
 mod common;
 
@@ -41,7 +40,7 @@ fn definition(name: &str) -> ToolDef {
     }
 }
 
-/// Reports how many start records the session file held when it ran.
+/// 报告它执行时会话文件中有多少条开始记录。
 struct StartProbe {
     name: &'static str,
     effects: Effects,
@@ -81,7 +80,7 @@ fn probe(name: &'static str, effects: Effects, session: &Path) -> Arc<dyn Tool> 
     probe_in(name, effects, ExecutionMode::Parallel, session)
 }
 
-/// A probe that runs in `mode`; a sequential one makes its whole batch run in sequence.
+/// 以 `mode` 执行的探针；串行的探针会让整批调用依次执行。
 fn probe_in(name: &'static str, effects: Effects, mode: ExecutionMode, session: &Path) -> Arc<dyn Tool> {
     Arc::new(StartProbe {
         name,
@@ -91,7 +90,7 @@ fn probe_in(name: &'static str, effects: Effects, mode: ExecutionMode, session: 
     })
 }
 
-/// Counts its executions; recovery must never run a call again.
+/// 统计执行次数；恢复绝不能重新执行调用。
 struct Counted {
     name: &'static str,
     effects: Effects,
@@ -128,7 +127,7 @@ impl Tool for Counted {
     }
 }
 
-/// Signals that it started, then waits until its future is dropped.
+/// 发出已开始的信号，然后一直等到它的 future 被丢弃。
 struct Hang {
     started: Notify,
     effects: Effects,
@@ -163,7 +162,7 @@ impl Tool for Hang {
     }
 }
 
-/// An answer that asked for `calls`, given as `(id, name)`.
+/// 请求了 `calls` 的回答，以 `(id, name)` 给出。
 fn answer(calls: &[(&str, &str)]) -> Message {
     let calls = calls.iter().map(|(id, name)| tool_call_block(id, name, json!({})));
     Message::Assistant(AssistantMessage::new(
@@ -188,7 +187,7 @@ fn result(id: &str, name: &str, content: &str) -> Message {
     })
 }
 
-/// The tool results in `messages`, as `(tool call id, content, is_error)`.
+/// `messages` 中的工具结果，以 `(tool call id, content, is_error)` 表示。
 fn results(messages: &[Message]) -> Vec<(String, String, bool)> {
     messages
         .iter()
@@ -224,7 +223,7 @@ fn only_bash_among_the_built_in_tools_has_side_effects() {
     .unwrap();
     let store = OutputStore::new(dir.path(), OutputStoreConfig::new("outputs")).unwrap();
     tools.push(Arc::new(ReadOutputTool::new(store)));
-    // read_skill, which zx-app registers, is checked with it (`assembly::skills`).
+    // read_skill 由 zx-app 注册，在 zx-app 那边一起检查（`assembly::skills`）。
     let effects: Vec<(&str, Effects)> = tools.iter().map(|tool| (tool.name(), tool.effects())).collect();
     assert_eq!(
         effects,
@@ -262,7 +261,7 @@ async fn each_start_is_on_disk_before_its_call_runs_and_reads_are_not_recorded()
     let report = runner.run("go").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed);
-    // Each call saw the starts recorded so far: its own when it has side effects.
+    // 每个调用看到的是到当时为止记录的开始记录：有副作用时包括它自己的。
     let seen: Vec<String> = results(&provider.requests()[1].messages)
         .into_iter()
         .map(|(_, content, _)| content)
@@ -313,7 +312,7 @@ async fn a_parallel_batch_records_every_start_before_any_call_runs() {
 async fn an_interrupted_batch_gets_results_and_no_call_runs_again() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
-    // What a crash leaves: c1 finished, c2 started, c3 and c4 never ran, c5's tool is gone.
+    // 崩溃留下的状态：c1 已完成，c2 已开始，c3 与 c4 从未执行，c5 的工具已不存在。
     let mut seed = zx_testing::create_session_file(&path, header()).await.unwrap();
     seed.append_message(Message::user("fix it")).await.unwrap();
     seed.append_message(answer(&[
@@ -354,7 +353,7 @@ async fn an_interrupted_batch_gets_results_and_no_call_runs_again() {
         ]
     );
     let sent = &provider.requests()[0].messages;
-    // Results follow their calls, before the new input.
+    // 结果紧跟在各自的调用之后，位于新输入之前。
     let roles: Vec<Role> = sent.iter().map(Message::role).collect();
     assert_eq!(
         roles,
@@ -381,7 +380,7 @@ async fn an_interrupted_batch_gets_results_and_no_call_runs_again() {
         assert!(content.starts_with(prefix), "{content}");
         assert!(is_error, "{content}");
     }
-    // Recorded in the file, so the next run has nothing to recover.
+    // 已记录在文件里，所以下一次运行没有需要恢复的东西。
     assert!(
         zx_testing::read_session_file(&path)
             .unwrap()
@@ -415,7 +414,7 @@ async fn calls_of_a_failed_or_cancelled_answer_are_reported_as_not_executed() {
 
         assert_eq!(report.outcome, RunOutcome::Completed, "{stop_reason:?}");
         assert_eq!(write.runs.load(Ordering::SeqCst) + read.runs.load(Ordering::SeqCst), 0);
-        // The loop never runs the calls of such an answer, whatever their effects.
+        // 无论副作用如何，循环都从不执行这种回答中的调用。
         assert_eq!(
             recovered(&events.events()),
             [
@@ -484,7 +483,7 @@ async fn a_dropped_run_is_recovered_by_the_next_prompt() {
             () = hang.started.notified() => {}
             _ = &mut running => panic!("the run ended before its tool started"),
         }
-        // Dropping the run future stops it before the result is recorded.
+        // 丢弃运行的 future 会在记录结果之前停止它。
     }
 
     let report = session.prompt("again").await.unwrap();
@@ -498,13 +497,13 @@ async fn a_dropped_run_is_recovered_by_the_next_prompt() {
     );
 }
 
-/// Changes nothing: a hook beside the tools, as every program registers some.
+/// 什么都不改变：与工具并列的一个钩子，就像每个程序都会注册一些钩子一样。
 struct Unchanged;
 
 impl Hook for Unchanged {}
 
-/// Cancels a run while its `hang` call runs, then returns the result the next request sends.
-/// A cancelled run waits for no hook, so the result is the kernel's own with one registered.
+/// 在运行的 `hang` 调用执行时取消运行，然后返回下一个请求发送的结果。被取消的运行不等待任何钩子，
+/// 所以即使注册了钩子，结果也是内核自己给出的。
 async fn result_after_cancelling_a_running_call(effects: Effects) -> (String, bool) {
     let hang = Hang::new(effects);
     let tools: Vec<Arc<dyn Tool>> = vec![hang.clone()];
@@ -536,7 +535,7 @@ async fn result_after_cancelling_a_running_call(effects: Effects) -> (String, bo
 #[tokio::test]
 async fn a_call_with_side_effects_cancelled_while_running_is_reported_as_possibly_applied() {
     let (content, is_error) = result_after_cancelling_a_running_call(Effects::SideEffects).await;
-    // The call ran when it was cancelled, so the model must not take it as having done nothing.
+    // 调用在被取消时正在执行，所以模型不能认为它什么都没做。
     assert!(content.contains("may have changed state"), "{content}");
     assert!(is_error);
 }
@@ -552,8 +551,7 @@ fn hook_failed(events: &[EventKind]) -> bool {
     events.iter().any(|event| matches!(event, EventKind::HookFailed { .. }))
 }
 
-/// A session with `tools` and one hook, whose policy asks a person about the tool `ask` and
-/// whose run is cancelled as soon as it asks: nobody answers.
+/// 带 `tools` 和一个钩子的会话：其策略对工具 `ask` 询问人，且运行一询问就被取消，没有人回答。
 async fn cancelled_as_it_asks(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> (Driven, Arc<Collect>) {
     let mut config = config(provider, tools);
     config.hooks.push("unchanged", Arc::new(Unchanged));
@@ -578,8 +576,8 @@ async fn cancelled_as_it_asks(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn To
         .await
 }
 
-/// Cancels a run as it asks about the first of three calls, whose batch runs in `mode`, and
-/// returns the results the session holds. The calls after the first were not looked at yet.
+/// 在运行询问三个调用中的第一个时取消运行（这批调用以 `mode` 执行），然后返回会话中保存的结果。
+/// 第一个之后的调用还没有被检查。
 async fn results_of_a_batch_cancelled_at_its_first_call(mode: ExecutionMode) -> Vec<(String, String, bool)> {
     let act = Counted::new("act", Effects::SideEffects);
     let tools: Vec<Arc<dyn Tool>> = vec![
@@ -602,7 +600,7 @@ async fn results_of_a_batch_cancelled_at_its_first_call(mode: ExecutionMode) -> 
     results(&session.transcript().messages())
 }
 
-/// Every call of the answer has a result that says the run was cancelled before it started.
+/// 回答中的每个调用都有一个结果，说明运行在该调用开始之前就被取消了。
 fn assert_none_started(results: &[(String, String, bool)]) {
     let ids: Vec<&str> = results.iter().map(|(id, _, _)| id.as_str()).collect();
     assert_eq!(ids, ["c1", "c2", "c3"], "{results:?}");
@@ -630,13 +628,13 @@ async fn a_run_cancelled_while_a_call_waits_for_approval_starts_no_call() {
         ("c1", "act", json!({})),
         ("c2", "ask", json!({})),
     ])]));
-    // Nobody answers: the run is cancelled as soon as it asks about the second call.
+    // 没有人回答：运行在询问第二个调用时立即被取消。
     let (session, events) = cancelled_as_it_asks(provider, tools).await;
 
     let report = session.run("start").await;
 
-    // Cancelled, not denied: neither call ran, so neither has a start, and both results say
-    // so in the kernel's words, which no hook withholds.
+    // 是被取消而不是被拒绝：两个调用都没有执行，所以都没有开始记录，
+    // 两个结果都用内核的措辞说明这一点，没有钩子会扣下它们。
     assert_eq!((report.outcome, report.denied_calls), (RunOutcome::Cancelled, 0));
     assert_eq!(act.calls.load(Ordering::SeqCst), 0);
     let transcript = session.transcript();
@@ -655,7 +653,7 @@ async fn a_run_cancelled_while_a_call_waits_for_approval_starts_no_call() {
     assert!(!hook_failed(&events.events()), "{:?}", events.events());
 }
 
-/// `zx-agent run` with bash against the mock server, without retries.
+/// 带 bash 对 mock 服务器执行 `zx-agent run`，不重试。
 fn run_command(server: &MockServer, dir: &Path, args: &[&str]) -> Command {
     const KEY_VAR: &str = "ZX_RECOVERY_TEST_KEY";
     let home = dir.join(".zx-agent-home");
@@ -671,7 +669,7 @@ fn run_command(server: &MockServer, dir: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// The tool message that the mock server's request `index` carried.
+/// mock 服务器的请求 `index` 中携带的工具消息。
 #[tokio::test]
 async fn run_reports_a_recovered_call_and_does_not_run_the_command_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -711,7 +709,7 @@ async fn run_reports_a_recovered_call_and_does_not_run_the_command_again() {
 #[tokio::test]
 async fn a_killed_run_is_recovered_by_the_next_run_without_repeating_the_command() {
     let dir = tempfile::tempdir().unwrap();
-    // The command logs each execution and records its PID, so the test can stop it later.
+    // 命令记录每次执行并记下自己的 PID，以便测试之后停止它。
     let server = MockServer::start(vec![
         Reply::bash("c1", "echo ran >> runs.log; echo $$ > command.pid; exec sleep 30"),
         Reply::text("checked"),
@@ -720,7 +718,7 @@ async fn a_killed_run_is_recovered_by_the_next_run_without_repeating_the_command
     let mut first = run_command(&server, dir.path(), &["--session", "session.jsonl", "start"])
         .spawn()
         .unwrap();
-    // Once the command runs, its start record has already been written.
+    // 命令执行时，它的开始记录已经写好了。
     let pid_file = dir.path().join("command.pid");
     let pid = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -734,9 +732,9 @@ async fn a_killed_run_is_recovered_by_the_next_run_without_repeating_the_command
     })
     .await
     .expect("the command never started");
-    // SIGKILL: the agent gets no chance to record a result or clean up.
+    // SIGKILL：agent 没有机会记录结果或做清理。
     first.kill().await.unwrap();
-    // The command was orphaned with the agent; stop it so it does not outlive the test.
+    // 命令随 agent 一起成了孤儿进程；停止它，以免它活得比测试还久。
     std::process::Command::new("kill")
         .args(["-9", &pid.to_string()])
         .status()

@@ -1,14 +1,12 @@
-//! `zx-agent chat`: a conversation in the terminal, line by line; model and tool work stays in
-//! Session.
+//! `zx-agent chat`：在终端里逐行对话；模型与工具的工作仍在 Session 中完成。
 //!
-//! - `input`: the single owner of the terminal's input
-//! - `turn`: one operation of a conversation driven to its end, with the approvals its
-//!   calls wait for
-//! - `output`: what a conversation shows as it runs, streamed
-//! - `term`: the lines drawn on the terminal, and their colors
-//! - `commands`: slash commands, which never reach the model
-//! - `storage`: where conversations are kept, and which one opens first
-//! - `info`: the banner, `/status` and `/help`
+//! - `input`：终端输入的唯一所有者
+//! - `turn`：把对话的一次操作驱动到结束，以及其中调用所等待的审批
+//! - `output`：对话运行时流式显示的内容
+//! - `term`：绘制在终端上的行及其颜色
+//! - `commands`：斜杠命令，从不发给模型
+//! - `storage`：对话保存在哪里，以及先打开哪一个
+//! - `info`：启动横幅、`/status` 与 `/help`
 
 mod commands;
 mod info;
@@ -43,9 +41,9 @@ use crate::cli::ChatArgs;
 use crate::process::{EXIT_CANCELLED, EXIT_COMPLETED, EXIT_ERROR, with_telemetry};
 use crate::render::visible;
 
-/// A second Ctrl+C within this long, while idle, exits.
+/// 空闲时在这段时间内第二次按 Ctrl+C 则退出。
 const QUIT_INTERRUPT_WINDOW: Duration = Duration::from_secs(2);
-/// The answers to an approval request, as the request and /help show them.
+/// 审批请求的回答，按请求与 /help 中显示的写法。
 const APPROVAL_MENU: &str = "1/y allow once · 2 allow identical calls in this conversation · 3/n deny · 4 discuss";
 const PROMPT: &str = "zx> ";
 
@@ -64,24 +62,23 @@ enum Flow {
 
 struct Built {
     session: Session,
-    /// Where the session is kept, to open it again from there.
+    /// 会话保存在哪里，以便从那里再次打开。
     place: SessionPlace,
     provider: Arc<dyn Provider>,
     about: About,
 }
 
-/// What every conversation of this chat is built with.
+/// 本次 chat 的每个对话都用它构建。
 struct Chat {
     app: Application,
     output: Output,
 }
 
 impl Chat {
-    /// A conversation of `model` kept in `place`: the agent is built for it, with the agent
-    /// file read again, and the conversation is its one session, the session `resume` names
-    /// or a new one.
+    /// `model` 的对话，保存在 `place`：为它构建 agent（重新读取 agent 文件），对话是 agent
+    /// 唯一的会话，即 `resume` 指明的会话或一个新会话。
     async fn build(&self, model: &str, place: &SessionPlace, resume: Option<&str>) -> Result<Built> {
-        // The person at the terminal answers; `drive_turn` passes the answer on.
+        // 由终端前的用户回答；`drive_turn` 把回答传下去。
         let approvals = Approvals::Person("shell commands require interactive approval");
         let agent = self.app.build(Builtin::Assistant.name(), model, place, approvals)?;
         let session = open_or_create(&agent, resume).await?;
@@ -172,32 +169,30 @@ async fn converse(args: ChatArgs, traces: Option<TraceHook>) -> Result<u8> {
     }
 }
 
-/// What a read of the terminal gave while no task runs.
+/// 没有任务运行时读取终端得到的结果。
 enum Read {
     Line(Line),
-    /// Nothing to do this time, such as after one Ctrl+C.
+    /// 这次无事可做，例如按了一次 Ctrl+C 之后。
     Again,
-    /// The chat ends with this exit code.
+    /// chat 以这个退出码结束。
     Exit(u8),
 }
 
-/// The input side of the REPL: the terminal's lines and signals, the number of the next
-/// approval request, and what the next read starts from.
+/// REPL 的输入一侧：终端的行与信号、下一个审批请求的编号，以及下一次读取从哪里开始。
 struct TerminalInput {
     input: input::Lines,
-    /// Approval requests are numbered through the chat, so that a number names one request.
+    /// 审批请求在整个 chat 中统一编号，这样一个编号只对应一个请求。
     next_approval: u64,
     signals: Signals,
     mode: InputMode,
-    /// A prompt to send next without reading, such as input that arrived as a task ended.
+    /// 下一次不读取、直接发送的提示词，例如任务结束时到达的输入。
     next_prompt: Option<String>,
-    /// When Ctrl+C was last pressed while idle; a second one soon after exits.
+    /// 空闲时上次按 Ctrl+C 的时间；紧接着再按一次则退出。
     last_interrupt: Option<Instant>,
 }
 
 impl TerminalInput {
-    /// Read the next line, or the prompt queued for it. Ctrl+C twice, SIGTERM or the end of
-    /// input end the chat.
+    /// 读取下一行，或为它排队的提示词。按两次 Ctrl+C、收到 SIGTERM 或输入结束时 chat 结束。
     async fn read(&mut self, output: &Output) -> Result<Read> {
         if self.mode == InputMode::Terminal {
             output.prompt(PROMPT);
@@ -235,7 +230,7 @@ impl TerminalInput {
         }
     }
 
-    /// The terminal as one operation uses it.
+    /// 一次操作所使用的终端。
     fn io<'a>(&'a mut self, output: &'a Output) -> TurnIo<'a> {
         TurnIo {
             input: &mut self.input,
@@ -247,8 +242,7 @@ impl TerminalInput {
     }
 }
 
-/// The conversation side of the REPL: the conversation, the model and reasoning level it runs
-/// with, and where conversations are kept.
+/// REPL 的对话一侧：对话、它运行所用的模型与推理级别，以及对话保存在哪里。
 struct Repl<'a> {
     chat: &'a Chat,
     storage: Storage,
@@ -258,7 +252,7 @@ struct Repl<'a> {
 }
 
 impl Repl<'_> {
-    /// Carry out `command` typed while no task runs.
+    /// 执行没有任务运行时输入的 `command`。
     async fn command(&mut self, command: Command, terminal: &mut TerminalInput) -> Result<Flow> {
         let output = &self.chat.output;
         Ok(match command {
@@ -287,19 +281,19 @@ impl Repl<'_> {
         })
     }
 
-    /// Run `operation` while the terminal takes steering, approvals and signals.
+    /// 运行 `operation`，同时由终端接收插话、审批与信号。
     async fn operate(&self, operation: Operation, terminal: &mut TerminalInput) -> Result<Flow> {
         let mut io = terminal.io(&self.chat.output);
         drive_turn(&self.built.session, operation, &mut io).await
     }
 
-    /// Print `text` and go on.
+    /// 输出 `text` 并继续。
     fn say(&self, tone: Tone, text: &str) -> Flow {
         self.chat.output.line(tone, text);
         Flow::Continue
     }
 
-    /// /model with a model ID: the next prompts use it, with the same provider.
+    /// 带模型 ID 的 /model：之后的提示词用这个模型，provider 不变。
     fn set_model(&mut self, next: String) -> Result<Flow> {
         self.built
             .session
@@ -308,7 +302,7 @@ impl Repl<'_> {
         Ok(self.say(Tone::Dim, &format!("[chat] model={}", visible(&self.model))))
     }
 
-    /// /reasoning with a level, or a warning when it names none.
+    /// 带级别的 /reasoning；没有指明级别时给出警告。
     fn set_reasoning(&mut self, next: &str) -> Result<Flow> {
         match parse_level(next) {
             Ok(level) => {
@@ -323,7 +317,7 @@ impl Repl<'_> {
         }
     }
 
-    /// Do what `flow` asks of the REPL. Returns the exit code when the chat ends.
+    /// 执行 `flow` 要求 REPL 做的事。chat 结束时返回退出码。
     async fn follow(&mut self, flow: Flow, terminal: &mut TerminalInput) -> Option<u8> {
         match flow {
             Flow::Continue => {}
@@ -334,8 +328,7 @@ impl Repl<'_> {
         None
     }
 
-    /// /new: a new conversation where conversations are kept. When it cannot be made, the
-    /// current one stays.
+    /// /new：在保存对话的地方新建一个对话。无法新建时保留当前对话。
     async fn new_conversation(&mut self) {
         let beside = self.storage.beside();
         let place = beside.as_ref().unwrap_or(&self.storage.place);
@@ -364,9 +357,8 @@ impl Repl<'_> {
         }
     }
 
-    /// The conversation's session closed itself, as it does once its record can no longer be
-    /// written: say why, and open it again from where it is kept. A session kept in memory
-    /// is forgotten once closed, so the chat ends then, and when opening it again fails.
+    /// 对话的会话自行关闭了（记录无法再写入时会这样）：说明原因，并从保存的地方再次打开它。
+    /// 保存在内存中的会话关闭后就丢失了，所以此时 chat 结束；再次打开失败时也结束。
     async fn reopen(&mut self, error: &anyhow::Error) -> Flow {
         let output = &self.chat.output;
         output.line(Tone::Error, &format!("[chat] {}", visible(&format!("{error:#}"))));
@@ -395,8 +387,7 @@ impl Repl<'_> {
         }
     }
 
-    /// Give a new or reopened session the reasoning level /reasoning chose; it starts with
-    /// the configured one.
+    /// 给新建或重新打开的会话设置 /reasoning 选定的推理级别；会话开始时用的是配置里的级别。
     fn keep_reasoning(&self) {
         if self.reasoning == self.chat.app.reasoning() {
             return;
@@ -413,17 +404,17 @@ impl Repl<'_> {
     }
 }
 
-/// Whether `error` says the conversation's session is closed.
+/// `error` 是否表示对话的会话已关闭。
 fn closed(error: &anyhow::Error) -> bool {
     error.downcast_ref::<SessionError>() == Some(&SessionError::Closed)
 }
 
-/// A discarded input line ends neither the conversation nor the current task.
+/// 被丢弃的输入行既不结束对话，也不结束当前任务。
 fn rejected(output: &Output, reason: &str) {
     output.line(Tone::Warn, &format!("[chat] input rejected: {}", visible(reason)));
 }
 
-/// A level for /reasoning, or `None` for `default`.
+/// /reasoning 的级别；`default` 时为 `None`。
 fn parse_level(text: &str) -> Result<Option<Reasoning>, String> {
     if text.trim().eq_ignore_ascii_case("default") {
         return Ok(None);

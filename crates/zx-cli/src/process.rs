@@ -1,6 +1,5 @@
-//! What every subcommand shares of the process: exit codes, JSON lines on stdout, and what
-//! the subcommands say on stderr about the shutdown signals and the trace export, which
-//! `zx_app::shutdown` runs.
+//! 各子命令共用的进程相关部分：退出码、stdout 上的 JSON 行，以及子命令在 stderr
+//! 上关于停止信号与追踪导出（由 `zx_app::shutdown` 执行）要说的话。
 
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
@@ -12,7 +11,7 @@ use zx_util::stdio::{eprint_line, print_line};
 
 use crate::render::visible;
 
-/// Exit codes, so schedulers can react without parsing output.
+/// 退出码，让调度器不必解析输出就能作出反应。
 pub(crate) const EXIT_COMPLETED: u8 = 0;
 pub(crate) const EXIT_ERROR: u8 = 1;
 pub(crate) const EXIT_USAGE: u8 = 2;
@@ -22,13 +21,13 @@ pub(crate) const EXIT_CANCELLED: u8 = 5;
 const EXIT_TRUNCATED: u8 = 6;
 const EXIT_TOKEN_BUDGET: u8 = 7;
 const EXIT_COST_BUDGET: u8 = 8;
-/// `run --fail-on-denied`: completed, but a policy or an approval denied a tool call.
+/// `run --fail-on-denied`：已完成，但有策略或审批拒绝了工具调用。
 pub(crate) const EXIT_DENIED: u8 = 9;
 
-/// The traces' `service.name` when the environment names no service: the program's name.
+/// 环境没有指明服务名时，追踪数据的 `service.name`：程序的名字。
 const SERVICE_NAME: &str = "zx-agent";
 
-/// The exit code that reports `outcome`.
+/// 报告 `outcome` 的退出码。
 pub(crate) fn exit_code(outcome: RunOutcome) -> u8 {
     match outcome {
         RunOutcome::Completed => EXIT_COMPLETED,
@@ -44,24 +43,24 @@ pub(crate) fn exit_code(outcome: RunOutcome) -> u8 {
     }
 }
 
-/// SIGINT and SIGTERM cancel `cancel` ([`spawn_signal_handler`]). When they cannot be listened
-/// for, the subcommand goes on, still bounded by its own limits, and says so on stderr.
+/// SIGINT 与 SIGTERM 取消 `cancel`（[`spawn_signal_handler`]）。无法监听它们时，
+/// 子命令照常进行（仍受自身上限的约束），并在 stderr 上说明。
 pub(crate) fn cancel_on_signals(cancel: CancellationToken) {
     if let Err(error) = spawn_signal_handler(cancel) {
         eprint_line(&format!("zx-agent: cannot listen for shutdown signals: {error}"));
     }
 }
 
-/// Print one JSON line on stdout.
+/// 在 stdout 上输出一行 JSON。
 pub(crate) fn print_json_line(value: &impl serde::Serialize) {
-    // Events and reports hold only strings, numbers, and `serde_json::Value`, which always serialize.
+    // 事件与报告只含字符串、数字与 `serde_json::Value`，它们总能序列化。
     let Ok(line) = serde_json::to_string(value) else {
         return;
     };
     print_line(&line);
 }
 
-/// Writes every event as one JSON line on stdout.
+/// 把每个事件写成 stdout 上的一行 JSON。
 pub(crate) struct JsonlEvents {
     pub(crate) deltas: bool,
 }
@@ -75,17 +74,15 @@ impl JsonlEvents {
     }
 }
 
-/// Run `body`, a subcommand, with the trace export of [`shutdown::with_telemetry`], through
-/// the proxies of config.toml: say on stderr that traces are exported when they are, and,
-/// once `body` returns, what could not be exported. Telemetry never changes the exit code.
+/// 运行子命令 `body`，带上 [`shutdown::with_telemetry`] 的追踪导出，经 config.toml 的代理发送：
+/// 导出追踪数据时在 stderr 上说明，并在 `body` 返回后说明哪些没能导出。遥测从不改变退出码。
 ///
-/// An endpoint the exporter refuses is a configuration error, reported before `body` starts,
-/// as is a config.toml that cannot be read.
+/// 导出器拒绝的端点是配置错误，在 `body` 开始前报告，无法读取的 config.toml 也一样。
 pub(crate) async fn with_telemetry<B>(body: B) -> Result<u8>
 where
     B: AsyncFnOnce(Option<&Telemetry>) -> Result<u8>,
 {
-    // Read again by the application `body` connects; the export starts before it.
+    // `body` 连接的应用会再读一次；导出在那之前开始。
     let proxy = Config::from_environment()?.proxy;
     let (code, end) = shutdown::with_telemetry(SERVICE_NAME, &proxy, async move |telemetry: Option<&Telemetry>| {
         if telemetry.is_some() {
@@ -94,7 +91,7 @@ where
         body(telemetry).await
     })
     .await?;
-    // An error quotes the collector's answer.
+    // 错误中会引用收集器的回答。
     for notice in end.notices() {
         eprint_line(&visible(&notice));
     }

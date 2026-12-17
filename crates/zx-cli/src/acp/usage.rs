@@ -1,7 +1,6 @@
-//! How full the model's context is, as `usage_update`: after each answer of a turn, when a
-//! turn ends, and when a session opens or changes its model. Clients show it against the
-//! context window, so nothing is sent for a model whose window config.toml does not give.
-//! The cost is left out: the protocol wants its currency, and config.toml's prices name none.
+//! 模型的上下文用了多少，以 `usage_update` 发送：回合中每个回答之后、回合结束时，
+//! 以及会话打开或更换模型时。客户端对照上下文窗口显示它，所以 config.toml
+//! 没有给出窗口的模型不发送。成本不发送：协议要求给出币种，而 config.toml 的价格没有写币种。
 
 use agent_client_protocol::Client;
 use agent_client_protocol::v1::ConnectionTo;
@@ -14,9 +13,8 @@ use zx_util::stdio::eprint_line;
 use super::models::Models;
 use super::updates;
 
-/// After `answer`, the context it was sent and what it wrote, measured by its usage: the
-/// session cannot be read while its run goes on. An answer that reported no usage, as a
-/// failed one, measures nothing.
+/// `answer` 之后的上下文：它收到的上下文与它写出的内容，按它的用量计算；运行进行中读不了会话。
+/// 没有报告用量的回答（如失败的回答）什么也不计算。
 pub(super) fn after_answer(
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
@@ -31,12 +29,11 @@ pub(super) fn after_answer(
     }
 }
 
-/// The context of `session`'s next request, which the client `cx` knows as `session_id`:
-/// what the last answer measured, and an estimate of what came after it. Read while the
-/// session is idle; a session that is running, or that closed itself, says nothing now, and
-/// its next answer or turn sends the usage.
+/// `session` 下一次请求的上下文（客户端 `cx` 称该会话为 `session_id`）：上一个回答计算出的部分，
+/// 加上对其后内容的估计。在会话空闲时读取；正在运行或已自行关闭的会话此刻不发送，
+/// 由它的下一个回答或回合发送用量。
 pub(super) fn of_session(cx: &ConnectionTo<Client>, session_id: &SessionId, session: &Session, models: &Models) {
-    // Busy or closed: see above.
+    // 忙碌或已关闭：见上文。
     let Ok(model) = session.model() else {
         return;
     };
@@ -45,10 +42,9 @@ pub(super) fn of_session(cx: &ConnectionTo<Client>, session_id: &SessionId, sess
     };
     match session.with_transcript(compaction::context_tokens) {
         Ok(Ok(used)) => send(cx, session_id, used, size),
-        // Busy or closed since the model was read.
+        // 读取模型之后变为忙碌或已关闭。
         Err(_) => {}
-        // Only a message that cannot be serialized fails the estimate; the gauge then stays
-        // as it was, and the cause goes to stderr.
+        // 只有无法序列化的消息会让估计失败；此时用量显示保持原样，原因写到 stderr。
         Ok(Err(error)) => eprint_line(&format!(
             "[acp] cannot estimate the context of session {}: {error:#}",
             session_id.0
