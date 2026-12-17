@@ -1,11 +1,11 @@
-//! The images of messages: fetched and fitted for the messages the bot answers, named in the
-//! text when they cannot be used, and named only for the messages it does not answer.
+//! 消息中的图片：机器人要回答的消息会下载图片并调整到合适大小，用不了时在正文里写出名字；
+//! 它不回答的消息只写出名字。
 
 use zx_agent::ai::{Image, UserMessage};
 
 use super::*;
 
-/// A PNG of `width` by `height` black pixels.
+/// `width` 乘 `height` 个黑色像素的 PNG。
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     image::DynamicImage::new_rgb8(width, height)
@@ -14,7 +14,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-/// The image the platform keeps as `key`, named `name`.
+/// 平台以 `key` 保存的图片，名为 `name`。
 fn attached(key: &str, name: &str) -> ImageRef {
     ImageRef {
         key: key.into(),
@@ -22,7 +22,7 @@ fn attached(key: &str, name: &str) -> ImageRef {
     }
 }
 
-/// `message` with `images` attached.
+/// 附带 `images` 的 `message`。
 fn with_images(mut message: Inbound, attached: Vec<ImageRef>) -> Inbound {
     if let Inbound::Message { images, .. } = &mut message {
         *images = attached;
@@ -30,7 +30,7 @@ fn with_images(mut message: Inbound, attached: Vec<ImageRef>) -> Inbound {
     message
 }
 
-/// The text and images of the last user message of the model's request `index`.
+/// 模型第 `index` 个请求中最后一条用户消息的文本与图片。
 fn asked(h: &Harness, index: usize) -> (String, Vec<Image>) {
     let requests = h.sessions.provider.requests();
     let last = requests[index].messages.iter().rev().find_map(|message| match message {
@@ -157,7 +157,7 @@ async fn the_images_of_a_message_the_bot_does_not_answer_are_only_named() {
     h.say("m1", None, "first").await;
     let status = h.posted(&thread("m1"), working.clone()).await;
     h.updated(&status, text("one")).await;
-    // Someone else posts a picture in the thread, to the others.
+    // 别人在线程里发了一张图，给其他人看。
     let heard = group_message(CHAT, "m2", Some("m1"), OTHER, Addressee::Others, "mine");
     h.inject
         .send(with_images(heard, vec![attached("k1", "theirs.png")]))

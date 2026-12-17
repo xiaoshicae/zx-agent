@@ -1,6 +1,5 @@
-//! Images through the public SDK: a person's images and a tool's reach the model with the
-//! message they came with and are recorded with it, and each request says whether its model
-//! takes images.
+//! 经由公开 SDK 的图片：人的图片与工具的图片随所在的消息一起到达模型、一起记录，
+//! 每个请求都说明它的模型是否接受图片。
 
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ use zx_agent::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_agent::transcript::Transcript;
 use zx_testing::{RunnerSetup, config};
 
-/// An image with a stand-in for its data, which the kernel does not read.
+/// 一张图片，数据用替身代替，内核不读取图片数据。
 fn png() -> Image {
     Image {
         mime_type: "image/png".into(),
@@ -23,7 +22,7 @@ fn png() -> Image {
     }
 }
 
-/// A tool that returns a screenshot.
+/// 返回一张截图的工具。
 struct Screenshot;
 
 #[async_trait]
@@ -49,8 +48,8 @@ impl Tool for Screenshot {
     }
 }
 
-/// The role of a session whose model, `test-model`, answers as `provider` scripts and takes
-/// images when `takes_images` says so.
+/// 一个会话的角色，其模型 `test-model` 按 `provider` 编排的内容作答，`takes_images`
+/// 为真时接受图片。
 fn role(provider: &Arc<FauxProvider>, takes_images: bool) -> AgentConfig {
     let mut config = config(provider.clone(), vec![Arc::new(Screenshot)]);
     let meta = ModelMeta {
@@ -61,7 +60,7 @@ fn role(provider: &Arc<FauxProvider>, takes_images: bool) -> AgentConfig {
     config
 }
 
-/// A person's question with an image.
+/// 一个人带图片的提问。
 fn asked_with_a_picture() -> Input {
     Input::User {
         text: "what is this?".into(),
@@ -119,7 +118,7 @@ async fn a_model_that_takes_no_images_is_asked_so_and_the_session_keeps_them() {
 
     session.run(asked_with_a_picture()).await;
 
-    // The provider sends a note in place of the images; the record keeps them.
+    // provider 发送一条说明代替图片；记录里保留图片。
     assert!(!provider.requests()[0].takes_images);
     let recorded = session.with_transcript(Transcript::messages).unwrap();
     assert!(

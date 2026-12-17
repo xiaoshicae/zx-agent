@@ -1,4 +1,4 @@
-//! Commands and files on this machine.
+//! 本机上的命令与文件。
 
 use std::fs::{File, Metadata};
 use std::io::{ErrorKind, Write};
@@ -19,41 +19,37 @@ use super::{
 };
 use crate::files::{Links, Unreadable, read_regular};
 
-/// Runs commands as child processes of the agent, with the `bash` found on `PATH`, and reads
-/// and writes files directly.
+/// 以 agent 子进程的形式、用 `PATH` 上找到的 `bash` 运行命令，并直接读写文件。
 ///
-/// Each command leads its own process group, which is killed when the command ends, times out
-/// or is cancelled. A process that leaves the group, for example with `setsid` or by
-/// daemonizing, is not tracked and can outlive the command: this machine offers no portable
-/// way to find it. Use [`super::ContainerExecutor`] when that must not happen.
+/// 每条命令是自己进程组的组长，命令结束、超时或被取消时整个进程组被杀死。离开进程组的进程（例如用
+/// `setsid` 或变成守护进程）不受追踪，可能比命令活得更久：本机没有可移植的办法找到它。
+/// 不允许这种情况时使用 [`super::ContainerExecutor`]。
 #[derive(Clone, Debug, Default)]
 pub struct LocalExecutor {
-    /// Environment variables removed before every command runs, such as the one holding the
-    /// API key. Commands otherwise inherit the agent's whole environment, and `env` or
-    /// `echo $NAME` would put a secret into the tool result.
+    /// 每条命令运行前删除的环境变量，例如存放 API key 的变量。否则命令会继承 agent 的全部环境变量，
+    /// `env` 或 `echo $NAME` 就会把密钥放进工具结果。
     pub hidden_env: Vec<String>,
 }
 
-/// Owns the process group until it has been signalled, including future-drop paths.
+/// 在进程组收到信号之前一直持有它，包括 future 被丢弃的路径。
 struct ProcessGroup(Option<u32>);
 
 impl ProcessGroup {
     fn kill(&mut self) {
         let pid = self.0.take();
         #[cfg(unix)]
-        // The PID of a child always fits in a pid_t; one that did not could not be signalled.
+        // 子进程的 PID 总能放进 pid_t；放不进的也无法发信号。
         if let Some(pid) = pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
-            // SAFETY: kill(2) has no memory-safety preconditions. The child leads this
-            // process group, so a negative PID targets its pipelines and descendants.
-            // ESRCH only means the group has already ended, which is the goal.
+            // SAFETY: kill(2) 没有内存安全方面的前提条件。子进程是这个进程组的组长，所以负的 PID
+            // 指向它的管道与后代进程。ESRCH 只表示进程组已经结束，而那正是目的。
             unsafe {
-                // Freeze the group first: dying pipeline children could otherwise wake
-                // the shell before its SIGKILL arrives, letting it run the next command.
+                // 先冻结进程组：否则正在死去的管道子进程可能在 SIGKILL 到达之前唤醒 shell，
+                // 让它运行下一条命令。
                 libc::kill(-pid, libc::SIGSTOP);
                 libc::kill(-pid, libc::SIGKILL);
             }
         }
-        // Other platforms still terminate the child through kill_on_drop/start_kill.
+        // 其他平台仍然通过 kill_on_drop/start_kill 终止子进程。
         #[cfg(not(unix))]
         let _ = pid;
     }
@@ -67,7 +63,7 @@ impl Drop for ProcessGroup {
 
 #[async_trait]
 impl Executor for LocalExecutor {
-    /// This machine: its operating system and version, the time and the working directory.
+    /// 本机：操作系统及版本、时间与工作目录。
     fn environment_section(&self, cwd: &Path) -> String {
         machine_section(cwd)
     }
@@ -85,7 +81,7 @@ impl Executor for LocalExecutor {
         for name in &self.hidden_env {
             command.env_remove(name);
         }
-        // Lead a new process group so a timeout can stop pipelines and background children.
+        // 成为新进程组的组长，这样超时时能停止管道与后台子进程。
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(|e| format!("cannot start {SHELL}: {e}"))?;
@@ -93,9 +89,8 @@ impl Executor for LocalExecutor {
         let stdout = Capture::spawn(child.stdout.take());
         let stderr = Capture::spawn(child.stderr.take());
         let end = await_end(&mut child, request.timeout, cancel).await;
-        // Kill the group after a normal exit too: background children (`cmd &`) would otherwise
-        // outlive the call and the agent. It also closes the output pipes they hold, so reading
-        // does not wait for the drain timeout. Children that left the group are out of reach.
+        // 正常退出后也杀死进程组：否则后台子进程（`cmd &`）会比调用和 agent 活得更久。
+        // 这也会关闭它们持有的输出管道，让读取不必等到排空超时。离开了进程组的子进程管不到。
         group.kill();
         Ok(collect(&mut child, stdout, stderr, end).await)
     }
@@ -106,7 +101,7 @@ impl Executor for LocalExecutor {
             .map_err(|unreadable| match unreadable {
                 Unreadable::Io(error) => format!("cannot read {}: {error}", path.display()),
                 Unreadable::Directory => directory_read_error(path),
-                // Links are followed, so none is refused as a link.
+                // 跟随链接，所以不会因为是链接而拒绝。
                 Unreadable::Link | Unreadable::Special => special_file_error(path),
                 Unreadable::Over => over_limit_error(path, max_bytes),
             })
@@ -126,14 +121,13 @@ impl Executor for LocalExecutor {
             Err(error) => return Err(format!("cannot write {display}: {error}")),
         }
         let target = path.to_path_buf();
-        // The whole write is one step on a blocking thread, which nothing interrupts: once it
-        // has begun it runs to its end, whether this future is dropped, as a cancelled run
-        // drops its calls, or the runtime shuts down. Done step by step from here, a drop
-        // between the steps of a write in place would leave the file empty or cut short.
+        // 整个写入是阻塞线程上的一步，没有什么能打断它：一旦开始就运行到结束，无论这个 future
+        // 被丢弃（被取消的运行会丢弃它的调用）还是运行时关闭。如果在这里一步步地做，
+        // 原地写入的两步之间被丢弃会让文件变空或被截短。
         let written = tokio::task::spawn_blocking(move || overwrite_regular_file(&target, &contents)).await;
         match written {
             Ok(result) => result,
-            // The thread never ran the write, or panicked in it.
+            // 线程从未执行写入，或者在写入中 panic 了。
             Err(error) => Err(format!(
                 "cannot write {display}: the write did not run to its end: {error}"
             )),
@@ -141,9 +135,8 @@ impl Executor for LocalExecutor {
     }
 }
 
-/// Replace the contents of the file at `path` with `bytes`, creating it when missing and
-/// refusing what is not a regular file: renamed into place ([`replace`]) or written in place,
-/// as [`Executor::write_file`] says.
+/// 把 `path` 处文件的内容替换为 `bytes`，文件不存在时创建，不是普通文件时拒绝：按
+/// [`Executor::write_file`] 的说法，改名替换到原位（[`replace`]）或原地写入。
 fn overwrite_regular_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let link = match std::fs::symlink_metadata(path) {
         Ok(found) => Some(found.file_type().is_symlink()),
@@ -156,8 +149,7 @@ fn overwrite_regular_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
             Replacement::InPlace => open_regular_file(path)?.0,
         },
         Some(is_link) => {
-            // Opened as for a write in place, so that a file that may not be written is
-            // refused however it would be written.
+            // 按原地写入的方式打开，这样不允许写的文件无论用哪种方式写都会被拒绝。
             let (file, metadata) = open_regular_file(path)?;
             if !is_link && let Replacement::Done = replace(path, Some(&metadata), bytes)? {
                 return Ok(());
@@ -168,14 +160,13 @@ fn overwrite_regular_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_in_place(file, path, bytes)
 }
 
-/// The error of a write of `path` that failed with `error`.
+/// 写 `path` 失败、出错为 `error` 时的错误。
 fn unwritable(path: &Path, error: &std::io::Error) -> String {
     format!("cannot write {}: {error}", path.display())
 }
 
-/// The file at `path`, opened for writing without truncating it and created when missing,
-/// and its metadata. Opened without blocking, like the reads of `files`: opening a FIFO for
-/// writing waits for a reader. Fails for what is not a regular file.
+/// `path` 处的文件（以写方式打开、不截断，不存在时创建）及其元数据。与 `files`
+/// 中的读取一样以非阻塞方式打开：以写方式打开 FIFO 会等待读者。不是普通文件时失败。
 fn open_regular_file(path: &Path) -> Result<(File, Metadata), String> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(false);
@@ -187,31 +178,28 @@ fn open_regular_file(path: &Path) -> Result<(File, Metadata), String> {
     Ok((file, metadata))
 }
 
-/// Replace the contents of the regular `file`, opened from `path`, with `bytes` where it is.
+/// 原地把从 `path` 打开的普通文件 `file` 的内容替换为 `bytes`。
 fn write_in_place(mut file: File, path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.set_len(0).map_err(|e| unwritable(path, &e))?;
     file.write_all(bytes).map_err(|e| unwritable(path, &e))
 }
 
-/// How [`replace`] went, when it did not fail.
+/// [`replace`] 没有失败时的结果。
 enum Replacement {
-    /// The new file took the place of the old one, or of none.
+    /// 新文件取代了旧文件（或原本不存在文件的位置）。
     Done,
-    /// Nothing changed: the new file would not be the same file, so the file is to be written
-    /// in place.
+    /// 什么都没改：新文件不会是同一个文件，所以要原地写入。
     InPlace,
 }
 
-/// Write `bytes` into a new file beside `path`, to disk, and rename it over `path` in place of
-/// the `existing` file, with its permissions and group, or of none. `InPlace`, with nothing
-/// changed, where the new file would not be the same file ([`Executor::write_file`]), when the
-/// group or the rename is refused, and when the new file's ACL or security label would differ
-/// ([`takes_access_attributes`]). Fails, with nothing changed, when the new file cannot be
-/// written whole.
+/// 把 `bytes` 写进 `path` 旁边的新文件并落到磁盘，再改名覆盖 `path`，取代 `existing`
+/// 文件（保留其权限与属组）或原本不存在的文件。以下情况返回 `InPlace` 且什么都不改：
+/// 新文件不会是同一个文件时（[`Executor::write_file`]），属组或改名被拒绝时，以及新文件的 ACL
+/// 或安全标签会不同时（[`takes_access_attributes`]）。新文件无法完整写出时失败，什么都不改。
 #[cfg(unix)]
 fn replace(path: &Path, existing: Option<&Metadata>, bytes: &[u8]) -> Result<Replacement, String> {
     use std::os::unix::fs::MetadataExt;
-    // SAFETY: geteuid takes no arguments, always succeeds and touches no memory.
+    // SAFETY: geteuid 不接受参数，总是成功，也不访问内存。
     let user = unsafe { libc::geteuid() };
     if existing.is_some_and(|existing| existing.nlink() != 1 || existing.uid() != user) {
         return Ok(Replacement::InPlace);
@@ -219,7 +207,7 @@ fn replace(path: &Path, existing: Option<&Metadata>, bytes: &[u8]) -> Result<Rep
     let Some(directory) = path.parent() else {
         return Ok(Replacement::InPlace);
     };
-    // A short name of its own, so that it fits wherever the file's name does.
+    // 用自己的短名字，这样凡是放得下原文件名的地方都放得下它。
     let temporary = directory.join(format!(".zx-agent-write-{}.tmp", uuid::Uuid::new_v4()));
     let file = match std::fs::OpenOptions::new()
         .write(true)
@@ -227,7 +215,7 @@ fn replace(path: &Path, existing: Option<&Metadata>, bytes: &[u8]) -> Result<Rep
         .open(&temporary)
     {
         Ok(file) => file,
-        // The directory takes no new file, while the file itself may still be written.
+        // 目录不接受新文件，但文件本身也许仍然可写。
         Err(error)
             if matches!(
                 error.kind(),
@@ -240,21 +228,20 @@ fn replace(path: &Path, existing: Option<&Metadata>, bytes: &[u8]) -> Result<Rep
     };
     let replaced = fill_and_rename(file, &temporary, path, existing, bytes);
     if !matches!(replaced, Ok(Replacement::Done)) {
-        // Best effort: the new file did not take the old one's place, and nothing refers to it.
+        // 尽力而为：新文件没有取代旧文件，也没有任何东西引用它。
         let _ = std::fs::remove_file(&temporary);
     }
     replaced
 }
 
-/// Where new files are not renamed into place: every file is written in place.
+/// 在不把新文件改名替换到原位的平台上：所有文件都原地写入。
 #[cfg(not(unix))]
 fn replace(_path: &Path, _existing: Option<&Metadata>, _bytes: &[u8]) -> Result<Replacement, String> {
     Ok(Replacement::InPlace)
 }
 
-/// Give the new `file` at `temporary` the permissions and group of the `existing` one, check
-/// that it has its ACL and security label too, write `bytes` into it to disk, and rename it
-/// over `path`, as [`replace`] does.
+/// 给 `temporary` 处的新文件 `file` 设置 `existing` 的权限与属组，检查它的 ACL 与安全标签也相同，把
+/// `bytes` 写进去并落到磁盘，再改名覆盖 `path`，如 [`replace`] 所做。
 #[cfg(unix)]
 fn fill_and_rename(
     mut file: File,
@@ -273,17 +260,17 @@ fn fill_and_rename(
         .map_err(|error| nothing_changed(path, &error))?;
     Ok(match std::fs::rename(temporary, path) {
         Ok(()) => Replacement::Done,
-        // Such as a file mounted on its own, which nothing can be renamed over.
+        // 例如单独挂载的文件，什么都无法改名覆盖它。
         Err(_) => Replacement::InPlace,
     })
 }
 
-/// Whether the new `file` now has the permissions and group of the `existing` one. Its group
-/// is the directory's or this user's; another one is kept where this user may set it.
+/// 新文件 `file` 现在是否具有 `existing` 的权限与属组。它的属组是所在目录的或本用户的；
+/// 其他属组在本用户有权设置时保留。
 #[cfg(unix)]
 fn takes_permissions_and_group(file: &File, existing: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    // A refusal only means that the new file would differ: the file is written in place then.
+    // 被拒绝只表示新文件会不同：那时文件就原地写入。
     if file.set_permissions(existing.permissions()).is_err() {
         return false;
     }
@@ -294,14 +281,13 @@ fn takes_permissions_and_group(file: &File, existing: &Metadata) -> bool {
     }
 }
 
-/// The extended attributes that decide, besides the permissions and the owner, who may do
-/// what with a file: its POSIX ACL and its SELinux label. A new file gets its own, from its
-/// directory and the system's policy, and renaming it over the old file would change them.
+/// 除权限与所有者外，决定谁能对文件做什么的扩展属性：它的 POSIX ACL 与 SELinux 标签。
+/// 新文件根据所在目录与系统策略得到自己的一份，把它改名覆盖旧文件会改变这些属性。
 #[cfg(target_os = "linux")]
 const ACCESS_ATTRIBUTES: [&std::ffi::CStr; 2] = [c"system.posix_acl_access", c"security.selinux"];
 
-/// Whether the new file at `temporary` has the [`ACCESS_ATTRIBUTES`] of the file at `path`.
-/// Checked after its permissions are set, which change the mask of an ACL it was given.
+/// `temporary` 处的新文件是否具有 `path` 处文件的 [`ACCESS_ATTRIBUTES`]。在设置权限之后检查，
+/// 因为设置权限会改变它得到的 ACL 的 mask。
 #[cfg(target_os = "linux")]
 fn takes_access_attributes(temporary: &Path, path: &Path) -> bool {
     ACCESS_ATTRIBUTES
@@ -309,37 +295,35 @@ fn takes_access_attributes(temporary: &Path, path: &Path) -> bool {
         .all(|name| attribute(temporary, name) == attribute(path, name))
 }
 
-/// Where ACLs and security labels are not read as extended attributes, as on macOS, a new
-/// file is taken to have the old one's.
+/// 在不以扩展属性读取 ACL 与安全标签的平台上（如 macOS），认为新文件具有与旧文件相同的属性。
 #[cfg(all(unix, not(target_os = "linux")))]
 fn takes_access_attributes(_temporary: &Path, _path: &Path) -> bool {
     true
 }
 
-/// The value of the extended attribute `name` of the file at `path`; `None` when it has none or
-/// the value cannot be read.
+/// `path` 处文件的扩展属性 `name` 的值；没有该属性或值无法读取时为 `None`。
 #[cfg(target_os = "linux")]
 fn attribute(path: &Path, name: &std::ffi::CStr) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: both strings end with NUL and outlive the call; a null buffer of size zero only
-    // asks for the size of the value, and nothing is written.
+    // SAFETY: 两个字符串都以 NUL 结尾且活过这次调用；大小为零的空缓冲区只查询值的大小，
+    // 不会写入任何内容。
     let size = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
     let mut value = vec![0u8; usize::try_from(size).ok()?];
-    // SAFETY: both strings end with NUL and outlive the call, and `value` has room for the
-    // `value.len()` bytes the call writes at most.
+    // SAFETY: 两个字符串都以 NUL 结尾且活过这次调用，`value` 有足够空间容纳调用最多写入的
+    // `value.len()` 字节。
     let read = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
     value.truncate(usize::try_from(read).ok()?);
     Some(value)
 }
 
-/// The error of a replacement of `path` that failed with `error` before it changed anything.
+/// 替换 `path` 时在改动任何东西之前就以 `error` 失败的错误。
 #[cfg(unix)]
 fn nothing_changed(path: &Path, error: &std::io::Error) -> String {
     format!("cannot write {}: {error}; the file was not changed", path.display())
 }
 
-/// Refuse to write what is not a regular file, with a hint for directories.
+/// 拒绝写入不是普通文件的东西，遇到目录时附上提示。
 fn check_regular_file(path: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
     if meta.is_dir() {
         return Err(directory_write_error(path));
@@ -356,8 +340,7 @@ mod tests {
 
     use super::*;
 
-    /// Long enough for an open that does not wait; one that waits for the other end never
-    /// ends by itself.
+    /// 足够让不等待的打开完成；等待另一端的打开永远不会自行结束。
     const PROMPTLY: Duration = Duration::from_secs(5);
 
     #[cfg(unix)]
@@ -373,7 +356,7 @@ mod tests {
             tokio::task::spawn_blocking(move || overwrite_regular_file(&target, b"x")),
         )
         .await;
-        // Opening the read end ends an open of the write end that waits.
+        // 打开读端会让正在等待的写端打开结束。
         std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -429,7 +412,7 @@ mod tests {
             assert_ne!(after.ino(), before.ino(), "a new file took its place");
             assert_eq!(after.permissions().mode() & 0o7777, 0o640);
             assert_eq!(after.gid(), before.gid());
-            // Nothing is left beside it.
+            // 旁边没有留下任何东西。
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         }
 
@@ -456,9 +439,9 @@ mod tests {
             assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         }
 
-        /// The POSIX ACL that also lets the user `uid` read, as `setfacl -m u:<uid>:r` writes it:
-        /// version 2, then (tag, permissions, id) for the owner, the user, the owning group,
-        /// the mask and the others (linux/posix_acl_xattr.h).
+        /// 同时允许用户 `uid` 读取的 POSIX ACL，与 `setfacl -m u:<uid>:r` 写出的一样：版本 2，
+        /// 然后依次是所有者、该用户、所属组、mask 与其他人的（tag、权限、id）
+        /// （linux/posix_acl_xattr.h）。
         #[cfg(target_os = "linux")]
         fn acl_with_reader(uid: u32) -> Vec<u8> {
             const UNDEFINED: u32 = u32::MAX;
@@ -487,8 +470,8 @@ mod tests {
             std::fs::write(&path, "old").unwrap();
             let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
             let acl = acl_with_reader(65534);
-            // SAFETY: both strings end with NUL and outlive the call, and `acl` holds the
-            // `acl.len()` bytes the call reads.
+            // SAFETY: 两个字符串都以 NUL 结尾且活过这次调用，`acl` 存有调用读取的 `acl.len()`
+            // 字节。
             let set = unsafe {
                 libc::setxattr(
                     c_path.as_ptr(),
@@ -499,7 +482,7 @@ mod tests {
                 )
             };
             if set != 0 {
-                // A file system without ACLs: a new file loses none.
+                // 不支持 ACL 的文件系统：新文件不会丢失任何 ACL。
                 return;
             }
             let before = inode(&path);
@@ -539,7 +522,7 @@ mod tests {
 
             let written = overwrite_regular_file(&path, b"new");
 
-            // Writable again, for the temporary directory to be removed.
+            // 恢复可写，以便删除临时目录。
             set_mode(&locked, 0o755);
             written.unwrap();
             assert_eq!(read(&path), "new");

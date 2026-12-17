@@ -1,10 +1,9 @@
-//! Directories that only this user may read.
+//! 只有本用户能读的目录。
 
 use std::path::Path;
 
-/// Create `directory` and its missing parents so that on Unix only this user may read, list
-/// or enter them, as for session files, which hold the conversation and tool output. A
-/// directory that exists keeps its permissions.
+/// 创建 `directory` 及缺少的上级目录，在 Unix 上只有本用户能读取、列出或进入，
+/// 例如存放会话文件的目录：会话文件里有对话与工具输出。已存在的目录保持原有权限。
 pub fn create_private_dir(directory: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);

@@ -1,5 +1,5 @@
-//! The OpenAI-compatible provider over real HTTP against a local fake server: SSE parsing,
-//! tool results sent back, retries, timeouts, and cancellation. No network or API key needed.
+//! OpenAI 兼容 provider 经真实 HTTP 对接本地假服务器：SSE 解析、回传工具结果、重试、超时与取消。
+//! 不需要网络或 API key。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +18,7 @@ use zx_agent::transcript::TranscriptHeader;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::{RunnerSetup, Seed, Start, config, fast_retry, request_ids};
 
-/// A runner whose provider talks to `server`, with a bash tool and a one-line system prompt.
+/// 一个 runner，其 provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
 fn setup(server: &MockServer, idle_timeout: Duration) -> RunnerSetup {
     setup_with_provider(
         server,
@@ -310,7 +310,7 @@ async fn a_stream_that_ends_without_a_finish_reason_broke_off_and_is_tried_again
 
 #[tokio::test]
 async fn a_stream_cut_off_inside_a_line_broke_off_and_is_tried_again() {
-    // As a gateway cuts a stream: in the middle of an event's line, not between lines.
+    // 像网关切断流那样：切在某个事件的行中间，而不是行与行之间。
     let cut_off = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
         data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"part\"}}]}\n\n\
         data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ial";
@@ -359,8 +359,7 @@ async fn an_unknown_finish_reason_is_a_provider_error_not_a_completed_answer() {
     );
 }
 
-/// A complete `200 OK` response with a JSON body, as a gateway or a non-streaming server
-/// sends it.
+/// 带 JSON 正文的完整 `200 OK` 响应，像网关或不支持流式的服务器发送的那样。
 fn json_ok(body: &serde_json::Value) -> Reply {
     let body = body.to_string();
     Reply::Raw(format!(
@@ -391,7 +390,7 @@ async fn an_error_object_under_a_success_status_is_reported() {
 
 #[tokio::test]
 async fn a_whole_answer_instead_of_a_stream_is_named_in_the_error() {
-    // A server that ignores `stream: true`.
+    // 忽略 `stream: true` 的服务器。
     let server = MockServer::start(vec![json_ok(&json!({
         "object": "chat.completion",
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}]
@@ -414,7 +413,7 @@ async fn a_whole_answer_instead_of_a_stream_is_named_in_the_error() {
 
 #[tokio::test]
 async fn tool_call_round_trip_over_http() {
-    // The arguments arrive in two fragments, as real servers send them.
+    // 参数分两段到达，与真实服务器发送的方式一样。
     let server = MockServer::start(vec![
         Reply::Sse(vec![
             json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"Checking."}}]}),
@@ -501,8 +500,7 @@ async fn a_stalled_stream_fails_after_the_idle_timeout() {
 #[tokio::test]
 async fn cancelling_mid_stream_keeps_the_text_received_so_far() {
     let server = MockServer::start(vec![Reply::Stall(vec![text_chunk("partial")])]).await;
-    // Cancelled at the first streamed delta, to cancel a response mid-stream without
-    // depending on timing.
+    // 在第一个流式增量时取消，这样不依赖时序就能在流中途取消响应。
     let (runner, _) = setup(&server, Duration::from_secs(10))
         .build_with(|event: &Event, session: &Session| {
             if matches!(event.event, EventKind::MessageUpdate { .. }) {
@@ -524,7 +522,7 @@ async fn cancelling_mid_stream_keeps_the_text_received_so_far() {
     );
 }
 
-/// A summary that cites the first record the summary request reads.
+/// 引用摘要请求读到的第一条记录的摘要。
 fn summary_of_the_first_record(body: &serde_json::Value) -> Reply {
     let source = body["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
@@ -540,8 +538,8 @@ fn summary_of_the_first_record(body: &serde_json::Value) -> Reply {
 
 #[tokio::test]
 async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
-    // An HTTP 400 with the code, over the real provider. Each status, code and wording the
-    // provider classifies is covered by the unit tests of zx-ai-openai's `failure/kind.rs`.
+    // 经由真实 provider 的带错误码的 HTTP 400。provider 归类的每种状态、错误码与措辞由 zx-ai-openai
+    // 的 `failure/kind.rs` 中的单元测试覆盖。
     let server = MockServer::start(vec![
         Reply::Status(
             400,
@@ -572,7 +570,7 @@ async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
     assert_eq!(server.requests().len(), 3);
 }
 
-/// Hands out `key-1`, `key-2`, ... or fails after `until` keys.
+/// 依次给出 `key-1`、`key-2`、……，或在给出 `until` 个 key 之后失败。
 struct RotatingKeys {
     issued: std::sync::atomic::AtomicUsize,
     until: usize,
@@ -621,7 +619,7 @@ async fn custom_headers_and_a_dynamic_api_key_reach_every_request() {
     }
 }
 
-/// A key source that never answers, such as a token service that stopped responding.
+/// 从不应答的 key 来源，例如停止响应的 token 服务。
 struct SilentKeys;
 
 #[async_trait::async_trait]
@@ -720,7 +718,7 @@ async fn the_cache_key_is_sent_as_prompt_cache_key_only_when_the_provider_is_tol
     let (runner, _) = setup.build().await;
     runner.run("go").await;
     assert_eq!(server.requests()[0].body["prompt_cache_key"], "session-42");
-    // The audit replays the request with its key.
+    // 审计重放出的请求带着它的缓存键。
     let transcript = runner.transcript();
     let replayed = transcript.replay_request(&request_ids(&transcript)[0]).unwrap();
     assert_eq!(replayed.0.cache_key.as_deref(), Some("session-42"));
@@ -756,7 +754,7 @@ async fn the_output_limit_is_sent_in_the_field_the_provider_is_told_to_use() {
     assert!(body.get("max_tokens").is_none(), "{body}");
 }
 
-/// A new session in memory whose ID is `session-42`.
+/// 内存中一个 ID 为 `session-42` 的新会话。
 async fn session_42() -> Start {
     let seed = Seed::in_memory(TranscriptHeader {
         id: "session-42".into(),

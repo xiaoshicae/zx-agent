@@ -6,8 +6,7 @@ use super::*;
 use crate::OpenAiCompatible;
 use crate::config::{MaxTokensField, OpenAiConfig, RESERVED_FIELDS};
 
-/// The options of a provider that sends system prompt changes as `system_updates` says and
-/// leaves every other setting at its default.
+/// 一个 provider 的选项：按 `system_updates` 发送系统提示词改动，其他设置都取默认值。
 fn options(system_updates: SystemUpdates) -> BodyOptions {
     BodyOptions {
         system_updates,
@@ -15,13 +14,12 @@ fn options(system_updates: SystemUpdates) -> BodyOptions {
     }
 }
 
-/// The body of `request` to the provider `p`, written as `options` say.
+/// 按 `options` 写出的、发给 provider `p` 的 `request` 的请求体。
 fn body_of(request: &Request, options: &BodyOptions) -> Value {
     build_body(request, options, "p")
 }
 
-/// A provider named `p` that writes bodies as `body` says. Its address and key are not part
-/// of what a request records.
+/// 名为 `p`、按 `body` 写请求体的 provider。它的地址与 key 不在请求的记录之内。
 fn provider(body: BodyOptions) -> OpenAiCompatible {
     OpenAiCompatible::new(OpenAiConfig {
         base_url: "https://example.invalid/v1".into(),
@@ -67,7 +65,7 @@ fn body_pairs_tool_calls_with_results() {
             usage: None,
         })
     };
-    // `b` lost its result (cancelled run); `z` has no call.
+    // `b` 丢了结果（运行被取消）；`z` 没有对应的调用。
     let messages = vec![
         system(&[("preamble", Some("sys"))]),
         Message::user("go"),
@@ -154,7 +152,7 @@ fn system(changes: &[(&str, Option<&str>)]) -> Message {
     })
 }
 
-/// `(role, content)` of every message the request sends.
+/// 请求发送的每条消息的 `(role, content)`。
 fn sent(messages: Vec<Message>, system_updates: SystemUpdates) -> Vec<(String, String)> {
     let body = body_of(&Request::new("m", messages), &options(system_updates));
     body["messages"]
@@ -168,7 +166,7 @@ fn sent(messages: Vec<Message>, system_updates: SystemUpdates) -> Vec<(String, S
         .collect()
 }
 
-/// A session resumed with a new start time.
+/// 以新的开始时间恢复的会话。
 fn resumed() -> Vec<Message> {
     vec![
         system(&[("preamble", Some("Do it.")), ("environment", Some("t1"))]),
@@ -228,7 +226,7 @@ fn text(text: &str) -> ContentBlock {
     ContentBlock::Text { text: text.into() }
 }
 
-/// The assistant entries of a request to provider `p`, model `m`.
+/// 发给 provider `p`、模型 `m` 的请求中的 assistant 条目。
 fn assistant_entries(messages: Vec<Message>) -> Vec<Value> {
     let body = body_of(&Request::new("m", messages), &options(SystemUpdates::default()));
     body["messages"]
@@ -258,7 +256,7 @@ fn drops_reasoning_from_other_models() {
     assert!(entries[0].get("reasoning_content").is_none());
 }
 
-/// A history in which only the first answer carries reasoning.
+/// 只有第一个回答带推理的历史。
 fn partly_reasoned() -> Request {
     Request::new(
         "m",
@@ -283,8 +281,7 @@ fn second_answer(body: &Value) -> &Value {
 
 #[test]
 fn fills_empty_reasoning_once_the_history_carries_some_when_asked() {
-    // A thinking-mode server rejects a history in which a response without reasoning
-    // lacks the field.
+    // thinking 模式的服务端会拒绝这样的历史：没有推理的响应缺少该字段。
     let filling = BodyOptions {
         fill_missing_reasoning: true,
         ..BodyOptions::default()
@@ -394,7 +391,7 @@ fn replay_rejects_unknown_conversion_options() {
         Value::Null,
         json!({"format": "other", "version": 3, "systemUpdates": "collapse"}),
         json!({"format": "openai-chat-completions", "version": 4, "systemUpdates": "collapse"}),
-        // An older version is not replayed either.
+        // 较旧的版本也不重放。
         json!({"format": "openai-chat-completions", "version": 2, "systemUpdates": "collapse"}),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "sideways"}),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "collapse", "extra": 1}),
@@ -430,7 +427,7 @@ fn extra_fields_go_into_the_body_and_the_recorded_options() {
         recorded["extraFields"],
         json!({"thinking": {"type": "disabled"}, "reasoning_effort": "low"})
     );
-    // The audit rebuilds the body that was sent.
+    // 审计重建出当时发送的请求体。
     assert_eq!(replay_body(&request, "p", &recorded).unwrap(), body);
 }
 
@@ -470,7 +467,7 @@ fn reasoned(reasoning: Option<Reasoning>, format: ReasoningFormat) -> Value {
     body_of(&request, &options)
 }
 
-/// The body's reasoning fields, so that assertions do not depend on the rest.
+/// 请求体中的推理字段，使断言不依赖其余部分。
 fn reasoning_fields(body: &Value) -> Value {
     let mut fields = Map::new();
     for field in ["reasoning_effort", "thinking", "reasoning"] {
@@ -518,7 +515,7 @@ fn each_reasoning_format_writes_its_own_fields() {
             "{format:?} {level}"
         );
     }
-    // Without a level nothing is sent, whatever the format.
+    // 没有级别时什么也不发送，不论格式如何。
     for format in [
         ReasoningFormat::Effort,
         ReasoningFormat::Thinking,
@@ -638,7 +635,7 @@ fn the_cache_key_is_sent_only_when_enabled_and_replays() {
         replay_body(&request, provider.name(), &provider.provider_options()).unwrap(),
         on
     );
-    // Without a key there is nothing to send, whatever the setting.
+    // 没有缓存键就没有可发送的，不论设置如何。
     let keyless = body_of(&replayable_request(), &keyed);
     assert!(keyless.get("prompt_cache_key").is_none());
 }
@@ -667,7 +664,7 @@ fn the_output_limit_is_written_in_the_chosen_field_and_replays() {
     assert_eq!(recorded["maxTokensField"], "max_completion_tokens");
     assert_eq!(replay_body(&request, "p", &recorded).unwrap(), body);
 
-    // Without a limit neither field is sent, whichever is chosen.
+    // 没有上限时两个字段都不发送，不论选了哪个。
     let unlimited = Request {
         max_tokens: None,
         ..replayable_request()
@@ -679,7 +676,7 @@ fn the_output_limit_is_written_in_the_chosen_field_and_replays() {
     );
 }
 
-/// An image with a stand-in for its data, which the conversion does not read.
+/// 数据用替身代替的图片，转换不读取数据。
 fn png() -> Image {
     Image {
         mime_type: "image/png".into(),
@@ -687,12 +684,12 @@ fn png() -> Image {
     }
 }
 
-/// The content part of [`png`].
+/// [`png`] 的内容片段。
 fn png_part() -> Value {
     json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}})
 }
 
-/// A request of `messages` to a model that takes images when `takes_images` says so.
+/// 发送 `messages` 的请求，`takes_images` 为真时模型接受图片。
 fn image_request(messages: Vec<Message>, takes_images: bool) -> Request {
     Request {
         takes_images,
@@ -700,7 +697,7 @@ fn image_request(messages: Vec<Message>, takes_images: bool) -> Request {
     }
 }
 
-/// An answer of `p` that calls `read` once for each of `ids`.
+/// `p` 的一个回答，对 `ids` 中的每一个调用一次 `read`。
 fn reads(ids: &[&str]) -> Message {
     let calls = ids
         .iter()
@@ -716,7 +713,7 @@ fn reads(ids: &[&str]) -> Message {
     Message::Assistant(AssistantMessage::new("p", "m", StopReason::ToolUse, calls))
 }
 
-/// The result of the call `id`: `content` and an image.
+/// 调用 `id` 的结果：`content` 与一张图片。
 fn image_result(id: &str, content: &str) -> Message {
     Message::ToolResult(ToolResultMessage {
         tool_call_id: id.into(),

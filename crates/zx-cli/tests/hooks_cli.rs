@@ -1,4 +1,4 @@
-//! Hook wiring in the CLI, exercised only against the local mock server.
+//! CLI 中钩子的接线，只对本地 mock 服务器测试。
 
 mod common;
 
@@ -71,7 +71,7 @@ async fn a_key_written_in_config_toml_is_sent_and_redacted_as_one_from_a_variabl
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let requests = server.requests();
-    // The headers are lowercased as received.
+    // 收到的头部名已转为小写。
     assert!(
         requests[0].head.contains(&format!("authorization: bearer {KEY}")),
         "{}",
@@ -82,13 +82,13 @@ async fn a_key_written_in_config_toml_is_sent_and_redacted_as_one_from_a_variabl
     assert!(!stdout(&output).contains(KEY));
 }
 
-/// `zx-agent run` with bash against `server`, in `dir`.
+/// 在 `dir` 中带 bash 对 `server` 执行 `zx-agent run`。
 fn run_bash(server: &MockServer, dir: &Path) -> Command {
     run_bash_redacting(server, dir, &[])
 }
 
-/// `zx-agent run` with bash against `server`, in `dir`, with `secret_files` in the
-/// `secretFiles` of a config.toml in a zx-agent home of `dir`.
+/// 在 `dir` 中带 bash 对 `server` 执行 `zx-agent run`，`dir` 的 zx-agent 主目录里有 config.toml，其
+/// `secretFiles` 为 `secret_files`。
 fn run_bash_redacting(server: &MockServer, dir: &Path, secret_files: &[&Path]) -> Command {
     let home = dir.join(".zx-agent-home");
     let files: Vec<String> = secret_files
@@ -197,7 +197,7 @@ async fn a_secret_file_too_large_to_match_is_a_configuration_error() {
     let secrets = dir.path().join("secrets");
     std::fs::create_dir(&secrets).unwrap();
     std::fs::write(secrets.join("token"), "token-a").unwrap();
-    // Larger than any one tool output, so it could never be matched whole.
+    // 比任何一次工具输出都大，所以永远不可能整体匹配到。
     std::fs::write(secrets.join("bundle"), "x".repeat(64 * 1024 + 1)).unwrap();
     let server = MockServer::start(vec![Reply::text("never")]).await;
 
@@ -220,8 +220,7 @@ async fn a_failed_redaction_is_reported_in_text_output() {
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("token");
     std::fs::write(&token, "token-value").unwrap();
-    // The command grows the secret file past the limit: redaction fails and discards the
-    // output.
+    // 命令让密钥文件增长到超过上限：脱敏失败，丢弃输出。
     let server = MockServer::start(vec![
         Reply::bash("c", "head -c 70000 /dev/zero | tr '\\0' x > token; echo hi"),
         Reply::text("done"),
@@ -271,7 +270,7 @@ async fn hook_failures_name_the_built_in_hook_in_jsonl_events() {
             )
         })
         .collect();
-    // A fixed name, not the type name, whose form Rust does not guarantee.
+    // 一个固定的名字，而不是类型名，因为 Rust 不保证类型名的形式。
     assert_eq!(failures, [("redact_secrets".to_string(), "after_tool".to_string())]);
 }
 
@@ -302,7 +301,7 @@ async fn a_short_secret_is_reported_at_startup_and_still_redacted() {
         "{stderr}"
     );
     assert!(notice[0].contains("shorter than 8 characters"), "{stderr}");
-    // The notice never shows the value itself, and the value is still redacted.
+    // 提示里从不显示值本身，而且值仍会被脱敏。
     assert!(!notice[0].contains("admin"), "{stderr}");
     let messages = server.requests()[1].body["messages"].to_string();
     assert!(messages.contains("user=[REDACTED]"), "{messages}");

@@ -1,5 +1,4 @@
-//! What the tests of the stores share: a database for each test, in a schema of its own, and
-//! more replicas of it.
+//! 各存储的测试共用的部分：每个测试一个数据库，放在它自己的 schema 里，以及它的更多副本。
 
 use std::sync::Arc;
 
@@ -8,11 +7,11 @@ use zx_util::random::random_u64;
 
 use super::Database;
 
-/// The variable that names the Postgres the tests use; without it they are skipped.
+/// 指定测试所用 Postgres 的变量；没有它时测试跳过。
 const URL_VAR: &str = "ZX_TEST_POSTGRES_URL";
 
-/// The database at `ZX_TEST_POSTGRES_URL`, in a new schema of its own, its tables made; it
-/// leads in no term yet. `None`, said on stderr, when the variable is not set.
+/// `ZX_TEST_POSTGRES_URL` 处的数据库，放在它自己的新 schema 里，表已建好；
+/// 它还没有在任何任期内为主。变量没有设置时为 `None`，并在 stderr 上说明。
 pub(super) async fn database() -> Option<Arc<Database>> {
     let Some(url) = std::env::var(URL_VAR).ok().filter(|url| !url.is_empty()) else {
         eprintln!("{URL_VAR} is not set: this test of the Postgres stores is skipped");
@@ -30,8 +29,8 @@ pub(super) async fn database() -> Option<Arc<Database>> {
     Some(Database::open(config).await.expect("the tables are made"))
 }
 
-/// As [`database`], leading in a term of its own, so that its writes go through. It holds no
-/// lock: the tests of the stores need only the term.
+/// 同 [`database`]，但在它自己的一个任期内为主，这样它的写入能通过。它不持锁：
+/// 各存储的测试只需要任期。
 pub(super) async fn leading() -> Option<Arc<Database>> {
     let database = database().await?;
     let client = database.client().await.unwrap();
@@ -43,8 +42,7 @@ pub(super) async fn leading() -> Option<Arc<Database>> {
     Some(database)
 }
 
-/// Another replica of the deployment `database` serves: the same tables, through a
-/// connection of its own, leading in no term yet.
+/// `database` 所服务的部署的另一个副本：同样的表，经它自己的连接访问，还没有在任何任期内为主。
 pub(super) async fn replica(database: &Database) -> Arc<Database> {
     Database::open(database.config.clone())
         .await

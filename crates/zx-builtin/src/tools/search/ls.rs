@@ -1,4 +1,4 @@
-//! The `ls` tool: the entries of one directory.
+//! `ls` 工具：一个目录中的条目。
 
 use std::sync::Arc;
 
@@ -12,13 +12,13 @@ use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 use crate::tools::parse_args;
 
-/// Entries shown by default (pi: ls's `DEFAULT_LIMIT`).
+/// 默认显示的条目数（pi: ls 的 `DEFAULT_LIMIT`）。
 const DEFAULT_LIMIT: usize = 500;
 
-/// Lists a directory.
+/// 列出一个目录。
 pub struct LsTool {
-    /// Where the listing runs, and so what it must not see: on this machine, the variables in
-    /// [`LocalExecutor::hidden_env`]. Defaults to this machine, hiding nothing.
+    /// 列目录在哪里运行，因而它不能看到什么：在本机上是 [`LocalExecutor::hidden_env`] 中的变量。
+    /// 默认为本机，不隐藏任何东西。
     pub executor: Arc<dyn Executor>,
 }
 
@@ -40,17 +40,17 @@ struct Args {
 }
 
 impl Args {
-    /// The arguments of a call, checked, and the most entries it shows.
+    /// 检查过的调用参数，以及调用最多显示的条目数。
     fn parse(args: &Value) -> Result<(Self, usize), String> {
         let args: Self = parse_args(args)?;
         let limit = limit_or(args.limit, DEFAULT_LIMIT)?;
         Ok((args, limit))
     }
 
-    /// The shell script: the directory's entries, sorted, at most `limit + 1` of them.
+    /// shell 脚本：目录中的条目，已排序，最多 `limit + 1` 个。
     fn script(&self, limit: usize) -> String {
         let path = quote(search_path(self.path.as_deref()));
-        // -A: dotfiles without . and ..; -p: '/' after directories; -1: one per line.
+        // -A：列出点文件但不含 . 与 ..；-p：目录后加 '/'；-1：每行一个。
         format!("LC_ALL=C ls -1Ap -- {path} | {}", first_lines(limit))
     }
 }

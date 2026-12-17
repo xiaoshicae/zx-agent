@@ -1,6 +1,6 @@
-//! A fake Feishu open platform: the token, long-connection endpoint, message and bot APIs,
-//! the images of messages, and long connections the test drives frame by frame. Frames are encoded here independently
-//! of the channel's own codec, so that a mistake mirrored in both cannot go unnoticed.
+//! 假的飞书开放平台：token、长连接端点、消息与机器人 API、消息里的图片，
+//! 以及由测试逐帧驱动的长连接。这里的帧编码独立于通道自己的编解码器，
+//! 这样两边犯同样的错误也不会被漏掉。
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -16,62 +16,61 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::WAIT;
 use crate::http::{read_request, response, response_bytes};
 
-/// One API call.
+/// 一次 API 调用。
 #[derive(Clone, Debug)]
 pub struct Call {
-    /// Which API: token, endpoint, create, reply, edit, patch, resource, get (one message),
-    /// list (the messages of a chat or topic), bot (the bot's information) or upload (a file
-    /// for a file message).
+    /// 哪个 API：token、endpoint、create、reply、edit、patch、resource、get（一条消息）、
+    /// list（一个聊天或话题的消息）、bot（机器人的信息）或 upload（文件消息用的文件）。
     pub route: &'static str,
-    /// Path and query.
+    /// 路径与查询参数。
     pub path: String,
-    /// The `Authorization` header; empty without one.
+    /// `Authorization` 请求头；没有时为空。
     pub authorization: String,
-    /// The `Locale` header.
+    /// `Locale` 请求头。
     pub locale: Option<String>,
-    /// The `Content-Type` header.
+    /// `Content-Type` 请求头。
     pub content_type: Option<String>,
-    /// The JSON body; `Null` when the body was empty or is not JSON.
+    /// JSON 请求体；请求体为空或不是 JSON 时为 `Null`。
     pub body: Value,
-    /// The body as sent, such as the form of an upload.
+    /// 发送时的原始请求体，例如上传的表单。
     pub bytes: Vec<u8>,
 }
 
-/// A scripted answer to one call of a route.
+/// 对某条路由的一次调用预先编排的回答。
 #[derive(Clone, Debug)]
 pub enum Answer {
-    /// Status 200 with this body.
+    /// 状态 200，带这个响应体。
     Json(Value),
-    /// Status 200 with this non-zero code.
+    /// 状态 200，带这个非零的 code。
     Code(i64),
-    /// This HTTP status, with this code in the body.
+    /// 这个 HTTP 状态，响应体里带这个 code。
     Status(u16, i64),
-    /// Status 429 with the gateway's code and this reset time.
+    /// 状态 429，带网关的 code 与这个重置时间。
     RateLimited {
-        /// The `x-ogw-ratelimit-reset` header: seconds until the limit resets.
+        /// `x-ogw-ratelimit-reset` 响应头：距离限额重置的秒数。
         reset_secs: u64,
     },
 }
 
-/// A running fake Feishu: its API and its long connections, on local ports.
+/// 运行中的假飞书：它的 API 与长连接，都在本地端口上。
 pub struct FakeFeishu {
-    /// Pass as the channel's API base.
+    /// 作为通道的 API 基址传入。
     pub api_base: String,
-    /// Pass as the channel's token URL.
+    /// 作为通道的 token URL 传入。
     pub token_url: String,
     calls: Arc<Mutex<Vec<Call>>>,
     called: Arc<Notify>,
     scripted: Arc<Mutex<HashMap<&'static str, VecDeque<Answer>>>>,
-    /// The images of messages, by key.
+    /// 消息里的图片，按 key 存放。
     images: Images,
     sockets: mpsc::UnboundedReceiver<Socket>,
 }
 
-/// Images by key.
+/// 按 key 存放的图片。
 type Images = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
 impl FakeFeishu {
-    /// Start with this ping interval in the connection settings it hands out.
+    /// 启动，下发的连接设置里使用这个 ping 间隔。
     pub async fn start(ping_secs: u64) -> Self {
         let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let socket_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -124,18 +123,17 @@ impl FakeFeishu {
         }
     }
 
-    /// Keep the image `key` with `bytes`, which the message resource API gives for any
-    /// message.
+    /// 以 `bytes` 保存图片 `key`，消息资源 API 对任何消息都返回它。
     pub fn image(&self, key: &str, bytes: Vec<u8>) {
         self.images.lock().unwrap().insert(key.to_string(), bytes);
     }
 
-    /// Answer the next calls of `route` this way, in order, before answering normally.
+    /// 对 `route` 接下来的调用依次这样回答，之后再正常回答。
     pub fn script(&self, route: &'static str, answers: Vec<Answer>) {
         self.scripted.lock().unwrap().entry(route).or_default().extend(answers);
     }
 
-    /// The next long connection.
+    /// 下一条长连接。
     pub async fn socket(&mut self) -> Socket {
         tokio::time::timeout(WAIT, self.sockets.recv())
             .await
@@ -143,7 +141,7 @@ impl FakeFeishu {
             .expect("the listener is alive")
     }
 
-    /// The calls of `route` so far, in order.
+    /// 到目前为止对 `route` 的调用，按顺序排列。
     pub fn calls(&self, route: &str) -> Vec<Call> {
         self.calls
             .lock()
@@ -154,7 +152,7 @@ impl FakeFeishu {
             .collect()
     }
 
-    /// Wait until `route` was called at least `count` times, and return its calls.
+    /// 等到 `route` 被调用至少 `count` 次，返回这些调用。
     pub async fn wait_for(&self, route: &str, count: usize) -> Vec<Call> {
         tokio::time::timeout(WAIT, async {
             loop {
@@ -176,23 +174,23 @@ struct Settings {
     ping_secs: u64,
 }
 
-/// One long connection, from the server's side.
+/// 服务端看到的一条长连接。
 pub struct Socket {
     stream: WebSocketStream<TcpStream>,
 }
 
 impl Socket {
-    /// Send `frame` to the client, encoded.
+    /// 把 `frame` 编码后发给客户端。
     pub async fn send(&mut self, frame: &TestFrame) {
         self.send_bytes(frame.encode()).await;
     }
 
-    /// Send `bytes` as one binary message, as they are: for what is not a frame.
+    /// 把 `bytes` 原样作为一条二进制消息发送：用于发送不是帧的内容。
     pub async fn send_bytes(&mut self, bytes: Vec<u8>) {
         self.stream.send(Message::binary(bytes)).await.unwrap();
     }
 
-    /// The next frame from the client.
+    /// 客户端发来的下一帧。
     pub async fn receive(&mut self) -> TestFrame {
         loop {
             let message = tokio::time::timeout(WAIT, self.stream.next())
@@ -208,7 +206,7 @@ impl Socket {
         }
     }
 
-    /// The next data frame from the client, skipping its pings.
+    /// 客户端发来的下一个数据帧，跳过其中的 ping。
     pub async fn receive_data(&mut self) -> TestFrame {
         loop {
             let frame = self.receive().await;
@@ -218,43 +216,42 @@ impl Socket {
         }
     }
 
-    /// Close the connection from the server's side.
+    /// 从服务端关闭连接。
     pub async fn close(mut self) {
         self.stream.close(None).await.ok();
     }
 
-    /// Whether the client closed the connection, waiting for it.
+    /// 等待并返回客户端是否关闭了连接。
     pub async fn closed_by_client(&mut self) -> bool {
         crate::http::closed_by_client(&mut self.stream).await
     }
 }
 
-/// A frame as the test sees it: the fields of the protobuf message `pbbp2.Frame` of Feishu's
-/// Go SDK, in its order.
+/// 测试看到的帧：飞书 Go SDK 中 protobuf 消息 `pbbp2.Frame` 的字段，按其顺序排列。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TestFrame {
-    /// `SeqID`.
+    /// `SeqID`。
     pub seq_id: u64,
-    /// `LogID`.
+    /// `LogID`。
     pub log_id: u64,
-    /// The service the frame belongs to.
+    /// 帧所属的服务。
     pub service: i32,
-    /// 0 for a control frame (a ping or a pong), 1 for a data frame.
+    /// 控制帧（ping 或 pong）为 0，数据帧为 1。
     pub method: i32,
-    /// The headers, such as `type` and `message_id`, as key and value.
+    /// 头部，例如 `type` 与 `message_id`，以键值对表示。
     pub headers: Vec<(String, String)>,
-    /// How the payload is encoded.
+    /// 载荷的编码方式。
     pub payload_encoding: String,
-    /// The payload's type.
+    /// 载荷的类型。
     pub payload_type: String,
-    /// The payload, such as an event's JSON.
+    /// 载荷，例如事件的 JSON。
     pub payload: Vec<u8>,
-    /// `LogIDNew`.
+    /// `LogIDNew`。
     pub log_id_new: String,
 }
 
 impl TestFrame {
-    /// A data frame of type `event` carrying `payload`, as fragment `seq` of `sum`.
+    /// 类型为 `event`、承载 `payload` 的数据帧，作为 `sum` 个分片中的第 `seq` 个。
     pub fn event(message_id: &str, sum: usize, seq: usize, payload: &[u8]) -> Self {
         TestFrame {
             seq_id: 7,
@@ -274,7 +271,7 @@ impl TestFrame {
         }
     }
 
-    /// The value of the first header named `key`.
+    /// 第一个名为 `key` 的头部的值。
     pub fn header(&self, key: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -393,7 +390,7 @@ fn route(method: &str, path: &str) -> &'static str {
     }
 }
 
-/// What answers one connection to the API.
+/// 应答一条 API 连接的部分。
 struct Answering {
     settings: Settings,
     log: Arc<Mutex<Vec<Call>>>,
@@ -450,8 +447,8 @@ impl Answering {
         stream.shutdown().await.ok();
     }
 
-    /// The image a resource path names, `…/resources/<key>?type=image`; as Feishu does, a
-    /// refusal in JSON for one it does not keep.
+    /// 资源路径 `…/resources/<key>?type=image` 所指的图片；没有保存这张图片时，像飞书那样返回 JSON
+    /// 格式的拒绝。
     fn image(&self, path: &str) -> Vec<u8> {
         let key = path
             .rsplit_once("/resources/")
@@ -468,7 +465,7 @@ impl Answering {
     }
 }
 
-/// What Feishu answers when the call succeeds.
+/// 调用成功时飞书的回答。
 fn normal(route: &str, settings: &Settings, posted: &Mutex<u64>) -> Value {
     match route {
         "token" => json!({"code": 0, "access_token": "t-1", "expires_in": 7200, "token_type": "Bearer"}),
@@ -483,7 +480,7 @@ fn normal(route: &str, settings: &Settings, posted: &Mutex<u64>) -> Value {
         }
         "edit" | "patch" => json!({"code": 0, "msg": "success", "data": {}}),
         "upload" => json!({"code": 0, "msg": "success", "data": {"file_key": "file_v2_1"}}),
-        // A message of nobody's with nothing in it, sent at the start of time.
+        // 一条不属于任何人、没有内容的消息，发送于时间的起点。
         "get" => json!({"code": 0, "msg": "success", "data": {"items": [{
             "message_id": "om_0", "create_time": "0", "msg_type": "text",
             "body": {"content": json!({"text": ""}).to_string()},

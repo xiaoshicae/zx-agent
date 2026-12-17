@@ -1,25 +1,19 @@
-//! Commands and files inside one Docker container, isolated from this machine.
+//! 一个 Docker 容器里的命令与文件，与本机隔离。
 //!
-//! The container is the sandbox, and inside it the agent may do what its user may: by
-//! default the workspace and the container's own files are writable and the network is
-//! Docker's default bridge. The walls stay: no privileged mode, no Docker socket, no host
-//! network or PID namespace, no capabilities, none of the agent's environment. A stricter
-//! sandbox, with a read-only workspace or root and no network, is a setting. Its PID 1
-//! reads the stdin of the attached `docker run` client that the executor owns. Dropping the
-//! executor kills the client, and if the agent dies the pipe closes; either way the
-//! container is removed (`--rm`).
+//! 容器就是沙箱，agent 在里面可以做它的用户能做的事：默认情况下工作区与容器自己的文件可写，网络是
+//! Docker 默认的 bridge。隔离墙始终保留：没有特权模式、没有 Docker socket、不共享宿主机的网络或 PID
+//! 命名空间、没有 capability、不继承 agent 的环境变量。更严格的沙箱（只读的工作区或根文件系统、
+//! 没有网络）通过设置开启。容器的 PID 1 读取执行环境持有的、附着的 `docker run` 客户端的 stdin。
+//! 丢弃执行环境会杀死客户端，agent 死掉时管道也会关闭；两种情况下容器都会被删除（`--rm`）。
 //!
-//! Commands run as a non-root user, while PID 1 and its `cat` run as root without
-//! capabilities. Around every command, a sweep run as the command user kills every process
-//! that user owns (`kill -1`): children that left the process group with `setsid` are
-//! stopped too, nothing the command can write decides what is stopped, and the root processes
-//! that keep the container alive cannot be signalled. Because a sweep would also stop a
-//! concurrent call, the executor runs one command, file read or file write at a time.
+//! 命令以非 root 用户运行，而 PID 1 及其 `cat` 以没有 capability 的 root 运行。每条命令前后，
+//! 以命令用户身份运行一次清扫，杀死该用户拥有的所有进程（`kill -1`）：用 `setsid`
+//! 离开进程组的子进程也会被停止，停止哪些进程不由命令能写的任何东西决定，而维持容器存活的 root
+//! 进程收不到信号。由于清扫也会停止并发的调用，执行环境一次只运行一条命令、一次读文件或一次写文件。
 //!
-//! - `config`: how the container is started and described: its settings and their checks
-//!   (with what the start found about the workspace), its network, and the prompt section
-//!   about it
-//! - `scripts`: the shell scripts that run inside it, and the exit codes they answer with
+//! - `config`：容器怎样启动、怎样描述：它的设置与检查（以及启动时对工作区的发现）、它的网络，
+//!   以及描述它的提示词段落
+//! - `scripts`：在容器里运行的 shell 脚本，以及它们回应的退出码
 
 mod config;
 mod scripts;
@@ -51,17 +45,17 @@ use super::{
 };
 use crate::text::clip;
 
-/// Pause between readiness probes while the container starts.
+/// 容器启动期间两次就绪探测之间的间隔。
 const START_POLL: Duration = Duration::from_millis(100);
-/// Longest wait for one readiness probe.
+/// 一次就绪探测的最长等待时间。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Longest wait for one sweep of the command user's processes.
+/// 一次清扫命令用户进程的最长等待时间。
 const SWEEP_TIMEOUT: Duration = Duration::from_secs(10);
-/// The user that PID 1 and its `cat` run as: root without capabilities, so that commands,
-/// which must not run as root, cannot signal the processes that keep the container alive.
+/// PID 1 及其 `cat` 运行所用的用户：没有 capability 的 root，这样命令（不能以 root 运行）
+/// 就无法向维持容器存活的进程发信号。
 const KEEPER_USER: &str = "0:0";
 
-/// Where `docker exec` runs calls: the client program, the container and the command user.
+/// `docker exec` 在哪里运行调用：客户端程序、容器与命令用户。
 #[derive(Clone)]
 struct Target {
     docker: PathBuf,
@@ -69,16 +63,16 @@ struct Target {
     user: String,
 }
 
-/// Whether a script reads its standard input.
+/// 脚本是否读取其标准输入。
 #[derive(Clone, Copy)]
 enum Input {
     Closed,
-    /// Open for the caller to write: `docker exec --interactive`.
+    /// 打开供调用方写入：`docker exec --interactive`。
     Piped,
 }
 
 impl Target {
-    /// `docker exec [--interactive] --user <user> [--workdir <dir>] <container> sh -c <script> <label> <arguments...>`.
+    /// `docker exec [--interactive] --user <user> [--workdir <dir>] <container> sh -c <script> <label> <arguments...>`。
     fn exec<I, S>(&self, workdir: Option<&Path>, input: Input, script: &str, label: &str, arguments: I) -> Command
     where
         I: IntoIterator<Item = S>,
@@ -100,52 +94,46 @@ impl Target {
         command
     }
 
-    /// Kill every process of the command user (see `SWEEP`). A failure leaves them running
-    /// until the container is removed with the agent.
+    /// 杀死命令用户的所有进程（见 `SWEEP`）。失败时它们会一直运行，直到容器随 agent 一起被删除。
     async fn sweep(&self) {
         let mut command = self.exec(None, Input::Closed, SWEEP, "zx-agent-sweep", std::iter::empty::<&str>());
         command.stdout(Stdio::null()).stderr(Stdio::null());
-        // A sweep that fails or does not end in time leaves the processes as described above.
+        // 清扫失败或没有及时结束时，进程的去留如上所述。
         let _ = tokio::time::timeout(SWEEP_TIMEOUT, command.status()).await;
     }
 }
 
-/// Runs commands, and reads and writes files, in one container that lives as long as this
-/// value. Commands run with the image's `bash`, which the start checks for.
+/// 在一个容器里运行命令、读写文件，容器的寿命与这个值相同。命令用镜像里的 `bash` 运行，
+/// 启动时会检查它是否存在。
 pub struct ContainerExecutor {
     target: Target,
-    /// What the container was started with, which its prompt section describes.
+    /// 启动容器所用的设置，容器的提示词段落据此描述它。
     config: ContainerConfig,
-    /// Mounted at the same path.
+    /// 挂载在相同路径。
     workspace: PathBuf,
     platform: Platform,
-    /// Taken by one command, file read or file write at a time, because a sweep stops every
-    /// process of the command user. Shared (`Arc`) with the tasks that outlive the call that
-    /// started them and must wait for their turn like any other call: the cleanup of a
-    /// dropped run, and a file write, which is finished once it has begun.
+    /// 一次只由一条命令、一次读文件或一次写文件取得，因为清扫会停止命令用户的所有进程。
+    /// 与那些比发起它们的调用活得更久、又必须像其他调用一样排队的任务共享（`Arc`）：
+    /// 被丢弃的运行的清理，以及一旦开始就要写完的文件写入。
     turn: Arc<tokio::sync::Mutex<()>>,
-    /// The attached `docker run` client: its open stdin keeps the container running, and
-    /// killing it on drop removes the container.
+    /// 附着的 `docker run` 客户端：它打开的 stdin 维持容器运行，丢弃时杀死它会删除容器。
     _client: Child,
-    /// Drains the client's error output so that it never blocks on a full pipe.
+    /// 排空客户端的错误输出，让它永远不会因管道写满而阻塞。
     _client_stderr: Capture,
 }
 
 impl ContainerExecutor {
-    /// The longest wait for a new container to accept commands.
+    /// 等待新容器开始接受命令的最长时间。
     pub const START_TIMEOUT: Duration = Duration::from_secs(60);
 
-    /// Start a container with `config` that mounts `workspace` at the same path, and check
-    /// that it can run commands. Fails, and removes the container, when the settings are
-    /// invalid ([`ContainerConfig::validate`], whose error the result holds), the workspace is
-    /// not an absolute path that Docker can mount, Docker cannot run, the image is not present
-    /// locally, the container does not accept commands within [`Self::START_TIMEOUT`], the
-    /// image lacks a required program, commands would run as root, or the command user cannot
-    /// use the workspace ([`UnusableWorkspace`], which the result holds too).
+    /// 用 `config` 启动一个容器，把 `workspace` 挂载在相同路径，并检查它能运行命令。
+    /// 以下情况失败并删除容器：设置无效（[`ContainerConfig::validate`]，结果中带有它的错误）、
+    /// 工作区不是 Docker 能挂载的绝对路径、Docker 无法运行、镜像不在本地、容器在
+    /// [`Self::START_TIMEOUT`] 内不接受命令、镜像缺少必需的程序、命令会以 root 运行，
+    /// 或者命令用户无法使用工作区（[`UnusableWorkspace`]，结果中同样带有它）。
     ///
-    /// Everything in the workspace is readable inside the container, and with
-    /// [`Access::ReadWrite`] changeable, so keep files the container must not read or change,
-    /// such as the session file, elsewhere.
+    /// 工作区里的一切在容器内都可读，使用 [`Access::ReadWrite`] 时还可修改，
+    /// 所以容器不能读取或修改的文件（例如会话文件）要放在别处。
     pub async fn start(config: ContainerConfig, workspace: &Path) -> Result<Self> {
         config.validate()?;
         check_workspace(workspace)?;
@@ -197,23 +185,20 @@ impl ContainerExecutor {
         })
     }
 
-    /// The container's name, for example to find it with `docker ps`.
+    /// 容器的名字，例如用来在 `docker ps` 里找到它。
     pub fn name(&self) -> &str {
         &self.target.name
     }
 }
 
-/// The longest wait for one file read or write: a FIFO swapped in after the checks would
-/// otherwise block it.
+/// 一次读文件或写文件的最长等待时间：否则在检查之后换进来的 FIFO 会让它阻塞。
 const FILE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Run the file script `command` that does `verb` (`read` or `write`) to `path`, within
-/// [`FILE_TIMEOUT`]. `transfer` takes the pipes it needs from the started script and moves the
-/// file's bytes through them; then the script's exit status and error output are collected.
-/// Returns the status, what `transfer` returned and the error output.
+/// 在 [`FILE_TIMEOUT`] 内运行对 `path` 执行 `verb`（`read` 或 `write`）的文件脚本 `command`。
+/// `transfer` 从启动的脚本上取得所需的管道，经由它们传送文件的字节；
+/// 之后收集脚本的退出状态与错误输出。返回该状态、`transfer` 的返回值与错误输出。
 ///
-/// The caller holds the executor's turn meanwhile: a sweep for a command would also stop
-/// this script.
+/// 在此期间调用方持有执行环境的轮次：为命令做的清扫也会停止这个脚本。
 async fn file_script<T, F>(
     mut command: Command,
     verb: &str,
@@ -242,21 +227,20 @@ where
     })?
 }
 
-/// Write `contents` to `path` with the write script `command`, as
-/// [`Executor::write_file`] describes for this executor. The caller holds the executor's
-/// turn meanwhile.
+/// 用写入脚本 `command` 把 `contents` 写到 `path`，方式如 [`Executor::write_file`]
+/// 对这个执行环境的描述。在此期间调用方持有执行环境的轮次。
 async fn write_script(command: Command, path: &Path, contents: &[u8]) -> Result<(), String> {
     let write = |child: &mut Child| {
         let stdin = child.stdin.take();
         async move {
             if let Some(mut stdin) = stdin {
-                // A script that refused the path exits without reading; its status explains why.
+                // 拒绝该路径的脚本不读取输入就退出；它的状态说明了原因。
                 if let Err(error) = stdin.write_all(contents).await
                     && error.kind() != std::io::ErrorKind::BrokenPipe
                 {
                     return Err(format!("cannot write {}: {error}", path.display()));
                 }
-                // Dropping stdin closes it, which ends `cat`.
+                // 丢弃 stdin 即关闭它，从而结束 `cat`。
             }
             Ok(())
         }
@@ -283,7 +267,7 @@ async fn write_script(command: Command, path: &Path, contents: &[u8]) -> Result<
     }
 }
 
-/// The result of a command that never started because its run was cancelled first.
+/// 因运行先被取消而从未启动的命令的结果。
 fn not_started() -> CommandOutput {
     CommandOutput {
         stdout: Captured::default(),
@@ -294,29 +278,27 @@ fn not_started() -> CommandOutput {
 
 #[async_trait]
 impl Executor for ContainerExecutor {
-    /// One call at a time: see `turn`.
+    /// 一次一个调用：见 `turn`。
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Sequential
     }
 
-    /// The container: its system, as it reported at start, the image, the working directory
-    /// and whether commands may change it, the command user, the network and which of the
-    /// container's own files are writable.
+    /// 容器：启动时报告的系统、镜像、工作目录以及命令能否修改它、命令用户、网络，
+    /// 以及容器自己的哪些文件可写。
     fn environment_section(&self, cwd: &Path) -> String {
         container_section(&self.config, &self.workspace, &self.platform, cwd)
     }
 
     async fn run(&self, request: &ShellCommand<'_>, cancel: &CancellationToken) -> Result<CommandOutput, String> {
-        // Declared before `cleanup`, so that a dropped run releases its turn only after the
-        // cleanup task has been queued for the next one.
+        // 在 `cleanup` 之前声明，这样被丢弃的运行要等清理任务排进下一个轮次之后才释放自己的轮次。
         let _turn = tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(not_started()),
             turn = self.turn.lock() => turn,
         };
-        // An earlier run that was dropped may have left processes whose sweep is still queued.
+        // 之前被丢弃的运行可能留下了进程，对它们的清扫还在排队。
         self.target.sweep().await;
-        // Commands never inherit the agent's environment, so there is nothing to hide from them.
+        // 命令从不继承 agent 的环境变量，所以没有什么要对它们隐藏。
         let mut command = self.target.exec(
             Some(request.cwd),
             Input::Closed,
@@ -333,8 +315,7 @@ impl Executor for ContainerExecutor {
         let stdout = Capture::spawn(child.stdout.take());
         let stderr = Capture::spawn(child.stderr.take());
         let end = await_end(&mut child, request.timeout, cancel).await;
-        // After a normal exit too: background children end with their command, including
-        // ones that started their own session.
+        // 正常退出后也清扫：后台子进程随命令一起结束，包括自己开了新会话的子进程。
         cleanup.finish().await;
         Ok(collect(&mut child, stdout, stderr, end).await)
     }
@@ -369,7 +350,7 @@ impl Executor for ContainerExecutor {
             file_script(command, "read", path, read).await?
         };
         match status.code() {
-            // A length that does not fit in a u64 is over any limit.
+            // 放不进 u64 的长度超过任何上限。
             Some(0) if u64::try_from(bytes.len()).is_ok_and(|read| read <= max_bytes) => Ok(bytes),
             Some(0) => Err(over_limit_error(path, max_bytes)),
             Some(EXIT_DIRECTORY) => Err(directory_read_error(path)),
@@ -399,18 +380,16 @@ impl Executor for ContainerExecutor {
         command.stdout(Stdio::null());
         let turn = Arc::clone(&self.turn);
         let target = path.to_path_buf();
-        // Awaited here, but not aborted when this future is dropped, as a cancelled run
-        // drops its calls: where the script writes in place, it truncates the file before it
-        // writes, and stopping it in between would leave the file empty or cut short. So the
-        // write runs to its end on its own, on the executor's turn like any call, within the
-        // time a write may take.
+        // 在这里等待，但这个 future 被丢弃时（被取消的运行会丢弃它的调用）不中止：
+        // 脚本原地写入时会先截断文件再写，在中间停下会让文件变空或被截短。所以写入独自运行到结束，
+        // 像任何调用一样占用执行环境的轮次，并受写入允许的时长限制。
         let writing = tokio::spawn(async move {
             let _turn = turn.lock_owned().await;
             write_script(command, &target, &contents).await
         });
         match writing.await {
             Ok(written) => written,
-            // The task panicked, or the runtime shut down before it ended.
+            // 任务 panic 了，或者运行时在它结束前关闭了。
             Err(error) => Err(format!(
                 "cannot write {} in the container: the write did not run to its end: {error}",
                 path.display()
@@ -419,8 +398,7 @@ impl Executor for ContainerExecutor {
     }
 }
 
-/// Sweeps the command user's processes when a command ends, including when the run future
-/// is dropped before it does.
+/// 在命令结束时清扫命令用户的进程，包括运行的 future 在命令结束前被丢弃的情况。
 struct Cleanup<'a> {
     executor: &'a ContainerExecutor,
     armed: bool,
@@ -435,16 +413,15 @@ impl Cleanup<'_> {
 
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
-        // Spawning a Tokio task needs a runtime; without one the container's removal with
-        // the agent is the only cleanup, and the next command's own sweep comes first anyway.
+        // 生成 Tokio 任务需要运行时；没有运行时，就只有容器随 agent 删除这一种清理，
+        // 而且下一条命令自己的清扫无论如何都会先执行。
         if !self.armed || tokio::runtime::Handle::try_current().is_err() {
             return;
         }
         let target = self.executor.target.clone();
         let turn = Arc::clone(&self.executor.turn);
-        // The sweep must outlive the dropped run, so it is not awaited. It takes its turn like
-        // a call: the dropped run releases the lock right after this guard, and the sweep can
-        // then never stop a command that started later.
+        // 清扫必须比被丢弃的运行活得更久，所以不等待它。它像调用一样排队取得轮次：
+        // 被丢弃的运行紧接着这个 guard 释放锁，于是清扫永远不会停止之后才开始的命令。
         tokio::spawn(async move {
             let _turn = turn.lock_owned().await;
             target.sweep().await;
@@ -454,11 +431,11 @@ impl Drop for Cleanup<'_> {
 
 enum Probe {
     Ready(Platform),
-    /// The image cannot be used; retrying will not help.
+    /// 镜像无法使用；重试也没用。
     Unusable(String),
-    /// The command user cannot use the workspace; retrying will not help either.
+    /// 命令用户无法使用工作区；重试同样没用。
     Workspace(UnusableWorkspace),
-    /// The container is not accepting commands yet.
+    /// 容器还没有开始接受命令。
     NotReady(String),
 }
 
@@ -499,9 +476,9 @@ async fn probe(target: &Target, config: &ContainerConfig, workspace: &Path) -> P
     }
 }
 
-/// A Docker client command: no stdin, killed when dropped, and in its own process group, so
-/// that signals a terminal sends to its foreground group reach only the agent, which decides
-/// what to stop. (The `docker run` client was also seen to keep running on SIGINT by itself.)
+/// 一条 Docker 客户端命令：没有 stdin，丢弃时被杀死，并且在自己的进程组里，
+/// 这样终端发给前台进程组的信号只会到达 agent，由 agent 决定停止什么。（还观察到 `docker run`
+/// 客户端自己收到 SIGINT 时会继续运行。）
 fn docker(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).kill_on_drop(true);
@@ -510,18 +487,18 @@ fn docker(program: &Path) -> Command {
     command
 }
 
-/// Arguments for `docker run` of the container `name` that mounts `workspace`, which stays
-/// attached so that its stdin ties the container's lifetime to the agent.
+/// `docker run` 名为 `name`、挂载 `workspace` 的容器的参数；客户端保持附着，让它的 stdin
+/// 把容器的寿命与 agent 绑在一起。
 fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<String> {
-    // Every setting is named, so that one added to the container has to be placed here.
+    // 每项设置都写出名字，这样容器新增的设置必须在这里安排。
     let ContainerConfig {
         image,
-        // The client that runs this command, not an argument of it.
+        // 运行这条命令的客户端，不是它的参数。
         docker: _,
         workspace_access,
         rootfs_access,
         network,
-        // Commands name their user with each `docker exec`; PID 1 runs as `KEEPER_USER`.
+        // 命令在每次 `docker exec` 时指定用户；PID 1 以 `KEEPER_USER` 运行。
         user: _,
         memory,
         pids_limit,
@@ -560,24 +537,24 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
         pids_limit.to_string(),
         "--memory".into(),
         memory.clone(),
-        // Only PID 1 and its `cat`; every `docker exec` names the command user.
+        // 只针对 PID 1 及其 `cat`；每次 `docker exec` 都指定命令用户。
         "--user".into(),
         KEEPER_USER.into(),
         "--mount".into(),
         format!("type=bind,source={workspace},target={workspace}{mount_options}"),
     ]);
-    // No --workdir: PID 1 needs none, and an unreadable workspace would stop the container
-    // from starting with Docker's own error instead of the probe's explanation.
+    // 不加 --workdir：PID 1 不需要，而且工作区不可读时，容器会以 Docker 自己的错误启动失败，
+    // 而不是给出探测的说明。
     args.extend(["--entrypoint".into(), "cat".into(), image.clone()]);
     args
 }
 
-/// The most characters of a client's output that an error message quotes: Docker's errors
-/// take a line, and a script may print any amount, which goes to the model in a tool's error.
+/// 错误消息最多引用的客户端输出字符数：Docker 的错误只有一行，脚本却可能打印任意多的内容，
+/// 而这些内容会作为工具的错误交给模型。
 const MAX_QUOTED_CHARS: usize = 2000;
 
-/// Client output for an error message: lossy UTF-8, trimmed and clipped to
-/// [`MAX_QUOTED_CHARS`], or a note that there was none.
+/// 用于错误消息的客户端输出：按有损 UTF-8 解码，去掉首尾空白并截到 [`MAX_QUOTED_CHARS`]；
+/// 没有输出时给出说明。
 fn text(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim();
@@ -593,7 +570,7 @@ mod tests {
     use super::config::{ARCH_FIELD, KERNEL_FIELD, OS_RELEASE_HEADER};
     use super::*;
 
-    /// The workspace the containers of these tests mount.
+    /// 这些测试的容器挂载的工作区。
     const WORK: &str = "/work";
 
     #[test]
@@ -626,14 +603,14 @@ mod tests {
             "run --interactive --rm --init --sig-proxy=false --pull never",
             "--cap-drop ALL --security-opt no-new-privileges --network bridge",
             "--name zx-agent-x --label zx-agent.session=s1",
-            // The keep-alive processes run as root; commands get their user on docker exec.
+            // 维持存活的进程以 root 运行；命令在 docker exec 时取得自己的用户。
             "--pids-limit 256 --memory 1g --user 0:0",
             "--mount type=bind,source=/work,target=/work --entrypoint",
             "--entrypoint cat debian:bookworm-slim",
         ] {
             assert!(joined.contains(flag), "{flag:?} missing from {joined}");
         }
-        // The walls: nothing shares the host's namespaces, devices or Docker daemon.
+        // 隔离墙：没有任何东西共享宿主机的命名空间、设备或 Docker 守护进程。
         for wall in [
             "--privileged",
             "--pid",
@@ -655,7 +632,7 @@ mod tests {
         );
         assert_eq!(args.iter().filter(|arg| *arg == "--mount").count(), 1, "{joined}");
         assert_eq!(args.last().map(String::as_str), Some("debian:bookworm-slim"));
-        // No environment from the agent, and no working directory that could fail the start.
+        // 不继承 agent 的环境变量，也没有可能导致启动失败的工作目录。
         assert!(
             !args
                 .iter()
@@ -679,7 +656,7 @@ mod tests {
         ] {
             assert!(joined.contains(flag), "{flag:?} missing from {joined}");
         }
-        // Each setting on its own: a read-only workspace in a writable container.
+        // 每项设置各自生效：可写容器里的只读工作区。
         let joined = run_args(
             &ContainerConfig {
                 workspace_access: Access::ReadOnly,

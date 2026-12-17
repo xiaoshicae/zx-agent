@@ -1,5 +1,5 @@
-//! The operator log: the server's events, what the channels go on after, and the program's
-//! reloads of im.toml, as JSON lines on stdout, for the operator's log collection.
+//! 操作日志：服务端的事件、通道遇到后仍继续运行的错误，以及程序对 im.toml 的重读，以 JSON 行写到
+//! stdout，供运维人员的日志收集使用。
 
 use std::sync::Arc;
 
@@ -10,8 +10,7 @@ use zx_util::time::now_ms;
 
 use crate::{ChatId, ErrorReport, ImError, RunEnd, RunRecord, ServerEvent, ServerSink, SessionKey};
 
-/// Reports what the channel of `platform` goes on after as `failed` lines, like the server's
-/// own.
+/// 把 `platform` 的通道遇到后仍继续运行的错误报告为 `failed` 行，与服务端自己的一样。
 pub(super) fn failure_log(platform: &str) -> ErrorReport {
     let platform = platform.to_string();
     Arc::new(move |error: &ImError| {
@@ -20,46 +19,43 @@ pub(super) fn failure_log(platform: &str) -> ErrorReport {
     })
 }
 
-/// Log that a reload of im.toml replaced the lists: with how many chats and approvers.
+/// 记录一次 im.toml 重读替换了名单：带上聊天与审批人的数量。
 pub(super) fn reloaded(served_chats: usize, approvers: usize) {
     let line = json!({"type": "reloaded", "chats": served_chats, "approvers": approvers, "timeMs": now_ms()});
     print_line(&line.to_string());
 }
 
-/// What a `deferred` line says of a chat that a reload left off the lists.
+/// `deferred` 行对重读时未放进名单的聊天的说明。
 const SERVICE_WAITS: &str =
     "serving the chat waits for a restart: its settings in [[chats]] are not the ones in effect";
-/// What a `deferred` line says of a served chat whose own settings the file changes.
+/// `deferred` 行对文件改了其自己设置的已服务聊天的说明。
 const SETTINGS_WAIT: &str =
     "its settings in [[chats]] change at a restart: the chat is served with the ones in effect until then";
 
-/// Log that a reload of im.toml left the chat `chat` on `platform` off the lists: the file
-/// newly serves it, with other settings of its own than those in effect, so it is served
-/// after a restart.
+/// 记录一次 im.toml 重读没有把 `platform` 上的聊天 `chat` 放进名单：文件新加了对它的服务，
+/// 但给它的自己的设置与生效中的不同，所以重启后才服务。
 pub(super) fn held_back(platform: &str, chat: &ChatId) {
     print_line(&deferred_line(platform, chat, SERVICE_WAITS).to_string());
 }
 
-/// Log that a reload of im.toml goes on serving the chat `chat` on `platform` with its own
-/// settings in effect: the file changes them, which takes effect at a restart.
+/// 记录一次 im.toml 重读继续按生效中的自己的设置服务 `platform` 上的聊天 `chat`：文件改了这些设置，
+/// 重启时才生效。
 pub(super) fn settings_wait(platform: &str, chat: &ChatId) {
     print_line(&deferred_line(platform, chat, SETTINGS_WAIT).to_string());
 }
 
-/// The `deferred` line of the chat `chat` on `platform`: `change` is what a reload of im.toml
-/// left for a restart there.
+/// `platform` 上聊天 `chat` 的 `deferred` 行：`change` 是一次 im.toml 重读在那里留到重启的内容。
 fn deferred_line(platform: &str, chat: &ChatId, change: &str) -> Value {
     json!({"type": "deferred", "platform": platform, "chat": chat.0, "change": change, "timeMs": now_ms()})
 }
 
-/// Log a failure of the program's own, of no platform and no conversation.
+/// 记录程序自身的失败，不属于任何平台或对话。
 pub(super) fn failed(error: &str) {
     let line = json!({"type": "failed", "error": error, "timeMs": now_ms()});
     print_line(&line.to_string());
 }
 
-/// Where the conversation `key` is, as a log line says it: `platform`, `chat`, and `thread`,
-/// `null` for a direct chat.
+/// 日志行里对话 `key` 的位置：`platform`、`chat` 与 `thread`，私聊的 `thread` 为 `null`。
 fn place(key: &SessionKey) -> Map<String, Value> {
     let mut place = Map::new();
     place.insert("platform".into(), json!(key.platform));
@@ -71,8 +67,7 @@ fn place(key: &SessionKey) -> Map<String, Value> {
     place
 }
 
-/// The line of type `kind` about the conversation `key`: where it is ([`place`]), then the
-/// object `fields`.
+/// 关于对话 `key` 的 `kind` 类型的日志行：先是它的位置（[`place`]），再是对象 `fields`。
 fn line(kind: &str, key: &SessionKey, fields: Value) -> Value {
     let mut line = Map::new();
     line.insert("type".into(), json!(kind));
@@ -83,7 +78,7 @@ fn line(kind: &str, key: &SessionKey, fields: Value) -> Value {
     Value::Object(line)
 }
 
-/// The `run` line of `record`: where it ran, how it ended, and what it used.
+/// `record` 的 `run` 行：在哪里运行、如何结束、用了多少。
 fn run_line(record: &RunRecord) -> Value {
     let usage = &record.usage;
     let mut fields = Map::new();
@@ -99,8 +94,8 @@ fn run_line(record: &RunRecord) -> Value {
     line("run", &record.key, Value::Object(fields))
 }
 
-/// Put into `line` what a run was and how it `end`ed: `work` (`prompt` or `compaction`),
-/// `outcome`, and for a budget that ran out, `budget` and `truncated`.
+/// 向 `line` 写入这次运行是什么、如何结束（`end`）：`work`（`prompt` 或 `compaction`）、`outcome`，
+/// 预算用尽时还有 `budget` 与 `truncated`。
 fn insert_end(line: &mut Map<String, Value>, end: RunEnd) {
     match end {
         RunEnd::Prompt(outcome) => {
@@ -118,7 +113,7 @@ fn insert_end(line: &mut Map<String, Value>, end: RunEnd) {
     }
 }
 
-/// Writes the server's events as JSON lines on stdout, for the operator's log collection.
+/// 把服务端的事件以 JSON 行写到 stdout，供运维人员的日志收集使用。
 pub(super) struct Log;
 
 impl ServerSink for Log {
@@ -143,7 +138,7 @@ impl ServerSink for Log {
             ServerEvent::Triggered { key, source } => {
                 line("triggered", key, json!({"source": source, "timeMs": now_ms()}))
             }
-            // The conversation, when there is one, comes after the error.
+            // 有对话时，对话写在错误之后。
             ServerEvent::Failed { key, error } => {
                 let mut line = json!({"type": "failed", "error": error, "timeMs": now_ms()});
                 if let (Some(key), Value::Object(fields)) = (key, &mut line) {
@@ -166,7 +161,7 @@ mod tests {
     use super::*;
     use crate::ThreadId;
 
-    /// A run in a thread of slack:C1 that ended as `end`.
+    /// slack:C1 某个线程中以 `end` 结束的一次运行。
     fn record(end: RunEnd) -> RunRecord {
         RunRecord {
             key: SessionKey {

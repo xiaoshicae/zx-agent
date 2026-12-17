@@ -1,6 +1,5 @@
-//! A fake Slack: the Web API methods the Slack channel calls, the private URLs of the files
-//! it keeps, the address files are uploaded to, and Socket Mode connections the test drives
-//! frame by frame.
+//! 假的 Slack：Slack 通道调用的 Web API 方法、它保存的文件的私有 URL、文件上传的地址，
+//! 以及由测试逐帧驱动的 Socket Mode 连接。
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -16,34 +15,33 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::WAIT;
 use crate::http::{read_request, response, response_bytes};
 
-/// Where the fake keeps files, as Slack's private URLs name them.
+/// 假服务器保存文件的位置，与 Slack 私有 URL 中的写法一致。
 const FILES: &str = "/files-pri/T1-F1/";
-/// Where files are uploaded to, as `files.getUploadURLExternal` names it, and the ID it
-/// gives the file.
+/// 文件上传的地址（`files.getUploadURLExternal` 给出的那个），以及它分配给文件的 ID。
 const UPLOADS: &str = "/upload/v1/";
 const UPLOADED_FILE_ID: &str = "F1";
 
-/// The bot token the fake gives files to, the one the Slack tests use.
+/// 假服务器对其提供文件的机器人 token，即 Slack 测试使用的那个。
 pub const BOT_TOKEN: &str = "xoxb-test";
 
-/// One Web API call, one fetch of a kept file, or one upload.
+/// 一次 Web API 调用、一次获取保存的文件，或一次上传。
 #[derive(Clone, Debug)]
 pub struct ApiCall {
-    /// The Web API method, such as `chat.postMessage`, or the path of a file fetched or
-    /// uploaded to, such as `/files-pri/T1-F1/shot.png` or `/upload/v1/F1`.
+    /// Web API 方法，例如 `chat.postMessage`，或获取、上传的文件路径，例如
+    /// `/files-pri/T1-F1/shot.png` 或 `/upload/v1/F1`。
     pub method: String,
-    /// The `Authorization` header; empty without one.
+    /// `Authorization` 请求头；没有时为空。
     pub authorization: String,
-    /// The arguments in the query, decoded, in order.
+    /// 查询中的参数，已解码，按顺序排列。
     pub args: Vec<(String, String)>,
-    /// The JSON body; `Null` when the body was empty or is not JSON.
+    /// JSON 请求体；请求体为空或不是 JSON 时为 `Null`。
     pub body: Value,
-    /// The body as sent, such as the bytes of an upload.
+    /// 发送时的原始请求体，例如上传的字节。
     pub bytes: Vec<u8>,
 }
 
 impl ApiCall {
-    /// The query argument `name`.
+    /// 查询参数 `name`。
     pub fn arg(&self, name: &str) -> Option<&str> {
         self.args
             .iter()
@@ -52,37 +50,37 @@ impl ApiCall {
     }
 }
 
-/// A scripted answer to one call of a method.
+/// 对某个方法的一次调用预先编排的回答。
 #[derive(Clone, Debug)]
 pub enum Answer {
-    /// `{"ok": false, "error": ...}` with status 200, as Slack answers method errors.
+    /// 状态 200 的 `{"ok": false, "error": ...}`，与 Slack 回答方法错误的方式一样。
     Error(&'static str),
-    /// Status 429 with this `Retry-After`.
+    /// 状态 429，带这个 `Retry-After`。
     RateLimited {
-        /// The `Retry-After` header, in seconds.
+        /// `Retry-After` 响应头，单位秒。
         retry_after_secs: u64,
     },
-    /// Status 200 with this body, for answers the normal ones do not cover.
+    /// 状态 200，带这个响应体，用于正常回答覆盖不到的情况。
     Json(Value),
 }
 
-/// A running fake Slack: its Web API and its Socket Mode endpoint, on local ports.
+/// 运行中的假 Slack：它的 Web API 与 Socket Mode 端点，都在本地端口上。
 pub struct FakeSlack {
-    /// Pass as the channel's Web API base.
+    /// 作为通道的 Web API 基址传入。
     pub api_base: String,
     calls: Arc<Mutex<Vec<ApiCall>>>,
     called: Arc<Notify>,
     scripted: Arc<Mutex<HashMap<String, VecDeque<Answer>>>>,
-    /// The files kept, by path: their type and bytes.
+    /// 保存的文件，按路径存放：它们的类型与字节。
     files: Files,
     sockets: mpsc::UnboundedReceiver<Socket>,
 }
 
-/// Files by path, with their type and bytes.
+/// 按路径存放的文件，带类型与字节。
 type Files = Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>;
 
 impl FakeSlack {
-    /// Start the Web API and the Socket Mode endpoint that `apps.connections.open` names.
+    /// 启动 Web API，以及 `apps.connections.open` 给出的 Socket Mode 端点。
     pub async fn start() -> Self {
         let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let socket_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -130,8 +128,8 @@ impl FakeSlack {
         }
     }
 
-    /// Keep a file named `name` of `content_type` with `bytes`, and return its private URL,
-    /// which answers only with the bot token.
+    /// 保存一个名为 `name`、类型为 `content_type`、内容为 `bytes` 的文件，返回它的私有 URL；该 URL
+    /// 只对机器人 token 作答。
     pub fn file(&self, name: &str, content_type: &str, bytes: Vec<u8>) -> String {
         let path = format!("{FILES}{name}");
         self.files
@@ -141,7 +139,7 @@ impl FakeSlack {
         format!("{}{path}", self.api_base.trim_end_matches("/api"))
     }
 
-    /// Answer the next calls of `method` this way, in order, before answering normally.
+    /// 对 `method` 接下来的调用依次这样回答，之后再正常回答。
     pub fn script(&self, method: &str, answers: Vec<Answer>) {
         self.scripted
             .lock()
@@ -151,7 +149,7 @@ impl FakeSlack {
             .extend(answers);
     }
 
-    /// The next Socket Mode connection.
+    /// 下一条 Socket Mode 连接。
     pub async fn socket(&mut self) -> Socket {
         tokio::time::timeout(WAIT, self.sockets.recv())
             .await
@@ -159,7 +157,7 @@ impl FakeSlack {
             .expect("the listener is alive")
     }
 
-    /// The calls of `method` so far, in order.
+    /// 到目前为止对 `method` 的调用，按顺序排列。
     pub fn calls(&self, method: &str) -> Vec<ApiCall> {
         self.calls
             .lock()
@@ -170,7 +168,7 @@ impl FakeSlack {
             .collect()
     }
 
-    /// Wait until `method` was called at least `count` times, and return its calls.
+    /// 等到 `method` 被调用至少 `count` 次，返回这些调用。
     pub async fn wait_for(&self, method: &str, count: usize) -> Vec<ApiCall> {
         tokio::time::timeout(WAIT, async {
             loop {
@@ -187,18 +185,18 @@ impl FakeSlack {
     }
 }
 
-/// One Socket Mode connection, from the server's side.
+/// 服务端看到的一条 Socket Mode 连接。
 pub struct Socket {
     stream: WebSocketStream<TcpStream>,
 }
 
 impl Socket {
-    /// Send `frame` to the client as one text message.
+    /// 把 `frame` 作为一条文本消息发给客户端。
     pub async fn send(&mut self, frame: Value) {
         self.stream.send(Message::text(frame.to_string())).await.unwrap();
     }
 
-    /// The next text frame from the client, as JSON. Control frames are skipped.
+    /// 客户端发来的下一个文本帧，解析为 JSON。跳过控制帧。
     pub async fn receive(&mut self) -> Value {
         loop {
             let frame = tokio::time::timeout(WAIT, self.stream.next())
@@ -214,15 +212,15 @@ impl Socket {
         }
     }
 
-    /// Whether the client closed the connection, waiting for it.
+    /// 等待并返回客户端是否关闭了连接。
     pub async fn closed_by_client(&mut self) -> bool {
         crate::http::closed_by_client(&mut self.stream).await
     }
 }
 
-/// What answers one connection to the Web API.
+/// 应答一条 Web API 连接的部分。
 struct Answering {
-    /// The address of the Web API's server, such as `http://127.0.0.1:1234`.
+    /// Web API 服务器的地址，例如 `http://127.0.0.1:1234`。
     base: String,
     socket_url: String,
     log: Arc<Mutex<Vec<ApiCall>>>,
@@ -264,7 +262,7 @@ impl Answering {
             }
             Some(Answer::Json(body)) => response("200 OK", &[], &body.to_string()).into_bytes(),
             None if path.starts_with(FILES) => self.file(path, &call.authorization),
-            // As Slack answers an upload: "OK - <bytes>".
+            // 与 Slack 对上传的回答一样："OK - <bytes>"。
             None if path.starts_with(UPLOADS) => {
                 response_bytes("200 OK", "text/plain", format!("OK - {}", call.bytes.len()).as_bytes())
             }
@@ -280,7 +278,7 @@ impl Answering {
         stream.shutdown().await.ok();
     }
 
-    /// The file kept at `path`, for [`BOT_TOKEN`]; as Slack does, a sign-in page for another.
+    /// 保存在 `path` 的文件，提供给 [`BOT_TOKEN`]；对其他 token，像 Slack 那样返回登录页面。
     fn file(&self, path: &str, authorization: &str) -> Vec<u8> {
         if authorization != format!("Bearer {BOT_TOKEN}") {
             return response_bytes("200 OK", "text/html; charset=utf-8", b"<html>sign in</html>");
@@ -292,8 +290,7 @@ impl Answering {
     }
 }
 
-/// What Slack answers when the call succeeds: `files.getUploadURLExternal` names
-/// `upload_url`.
+/// 调用成功时 Slack 的回答：`files.getUploadURLExternal` 给出 `upload_url`。
 fn normal(call: &ApiCall, socket_url: &str, upload_url: &str, posted: &Mutex<u64>) -> Value {
     match call.method.as_str() {
         "files.getUploadURLExternal" => {
@@ -315,7 +312,7 @@ fn normal(call: &ApiCall, socket_url: &str, upload_url: &str, posted: &Mutex<u64
     }
 }
 
-/// `a=1&b=x%20y` as pairs, `+` and `%XX` decoded.
+/// 把 `a=1&b=x%20y` 拆成键值对，解码 `+` 与 `%XX`。
 fn query_args(query: &str) -> Vec<(String, String)> {
     query
         .split('&')

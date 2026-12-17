@@ -1,4 +1,4 @@
-//! The command policy of the `bash` tool: denied patterns and programs.
+//! `bash` 工具的命令策略：拒绝的模式与程序。
 
 use async_trait::async_trait;
 use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
@@ -6,36 +6,30 @@ use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
 use super::{BashCall, bash_call, non_empty, normalize};
 use crate::ai::ToolCall;
 
-/// Patterns rejected for every `bash` command, compared as substrings after lowercasing and
-/// collapsing whitespace. Easy to bypass on purpose: a denylist only stops the plain spelling,
-/// so commands that must not run need a rule that asks, or isolation. `rm -rf /` and
-/// `rm -fr /` are rejected too, by a rule of their own: only where the `/` is the whole path.
+/// 对每条 `bash` 命令都拒绝的模式，在转小写、合并空白后按子串比较。有意绕过很容易：
+/// 黑名单只拦得住最直白的写法，所以绝不能运行的命令需要一条询问的规则，或者靠隔离。`rm -rf /` 和
+/// `rm -fr /` 也会被拒绝，但由单独的规则负责：只在 `/` 就是整个路径时拒绝。
 pub const DEFAULT_DENIED_PATTERNS: &[&str] = &["--no-preserve-root", "dd if=", ":(){", "> /dev/sd", "> /dev/nvme"];
 
-/// The spellings of a forced, recursive removal of the root directory, rejected for every
-/// `bash` command where the `/` is the whole path (see [`AFTER_ROOT`]). They are not among
-/// [`DEFAULT_DENIED_PATTERNS`]: as substrings they would also reject the removal of any
-/// absolute path, such as `rm -rf /tmp/build`.
+/// 强制、递归删除根目录的各种写法，在 `/` 就是整个路径时（见 [`AFTER_ROOT`]），对每条 `bash`
+/// 命令都拒绝。它们不在 [`DEFAULT_DENIED_PATTERNS`] 中：作为子串，它们也会拒绝删除任何绝对路径，
+/// 例如 `rm -rf /tmp/build`。
 const ROOT_REMOVALS: &[&str] = &["rm -rf /", "rm -fr /"];
 
-/// What may follow the `/` of a root removal, besides the end of the command, for the `/` to
-/// be the whole path: whitespace, `*` (everything in the root), and the characters that end
-/// a word or a command, as in `bash -c "rm -rf /"` and `rm -rf /; true`. Anything else goes
-/// on with a path below the root.
+/// 删除根目录的写法中，`/` 之后除了命令结尾还可以跟什么，才算 `/` 就是整个路径：空白、
+/// `*`（根目录下的一切），以及结束一个词或一条命令的字符，如 `bash -c "rm -rf /"` 和
+/// `rm -rf /; true`。其他字符都表示接着写的是根目录下的路径。
 const AFTER_ROOT: &[char] = &[' ', '*', '"', '\'', ';', '&', '|', ')', '`'];
 
-/// Programs rejected for every `bash` command by default, as is `init` or `telinit` followed
-/// by `0` or `6`; `mkfs` also covers `mkfs.<type>`. A name counts as a word of a command,
-/// compared by file name (`/sbin/reboot`) after quotes and backslashes are removed. The
-/// arguments of programs whose arguments are data ([`DEFAULT_DATA_ARGUMENT_PROGRAMS`]) do not count, so
-/// `last reboot` or `grep -i shutdown` may run. Like the patterns, easy to bypass on purpose.
+/// 默认对每条 `bash` 命令都拒绝的程序；`init` 或 `telinit` 后跟 `0` 或 `6` 同样拒绝；`mkfs` 也涵盖
+/// `mkfs.<type>`。名字作为命令中的一个词计算，去掉引号与反斜杠后按文件名（`/sbin/reboot`）比较。
+/// 参数是数据的程序（[`DEFAULT_DATA_ARGUMENT_PROGRAMS`]）的参数不算，所以 `last reboot` 或
+/// `grep -i shutdown` 可以运行。与模式一样，有意绕过很容易。
 pub const DEFAULT_DENIED_PROGRAMS: &[&str] = &["shutdown", "reboot", "poweroff", "halt", "mkfs"];
 
-/// Programs that cannot run another program, by default: what follows them on the command
-/// line is data, such as a pattern or a file name, never a command, so a denied program named
-/// there does not count. A program with an option that names a program to run is not one of
-/// them, however much it otherwise only reads: `rg` (`--pre`), `man` (`-P`) and `sort`
-/// (`--compress-program`).
+/// 默认认为不能运行其他程序的程序：命令行上跟在它们后面的是数据，例如模式或文件名，从来不是命令，
+/// 所以那里出现的被拒绝的程序不算。有选项能指定要运行的程序的程序不在其中，
+/// 无论它在其他方面多么只读：`rg`（`--pre`）、`man`（`-P`）与 `sort`（`--compress-program`）。
 pub const DEFAULT_DATA_ARGUMENT_PROGRAMS: &[&str] = &[
     "grep",
     "egrep",
@@ -62,24 +56,23 @@ pub const DEFAULT_DATA_ARGUMENT_PROGRAMS: &[&str] = &[
     "whereis",
 ];
 
-/// Programs that run the command after their options, looked through when deciding whether
-/// a command is one of the programs whose arguments are data.
+/// 在选项之后运行命令的程序；判断一条命令是否属于参数是数据的程序时，会越过它们往后看。
 const WRAPPERS: &[&str] = &["sudo", "doas", "nice", "nohup", "time", "command", "exec", "env"];
 
-/// Characters that end one command and start another, or start a command inside another.
+/// 结束一条命令并开始另一条，或在另一条命令里开始一条命令的字符。
 const COMMAND_SEPARATORS: &[char] = &['|', ';', '&', '(', ')', '{', '}', '`', '\n', '\r'];
 
-/// The part of `word` after its last `/`.
+/// `word` 最后一个 `/` 之后的部分。
 fn file_name(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
 
-/// `text` as a program name is compared: trimmed, by file name and lowercased.
+/// 按程序名的比较方式处理后的 `text`：去掉首尾空白，取文件名并转小写。
 fn program_name(text: &str) -> String {
     file_name(text.trim()).to_lowercase()
 }
 
-/// Whether `word` sets a shell variable for the command, as in `LANG=C sort`.
+/// `word` 是否为命令设置 shell 变量，如 `LANG=C sort`。
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
@@ -87,11 +80,11 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// The spelling of [`ROOT_REMOVALS`] that `normalized`, a command lowercased and with its
-/// whitespace collapsed, contains with nothing of a path after its `/`.
+/// `normalized`（已转小写、合并空白的命令）中含有的、`/` 之后没有任何路径部分的 [`ROOT_REMOVALS`]
+/// 写法。
 fn root_removal(normalized: &str) -> Option<&'static str> {
     ROOT_REMOVALS.iter().copied().find(|spelling| {
-        // Every piece after the first starts right behind one occurrence of the spelling.
+        // 第一段之后的每一段都紧接在这个写法的某次出现之后开始。
         normalized
             .split(spelling)
             .skip(1)
@@ -99,15 +92,14 @@ fn root_removal(normalized: &str) -> Option<&'static str> {
     })
 }
 
-/// Policy for the `bash` tool: every command is checked against denied patterns, the
-/// removal of the root directory and denied programs; other commands are allowed. The
-/// patterns and programs are those of [`DEFAULT_DENIED_PATTERNS`] and
-/// [`DEFAULT_DENIED_PROGRAMS`], and whatever a host adds, which knows its own environment.
+/// `bash` 工具的策略：每条命令都要对照拒绝的模式、根目录删除与拒绝的程序检查；其他命令一律允许。
+/// 模式与程序取 [`DEFAULT_DENIED_PATTERNS`] 和 [`DEFAULT_DENIED_PROGRAMS`]，再加上宿主添加的，
+/// 宿主了解自己的环境。
 pub struct CommandPolicy {
     denied_patterns: Vec<String>,
-    /// Program names, lowercased.
+    /// 程序名，已转小写。
     denied_programs: Vec<String>,
-    /// Program names, lowercased.
+    /// 程序名，已转小写。
     data_argument_programs: Vec<String>,
 }
 
@@ -118,7 +110,7 @@ impl Default for CommandPolicy {
 }
 
 impl CommandPolicy {
-    /// A policy with the default denied patterns, denied programs and programs whose arguments are data.
+    /// 使用默认的拒绝模式、拒绝程序与参数是数据的程序的策略。
     pub fn new() -> Self {
         Self {
             denied_patterns: non_empty(DEFAULT_DENIED_PATTERNS, normalize),
@@ -127,31 +119,29 @@ impl CommandPolicy {
         }
     }
 
-    /// Add substrings to reject in every command, compared like the default ones, lowercased
-    /// and with each run of whitespace as one space; empty ones are ignored, since every
-    /// command holds the empty text.
+    /// 添加要在每条命令中拒绝的子串，比较方式与默认的相同：转小写，每段连续空白换成一个空格；
+    /// 空串会被忽略，因为每条命令都含有空文本。
     pub fn deny_also(mut self, patterns: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         self.denied_patterns.extend(non_empty(patterns, normalize));
         self
     }
 
-    /// Add programs to reject wherever a command runs them, compared like the default ones:
-    /// as one word, by file name and without regard to case; empty names are ignored. A name
-    /// of several words never matches; reject such a text with [`deny_also`](Self::deny_also).
+    /// 添加无论命令在何处运行都要拒绝的程序，比较方式与默认的相同：作为一个词、按文件名、
+    /// 不区分大小写；空名字会被忽略。由多个词组成的名字永远不会匹配；要拒绝这样的文本，用
+    /// [`deny_also`](Self::deny_also)。
     pub fn deny_programs_also(mut self, programs: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         self.denied_programs.extend(non_empty(programs, program_name));
         self
     }
 
-    /// Add programs whose arguments are data, so that a denied program named there does not
-    /// count, compared like the default ones. Only for programs that cannot run another
-    /// program: one that can, for example through an option, would let a denied program run.
+    /// 添加参数是数据的程序，让其参数中出现的被拒绝的程序不算，比较方式与默认的相同。
+    /// 只用于不能运行其他程序的程序：能运行的（例如通过某个选项）会让被拒绝的程序得以运行。
     pub fn data_argument_programs_also(mut self, programs: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         self.data_argument_programs.extend(non_empty(programs, program_name));
         self
     }
 
-    /// Decide on one shell command.
+    /// 对一条 shell 命令作出决定。
     pub fn evaluate(&self, command: &str) -> PolicyDecision {
         let normalized = normalize(command);
         if let Some(pattern) = self
@@ -170,8 +160,7 @@ impl CommandPolicy {
         PolicyDecision::Allow
     }
 
-    /// The decision on `call`: every tool but `bash` is allowed, and a bash call without a
-    /// command is denied.
+    /// 对 `call` 的决定：除 `bash` 外的工具一律允许，没有命令的 bash 调用被拒绝。
     pub fn decision(&self, call: &ToolCall) -> PolicyDecision {
         match bash_call(call) {
             BashCall::Other => PolicyDecision::Allow,
@@ -180,11 +169,11 @@ impl CommandPolicy {
         }
     }
 
-    /// The first denied program that `command` runs, as far as words can tell.
+    /// `command` 运行的第一个被拒绝的程序，以从词上能判断的为限。
     fn denied_program(&self, command: &str) -> Option<String> {
         let lowered = command.to_lowercase();
         for part in lowered.split(COMMAND_SEPARATORS) {
-            // Quotes and backslashes only change how the shell splits words, not their letters.
+            // 引号与反斜杠只改变 shell 如何切分词，不改变字母。
             let words: Vec<String> = part
                 .split_whitespace()
                 .map(|word| word.chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect())
@@ -303,11 +292,11 @@ mod tests {
         ] {
             assert!(denied(&policy.evaluate(command)), "{command}");
         }
-        // As with the defaults, the arguments of a program whose arguments are data do not count.
+        // 与默认的一样，参数是数据的程序的参数不算。
         assert_eq!(policy.evaluate("grep kubectl notes.txt"), PolicyDecision::Allow);
-        // The default denied programs stay.
+        // 默认拒绝的程序仍然有效。
         assert!(denied(&policy.evaluate("reboot")));
-        // A name of several words matches no single word.
+        // 由多个词组成的名字不匹配任何单个词。
         assert_eq!(policy.evaluate("two words"), PolicyDecision::Allow);
     }
 
@@ -317,7 +306,7 @@ mod tests {
         assert!(denied(&CommandPolicy::new().evaluate(command)));
         let policy = CommandPolicy::new().data_argument_programs_also(["ZSTDCAT"]);
         assert_eq!(policy.evaluate(command), PolicyDecision::Allow);
-        // Only where that program runs: the word still counts in another program's command.
+        // 只在那个程序运行处生效：这个词出现在另一个程序的命令里时仍然算数。
         assert!(denied(&policy.evaluate("zstdcat log | xargs reboot")));
     }
 

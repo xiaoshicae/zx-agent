@@ -1,5 +1,4 @@
-//! Approvals: the card, a click by an approver or by someone else, an approval nobody
-//! answers, the answer that follows a card, and the record of each approval.
+//! 审批：卡片、审批人或其他人的点击、无人回应的审批、卡片之后的回答，以及每次审批的记录。
 
 use zx_util::time::now_ms;
 
@@ -51,7 +50,7 @@ async fn an_answer_that_cannot_be_posted_below_a_card_takes_the_place_of_the_sta
         },
     )
     .await;
-    // Tried below the card, refused there.
+    // 在卡片下面尝试，在那里被拒绝。
     h.posted(&thread("m1"), text("finished")).await;
     h.updated(&status, text("finished")).await;
     h.stop().await.unwrap();
@@ -89,7 +88,7 @@ async fn an_answer_after_a_card_that_the_run_goes_on_from_is_posted_below_the_ca
     gate.release.cancel();
     h.posted(&thread("m1"), text("first answer")).await;
     h.updated(&first, text(&h.replies.answer_below)).await;
-    // The new status comes after the card: the next answer takes its place.
+    // 新的状态消息在卡片之后：下一个回答替换它。
     let second = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.updated(&second, text("second answer")).await;
     h.stop().await.unwrap();
@@ -111,8 +110,7 @@ async fn the_approval_record_has_the_time_it_ended_not_when_its_card_closed() {
         Sent::Update { posted, .. } => assert_eq!(posted, card),
         other => panic!("expected the card to close, got {other:?}"),
     }
-    // The card closes only once released, a while after the approval ended: long enough for
-    // the clock to tell the two apart.
+    // 卡片要等放行后才关闭，比审批结束晚一会儿：长到时钟足以区分这两个时刻。
     tokio::time::sleep(Duration::from_millis(20)).await;
     let closing = now_ms();
     release.cancel();
@@ -219,11 +217,11 @@ async fn someone_who_is_not_an_approver_is_told_so_once_per_card() {
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
     h.posted(&thread("m1"), text(&h.replies.not_approver)).await;
 
-    // Clicked again, or delivered again by the platform.
+    // 再次点击，或平台重投。
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
     h.click("m1", APPROVER, &id, Choice::Deny).await;
 
-    // What follows is the decision, not the reply again.
+    // 接下来是决定，而不是再回复一次。
     h.updated(
         &card,
         Replacement::ApprovalResolved {

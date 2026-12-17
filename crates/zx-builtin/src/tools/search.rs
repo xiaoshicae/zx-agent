@@ -1,15 +1,12 @@
-//! `grep`, `find` and `ls` tools: read-only searches that need no bash command (pi:
-//! coding-agent/src/core/tools/grep.ts, find.ts and ls.ts).
+//! `grep`、`find` 与 `ls` 工具：不需要 bash 命令的只读搜索（pi:
+//! coding-agent/src/core/tools/grep.ts、find.ts 与 ls.ts）。
 //!
-//! They run system programs through the executor, so in a container they search the
-//! container. ripgrep is used when it is installed, and then `.gitignore` is respected; pi
-//! downloads it instead, which zx-agent does not do. Without it, the system's `grep` and
-//! `find` do the work and skip only the version control directories. Every value from the model reaches
-//! the shell single-quoted, so it is never interpreted.
+//! 它们通过执行环境运行系统程序，所以在容器中搜索的是容器。装有 ripgrep 时使用它，此时会遵守
+//! `.gitignore`；pi 会下载 ripgrep，zx-agent 不这样做。没有 ripgrep 时由系统的 `grep` 与 `find`
+//! 完成工作，只跳过版本控制目录。模型给出的每个值都以单引号括起交给 shell，所以从不会被解释。
 //!
-//! This module holds what the tools share: running a script and reading what it printed,
-//! bounding and reporting the result, and the pieces of the scripts. Each tool is in a module
-//! of its own.
+//! 本模块存放这些工具共用的部分：运行脚本并读取其输出、限制并报告结果，以及脚本的各个片段。
+//! 每个工具各在自己的模块里。
 
 mod find;
 mod grep;
@@ -28,49 +25,43 @@ use super::truncate::{MAX_BYTES, MAX_LINES, truncate_head, truncate_head_noted};
 use crate::executor::{CAPTURE_MAX_BYTES, CommandEnd, Executor, ShellCommand};
 use crate::text::{prefix_noted, prefix_within};
 
-/// Longest wait for one search: a search that takes longer is better narrowed than waited for,
-/// and the error says so.
+/// 一次搜索最长的等待时间：耗时更长的搜索与其等待，不如缩小范围，错误信息也会这样说。
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// Longest line shown, in bytes; longer matching lines are cut (pi: `GREP_MAX_LINE_LENGTH`).
+/// 显示的最长行，按字节计；更长的匹配行会被截短（pi: `GREP_MAX_LINE_LENGTH`）。
 const MAX_LINE_BYTES: usize = 500;
-/// The marker a script writes to standard error to say which program searched.
+/// 脚本写到标准错误、说明由哪个程序执行搜索的标记。
 const ENGINE_MARKER: &str = "zx-engine=";
-/// The name the engine marker gives ripgrep; any other name is the system's program that
-/// searched instead.
+/// 引擎标记给 ripgrep 的名字；其他任何名字都是代替它执行搜索的系统程序。
 const RIPGREP: &str = "rg";
-/// Directories of version control systems, skipped when `.gitignore` cannot be read.
+/// 版本控制系统的目录，在无法读取 `.gitignore` 时跳过。
 const VCS_DIRECTORIES: [&str; 3] = [".git", ".hg", ".svn"];
-/// The note after a line truncated to [`MAX_LINE_BYTES`].
+/// 被截短到 [`MAX_LINE_BYTES`] 的行之后的说明。
 const LINE_TRUNCATED: &str = " [line truncated]";
 
-/// `text` as one single-quoted shell word: nothing in it is interpreted.
+/// 把 `text` 写成一个用单引号括起的 shell 词：其中的内容都不会被解释。
 pub(super) fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The filter that keeps one line more than `shown`, so that a result over the limit is
-/// noticed, and cuts every line to one byte more than is shown, so that a cut is noticed too.
-/// [`MAX_LINES`] lines of this length stay under what the executor keeps of a command's
-/// output, which keeps the end; the start, which a search shows, is never dropped. `cut`
-/// counts bytes in the C locale: where it counts characters, it stops at the first line that
-/// is not text in the user's encoding, and every line after it would be lost.
+/// 过滤器：比 `shown` 多保留一行，以便发现结果超出上限；并把每行截到比显示长度多一个字节，
+/// 以便也能发现截断。[`MAX_LINES`]
+/// 行这样长度的行不会超过执行环境为命令输出保留的量（执行环境保留的是末尾），
+/// 所以搜索要显示的开头部分永远不会被丢掉。`cut` 在 C locale 下按字节计数：若按字符计数，
+/// 它会在第一个不是用户编码文本的行处停下，其后的每一行都会丢失。
 fn first_lines(shown: usize) -> String {
     format!("head -n {} | LC_ALL=C cut -c 1-{}", shown + 1, MAX_LINE_BYTES + 1)
 }
 
-// What `first_lines` keeps of a search that shows the most lines, each with its newline, fits
-// in what the executor keeps.
+// 显示最多行数的搜索经 `first_lines` 保留下来的内容（每行连同换行符）不超过执行环境保留的量。
 const _: () = assert!((MAX_LINES + 1) * (MAX_LINE_BYTES + 2) <= CAPTURE_MAX_BYTES);
 
-/// The filter that drops the `./` before each path, as ripgrep and grep print the paths
-/// under `.`, the directory they search by default. `sed` reads bytes in the C locale: where
-/// it reads characters, macOS `sed` stops at a line that is not text in the user's encoding,
-/// and prints nothing.
+/// 去掉每个路径前 `./` 的过滤器：ripgrep 与 grep 打印 `.`（它们默认搜索的目录）下的路径时会带上它。
+/// `sed` 在 C locale 下按字节读取：若按字符读取，macOS 的 `sed` 会在不是用户编码文本的行处停下，
+/// 什么也不输出。
 const WITHOUT_DOT_SLASH: &str = "LC_ALL=C sed 's|^\\./||'";
 
-/// The script that searches with `rg` when ripgrep is installed and with `fallback`, the
-/// program named `name`, otherwise; each announces itself with the engine marker on
-/// standard error.
+/// 搜索脚本：装有 ripgrep 时用 `rg` 搜索，否则用名为 `name` 的程序 `fallback`；
+/// 两者都在标准错误上用引擎标记表明自己的身份。
 fn choose_engine(rg: &str, name: &str, fallback: &str) -> String {
     format!(
         "if command -v rg >/dev/null 2>&1; then echo {ENGINE_MARKER}{RIPGREP} >&2; {rg}; \
@@ -78,8 +69,8 @@ fn choose_engine(rg: &str, name: &str, fallback: &str) -> String {
     )
 }
 
-/// ripgrep's exclusion of the version control directories. It goes after the model's glob:
-/// in ripgrep a later glob overrides an earlier one.
+/// ripgrep 对版本控制目录的排除。它放在模型给出的 glob 之后：在 ripgrep 中，后面的 glob
+/// 覆盖前面的。
 fn ripgrep_excludes() -> String {
     VCS_DIRECTORIES
         .iter()
@@ -88,19 +79,18 @@ fn ripgrep_excludes() -> String {
         .join(" ")
 }
 
-/// The output of one search script: its lines, which program searched, and the errors.
+/// 一个搜索脚本的输出：输出的行、由哪个程序搜索，以及错误。
 struct Searched {
     stdout: String,
-    /// Standard error without the engine marker.
+    /// 去掉引擎标记后的标准错误。
     stderr: String,
-    /// The name of the program the script chose, from its marker: [`RIPGREP`] or the
-    /// system's program.
+    /// 脚本选中的程序名，取自它的标记：[`RIPGREP`] 或系统程序。
     engine: Option<String>,
-    /// Bytes the executor dropped because there were too many.
+    /// 执行环境因为输出过多而丢弃的字节数。
     dropped_bytes: usize,
 }
 
-/// Run `script` with `executor` in the call's working directory.
+/// 用 `executor` 在调用的工作目录中运行 `script`。
 async fn search(executor: &dyn Executor, script: &str, ctx: &ToolContext) -> Result<Searched, String> {
     let command = ShellCommand {
         command: script,
@@ -120,7 +110,7 @@ async fn search(executor: &dyn Executor, script: &str, ctx: &ToolContext) -> Res
         CommandEnd::WaitFailed(error) => return Err(format!("cannot wait for the search: {error}")),
     }
     let mut engine = None;
-    // Lossily, like stdout: a stray byte must not hide the engine marker or an error.
+    // 与 stdout 一样有损解码：一个零散的字节不能让引擎标记或错误被藏起来。
     let stderr_text = String::from_utf8_lossy(&output.stderr.bytes);
     let mut stderr = Vec::new();
     for line in stderr_text.lines() {
@@ -137,8 +127,8 @@ async fn search(executor: &dyn Executor, script: &str, ctx: &ToolContext) -> Res
     })
 }
 
-/// Each line cut to [`MAX_LINE_BYTES`] at a character boundary, then the whole text bounded
-/// like other tool output. Returns the text and whether anything was cut.
+/// 每行在字符边界处截到 [`MAX_LINE_BYTES`]，然后整段文本像其他工具输出一样限长。返回文本，
+/// 以及是否有内容被截掉。
 fn bound(text: &str) -> (String, bool) {
     let mut cut = false;
     let mut lines = String::with_capacity(text.len().min(MAX_BYTES * 2));
@@ -156,26 +146,23 @@ fn bound(text: &str) -> (String, bool) {
     (kept.text, cut || kept.truncated)
 }
 
-/// What a search says about its result: when nothing was found, when not every line it
-/// found is shown, and when lines were cut short.
+/// 搜索对其结果的说明：什么也没找到时、找到的行没有全部显示时，以及有行被截短时。
 #[derive(Clone, Copy)]
 struct Wording {
     empty: &'static str,
-    /// That more was found than is shown, such as "more files match".
+    /// 找到的比显示的多，例如 "more files match"。
     more: &'static str,
-    /// What to do to see the rest.
+    /// 要看到其余部分该怎么做。
     advice: &'static str,
-    /// That lines too long to show whole were truncated, such as "long paths were truncated".
+    /// 太长、无法完整显示的行已被截短，例如 "long paths were truncated"。
     long_lines: &'static str,
-    /// What else the system's program left out, besides `.gitignore`, when it searched in
-    /// place of ripgrep.
+    /// 系统程序代替 ripgrep 搜索时，除 `.gitignore` 外还漏掉了什么。
     also_not_applied: Option<&'static str>,
 }
 
-/// The result of a search that shows at most `shown` of its lines: the lines, then the notes
-/// `wording` gives, then which program searched, what it left out and what it reported. A
-/// note says how many lines are shown whenever some are not, by `shown` or by the bound of a
-/// result. A search that printed nothing but errors fails with them, bounded like a result.
+/// 最多显示 `shown` 行的搜索的结果：先是这些行，然后是 `wording` 给出的说明，再是由哪个程序搜索、
+/// 它漏掉了什么、报告了什么。只要有行没显示出来，无论是因为 `shown` 还是因为结果的上限，
+/// 都有一条说明写明显示了多少行。只输出了错误的搜索以这些错误失败，错误像结果一样限长。
 fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOutput, String> {
     if searched.stdout.trim().is_empty() {
         return match searched.stderr.trim() {
@@ -224,20 +211,20 @@ fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOut
     })
 }
 
-/// The glob the model wrote as both programs take it: a leading `./` only names the search
-/// directory, and the paths ripgrep matches a glob against do not start with it.
+/// 把模型写的 glob 转成两个程序都接受的形式：开头的 `./` 只是指搜索目录，而 ripgrep 用来匹配 glob
+/// 的路径不以它开头。
 fn glob_of(raw: &str) -> &str {
     raw.trim().trim_start_matches("./")
 }
 
-/// `raw`, or `.` when absent or blank, read as read_file reads a path.
+/// `raw`，缺省或为空白时为 `.`，按 read_file 读路径的方式读取。
 fn search_path(raw: Option<&str>) -> &str {
-    // An absent or blank path is the working directory.
+    // 缺省或为空白的路径就是工作目录。
     path_text(raw.unwrap_or_default()).unwrap_or(".")
 }
 
-/// The limit asked for, at most [`MAX_LINES`], which is all a result can show anyway, or
-/// `default` when none was. Zero is refused.
+/// 调用要求的上限，最多为 [`MAX_LINES`]（反正一个结果也只能显示这么多）；没有要求时为 `default`。
+/// 拒绝零。
 fn limit_or(limit: Option<usize>, default: usize) -> Result<usize, String> {
     match limit {
         Some(0) => Err(format!(
@@ -260,7 +247,7 @@ mod tests {
     use super::*;
     use crate::executor::{Captured, CommandOutput};
 
-    /// An executor whose searches print `stdout` and `stderr` as given and exit with 0.
+    /// 一个执行环境，其搜索原样输出 `stdout` 与 `stderr` 并以 0 退出。
     struct Scripted {
         stdout: Vec<u8>,
         stderr: Vec<u8>,
@@ -291,7 +278,7 @@ mod tests {
         }
     }
 
-    /// A grep whose search finds one line and prints `stderr` as given.
+    /// 一个 grep，搜索找到一行，并原样输出 `stderr`。
     fn grep_with(stderr: &[u8]) -> GrepTool {
         grep_printing(b"src/a.rs:1:hit\n", stderr)
     }
@@ -319,7 +306,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_line_filter_keeps_the_lines_after_one_that_is_not_utf8() {
-        // Where `cut` counts characters, it stops at such a line unless it is told to count bytes.
+        // 若 `cut` 按字符计数，除非让它按字节计数，否则它会在这样的行处停下。
         let script = format!("printf 'one\\n\\351two\\nthree\\n' | {}", first_lines(10));
         let output = std::process::Command::new("sh")
             .args(["-c", &script])
@@ -370,7 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_search_that_only_produced_errors_reports_them_bounded() {
-        // Many unreadable files: the executor keeps up to a mebibyte of such lines.
+        // 很多读不了的文件：执行环境最多保留 1 MiB 这样的行。
         let line = "grep: /var/log/x: Permission denied\n";
         let count = MAX_BYTES * 3 / line.len();
         let tool = grep_printing(b"", line.repeat(count).as_bytes());

@@ -1,18 +1,15 @@
-//! OpenAI-compatible Chat Completions provider with streaming (pi: packages/ai,
-//! `openai-completions.ts` and `transform-messages.ts`).
+//! 支持流式的 OpenAI 兼容 Chat Completions provider（pi: packages/ai，`openai-completions.ts` 与
+//! `transform-messages.ts`）。
 //!
-//! Works with OpenAI and the many servers that speak the same protocol
-//! (vLLM, Ollama, llama.cpp server, LiteLLM, most hosted gateways). A provider crate of the
-//! model layer, with an HTTP client: `zx-ai` holds the types and the `Provider` contract. The
-//! `zx-agent` crate re-exports this crate as `zx_agent::ai::openai`.
+//! 适用于 OpenAI 以及说同一协议的众多服务端（vLLM、Ollama、llama.cpp server、LiteLLM、
+//! 大多数托管网关）。这是模型层的一个 provider crate，带 HTTP 客户端：类型与 `Provider` 契约在
+//! `zx-ai` 中。`zx-agent` crate 把本 crate 再导出为 `zx_agent::ai::openai`。
 //!
-//! This module holds the provider and the HTTP flow of one request, with what the HTTP
-//! providers share (`zx-ai-http`):
-//! - `config`: the settings and their checks
-//! - `request`: the request body, the options recorded with it, and the body rebuilt from them
-//! - `failure`: the failures of a request, and what kind each is by the error codes and
-//!   wording of OpenAI-compatible services
-//! - `accumulate`: the message built from the stream's chunks
+//! 本模块包含 provider 与一个请求的 HTTP 流程，以及各 HTTP provider 共用的部分（`zx-ai-http`）：
+//! - `config`：设置及其检查
+//! - `request`：请求体、随它记录的选项，以及由这些选项重建的请求体
+//! - `failure`：请求的失败，以及按 OpenAI 兼容服务的错误码与措辞判断每种失败属于哪一种
+//! - `accumulate`：由流的分块构建的消息
 
 mod accumulate;
 mod config;
@@ -35,16 +32,15 @@ pub use self::config::{BodyOptions, MaxTokensField, OpenAiConfig, ReasoningForma
 use self::failure::{error_object, http_failure, json_body_failure, provider_failure};
 pub use self::request::replay_body;
 
-/// Streaming provider for the OpenAI Chat Completions protocol.
+/// OpenAI Chat Completions 协议的流式 provider。
 pub struct OpenAiCompatible {
     config: OpenAiConfig,
     client: reqwest::Client,
 }
 
 impl OpenAiCompatible {
-    /// Check the settings and build the HTTP client. Fails for the settings that
-    /// `OpenAiConfig::check` refuses, a proxy that is not the `http://` URL of one,
-    /// and a client that cannot be built.
+    /// 检查设置并构建 HTTP 客户端。设置被 `OpenAiConfig::check` 拒绝、代理不是代理的 `http://`
+    /// URL，或客户端无法构建时失败。
     pub fn new(config: OpenAiConfig) -> anyhow::Result<Self> {
         config.check()?;
         Ok(Self {
@@ -67,15 +63,14 @@ impl Provider for OpenAiCompatible {
         let (tx, rx) = event_channel();
         let client = self.client.clone();
         let config = self.config.clone();
-        // Not awaited: the task ends with the response, at its final event, when the
-        // receiver is dropped or when `cancel` fires (the `Provider` contract).
+        // 不等待：任务随响应结束，即发出最终事件时、接收端被丢弃时或 `cancel` 触发时（`Provider`
+        // 的契约）。
         tokio::spawn(async move { run(client, config, request, cancel, tx).await });
         rx
     }
 }
 
-/// One request: send it, stream the answer into the message, and end the stream with that
-/// message, whatever happened.
+/// 一个请求：发送它，把流式回答汇入消息，不论发生了什么都以这条消息结束流。
 async fn run(
     client: reqwest::Client,
     config: OpenAiConfig,
@@ -100,7 +95,7 @@ async fn run(
     end(outcome, &acc, started, &mut tx).await;
 }
 
-/// A request ready to post: the client, the provider's settings, where it goes and its body.
+/// 一个准备发送的请求：客户端、provider 的设置、发往哪里以及请求体。
 struct Post<'a> {
     client: &'a reqwest::Client,
     config: &'a OpenAiConfig,
@@ -108,8 +103,7 @@ struct Post<'a> {
     body: Value,
 }
 
-/// Post the request, check its answer, and stream the answer into `acc`, forwarding each
-/// delta through `tx`.
+/// 发送请求，检查回应，把流式回答汇入 `acc`，并把每个增量经 `tx` 转发。
 async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventSender) -> Result<(), Failure> {
     let config = post.config;
     let response = send_request(post).await?;
@@ -123,8 +117,7 @@ async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventS
     read_stream(response, config, acc, tx).await
 }
 
-/// Post the request, with the API key as a bearer token, and wait for the response headers
-/// within the idle timeout.
+/// 以 API key 为 bearer token 发送请求，并在空闲超时内等待响应头部。
 async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
     let config = post.config;
     let mut request = post.client.post(&post.url).json(&post.body);
@@ -137,7 +130,7 @@ async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
     send(request, config.idle_timeout).await
 }
 
-/// Read the event stream into `acc`, forwarding each delta, until `[DONE]` or its end.
+/// 把事件流读入 `acc` 并转发每个增量，直到 `[DONE]` 或流结束。
 async fn read_stream(
     response: reqwest::Response,
     config: &OpenAiConfig,
@@ -158,7 +151,7 @@ async fn read_stream(
     Ok(())
 }
 
-/// Apply one SSE payload. Returns true at the `[DONE]` sentinel.
+/// 应用一个 SSE 载荷。遇到 `[DONE]` 哨兵时返回 true。
 async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) -> Result<bool, Failure> {
     let data = data.trim();
     if data == "[DONE]" {
@@ -194,7 +187,7 @@ mod tests {
         else {
             panic!("expected a provider error");
         };
-        // The code is not a known one, so the wording says what kind of failure it is.
+        // 错误码未知，所以由措辞说明是哪一种失败。
         assert_eq!(
             provider_error,
             zx_ai::ProviderError {

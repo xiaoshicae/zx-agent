@@ -1,12 +1,11 @@
-//! A host's own zx-im: the program with the built-in chat platforms, whose agents are also
-//! given a prompt section of the host's. A platform of the host's own is added the same way,
-//! with `Program::register_platform`; see docs/LIBRARY.md.
+//! 宿主自己的 zx-im：带内置聊天平台的程序，其中的 agent 还会收到宿主给的一段提示词。
+//! 宿主自己的平台也这样添加，用 `Program::register_platform`；见 docs/LIBRARY.md。
 //!
-//! Run: cargo run -p zx-im --example host -- --config im.toml
+//! 运行：cargo run -p zx-im --example host -- --config im.toml
 
 use std::process::ExitCode;
 
-/// What every conversation's agent is told besides its agent file.
+/// 每个对话的 agent 在其 agent 文件之外还会收到的内容。
 const HOUSE_RULES: &str = "Answer in the language of the question.";
 
 #[tokio::main]

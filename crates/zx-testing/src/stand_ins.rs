@@ -1,6 +1,5 @@
-//! What a test gives the code under test in place of the real thing: a provider that says
-//! when a request starts, a tool that echoes and counts its calls, and the context a hook or
-//! a tool gets when a test calls it directly.
+//! 测试交给被测代码的替身：请求开始时发出通知的 provider、回显并统计调用次数的工具，
+//! 以及测试直接调用钩子或工具时它们得到的上下文。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,21 +15,20 @@ use zx_agent::hooks::HookContext;
 use zx_agent::input::{Input, InputQueues};
 use zx_agent::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
-/// A provider that says when a request has started, for tests that need the run to be under
-/// way without waiting a fixed time. It hands each request to the provider it wraps, such as
-/// a scripted one, and records it.
+/// 请求开始时发出通知的 provider，用于需要运行已在进行、又不想等待固定时长的测试。
+/// 它把每个请求交给它包装的 provider（例如编排好的那种），并记录下来。
 pub struct NotifyingProvider {
     provider: Box<dyn Provider>,
     requests: Mutex<Vec<Request>>,
-    /// Notified at each request, with a permit kept for a waiter that comes later.
+    /// 每个请求时都会通知，并为之后才来的等待者保留一个许可。
     pub started: Notify,
-    /// The cancellation token of the latest request.
+    /// 最新一个请求的取消 token。
     pub token: Mutex<Option<CancellationToken>>,
 }
 
 impl NotifyingProvider {
-    /// Wait until a request starts; panic if `running`, which makes the request, ends first.
-    /// A test that needs a run under way waits for this rather than a fixed time.
+    /// 等到某个请求开始；发出请求的 `running` 先结束时 panic。需要运行已在进行的测试等待这一点，
+    /// 而不是等待固定时长。
     pub async fn wait_for_start(&self, running: impl Future) {
         tokio::select! {
             () = self.started.notified() => {}
@@ -38,7 +36,7 @@ impl NotifyingProvider {
         }
     }
 
-    /// `provider`, saying when each of its requests starts.
+    /// `provider`，在它的每个请求开始时发出通知。
     pub fn new(provider: impl Provider + 'static) -> Arc<Self> {
         Arc::new(Self {
             provider: Box::new(provider),
@@ -48,7 +46,7 @@ impl NotifyingProvider {
         })
     }
 
-    /// Every request received so far, in order.
+    /// 到目前为止收到的每个请求，按顺序排列。
     pub fn requests(&self) -> Vec<Request> {
         self.requests.lock().unwrap().clone()
     }
@@ -68,23 +66,23 @@ impl Provider for NotifyingProvider {
     }
 }
 
-/// Echoes `text` after sleeping `ms`. Can inject queued messages while it runs (`steer`,
-/// `follow_up`) or withdraw a queued user message (`withdraw`), report each string in
-/// `progress` as a progress update, and return `details` and `usage` as given. `panic`
-/// makes it panic, `fail` fail with that text, and `terminate` ask the run to end after it.
+/// 睡眠 `ms` 后回显 `text`。运行期间可以注入排队的消息（`steer`、`follow_up`）
+/// 或撤回一条排队的用户消息（`withdraw`），把 `progress` 中的每个字符串作为进度更新报告，并原样返回
+/// `details` 与 `usage`。`panic` 让它 panic，`fail` 让它以该文本失败，`terminate`
+/// 让它在执行后要求运行结束。
 pub struct EchoTool {
-    /// The name the model calls it by.
+    /// 模型调用它时用的名字。
     pub name: &'static str,
-    /// How its calls run beside other calls: in parallel unless a test says otherwise.
+    /// 它的调用与其他调用一起时如何执行：除非测试另行指定，否则并行。
     pub mode: ExecutionMode,
-    /// How many calls it has executed.
+    /// 它已执行的调用次数。
     pub calls: AtomicUsize,
-    /// The queues of the session the tool runs in, once a test has told it (`feeds`).
+    /// 工具所在会话的队列，在测试告诉它之后才有（`feeds`）。
     queues: OnceLock<Arc<InputQueues>>,
 }
 
 impl EchoTool {
-    /// The tool called `name`, whose calls run in parallel.
+    /// 名为 `name`、调用并行执行的工具。
     pub fn new(name: &'static str) -> Self {
         Self {
             name,
@@ -94,9 +92,8 @@ impl EchoTool {
         }
     }
 
-    /// Let the calls that ask for it (`steer`, `follow_up`, `withdraw`) change `queues`,
-    /// those of the session the tool runs in. A session makes its own queues, so a test
-    /// says this once the session exists.
+    /// 让要求这样做的调用（`steer`、`follow_up`、`withdraw`）修改 `queues`，即工具所在会话的队列。
+    /// 会话自己创建队列，所以测试要在会话存在之后才调用这里。
     pub fn feeds(&self, queues: &Arc<InputQueues>) {
         assert!(self.queues.set(queues.clone()).is_ok(), "a tool feeds one session");
     }
@@ -158,13 +155,12 @@ impl Tool for EchoTool {
     }
 }
 
-/// A hook context for calling a hook directly: a fresh run of a session called `session`, in
-/// the current directory.
+/// 用于直接调用钩子的钩子上下文：名为 `session` 的会话中一次新的运行，在当前目录中。
 pub fn hook_context() -> HookContext {
     HookContext::new("session".into(), PathBuf::from("."), CancellationToken::new())
 }
 
-/// A tool context for calling a tool directly in `cwd`, which nothing cancels.
+/// 用于在 `cwd` 中直接调用工具的工具上下文，没有任何东西会取消它。
 pub fn tool_context(cwd: &Path) -> ToolContext {
     ToolContext::new(cwd.to_path_buf(), CancellationToken::new())
 }

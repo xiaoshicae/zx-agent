@@ -1,10 +1,8 @@
-//! Files the server posts: an answer too long to read as messages, as a Markdown file, and as
-//! text when the platform cannot post it.
+//! 服务器发出的文件：太长、不便作为消息阅读的回答作为 Markdown 文件发出，平台发不了时作为文本发出。
 
 use super::*;
 
-/// A server whose model answers with `answer`, and that posts answers longer than ten
-/// characters as files, but for `refused`.
+/// 服务器的模型以 `answer` 回答，超过十个字符的回答作为文件发出，`refused` 除外。
 fn long_answers(answer: &str, refused: Option<&str>) -> Harness {
     let mut setup = Setup {
         steps: vec![FauxStep::text(answer)],
@@ -15,7 +13,7 @@ fn long_answers(answer: &str, refused: Option<&str>) -> Harness {
     start(setup)
 }
 
-/// The file `answer.md` holding `answer`.
+/// 内容为 `answer` 的文件 `answer.md`。
 fn answer_file(answer: &str) -> Attachment {
     Attachment {
         name: "answer.md".into(),

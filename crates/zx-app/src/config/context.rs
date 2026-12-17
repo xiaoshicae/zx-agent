@@ -1,5 +1,5 @@
-//! The project instructions a session reads when it is set up: the AGENTS.md files from the
-//! nearest Git root down to the working directory, and the files its agent names.
+//! 会话准备时读取的项目说明：从最近的 Git 根目录到工作目录的 AGENTS.md 文件，以及其 agent
+//! 指名的文件。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -8,22 +8,20 @@ use anyhow::{Context, Result, ensure};
 
 use super::read_text;
 
-/// The most bytes the project instructions take, all files together: they go into the system
-/// prompt of every request. More is an error; nothing is cut.
+/// 项目说明所有文件加起来最多占用的字节数：它们会进入每个请求的系统提示词。超出是错误；不做截断。
 const MAX_CONTEXT_BYTES: usize = 256 * 1024;
 
-/// Which project instructions a session reads when it is set up. Explicit paths are
-/// absolute after load.
+/// 会话准备时读取哪些项目说明。显式给出的路径在加载后是绝对路径。
 #[derive(Debug)]
 pub(crate) struct ProjectContext {
-    /// Discover root-to-cwd AGENTS.md files, bounded by the nearest Git root.
+    /// 发现从根目录到 cwd 的 AGENTS.md 文件，以最近的 Git 根目录为界。
     pub(crate) discover: bool,
-    /// Extra instruction files, resolved relative to the agent file at load time.
+    /// 额外的说明文件，加载时相对于 agent 文件解析。
     pub(crate) files: Vec<PathBuf>,
 }
 
 impl ProjectContext {
-    /// Read root-to-cwd project guidance and explicit files, within a total byte budget.
+    /// 在总字节预算之内，读取从根目录到 cwd 的项目指引与显式给出的文件。
     pub(crate) fn section(&self, cwd: &Path) -> Result<String> {
         let mut files = if self.discover { discover(cwd)? } else { Vec::new() };
         files.extend_from_slice(&self.files);
@@ -55,9 +53,8 @@ impl ProjectContext {
     }
 }
 
-/// AGENTS.md files from the nearest Git root down to `cwd`, parents first; only `cwd`
-/// without a Git root. A discovered file may be a link, but it must resolve inside that
-/// root: repository content must not make the agent read other files on this machine.
+/// 从最近的 Git 根目录到 `cwd` 的 AGENTS.md 文件，上级目录在前；没有 Git 根目录时只看 `cwd`。
+/// 发现的文件可以是链接，但必须解析到该根目录之内：仓库内容不能让 agent 读取本机上的其他文件。
 fn discover(cwd: &Path) -> Result<Vec<PathBuf>> {
     let mut ancestors = Vec::new();
     let mut root = None;
@@ -79,7 +76,7 @@ fn discover(cwd: &Path) -> Result<Vec<PathBuf>> {
             cwd
         }
     };
-    // Compare resolved paths: the root itself may be reached through a link.
+    // 比较解析后的路径：根目录本身可能经链接到达。
     let root = root
         .canonicalize()
         .with_context(|| format!("cannot resolve {}", root.display()))?;
@@ -124,7 +121,7 @@ mod tests {
         let cwd = root.join("nested/leaf");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(dir.path().join("AGENTS.md"), "private parent").unwrap();
-        // A worktree's .git is a file, not a directory.
+        // worktree 的 .git 是文件，不是目录。
         std::fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
         std::fs::write(root.join("AGENTS.md"), "root marker").unwrap();
         std::fs::write(cwd.join("AGENTS.md"), "leaf marker").unwrap();

@@ -1,5 +1,5 @@
-//! Each message until it is handled, a row per message in `zx_im_backlog`. A handled message
-//! keeps its row, emptied, for [`HANDLED_FOR`], so that a delivery of it again is known.
+//! 每条消息直到处理完，在 `zx_im_backlog` 中每条消息一行。已处理的消息保留其清空后的行
+//! [`HANDLED_FOR`] 之久，使它再次投递时能被认出来。
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use super::{Database, Failure, now_ms};
 use crate::backlog::HANDLED_FOR;
 use crate::{Backlog, ChatId, Kept, MessageId, MessageKey};
 
-/// The backlog, kept in the database.
+/// 保存在数据库中的 backlog。
 pub(crate) struct PostgresBacklog {
     database: Arc<Database>,
 }
@@ -20,9 +20,9 @@ impl PostgresBacklog {
         Self { database }
     }
 
-    /// Remove the rows of messages handled longer ago than [`HANDLED_FOR`].
+    /// 删除处理时间早于 [`HANDLED_FOR`] 之前的消息的行。
     async fn prune(&self) -> Result<(), String> {
-        // Beyond i64 milliseconds, 24 hours is a rounding error.
+        // 超出 i64 毫秒时，24 小时只是舍入误差。
         let window_ms = i64::try_from(HANDLED_FOR.as_millis()).unwrap_or(i64::MAX);
         let before_ms = now_ms().saturating_sub(window_ms);
         self.database
@@ -52,7 +52,7 @@ impl Backlog for PostgresBacklog {
         Ok(if kept == 1 { Kept::New } else { Kept::Again })
     }
 
-    /// Known as handled also when it was not kept, as [`keep`](Backlog::keep) requires.
+    /// 没有存入过的消息也记为已处理，这是 [`keep`](Backlog::keep) 的要求。
     async fn complete(&self, key: &MessageKey) -> Result<(), String> {
         let now_ms = now_ms();
         self.database
@@ -65,8 +65,8 @@ impl Backlog for PostgresBacklog {
             )
             .await
             .map_err(|failure| format!("cannot complete message {}: {failure}", key.message))?;
-        // The message is handled whatever comes of this: a row not pruned now is at the next
-        // completion, and only keeps its message known longer.
+        // 无论这里结果如何，消息都已处理完：现在没清理掉的行会在下次完成时清理，
+        // 它只是让它的消息被多认一会儿。
         self.prune().await.ok();
         Ok(())
     }
@@ -88,7 +88,7 @@ impl Backlog for PostgresBacklog {
     }
 }
 
-/// The message pending that `row` keeps, with its record.
+/// `row` 保存的待处理消息及其记录。
 fn pending(row: &Row) -> Result<(MessageKey, String), Failure> {
     let key = MessageKey {
         platform: row.try_get(0)?,
@@ -120,7 +120,7 @@ mod tests {
         backlog.complete(&key("m1")).await.unwrap();
         assert_eq!(backlog.pending().await.unwrap(), [(key("m2"), "two".to_string())]);
         assert_eq!(backlog.keep(&key("m1"), "one").await, Ok(Kept::Again));
-        // Completing what was never kept succeeds, and knows the message from then on.
+        // 完成从未存入的消息也会成功，并且从此认得这条消息。
         backlog.complete(&key("m3")).await.unwrap();
         assert_eq!(backlog.keep(&key("m3"), "three").await, Ok(Kept::Again));
         assert_eq!(backlog.pending().await.unwrap().len(), 1);
@@ -141,7 +141,7 @@ mod tests {
         backlog.complete(&key("new")).await.unwrap();
         assert_eq!(backlog.keep(&key("old"), "again").await, Ok(Kept::New));
         assert_eq!(backlog.keep(&key("new"), "again").await, Ok(Kept::Again));
-        // What a handled message was is not kept.
+        // 已处理的消息原本是什么不再保存。
         let records = database
             .query("SELECT record FROM zx_im_backlog WHERE message = 'new'", &[])
             .await

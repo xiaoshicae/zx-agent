@@ -1,4 +1,4 @@
-//! Streaming terminal output. Model text is rendered without executable control codes.
+//! 流式的终端输出。模型文本渲染时去掉可执行的控制码。
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
@@ -18,13 +18,13 @@ use crate::cli::{ColorArg, OutputMode};
 use crate::process::{JsonlEvents, print_json_line};
 use crate::render::{Severity, answer_end_line, call_label, patch_of, progress_line, visible};
 
-/// Lines of a tool result shown under its `[tool]` line.
+/// 工具结果在其 `[tool]` 行下显示的行数。
 const PREVIEW_LINES: usize = 3;
-/// Lines of a patch shown under its `[tool]` line: a change deserves more than a result.
+/// 补丁在其 `[tool]` 行下显示的行数：修改值得比结果多显示一些。
 const PATCH_PREVIEW_LINES: usize = 20;
-/// Characters kept of each previewed line.
+/// 预览的每一行保留的字符数。
 const LINE_PREVIEW_CHARS: usize = 120;
-/// What the conversation has used so far, for `/status`.
+/// 对话至今的用量，供 `/status` 显示。
 #[derive(Clone, Copy, Default)]
 pub(super) struct Totals {
     pub(super) turns: u64,
@@ -32,12 +32,12 @@ pub(super) struct Totals {
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
     pub(super) cached_tokens: u64,
-    /// The cost of the responses that had prices; `None` until one had.
+    /// 有价格的响应的成本；还没有这样的响应时为 `None`。
     pub(super) total_cost: Option<f64>,
 }
 
 impl Totals {
-    /// Count `requests` model requests, of a turn or of a summary, and what they used.
+    /// 计入回合或摘要的 `requests` 次模型请求及其用量。
     fn count(&mut self, requests: u32, usage: &Usage) {
         self.requests = self.requests.saturating_add(u64::from(requests));
         self.input_tokens = self.input_tokens.saturating_add(usage.input);
@@ -51,14 +51,13 @@ impl Totals {
 
 struct TextState {
     terminal: Terminal,
-    /// The tool calls of the latest answer by call ID, labelled for their result lines.
+    /// 最近一个回答中的工具调用，按调用编号存放，附上用于其结果行的标签。
     labels: HashMap<String, String>,
     wrote_text: bool,
     totals: Totals,
-    /// The last model error printed in this run, so a retry line need not repeat it.
+    /// 本次运行中最后输出的模型错误，这样重试行就不必重复它。
     last_error: Option<String>,
-    /// The error of a compaction that failed once it began, printed as it happened, so its
-    /// report need not repeat it.
+    /// 开始后失败的摘要的错误，发生时已输出，所以摘要的报告不必重复。
     compaction_error: Option<String>,
 }
 
@@ -94,7 +93,7 @@ impl Output {
         lock(&self.text).terminal.style()
     }
 
-    /// One line of housekeeping on stderr.
+    /// stderr 上的一行事务性信息。
     pub(super) fn line(&self, tone: Tone, text: &str) {
         lock(&self.text).terminal.line(tone, text);
     }
@@ -103,17 +102,17 @@ impl Output {
         lock(&self.text).terminal.prompt(text);
     }
 
-    /// Text shown after the prompt as if the user had typed it.
+    /// 显示在输入提示符之后的文本，就像用户输入的一样。
     pub(super) fn echo(&self, text: &str) {
         lock(&self.text).terminal.echo(text);
     }
 
-    /// The terminal echoed a line the user typed.
+    /// 终端回显了用户输入的一行。
     pub(super) fn input_echoed(&self) {
         lock(&self.text).terminal.input_echoed();
     }
 
-    /// End an open line before the process exits.
+    /// 进程退出前结束未完成的行。
     pub(super) fn finish(&self) {
         lock(&self.text).terminal.finish();
     }
@@ -128,7 +127,7 @@ impl Output {
 
     pub(super) fn report(&self, report: &RunReport, elapsed: Duration) {
         match self.mode {
-            // The `run_end` event, already written, carries the report.
+            // 已写出的 `run_end` 事件带有报告。
             OutputMode::Jsonl => {}
             OutputMode::Text => {
                 let mut state = lock(&self.text);
@@ -147,7 +146,7 @@ impl Output {
             OutputMode::Jsonl => print_json_line(&serde_json::json!({"type":"compaction_report","report":report})),
             OutputMode::Text => {
                 let mut state = lock(&self.text);
-                // A summary request is spent whether or not its summary was kept.
+                // 不论摘要是否被保留，摘要请求都已花费。
                 state.totals.count(report.requests, &report.usage);
                 let printed = state.compaction_error.take();
                 match report.outcome {
@@ -161,7 +160,7 @@ impl Output {
                             report.requests, report.usage.total_tokens
                         ),
                     ),
-                    // A compaction that failed once it began said why as it happened.
+                    // 开始后失败的摘要在失败发生时已说明原因。
                     Outcome::Failed | Outcome::Cancelled => {
                         if let Some(error) = &report.error
                             && printed.as_ref() != Some(error)
@@ -177,7 +176,7 @@ impl Output {
     }
 }
 
-/// Finish the answer: text that was not streamed, labels for its calls, and how it ended.
+/// 结束回答：没有流式输出过的文本、其调用的标签，以及它是如何结束的。
 fn answer_ended(state: &mut TextState, message: &AssistantMessage) {
     let text = message.text();
     if !state.wrote_text && !text.is_empty() {
@@ -195,7 +194,7 @@ fn answer_ended(state: &mut TextState, message: &AssistantMessage) {
     if let Some(error) = &message.error_message {
         state.last_error = Some(error.clone());
     }
-    // A cancelled request is reported once, with the run's report.
+    // 被取消的请求只报告一次，随运行的报告一起。
     if message.stop_reason != StopReason::Aborted
         && let Some((severity, line)) = answer_end_line(message)
     {
@@ -203,7 +202,7 @@ fn answer_ended(state: &mut TextState, message: &AssistantMessage) {
     }
 }
 
-/// The line that says how a call ended, then a preview of what it returned.
+/// 说明调用如何结束的一行，然后预览它返回的内容。
 fn tool_result(state: &mut TextState, result: &ToolResultMessage) {
     let label = state
         .labels
@@ -227,14 +226,14 @@ fn tool_result(state: &mut TextState, result: &ToolResultMessage) {
     }
 }
 
-/// An event with no line of chat's own: print it as `run` does.
+/// chat 没有专门显示方式的事件：像 `run` 那样输出。
 fn progress(state: &mut TextState, event: &EventKind) {
     if let Some((severity, line)) = progress_line(event) {
         state.terminal.line(tone(severity), &line);
     }
 }
 
-/// A message an extension sent and asked to show: its type, then a preview of its content.
+/// 扩展发送并要求显示的消息：先是它的类型，然后预览其内容。
 fn custom_message(state: &mut TextState, custom_type: &str, content: &str) {
     let style = state.terminal.style();
     state.terminal.line(Tone::Dim, &format!("[{}]", visible(custom_type)));
@@ -244,7 +243,7 @@ fn custom_message(state: &mut TextState, custom_type: &str, content: &str) {
 }
 
 impl Output {
-    /// Show `event` of the run in progress.
+    /// 显示进行中运行的 `event`。
     pub(super) fn emit(&self, event: &Event) {
         if self.mode == OutputMode::Jsonl {
             self.json.emit(event);
@@ -268,15 +267,15 @@ impl Output {
                 message: Message::ToolResult(result),
                 ..
             } => tool_result(&mut state, result),
-            // A message an extension sent, shown when it asks for that (pi: `display`).
+            // 扩展发送的消息，在它要求时显示（pi: `display`）。
             EventKind::MessageEnd {
                 message: Message::User(UserMessage { content, .. }),
                 custom: Some(info),
                 ..
             } if info.display => custom_message(&mut state, &info.custom_type, content),
-            // The result line that follows says how the call ended.
+            // 随后的结果行会说明调用如何结束。
             EventKind::ToolExecutionStart { .. } | EventKind::ToolExecutionEnd { .. } => {}
-            // The failed response said the error just now: the retry need not repeat it.
+            // 失败的响应刚刚说过错误：重试不必重复。
             EventKind::RetryScheduled {
                 retry,
                 max_retries,
@@ -286,28 +285,27 @@ impl Output {
                 let line = format!("[retry] {retry}/{max_retries} in {delay_ms}ms (same error)");
                 state.terminal.line(Tone::Warn, &line);
             }
-            // The compaction's report that follows need not repeat the error.
+            // 随后的摘要报告不必重复这个错误。
             EventKind::CompactionFailed { error, .. } => {
                 state.compaction_error = Some(error.clone());
                 progress(&mut state, &event.event);
             }
-            // Everything else is printed as `run` prints it; `progress_line` covers every event.
+            // 其他事件都像 `run` 那样输出；`progress_line` 涵盖所有事件。
             other => progress(&mut state, other),
         }
     }
 }
 
-/// The line that ends a turn: requests, retries, tokens when the provider reported any, and
-/// the time it took.
+/// 结束回合的一行：请求数、重试数、provider 报告了 token 时的 token 数，以及耗时。
 fn turn_line(report: &RunReport, elapsed: Duration) -> String {
     let requests = format!("{} request(s)", report.model_requests);
-    // `retry(s)` is not a word: the one count written by its number.
+    // `retry(s)` 不是一个词：唯独这个计数按数量写出单复数。
     let retries = match report.retries {
         0 => String::new(),
         1 => " · 1 retry".to_string(),
         n => format!(" · {n} retries"),
     };
-    // Zero for both means the provider sent no usage, or the request was cancelled.
+    // 两者都为零表示 provider 没有发送用量，或请求被取消了。
     let usage = if report.usage.input == 0 && report.usage.output == 0 {
         String::new()
     } else {
@@ -321,17 +319,17 @@ fn turn_line(report: &RunReport, elapsed: Duration) -> String {
     format!("[turn] {requests}{retries}{usage}{cost} · {}", elapsed_text(elapsed))
 }
 
-/// ` · cost 0.0123`, in the prices' unit, shown as [`amount`] shows amounts.
+/// ` · cost 0.0123`，单位与价格相同，按 [`amount`] 显示金额的方式显示。
 pub(super) fn cost_part(total_cost: f64) -> String {
     format!(" · cost {}", amount(total_cost))
 }
 
-/// Lines shown under a result line, painted: the first lines of the patch a tool put in its
-/// details (what `edit_file` changed), otherwise the first lines of its text.
+/// 结果行下显示的着色的行：工具在详情里放了补丁（`edit_file` 改了什么）时取补丁的前几行，
+/// 否则取其文本的前几行。
 fn preview(result: &ToolResultMessage, style: Style) -> Vec<String> {
     match patch_of(&result.tool_name, result.details.as_ref()) {
         Some(patch) => limited(patch, PATCH_PREVIEW_LINES, style, |line| {
-            // Unified diff: added and removed lines stand out, headers and context do not.
+            // unified diff：增加与删除的行突出显示，头部与上下文行不突出。
             if line.starts_with('+') && !line.starts_with("+++") {
                 Tone::Ok
             } else if line.starts_with('-') && !line.starts_with("---") {
@@ -344,7 +342,7 @@ fn preview(result: &ToolResultMessage, style: Style) -> Vec<String> {
     }
 }
 
-/// The first `max_lines` of `text`, each cut short and painted, then how many more there are.
+/// `text` 的前 `max_lines` 行，每行截短并着色，然后说明还有多少行。
 fn limited(text: &str, max_lines: usize, style: Style, tone: impl Fn(&str) -> Tone) -> Vec<String> {
     let total = text.lines().count();
     let mut lines: Vec<String> = text
@@ -358,7 +356,7 @@ fn limited(text: &str, max_lines: usize, style: Style, tone: impl Fn(&str) -> To
     lines
 }
 
-/// The tone of a line by how serious it is: progress is dimmed.
+/// 按严重程度决定一行的色调：进度信息显示为暗色。
 fn tone(severity: Severity) -> Tone {
     match severity {
         Severity::Info => Tone::Dim,

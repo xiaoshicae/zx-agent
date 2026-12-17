@@ -1,13 +1,10 @@
-//! The agent a host builds: the agent file with the host's [`Overrides`] over it, in the
-//! environment of the settings, with the provider, the policies and the hooks every agent
-//! registers, the host's own parts, and the sessions the host creates or opens with it.
+//! 宿主构建的 agent：在设置所定的环境中，agent 文件叠加宿主的 [`Overrides`]，加上每个 agent
+//! 都注册的 provider、策略与钩子、宿主自己的部件，以及宿主用它创建或打开的会话。
 //!
-//! The agent file is loaded here, once for each agent a host builds, and everything that
-//! depends on it is decided here too, such as which of the host's tools it enables and which
-//! tools of MCP servers ask. What belongs to one session is in `setup`.
+//! agent 文件在这里加载，宿主构建的每个 agent 加载一次，依赖它的一切也在这里决定，
+//! 例如它启用宿主的哪些工具、MCP 服务器的哪些工具要询问。属于单个会话的部分在 `setup` 中。
 //!
-//! - `approvals`: which calls ask before they run, decided once for the policies and the
-//!   prompt section that tells the model
+//! - `approvals`：哪些调用在执行前询问，只决定一次，供策略和告知模型的提示词段落共用
 
 mod approvals;
 
@@ -38,58 +35,53 @@ use crate::config::{
 };
 use crate::otel;
 
-/// The names of the hooks and policies the assembly registers, which `hook_failed` events,
-/// traces and policy errors show.
+/// 装配注册的钩子与策略的名字，显示在 `hook_failed` 事件、追踪与策略错误中。
 const CONTINUE_ON_LENGTH: &str = "continue_on_length";
 const REDACT_SECRETS: &str = "redact_secrets";
 const TRACE_EXPORT: &str = "trace_export";
 const COMMAND_POLICY: &str = "command_policy";
 const AGENT_PERMISSIONS: &str = "agent_permissions";
 const BASH_APPROVAL: &str = "bash_approval";
-/// The names of the assembly's hooks, the one each session's store of long results among
-/// them: a host's hook may not take them.
+/// 装配的钩子的名字，包括每个会话的长结果存储所用的那个：宿主的钩子不能使用这些名字。
 const BUILT_IN_HOOKS: [&str; 4] = [CONTINUE_ON_LENGTH, REDACT_SECRETS, TRACE_EXPORT, SPILL_OUTPUTS];
-/// The names of the assembly's policies: a host's policy may not take them.
+/// 装配的策略的名字：宿主的策略不能使用这些名字。
 const BUILT_IN_POLICIES: [&str; 3] = [COMMAND_POLICY, AGENT_PERMISSIONS, BASH_APPROVAL];
 
-/// Who answers when a tool call of the agent's sessions needs approval.
+/// agent 会话中的工具调用需要审批时由谁回答。
 #[derive(Clone, Copy)]
 pub enum Approvals<'a> {
-    /// Nobody, for runs that nobody attends: a call that a policy asks about is denied.
+    /// 没有人，用于无人值守的运行：策略要求询问的调用被拒绝。
     Nobody,
-    /// A person, within the approval timeout of config.toml. Every bash command asks first,
-    /// except those the agent auto-approves, or none when the agent approves every call or
-    /// the host skips approvals ([`Asking::Never`]), when nothing else asks either; other
-    /// tools follow the agent's permissions. The text is the reason a bash command's approval
-    /// request gives the person who answers it (the `reason` of `approval_requested`), such
-    /// as "shell commands require approval in the chat"; for a command the agent's
-    /// auto-approval does not cover, the request adds what it does not cover.
+    /// 一个人，在 config.toml 的审批超时内回答。每条 bash 命令都先询问，agent 自动批准的除外；agent
+    /// 批准所有调用或宿主跳过审批（[`Asking::Never`]）时一条也不询问，此时其他调用也都不询问；
+    /// 其他工具按 agent 的权限处理。文本是 bash
+    /// 命令的审批请求向回答者给出的理由（`approval_requested` 的 `reason`），例如 "shell commands
+    /// require approval in the chat"；对 agent 的自动批准未覆盖的命令，请求还会说明未覆盖之处。
     Person(&'a str),
 }
 
-/// An agent configured from config.toml and its agent file, with what the host says over
-/// them, and the [`SessionPlace`] where its sessions are kept; with what a host shows about
-/// it, such as its name and the commands it runs without asking.
+/// 由 config.toml 与 agent 文件配置、叠加了宿主设定的 agent，以及存放其会话的 [`SessionPlace`]；
+/// 另附宿主要显示的信息，例如它的名字与不经询问就执行的命令。
 pub struct ConfiguredAgent {
     agent: Agent,
     provider: Arc<dyn Provider>,
     name: String,
-    /// [`auto_approve_commands`](Self::auto_approve_commands).
+    /// [`auto_approve_commands`](Self::auto_approve_commands)。
     auto_approve_commands: Option<Vec<String>>,
-    /// [`isolates_commands`](Self::isolates_commands).
+    /// [`isolates_commands`](Self::isolates_commands)。
     isolates_commands: bool,
-    /// [`notices`](Self::notices).
+    /// [`notices`](Self::notices)。
     notices: Vec<String>,
     place: SessionPlace,
-    /// Where new sessions work unless a request names a directory: [`Overrides::cwd`].
+    /// 请求没有指定目录时新会话的工作目录：[`Overrides::cwd`]。
     cwd: Option<PathBuf>,
 }
 
 impl ConfiguredAgent {
-    /// The agent `name` of `app` that asks `model` and keeps its sessions in `place`, sharing
-    /// what `app` read and connected. Startup reads; no session exists yet.
+    /// `app` 中名为 `name` 的 agent，向 `model` 发请求，会话存放在 `place`，与 `app`
+    /// 共用它读取和连接的东西。启动时读取；此时还没有会话。
     ///
-    /// Fails as [`Application::build`] does.
+    /// 失败条件与 [`Application::build`] 相同。
     pub(super) fn build(
         app: &Application,
         name: &str,
@@ -111,7 +103,7 @@ impl ConfiguredAgent {
             skills,
             compaction,
         } = load_agent(app, name, &host)?;
-        // Without prices every response costs nothing, and the budget would never stop a run.
+        // 没有单价时每个回复的花费都是零，预算永远不会停止运行。
         anyhow::ensure!(
             limits.cost_budget.is_none() || app.has_prices(model),
             "a cost budget needs the prices of the model {model:?}: add them to [[models]] in config.toml"
@@ -177,48 +169,46 @@ impl ConfiguredAgent {
         })
     }
 
-    /// The assembled kernel agent, for sending input, listing and closing sessions.
+    /// 装配好的内核 agent，用于发送输入、列出和关闭会话。
     pub fn agent(&self) -> &Agent {
         &self.agent
     }
 
-    /// The configured role's name, for a host to display.
+    /// 所配置角色的名字，供宿主显示。
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The provider, for a host that switches the model of a session.
+    /// provider，供切换会话模型的宿主使用。
     pub fn provider(&self) -> &Arc<dyn Provider> {
         &self.provider
     }
 
-    /// The agent's auto-approved command prefixes, whose bash commands run without asking
-    /// while every other one asks a person who answers approvals; `None` when no command
-    /// asks, as every call is approved, by the agent or by the host ([`Asking::Never`]). For a
-    /// host to display.
+    /// agent 自动批准的命令前缀：匹配的 bash 命令不经询问就执行，其余命令都要询问回答审批的人；
+    /// 没有命令要询问时为 `None`，因为所有调用都已被 agent 或宿主批准（[`Asking::Never`]）。
+    /// 供宿主显示。
     pub fn auto_approve_commands(&self) -> Option<&[String]> {
         self.auto_approve_commands.as_deref()
     }
 
-    /// Whether the executor runs commands apart from this machine, in a sandbox such as the
-    /// container ([`ExecutorFactory::isolates`]). For a host to display.
+    /// 执行环境是否在本机之外执行命令，即在容器之类的隔离环境中（[`ExecutorFactory::isolates`]）。
+    /// 供宿主显示。
     pub fn isolates_commands(&self) -> bool {
         self.isolates_commands
     }
 
-    /// What a host tells its user about the agent once, before its first run: that bash
-    /// commands run on this machine without anyone asked, where nobody answers approvals and
-    /// the executor does not isolate commands. Empty when there is nothing to tell.
+    /// 宿主在第一次运行前告诉用户一次的关于 agent 的事：没有人回答审批且执行环境不隔离命令时，bash
+    /// 命令会不经任何人询问就在本机执行。没有要说的时为空。
     pub fn notices(&self) -> &[String] {
         &self.notices
     }
 
-    /// Where the agent keeps its sessions, for a host that lists them or shows their files.
+    /// agent 存放会话的地方，供列出会话或显示会话文件的宿主使用。
     pub fn place(&self) -> &SessionPlace {
         &self.place
     }
 
-    /// Open a stored session; when it cannot be opened, the error names its file.
+    /// 打开一个已存储的会话；无法打开时，错误中写明它的文件。
     pub async fn open(&self, id: &str) -> Result<Session> {
         match self.agent.open_session(id).await {
             Ok(session) => Ok(session),
@@ -226,28 +216,25 @@ impl ConfiguredAgent {
         }
     }
 
-    /// Where a new session works: `cwd` when a request names a project directory, else
-    /// [`Overrides::cwd`], else the current directory, by its real path.
+    /// 新会话的工作目录：请求指定了项目目录时为 `cwd`，否则为 [`Overrides::cwd`]，
+    /// 再否则为当前目录，取真实路径。
     ///
-    /// Fails when that directory cannot be resolved or is not a directory.
+    /// 该目录无法解析或不是目录时失败。
     pub fn new_session_cwd(&self, cwd: Option<&Path>) -> Result<PathBuf> {
         resolve_cwd(cwd.or(self.cwd.as_deref()))
     }
 
-    /// Create a session in `cwd`, otherwise in [`Overrides::cwd`] or the process's current
-    /// directory.
+    /// 在 `cwd` 中创建会话，否则在 [`Overrides::cwd`] 或进程的当前目录中。
     ///
-    /// Reads the project's instructions and starts the session's executor, such as a
-    /// container; one that cannot start is reported before the session's file is created.
+    /// 读取项目的说明，并启动会话的执行环境（例如容器）；无法启动时，在创建会话文件之前报告。
     pub async fn create(&self, cwd: Option<&Path>) -> Result<Session> {
-        // Resolving the directory is two synchronous reads of metadata.
+        // 解析目录只是两次同步读取元数据。
         let options = SessionOptions::new(self.new_session_cwd(cwd)?);
         self.agent.create_session(options).await
     }
 }
 
-/// The names of the host's own tools and of the tools it gives each session, which the agent
-/// may name.
+/// 宿主自己的工具与它给每个会话的工具的名字，agent 可以列出它们。
 fn host_tools(app: &Application) -> HostTools {
     HostTools {
         own: app.tools.iter().map(|tool| tool.name().to_string()).collect(),
@@ -255,9 +242,8 @@ fn host_tools(app: &Application) -> HostTools {
     }
 }
 
-/// The tools every session of the agent shares: the host's own that the agent's `enabled`
-/// tools name, as they name the built-in ones, then those of the MCP servers, which every
-/// agent offers.
+/// agent 的所有会话共用的工具：先是 agent 的 `enabled`
+/// 工具列出的宿主工具（与列出内置工具的方式相同），再是每个 agent 都提供的 MCP 服务器工具。
 fn shared_tools(app: &Application, enabled: &[String]) -> Vec<Arc<dyn Tool>> {
     app.tools
         .iter()
@@ -267,14 +253,11 @@ fn shared_tools(app: &Application, enabled: &[String]) -> Vec<Arc<dyn Tool>> {
         .collect()
 }
 
-/// Refuse a part of the host's whose name another part goes by already. A provider or an
-/// executor may not be registered under a taken name. A tool of the host may not be named
-/// like a built-in tool, which a session gets only when it is made; tools that share a name
-/// otherwise the kernel refuses as the agent is made. A host's hook may not be named like a
-/// built-in hook or another of its hooks, and a policy likewise among policies: the kernel's
-/// chains name hooks and policies apart. The host's prompt sections are added beside the
-/// assembly's, so none may be named like one of those, the agent's instructions or another
-/// of the host's.
+/// 拒绝与已有部件重名的宿主部件。provider 或执行环境不能以已被占用的名字登记。
+/// 宿主的工具不能与内置工具同名，因为会话到创建时才得到内置工具；其他同名的工具由内核在创建 agent
+/// 时拒绝。宿主的钩子不能与内置钩子或它的其他钩子同名，策略之间也一样：
+/// 内核的钩子链与策略链靠名字区分它们。宿主的提示词段落与装配的段落并列添加，所以不能与那些段落、
+/// agent 的说明或宿主的其他段落同名。
 fn check_names(app: &Application, host: &HostTools) -> Result<()> {
     app.providers.check_names().map_err(anyhow::Error::msg)?;
     app.executors.check_names().map_err(anyhow::Error::msg)?;
@@ -308,9 +291,8 @@ fn check_names(app: &Application, host: &HostTools) -> Result<()> {
     Ok(())
 }
 
-/// The factory of the executor config.toml names in `execution`. Fails when there is none,
-/// and when the agent's `permissions` approve every call but the factory does not isolate
-/// commands.
+/// config.toml 在 `execution` 中指名的执行环境的工厂。没有这个工厂时失败；agent 的 `permissions`
+/// 批准所有调用而工厂不隔离命令时也失败。
 fn executor_factory(app: &Application, permissions: &Permissions) -> Result<Arc<dyn ExecutorFactory>> {
     let name = &app.settings.config.execution;
     let factory = app
@@ -325,19 +307,19 @@ fn executor_factory(app: &Application, permissions: &Permissions) -> Result<Arc<
     Ok(Arc::clone(factory))
 }
 
-/// Who this process runs as, for what its commands could change.
+/// 本进程以谁的身份运行，关系到它的命令能改动什么。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum User {
-    /// Root, whose commands could change anything on this machine.
+    /// root，其命令能改动本机上的任何东西。
     Root,
     Other,
 }
 
-/// The user this process runs as: root when its effective user ID is 0.
+/// 本进程运行时的用户：有效用户 ID 为 0 时是 root。
 fn current_user() -> User {
     #[cfg(unix)]
     {
-        // SAFETY: geteuid takes no arguments, touches no memory and cannot fail.
+        // SAFETY: geteuid 不接受参数，不访问内存，也不会失败。
         if unsafe { libc::geteuid() } == 0 {
             return User::Root;
         }
@@ -345,8 +327,8 @@ fn current_user() -> User {
     User::Other
 }
 
-/// Fails when approvals are skipped for `user` root and the `factory` does not isolate
-/// commands: every command would run on this machine as root, unasked.
+/// `user` 是 root、跳过了审批且 `factory` 不隔离命令时失败：否则每条命令都会不经询问、以 root
+/// 身份在本机执行。
 fn unasked_as_root(asking: Asking, factory: &dyn ExecutorFactory, user: User) -> Result<()> {
     anyhow::ensure!(
         asking == Asking::AsConfigured || user == User::Other || factory.isolates(),
@@ -355,8 +337,8 @@ fn unasked_as_root(asking: Asking, factory: &dyn ExecutorFactory, user: User) ->
     Ok(())
 }
 
-/// The provider of config.toml, built by the factory registered for its `provider.api`, and
-/// the credential of its API key: `provider.apiKey`, or else the provider's own variable.
+/// config.toml 的 provider，由为其 `provider.api` 登记的工厂构建，以及其 API key 的凭据：
+/// `provider.apiKey`，否则为 provider 自己的变量。
 fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
     let config = &app.settings.config;
     let factory = app
@@ -370,7 +352,7 @@ fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
     let named = variables(&written).map_err(|error| anyhow::anyhow!("provider.apiKey: {error}"))?;
     let api_key = match expand(&written) {
         Ok(expanded) => Some(expanded.value),
-        // Local servers (vLLM, Ollama, llama.cpp) often need no key, so a missing key is allowed.
+        // 本地服务（vLLM、Ollama、llama.cpp）通常不需要 key，所以允许缺少 key。
         Err(Unexpandable::Unset(_)) => None,
         Err(error) => anyhow::bail!("provider.apiKey: {error}"),
     };
@@ -387,8 +369,8 @@ fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
     Ok((built, key_credentials))
 }
 
-/// The agent `name`, with the host's tools and budgets over it, validated: explicit values
-/// replace the agent's, and its tools may be the `host`'s.
+/// 名为 `name` 的 agent，叠加宿主的工具与预算并经过校验：显式给出的值替换 agent 的值，
+/// 它的工具可以是 `host` 的工具。
 fn load_agent(app: &Application, name: &str, host: &HostTools) -> Result<AgentDefinition> {
     let config = &app.settings.config;
     let mut agent = AgentDefinition::load(name, app.settings.home.as_deref(), config, host)?;
@@ -405,8 +387,8 @@ fn load_agent(app: &Application, name: &str, host: &HostTools) -> Result<AgentDe
     Ok(agent)
 }
 
-/// The request limit, the time limit and the token and cost budgets of `overrides`, laid over
-/// the agent's as the `[limits]` of an agent file are.
+/// `overrides` 中的请求上限、时间上限以及 token 与花费预算，像 agent 文件的 `[limits]` 那样叠加在
+/// agent 的设置之上。
 fn budgets(overrides: &Overrides) -> RawLimits {
     RawLimits {
         max_model_requests: overrides.max_model_requests.map(ModelRequestLimit::Count),
@@ -416,9 +398,8 @@ fn budgets(overrides: &Overrides) -> RawLimits {
     }
 }
 
-/// read_skill with the catalog of its `skills` for the prompt, when the agent has skills and
-/// its `enabled` tools include it: an agent file with skills enables it, but the tools a host
-/// gives in its place ([`Overrides::tools`]) may leave it out.
+/// agent 有 skills 且其 `enabled` 工具包含 read_skill 时，返回 read_skill 及供提示词使用的 `skills`
+/// 目录：有 skills 的 agent 文件会启用它，但宿主代替给出的工具（[`Overrides::tools`]）可能不含它。
 fn skills_tool(skills: Vec<Skill>, enabled: &[String]) -> Option<(Arc<dyn Tool>, String)> {
     if skills.is_empty() || !enabled.iter().any(|name| name == READ_SKILL) {
         return None;
@@ -428,13 +409,12 @@ fn skills_tool(skills: Vec<Skill>, enabled: &[String]) -> Option<(Arc<dyn Tool>,
     Some((Arc::new(tool), catalog))
 }
 
-/// The policies every session of the agent asks, in this order: the command policy, the
-/// policy of the agent's `permissions` with the tools that are `asked` about, the host's own,
-/// and, where a person answers, the one that asks before bash commands. Nothing asks when
-/// every call is approved ([`Asked::Nothing`]). With them, who answers.
+/// agent 的每个会话依次征询的策略：命令策略、agent 的 `permissions` 连同要询问的工具 `asked`
+/// 构成的策略、宿主自己的策略，以及在有人回答时，执行 bash 命令前询问的策略。
+/// 所有调用都已批准时（[`Asked::Nothing`]）什么都不询问。另外返回由谁回答。
 ///
-/// Every policy that asks for bash gets the auto-approved commands: the strictest decision of
-/// all policies wins, so one that still asked would cancel the others' auto-approval.
+/// 每个对 bash 询问的策略都拿到自动批准的命令：所有策略中最严的结论胜出，所以只要有一个仍然询问，
+/// 其他策略的自动批准就会失效。
 fn policies(
     app: &Application,
     permissions: &Permissions,
@@ -472,23 +452,21 @@ fn policies(
     (policies, ApprovalMode::Wait(app.settings.config.approval_timeout()))
 }
 
-/// The hooks every session of the agent shares: continuation of up to `max_continuations`
-/// cut responses, redaction of the `credentials`, their variables' values and the secret
-/// files, the trace export, and the host's own.
+/// agent 的所有会话共用的钩子：对最多 `max_continuations` 个被截断的回复续写、对 `credentials`、
+/// 其变量的值与密钥文件脱敏、追踪导出，以及宿主自己的钩子。
 ///
-/// Each hook declares its stage, so redaction runs before a session's output is saved,
-/// whatever is registered later. A built-in hook's name, which `hook_failed` events and
-/// `[hook]` lines show, is no other hook's: [`check_names`] refuses a host's hook named so.
+/// 每个钩子声明自己的层级，所以不论后来注册了什么，脱敏都在会话输出保存之前运行。
+/// 内置钩子的名字（显示在 `hook_failed` 事件与 `[hook]` 行中）不会与其他钩子重名：
+/// 宿主的钩子用这样的名字时由 [`check_names`] 拒绝。
 fn hooks(app: &Application, max_continuations: u32, credentials: &Credentials) -> HookChain {
     let mut hooks = HookChain::new();
     hooks.push(CONTINUE_ON_LENGTH, Arc::new(ContinueOnLength::new(max_continuations)));
-    // An unset or empty variable holds nothing to redact. The hook reads the secret files
-    // again before every use.
+    // 未设置或为空的变量里没有要脱敏的内容。钩子每次使用前都会重新读取密钥文件。
     let named = credentials.variables.iter().map(String::as_str).filter_map(env_value);
     let values = named.chain(credentials.values.iter().cloned());
     let redaction = RedactSecrets::new(values).with_secret_files(app.secret_files.clone());
     hooks.push(REDACT_SECRETS, Arc::new(redaction));
-    // Observes every run of every session, whoever reads its events.
+    // 观察每个会话的每次运行，不论谁读取它的事件。
     if let Some(traces) = &app.traces {
         hooks.push(TRACE_EXPORT, Arc::new(traces.clone()));
     }
@@ -498,10 +476,9 @@ fn hooks(app: &Application, max_continuations: u32, credentials: &Credentials) -
     hooks
 }
 
-/// The credentials of every session, whose variables commands must not inherit and whose
-/// values are redacted: those of the API key (`key_credentials`), those of config.toml and of the host, and the
-/// variables of the headers that authenticate to a trace collector. `env` would put them into
-/// the session file and the context.
+/// 每个会话的凭据，命令不能继承它们的变量，它们的值要脱敏：API key 的凭据（`key_credentials`）、
+/// config.toml 与宿主的凭据，以及向追踪收集器认证的请求头所在的变量。否则运行 `env`
+/// 就会把它们带进会话文件与上下文。
 fn credentials(app: &Application, key_credentials: Credentials) -> Credentials {
     let mut credentials = key_credentials;
     credentials.extend(app.settings.config.credentials.clone());
@@ -513,13 +490,13 @@ fn credentials(app: &Application, key_credentials: Credentials) -> Credentials {
     credentials
 }
 
-/// The denied tools of the agent's `permissions` and the tools that are `asked` about, those
-/// of its list and those of MCP servers, as one policy that allows the rest; none without any
-/// of them. The tools that ask are read from `asked`, as the prompt section reads them.
+/// 把 agent 的 `permissions` 中被拒绝的工具与要询问的工具 `asked`（包括其列表中的与 MCP 服务器的）
+/// 合成一个策略，允许其余调用；两者都没有时不生成策略。要询问的工具从 `asked` 读取，
+/// 与提示词段落的读法相同。
 fn rules_policy(permissions: &Permissions, asked: &Asked, auto_approve: AutoApprove) -> Option<RulePolicy> {
     let (agent_ask, mcp_ask): (&[String], &[String]) = match asked {
         Asked::Nothing => (&[], &[]),
-        // What bash commands do where a person answers is the policy `BASH_APPROVAL`.
+        // 有人回答时 bash 命令如何处理，由策略 `BASH_APPROVAL` 决定。
         Asked::Tools { agent, mcp, bash: _ } => (agent, mcp),
     };
     let denied = permissions.denied_tools().into_iter().map(|tool| Rule {
@@ -530,8 +507,8 @@ fn rules_policy(permissions: &Permissions, asked: &Asked, auto_approve: AutoAppr
         matcher: RuleMatcher::Tool(tool.clone()),
         decision: PolicyDecision::Ask("the agent requires tool approval".into()),
     });
-    // An MCP server's tools ask unless permissions.allow lists them: annotations are hints,
-    // except the read-only ones of a server the configuration trusts.
+    // MCP 服务器的工具要询问，除非 permissions.allow 列出它们：注解只是提示，
+    // 配置所信任的服务器给出的只读注解除外。
     let mcp = mcp_ask.iter().map(|tool| Rule {
         matcher: RuleMatcher::Tool(tool.clone()),
         decision: PolicyDecision::Ask("this tool requires approval (not in permissions.allow)".into()),
@@ -560,7 +537,7 @@ mod tests {
     fn the_policy_asks_about_the_tools_the_approvals_section_names_and_no_others() {
         let mut permissions = Permissions::default();
         permissions.ask = vec!["edit_file".into(), "send_file".into(), "write_file".into()];
-        // write_file is in no session: neither enabled nor given to each session by the host.
+        // write_file 不在任何会话中：既没有启用，宿主也没有给每个会话。
         let enabled = ["edit_file".to_string(), "read_file".to_string()];
         let session = ["send_file".to_string()];
         let offered = Offered {

@@ -1,17 +1,13 @@
-//! OpenTelemetry traces of runs, exported with OTLP over HTTP (protobuf) when the standard
-//! variables name an endpoint.
+//! 运行的 OpenTelemetry 追踪，在标准环境变量指定了端点时以 OTLP over HTTP（protobuf）导出。
 //!
-//! One run is one trace: a `run` span, an `attempt` span for each try, `step` spans, and
-//! spans for model requests, tool calls and summaries, timed by the events' `atMs`. A run
-//! continues the caller's trace when its hook was made with a [`TraceParent`]. Token usage
-//! and cost are attributes of the spans they belong to; a collector derives metrics from the
-//! spans. Only metadata goes out: IDs, names, counts, token usage, durations and outcomes.
-//! User input, model output, tool arguments and results never do, nor do reasons and error
-//! texts, which may quote them.
+//! 一次运行是一条追踪：一个 `run` span，每次尝试一个 `attempt` span，若干 `step` span，
+//! 以及模型请求、工具调用与摘要的 span，时间取自事件的 `atMs`。用 [`TraceParent`] 做出钩子时，
+//! 运行接续调用方的追踪。token 用量与花费是所属 span 的属性；指标由收集器从 span 推导。
+//! 只发出元数据：ID、名字、计数、token 用量、时长与结果。用户输入、模型输出、
+//! 工具参数与结果从不发出，理由与错误文本也不发出，因为它们可能引用前者。
 //!
-//! A hook observes the events of every run and turns them into signals (`signal`), which
-//! one task turns into spans (`spans`). What their tests share is in `test_support`, compiled
-//! for tests only.
+//! 钩子观察每次运行的事件，把它们变成信号（`signal`），再由一个任务把信号变成 span（`spans`）。
+//! 它们的测试共用的部分在 `test_support` 中，只在测试时编译。
 
 mod signal;
 mod spans;
@@ -46,45 +42,41 @@ pub use self::signal::TraceHook;
 use self::spans::{Runs, export};
 use crate::config::env_value;
 
-/// Either variable turns the trace export on. As the OTLP specification has it, the first is
-/// used as it is, and the second gets `/v1/traces` appended.
+/// 两个变量中任何一个都会开启追踪导出。按 OTLP 规范，第一个按原样使用，第二个在后面加上
+/// `/v1/traces`。
 const ENDPOINT_ENVS: [&str; 2] = ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"];
-/// Variables that may carry credentials for a collector, such as an authorization header.
-/// Commands must not inherit them, the metrics one included: this process exports no
-/// metrics, but the variable may be set for others.
+/// 可能携带收集器凭据的变量，例如授权请求头。命令不能继承它们，指标用的那个也一样：
+/// 本进程不导出指标，但其他程序可能设置了这个变量。
 pub(crate) const HEADER_ENVS: [&str; 3] = [
     "OTEL_EXPORTER_OTLP_HEADERS",
     "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
     "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
 ];
-/// The W3C trace context a caller passes in the environment, as `otel-cli` and the scripts
-/// it instruments do: the value of a `traceparent` header, and the optional `tracestate`.
+/// 调用方经环境变量传入的 W3C trace context，与 `otel-cli` 及它所插桩的脚本的做法相同：
+/// `traceparent` 请求头的值，以及可选的 `tracestate`。
 const TRACE_CONTEXT_ENVS: [&str; 2] = ["TRACEPARENT", "TRACESTATE"];
-/// Events waiting for the exporter task. A run never waits for telemetry: once the queue is
-/// full, new events are dropped and counted.
+/// 等待导出任务处理的事件。运行从不等待遥测：队列满后，新事件被丢弃并计数。
 const QUEUE_CAPACITY: usize = 4096;
-/// How long shutdown waits for the collector: the SDK's own default.
+/// 收尾时等待收集器的时长：SDK 自己的默认值。
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-/// The standard variable that names the service.
+/// 指定服务名的标准变量。
 const SERVICE_NAME_ENV: &str = "OTEL_SERVICE_NAME";
-/// The resource attribute that names the service, which `OTEL_RESOURCE_ATTRIBUTES` may hold.
+/// 指定服务名的资源属性，可以写在 `OTEL_RESOURCE_ATTRIBUTES` 中。
 const SERVICE_NAME_ATTRIBUTE: &str = "service.name";
-/// The tracer's name, the instrumentation scope of every span: the agent's runs, whichever
-/// host exports them.
+/// tracer 的名字，即每个 span 的插桩范围：agent 的运行，不论由哪个宿主导出。
 const TRACER_NAME: &str = "zx-agent";
 
-/// A W3C trace context received from the caller: the values of the `traceparent` and
-/// `tracestate` headers, or of `TRACEPARENT` and `TRACESTATE` in the environment. Runs observed
-/// through [`Telemetry::hook_under`] continue that trace, under the caller's span.
+/// 从调用方收到的 W3C trace context：`traceparent` 与 `tracestate` 请求头的值，或环境变量
+/// `TRACEPARENT` 与 `TRACESTATE` 的值。经 [`Telemetry::hook_under`] 观察的运行接续这条追踪，
+/// 位于调用方的 span 之下。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceParent {
     context: SpanContext,
 }
 
 impl TraceParent {
-    /// `None` when `traceparent` is not a valid header value: the wrong layout, uppercase
-    /// hex, or an all-zero trace or span ID. A malformed `tracestate` is left out, as the
-    /// specification allows.
+    /// `traceparent` 不是合法的请求头值时为 `None`：格式不对、十六进制用了大写，或 trace ID、span
+    /// ID 全为零。格式错误的 `tracestate` 被忽略，这是规范允许的。
     pub fn parse(traceparent: &str, tracestate: Option<&str>) -> Option<Self> {
         let mut carrier = HashMap::new();
         carrier.insert("traceparent".to_string(), traceparent.trim().to_string());
@@ -99,8 +91,8 @@ impl TraceParent {
         })
     }
 
-    /// From `TRACEPARENT` and `TRACESTATE`: `Ok(None)` when `TRACEPARENT` is unset or blank,
-    /// an error naming the variable when it is set but not a valid header value.
+    /// 取自 `TRACEPARENT` 与 `TRACESTATE`：`TRACEPARENT` 未设置或为空白时为 `Ok(None)`；
+    /// 已设置但不是合法的请求头值时返回写明该变量的错误。
     pub fn from_env() -> Result<Option<Self>> {
         let [parent, state] = TRACE_CONTEXT_ENVS.map(|name| env_value(name).filter(|value| !value.trim().is_empty()));
         let Some(parent) = parent else {
@@ -111,20 +103,19 @@ impl TraceParent {
             .ok_or_else(|| anyhow!("{} is not a W3C traceparent: {parent:?}", TRACE_CONTEXT_ENVS[0]))
     }
 
-    /// The trace's ID, as 32 hex digits.
+    /// 追踪的 ID，32 位十六进制数字。
     pub fn trace_id(&self) -> String {
         self.context.trace_id().to_string()
     }
 
-    /// The caller's span, as 16 hex digits.
+    /// 调用方的 span，16 位十六进制数字。
     pub fn span_id(&self) -> String {
         self.context.span_id().to_string()
     }
 }
 
-/// Exports the events of runs as OpenTelemetry traces. Register [`hook`](Self::hook) with an
-/// agent's hooks, which observe every session of it, and call [`shutdown`](Self::shutdown)
-/// before the process exits.
+/// 把运行的事件导出为 OpenTelemetry 追踪。把 [`hook`](Self::hook) 注册到 agent 的钩子中（它观察该
+/// agent 的每个会话），并在进程退出前调用 [`shutdown`](Self::shutdown)。
 pub struct Telemetry {
     tracer_provider: SdkTracerProvider,
     sender: mpsc::Sender<Signal>,
@@ -134,17 +125,15 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
-    /// Export to the endpoint that the standard variables name, as the service `service_name`:
-    /// the host's name, which tells the traces of different programs apart, unless the
-    /// environment names the service: `OTEL_SERVICE_NAME`, which the specification puts first,
-    /// or else `service.name` in `OTEL_RESOURCE_ATTRIBUTES`.
+    /// 以服务名 `service_name` 导出到标准变量指定的端点：`service_name` 是宿主的名字，
+    /// 用来区分不同程序的追踪，除非环境变量指定了服务名：规范优先采用的 `OTEL_SERVICE_NAME`，其次是
+    /// `OTEL_RESOURCE_ATTRIBUTES` 中的 `service.name`。
     ///
-    /// Traces go out when `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`
-    /// is set and not empty; `None` when neither is: nothing is then sent anywhere. The SDK reads the other
-    /// standard variables, such as `OTEL_EXPORTER_OTLP_HEADERS`. Requests go through `proxy`,
-    /// config.toml's ([`Config::proxy`](crate::config::Config::proxy)). Needs a Tokio
-    /// runtime. An error is a configuration that the exporter refuses, such as an invalid
-    /// endpoint, or a proxy that is not the `http://` URL of one.
+    /// `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 或 `OTEL_EXPORTER_OTLP_ENDPOINT`
+    /// 已设置且非空时发出追踪；两者都没有时为 `None`，此时什么都不发送。其他标准变量由 SDK 读取，
+    /// 例如 `OTEL_EXPORTER_OTLP_HEADERS`。请求经 config.toml 的
+    /// `proxy`（[`Config::proxy`](crate::config::Config::proxy)）发送。需要 Tokio 运行时。
+    /// 错误表示导出器拒绝的配置，例如无效的端点，或者代理不是 `http://` 形式的 URL。
     pub fn from_env(service_name: &str, proxy: &Proxy) -> Result<Option<Self>> {
         if ENDPOINT_ENVS.iter().all(|name| env_value(name).is_none()) {
             return Ok(None);
@@ -157,8 +146,8 @@ impl Telemetry {
         Ok(Some(Self::with_provider(tracer_provider)))
     }
 
-    /// Export traces through `tracer_provider`, such as one with an exporter that the host set
-    /// up. Needs a Tokio runtime.
+    /// 经 `tracer_provider` 导出追踪，例如带有宿主自己配置的导出器的 tracer provider。需要 Tokio
+    /// 运行时。
     pub fn with_provider(tracer_provider: SdkTracerProvider) -> Self {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let stop = CancellationToken::new();
@@ -173,14 +162,14 @@ impl Telemetry {
         }
     }
 
-    /// The hook to register with an agent: it observes the runs of the agent's sessions and
-    /// passes each event on without waiting. Every run starts a trace of its own.
+    /// 要注册到 agent 的钩子：它观察 agent 各会话的运行，把每个事件不等待地传下去。
+    /// 每次运行开始自己的一条追踪。
     pub fn hook(&self) -> TraceHook {
         self.trace_hook(None)
     }
 
-    /// A hook whose runs continue the caller's trace: each `run` span, and each manual
-    /// compaction, is a child of the span that `parent` names.
+    /// 运行接续调用方追踪的钩子：每个 `run` span 以及每次手动摘要都是 `parent` 所指 span 的子
+    /// span。
     pub fn hook_under(&self, parent: &TraceParent) -> TraceHook {
         self.trace_hook(Some(parent.context.clone()))
     }
@@ -193,15 +182,14 @@ impl Telemetry {
         }
     }
 
-    /// Events dropped because the queue was full, or because the export had stopped.
+    /// 因队列已满或导出已停止而丢弃的事件数。
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// End the spans still open and export what is buffered, waiting at most
-    /// `SHUTDOWN_TIMEOUT` for the collector.
+    /// 结束仍然打开的 span，导出缓冲中的内容，最多等待收集器 `SHUTDOWN_TIMEOUT`。
     ///
-    /// Events emitted afterwards are dropped.
+    /// 之后发出的事件被丢弃。
     pub async fn shutdown(self) -> Result<()> {
         let Self {
             tracer_provider,
@@ -211,7 +199,7 @@ impl Telemetry {
         } = self;
         stop.cancel();
         task.await.context("the span task failed")?;
-        // Shutting down blocks until the last batch is sent or the time is up.
+        // 收尾会阻塞，直到最后一批发送完毕或时间用完。
         tokio::task::spawn_blocking(move || {
             tracer_provider
                 .shutdown_with_timeout(SHUTDOWN_TIMEOUT)
@@ -222,9 +210,8 @@ impl Telemetry {
     }
 }
 
-/// The span exporter of the endpoint the standard variables name, sending through `proxy`.
-/// The client the exporter makes itself sends through the environment's proxies; another
-/// proxy takes a client of the same kind made here.
+/// 发往标准变量所指端点的 span 导出器，经 `proxy` 发送。
+/// 导出器自己创建的客户端经环境变量中的代理发送；其他代理则要用在这里创建的同类客户端。
 fn exporter(proxy: &Proxy) -> Result<SpanExporter> {
     const SET_UP: &str = "cannot set up the OTLP span exporter";
     let builder = SpanExporter::builder().with_http();
@@ -239,9 +226,9 @@ fn exporter(proxy: &Proxy) -> Result<SpanExporter> {
         .context(SET_UP)
 }
 
-/// The blocking client the exporter would make itself, with the same timeout, sending through
-/// `route`, or directly without one. Made on a thread of its own, as the exporter makes
-/// its client: a blocking client cannot be made on a thread that runs async tasks.
+/// 导出器本会自己创建的阻塞式客户端，超时相同，经 `route` 发送，没有时直连。
+/// 与导出器创建客户端的方式一样，在单独的线程上创建：阻塞式客户端不能在运行 async
+/// 任务的线程上创建。
 fn blocking_client(route: Option<reqwest::Proxy>) -> Result<reqwest::blocking::Client> {
     let timeout = export_timeout();
     std::thread::spawn(move || {
@@ -253,26 +240,25 @@ fn blocking_client(route: Option<reqwest::Proxy>) -> Result<reqwest::blocking::C
         .build()
     })
     .join()
-    // The panic hook has already said why.
+    // panic 钩子已经说明了原因。
     .map_err(|_| anyhow!("the thread making the trace export's HTTP client panicked"))?
     .context("cannot build the trace export's HTTP client")
 }
 
-/// How long one export request may take: the standard variables, in milliseconds, as the
-/// exporter reads them for its own client; otherwise its default.
+/// 一次导出请求最多可以用多久：取标准变量，单位毫秒，与导出器为自己的客户端读取的方式相同；
+/// 否则用其默认值。
 fn export_timeout() -> Duration {
     [OTEL_EXPORTER_OTLP_TRACES_TIMEOUT, OTEL_EXPORTER_OTLP_TIMEOUT]
         .iter()
-        // A value that is not a number is passed over, as the exporter does.
+        // 不是数字的值被跳过，与导出器的做法相同。
         .find_map(|name| env_value(name)?.parse().ok())
         .map_or(OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT, Duration::from_millis)
 }
 
-/// The resource that the traces come from: the SDK's, with its own attributes and those in
-/// `OTEL_RESOURCE_ATTRIBUTES`, under the service name that [`Telemetry::from_env`] describes,
-/// `default_name` when the environment gives none. Left to itself, the SDK puts `service.name`
-/// in that variable over `OTEL_SERVICE_NAME`, and names an unnamed service
-/// `unknown_service:<executable>`.
+/// 追踪所来自的资源：SDK 的资源，带有它自己的属性与 `OTEL_RESOURCE_ATTRIBUTES` 中的属性，服务名按
+/// [`Telemetry::from_env`] 描述的规则确定，环境没有给出时为 `default_name`。若不加干预，SDK
+/// 会让该变量中的 `service.name` 优先于 `OTEL_SERVICE_NAME`，并把未命名的服务命名为
+/// `unknown_service:<executable>`。
 fn resource(default_name: &str) -> Resource {
     let named = env_value(SERVICE_NAME_ENV).map(Value::from).or_else(|| {
         EnvResourceDetector::new()

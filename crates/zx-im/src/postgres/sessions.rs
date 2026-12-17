@@ -1,6 +1,5 @@
-//! The sessions of the conversations: a header per session in `zx_im_sessions`, a row per
-//! record in `zx_im_records`, keyed by the session and its `seq`, so that of two writers the
-//! one that appends a `seq` second fails rather than forks the session.
+//! 对话的会话：每个会话在 `zx_im_sessions` 里有一行头部，每条记录在 `zx_im_records` 里占一行，
+//! 以会话和它的 `seq` 为键，这样两个写入者中后追加同一个 `seq` 的那个失败，而不是让会话分叉。
 
 use std::sync::Arc;
 
@@ -13,7 +12,7 @@ use zx_agent::transcript::{
 
 use super::{Database, Failure, bigint};
 
-/// The sessions, kept in the database.
+/// 存在数据库里的会话。
 pub(crate) struct PostgresSessions {
     database: Arc<Database>,
 }
@@ -23,7 +22,7 @@ impl PostgresSessions {
         Self { database }
     }
 
-    /// The session `id` as kept: its header and its records in order.
+    /// 所存的会话 `id`：它的头部和按顺序排列的记录。
     async fn load(&self, id: &str) -> Result<LoadedTranscript> {
         let headers = self
             .database
@@ -34,7 +33,7 @@ impl PostgresSessions {
         self.with_records(id, header_of(row, 0)?).await
     }
 
-    /// The session `id`, whose header is `header`, with its records in order.
+    /// 头部为 `header` 的会话 `id`，连同按顺序排列的记录。
     async fn with_records(&self, id: &str, header: TranscriptHeader) -> Result<LoadedTranscript> {
         let rows = self
             .database
@@ -56,7 +55,7 @@ impl PostgresSessions {
         })
     }
 
-    /// The IDs and headers of the sessions `query` asks for, whatever its limit.
+    /// `query` 要的那些会话的 ID 与头部，不管它的数量上限。
     async fn matching(&self, query: &TranscriptQuery) -> Result<Vec<Row>> {
         let cwd = query.cwd.as_ref().map(|cwd| cwd.display().to_string());
         let labels = serde_json::to_string(&query.labels)?;
@@ -93,7 +92,7 @@ impl TranscriptStore for PostgresSessions {
         }
     }
 
-    /// A second writer opens it too: of the two, the one that appends a `seq` second fails.
+    /// 第二个写入者也能打开它：两者中后追加同一个 `seq` 的那个失败。
     async fn open(&self, id: &str) -> Result<LoadedTranscript> {
         self.load(id).await
     }
@@ -115,7 +114,7 @@ impl TranscriptStore for PostgresSessions {
         }
     }
 
-    /// Nothing to let go: the records' key refuses the second append of a `seq` instead.
+    /// 没有要释放的：改由记录的键拒绝对同一个 `seq` 的第二次追加。
     fn close(&self, _id: &str) {}
 
     async fn read(&self, id: &str) -> Result<LoadedTranscript> {
@@ -124,7 +123,7 @@ impl TranscriptStore for PostgresSessions {
 
     async fn headers(&self, query: &TranscriptQuery) -> Result<Vec<TranscriptHeader>> {
         let rows = self.matching(query).await?;
-        // A header that cannot be read is left out; a listing reports it.
+        // 读不出的头部被略去；列出时会报告它。
         let headers = rows.iter().filter_map(|row| header_of(row, 1).ok()).collect();
         Ok(query.arrange_headers(headers))
     }
@@ -151,7 +150,7 @@ impl TranscriptStore for PostgresSessions {
     }
 }
 
-/// The header in the column `column` of `row`.
+/// `row` 的 `column` 列中的头部。
 fn header_of(row: &Row, column: usize) -> Result<TranscriptHeader> {
     let text: String = row.try_get(column).context("cannot read a session's header")?;
     serde_json::from_str(&text).context("invalid session header")
@@ -168,7 +167,7 @@ mod tests {
     use super::super::test_support::leading;
     use super::*;
 
-    /// A header of a session in `cwd` with the label `who`.
+    /// 工作目录为 `cwd`、标签为 `who` 的会话头部。
     fn header(cwd: &str, who: &str) -> TranscriptHeader {
         let mut header = TranscriptHeader::new(Path::new(cwd));
         header.labels = BTreeMap::from([("who".to_string(), who.to_string())]);
@@ -216,7 +215,7 @@ mod tests {
         let store = PostgresSessions::new(Arc::clone(&database));
         let current = header("/work", "ops");
         store.create(&current).await.unwrap();
-        // As an earlier program wrote it.
+        // 如同早先的程序写下的那样。
         let older = TranscriptHeader {
             version: TRANSCRIPT_VERSION - 1,
             ..header("/work", "ops")

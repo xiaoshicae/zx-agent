@@ -1,18 +1,14 @@
-//! Anthropic Messages API provider with streaming (pi: packages/ai,
-//! `api/anthropic-messages.ts`).
+//! 支持流式的 Anthropic Messages API provider（pi: packages/ai，`api/anthropic-messages.ts`）。
 //!
-//! Speaks the Messages API of Anthropic and of the servers that offer the same protocol. A
-//! provider crate of the model layer, with an HTTP client: `zx-ai` holds the types and the
-//! `Provider` contract. The `zx-agent` crate re-exports this crate as
-//! `zx_agent::ai::anthropic`.
+//! 使用 Anthropic 以及提供同一协议的服务端的 Messages API。这是模型层的一个 provider crate，带 HTTP
+//! 客户端：类型与 `Provider` 契约在 `zx-ai` 中。`zx-agent` crate 把本 crate 再导出为
+//! `zx_agent::ai::anthropic`。
 //!
-//! This module holds the provider and the HTTP flow of one request, with what the HTTP
-//! providers share (`zx-ai-http`):
-//! - `config`: the settings and their checks
-//! - `request`: the request body, the options recorded with it, and the body rebuilt from them
-//! - `failure`: the failures of a request, and what kind each is by the statuses and error
-//!   types of the API
-//! - `accumulate`: the message built from the stream's events
+//! 本模块包含 provider 与一个请求的 HTTP 流程，以及各 HTTP provider 共用的部分（`zx-ai-http`）：
+//! - `config`：设置及其检查
+//! - `request`：请求体、随它记录的选项，以及由这些选项重建的请求体
+//! - `failure`：请求的失败，以及按 API 的状态码与错误类型判断每种失败属于哪一种
+//! - `accumulate`：由流的事件构建的消息
 
 mod accumulate;
 mod config;
@@ -36,16 +32,15 @@ pub use self::config::{AnthropicConfig, ApiKeyHeader, BodyOptions, DEFAULT_API_V
 use self::failure::{http_failure, json_body_failure};
 pub use self::request::replay_body;
 
-/// Streaming provider for the Anthropic Messages API.
+/// Anthropic Messages API 的流式 provider。
 pub struct AnthropicMessages {
     config: AnthropicConfig,
     client: reqwest::Client,
 }
 
 impl AnthropicMessages {
-    /// Check the settings and build the HTTP client. Fails for the settings that
-    /// `AnthropicConfig::check` refuses, a proxy that is not the `http://` URL of one,
-    /// and a client that cannot be built.
+    /// 检查设置并构建 HTTP 客户端。设置被 `AnthropicConfig::check` 拒绝、代理不是代理的 `http://`
+    /// URL，或客户端无法构建时失败。
     pub fn new(config: AnthropicConfig) -> anyhow::Result<Self> {
         config.check()?;
         Ok(Self {
@@ -68,15 +63,14 @@ impl Provider for AnthropicMessages {
         let (tx, rx) = event_channel();
         let client = self.client.clone();
         let config = self.config.clone();
-        // Not awaited: the task ends with the response, at its final event, when the
-        // receiver is dropped or when `cancel` fires (the `Provider` contract).
+        // 不等待：任务随响应结束，即发出最终事件时、接收端被丢弃时或 `cancel` 触发时（`Provider`
+        // 的契约）。
         tokio::spawn(async move { run(client, config, request, cancel, tx).await });
         rx
     }
 }
 
-/// One request: send it, stream the answer into the message, and end the stream with that
-/// message, whatever happened.
+/// 一个请求：发送它，把流式回答汇入消息，不论发生了什么都以这条消息结束流。
 async fn run(
     client: reqwest::Client,
     config: AnthropicConfig,
@@ -101,7 +95,7 @@ async fn run(
     end(outcome, &acc, started, &mut tx).await;
 }
 
-/// A request ready to post: the client, the provider's settings, where it goes and its body.
+/// 一个准备发送的请求：客户端、provider 的设置、发往哪里以及请求体。
 struct Post<'a> {
     client: &'a reqwest::Client,
     config: &'a AnthropicConfig,
@@ -109,8 +103,7 @@ struct Post<'a> {
     body: Value,
 }
 
-/// Post the request, check its answer, and stream the answer into `acc`, forwarding each
-/// delta through `tx`.
+/// 发送请求，检查回应，把流式回答汇入 `acc`，并把每个增量经 `tx` 转发。
 async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventSender) -> Result<(), Failure> {
     let config = post.config;
     let response = send_request(post).await?;
@@ -124,8 +117,7 @@ async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventS
     read_stream(response, config, acc, tx).await
 }
 
-/// Post the request, with the API version and the API key in their headers, and wait for the
-/// response headers within the idle timeout.
+/// 发送请求，API 版本与 API key 放在各自的头部中，并在空闲超时内等待响应头部。
 async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
     let config = post.config;
     let mut request = post.client.post(&post.url).json(&post.body);
@@ -142,15 +134,15 @@ async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
         };
         let mut value =
             reqwest::header::HeaderValue::from_str(&value).expect("`resolve_api_key` gives keys a header can carry");
-        // Kept out of debug output, as `bearer_auth` keeps the OpenAI-compatible provider's.
+        // 不出现在 Debug 输出中，与 `bearer_auth` 对 OpenAI 兼容 provider 的 key 的处理一样。
         value.set_sensitive(true);
         request = request.header(config.api_key_header.name(), value);
     }
     send(request, config.idle_timeout).await
 }
 
-/// Read the event stream into `acc`, forwarding each delta, until `message_stop` or its end.
-/// The loop of zx-ai-openai's, with this provider's events: sharing it would take a callback.
+/// 把事件流读入 `acc` 并转发每个增量，直到 `message_stop` 或流结束。这是 zx-ai-openai 的那个循环，
+/// 换成本 provider 的事件：要共用它就得引入回调。
 async fn read_stream(
     response: reqwest::Response,
     config: &AnthropicConfig,
@@ -171,8 +163,8 @@ async fn read_stream(
     Ok(())
 }
 
-/// Apply one SSE payload. Returns true at `message_stop`, the end of the response, or at the
-/// `[DONE]` some servers of the same protocol end with.
+/// 应用一个 SSE 载荷。遇到 `message_stop`（响应的结束）或某些同协议服务端用来结尾的 `[DONE]` 时返回
+/// true。
 async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) -> Result<bool, Failure> {
     let data = data.trim();
     if data == "[DONE]" {

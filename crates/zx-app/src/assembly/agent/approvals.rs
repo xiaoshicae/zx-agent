@@ -1,6 +1,5 @@
-//! Which calls ask before they run, decided once ([`Asked::new`]): the agent's policies ask
-//! about the tools it lists and the prompt section that tells the model names them from the
-//! same lists, so the two cannot disagree.
+//! 哪些调用在执行前询问，只决定一次（[`Asked::new`]）：agent 的策略对它列出的工具询问，
+//! 告知模型的提示词段落也从同样的列表中列出这些工具，所以两者不会不一致。
 
 use std::sync::Arc;
 
@@ -12,50 +11,46 @@ use crate::assembly::Asking;
 use crate::assembly::execution::ExecutorFactory;
 use crate::config::Permissions;
 
-/// The name of the prompt section that says which calls ask.
+/// 说明哪些调用要询问的提示词段落的名字。
 pub(super) const APPROVALS: &str = "approvals";
 
-/// What a host tells its user when bash commands run on this machine without anyone asked
-/// ([`Asked::bash_runs_unasked`]): the exposure of skipped approvals, which have a notice of
-/// their own, for bash alone.
+/// bash 命令不经任何人询问就在本机执行时（[`Asked::bash_runs_unasked`]），宿主告诉用户的话：
+/// 即跳过审批时的那种暴露，只是仅限 bash；跳过审批另有自己的提示。
 const UNASKED_COMMANDS: &str = "[bash] nobody answers approvals: bash commands run on this machine without asking, with this process's permissions; only the agent's deny rules apply, and execution = \"container\" in config.toml isolates them";
 
-/// What the section says when nothing asks.
+/// 没有任何调用要询问时段落的内容。
 const NOTHING_ASKS: &str =
     "No tool call asks for approval: every call runs at once, except those the agent's rules deny.";
 
-/// The tools the sessions of an agent can have, by name and by where they come from. A call
-/// of any other tool finds none, so nothing asks about it.
+/// agent 的会话可能有的工具，按名字与来源区分。对其他工具的调用找不到工具，所以不会询问。
 pub(super) struct Offered<'a> {
-    /// Those the agent's `tools` enables: built-in ones and the host's own.
+    /// agent 的 `tools` 启用的工具：内置工具与宿主自己的工具。
     pub(super) enabled: &'a [String],
-    /// Those the host gives each session, whatever the agent enables.
+    /// 宿主给每个会话的工具，不论 agent 启用了什么。
     pub(super) session: &'a [String],
-    /// Those of the MCP servers, which every agent offers.
+    /// MCP 服务器的工具，每个 agent 都提供。
     pub(super) mcp: &'a [Arc<dyn Tool>],
 }
 
-/// The calls that ask before they run.
+/// 在执行前询问的调用。
 pub(super) enum Asked {
-    /// None: every call is approved, by the agent (`permissions.approveAll`), since its
-    /// container is the sandbox, or by the host ([`Asking::Never`]).
+    /// 都不询问：所有调用都已批准，或由 agent 批准（`permissions.approveAll`，
+    /// 因为它的容器就是隔离环境），或由宿主批准（[`Asking::Never`]）。
     Nothing,
-    /// Calls of the tools listed. Where a person answers, every bash command asks too, but
-    /// the auto-approved ones.
+    /// 列出的工具的调用。有人回答时，每条 bash 命令也要询问，自动批准的除外。
     Tools {
-        /// The tools of the agent's `permissions.ask` that its sessions can have.
+        /// agent 的 `permissions.ask` 中、其会话可能有的工具。
         agent: Vec<String>,
-        /// The tools of MCP servers that `permissions.allow` does not list, but the ones a
-        /// trusted server says only read.
+        /// `permissions.allow` 没有列出的 MCP 服务器工具，受信任的服务器声明只读的除外。
         mcp: Vec<String>,
-        /// Whether the agent enables bash, whose commands a person is asked about.
+        /// agent 是否启用了 bash；bash 的命令要询问人。
         bash: bool,
     },
 }
 
 impl Asked {
-    /// What asks among the calls of the agent with `permissions`, whose sessions can have
-    /// the tools `offered`, with what the host says of `asking` over it.
+    /// 在权限为 `permissions`、会话可能有工具 `offered` 的 agent 的调用中，哪些要询问；宿主的设定
+    /// `asking` 叠加在其上。
     pub(super) fn new(asking: Asking, permissions: &Permissions, offered: &Offered<'_>) -> Self {
         if permissions.approve_all || asking == Asking::Never {
             return Self::Nothing;
@@ -71,8 +66,7 @@ impl Asked {
             .cloned()
             .collect();
         let allowed = permissions.allowed_tools();
-        // A server trusted to say which of its tools only read lets those run like built-in
-        // tools.
+        // 受信任、可以声明哪些工具只读的服务器，其只读工具像内置工具一样直接运行。
         let mcp = mcp
             .iter()
             .filter(|tool| tool.effects() != Effects::ReadOnly)
@@ -86,10 +80,9 @@ impl Asked {
         }
     }
 
-    /// What a host tells its user about these calls, once: [`UNASKED_COMMANDS`] where bash
-    /// commands run without anyone asked ([`bash_runs_unasked`](Self::bash_runs_unasked)),
-    /// given the agent's `permissions`, and the `executor` does not isolate them; nothing
-    /// otherwise.
+    /// 宿主就这些调用告诉用户一次的话：在 agent 的 `permissions` 下 bash
+    /// 命令会不经任何人询问就执行（[`bash_runs_unasked`](Self::bash_runs_unasked)），且 `executor`
+    /// 不隔离命令时，为 [`UNASKED_COMMANDS`]；否则什么都不说。
     pub(super) fn notices(
         &self,
         approvals: Approvals<'_>,
@@ -102,10 +95,9 @@ impl Asked {
         vec![UNASKED_COMMANDS.to_string()]
     }
 
-    /// Whether bash commands run without anyone asked though approvals are not skipped:
-    /// nobody answers `approvals`, the agent enables bash, and neither its `permissions.ask`
-    /// nor its `denied` tools hold it. Skipped approvals, under which nothing asks, are told
-    /// of apart.
+    /// 没有跳过审批时，bash 命令是否会不经任何人询问就执行：`approvals` 中没有人回答，agent 启用了
+    /// bash，且 agent 的 `permissions.ask` 与被拒绝的工具 `denied` 中都不含它。
+    /// 跳过审批时什么都不询问，那种情况另行告知。
     fn bash_runs_unasked(&self, approvals: Approvals<'_>, denied: &[String]) -> bool {
         let Self::Tools { agent, bash, .. } = self else {
             return false;
@@ -114,11 +106,10 @@ impl Asked {
         matches!(approvals, Approvals::Nobody) && *bash && !holds_bash(agent) && !holds_bash(denied)
     }
 
-    /// The prompt section that tells the model which calls ask and what becomes of them, when
-    /// `approvals` says who answers: every tool the policies ask about, and bash where a
-    /// person answers and the agent enables it; empty when no tool asks. The auto-approved
-    /// `commands` are named by their prefixes only, and what still makes them ask is described
-    /// broadly: the model needs to know what to avoid, not the exact checks.
+    /// 在 `approvals` 说明由谁回答时，告诉模型哪些调用要询问以及它们的结果会怎样的提示词段落：
+    /// 策略要询问的每个工具，以及在有人回答且 agent 启用 bash 时的 bash；没有工具要询问时为空。
+    /// 自动批准的 `commands` 只列出前缀，仍会让它们询问的情况只作概括描述：模型需要知道该避开什么，
+    /// 不需要知道具体的检查。
     pub(super) fn section(&self, approvals: Approvals<'_>, commands: &[String]) -> String {
         let Self::Tools { agent, mcp, bash } = self else {
             return NOTHING_ASKS.to_string();
@@ -170,7 +161,7 @@ mod tests {
         names.iter().map(ToString::to_string).collect()
     }
 
-    /// A tool of an MCP server, as far as asking goes: its name and what its calls can change.
+    /// 就询问而言的一个 MCP 服务器工具：它的名字，以及它的调用能改动什么。
     struct Remote(&'static str, Effects);
 
     #[async_trait]
@@ -196,8 +187,8 @@ mod tests {
         }
     }
 
-    /// The tools of an MCP server: `prom__query`, which may change state, and `prom__status`,
-    /// which the server is trusted to say only reads.
+    /// 一个 MCP 服务器的工具：`prom__query` 可能改变状态，`prom__status`
+    /// 由受信任的服务器声明为只读。
     fn prom() -> Vec<Arc<dyn Tool>> {
         vec![
             Arc::new(Remote("prom__query", Effects::SideEffects)),
@@ -205,8 +196,8 @@ mod tests {
         ]
     }
 
-    /// What asks of an agent whose `permissions.ask` is `ask` and whose `tools` are `enabled`,
-    /// where the host gives each session `send_file` and the MCP servers have the tools `mcp`.
+    /// `permissions.ask` 为 `ask`、`tools` 为 `enabled` 的 agent 中哪些要询问；宿主给每个会话
+    /// `send_file`，MCP 服务器有工具 `mcp`。
     fn asked(ask: &[&str], enabled: &[&str], mcp: &[Arc<dyn Tool>]) -> Asked {
         let mut permissions = Permissions::default();
         permissions.ask = names(ask);
@@ -250,8 +241,7 @@ mod tests {
 
     #[test]
     fn a_tool_of_the_agents_list_asks_wherever_a_session_gets_it_and_not_where_none_does() {
-        // Enabled, given to each session by the host, of a server trusted to say it only
-        // reads, and one that no session has.
+        // 分别是：已启用的、宿主给每个会话的、来自受信任服务器且声明只读的，以及任何会话都没有的。
         let asked = asked(
             &["edit_file", "send_file", "prom__status", "write_file"],
             &["edit_file"],
@@ -277,7 +267,7 @@ mod tests {
             asked(&[], &["bash"], &[]).section(Approvals::Nobody, &names(&["grep"])),
             ""
         );
-        // bash asks a person only when the agent has it.
+        // 只有 agent 有 bash 时，bash 才询问人。
         assert_eq!(
             asked(&[], &["read_file"], &[]).section(Approvals::Person("ask"), &[]),
             ""
@@ -311,12 +301,12 @@ mod tests {
         let unasked = asked(&[], &["bash"], &[]);
         let bash = names(&["bash"]);
         assert!(unasked.bash_runs_unasked(Approvals::Nobody, none));
-        // A person asked, bash not enabled, asking for it or denying it: it does not run unasked.
+        // 有人被询问、bash 没有启用、对它询问或拒绝它：它都不会不经询问就执行。
         assert!(!unasked.bash_runs_unasked(Approvals::Person("ask"), none));
         assert!(!asked(&[], &["read_file"], &[]).bash_runs_unasked(Approvals::Nobody, none));
         assert!(!unasked.bash_runs_unasked(Approvals::Nobody, &bash));
         assert!(!asked(&["bash"], &["bash"], &[]).bash_runs_unasked(Approvals::Nobody, none));
-        // Skipped approvals have a notice of their own.
+        // 跳过审批另有自己的提示。
         assert!(!Asked::Nothing.bash_runs_unasked(Approvals::Nobody, none));
     }
 

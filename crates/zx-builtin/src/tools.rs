@@ -1,14 +1,13 @@
-//! Built-in tools (pi: coding-agent/src/core/tools). Each reads and checks its arguments in
-//! one `Args::parse`: before policy and approval, in `validate_arguments`, and again in
-//! `execute`, which a host may call directly.
+//! 内置工具（pi: coding-agent/src/core/tools）。每个工具都在一个 `Args::parse` 中读取并检查参数：
+//! 在策略与审批之前于 `validate_arguments` 中检查一次，在宿主可能直接调用的 `execute`
+//! 中再检查一次。
 //!
-//! - `bash`: run a shell command
-//! - `read`, `write` and `edit`: read a file in pages, write a whole file, replace exact text;
-//!   `edit_text` holds the replacement and its patch, `mutation` the queue that changes one file
-//!   at a time
-//! - `search`: `grep`, `find` and `ls`
-//! - `truncate`: the bounds every tool's output keeps
-//! - `paging`: text a tool returns a page at a time, and the files of this machine read for it
+//! - `bash`：运行 shell 命令
+//! - `read`、`write` 与 `edit`：分页读取文件、写入整个文件、替换确切文本；`edit_text`
+//!   负责替换及其补丁，`mutation` 是让每个文件一次只改一处的队列
+//! - `search`：`grep`、`find` 与 `ls`
+//! - `truncate`：每个工具的输出都要遵守的上限
+//! - `paging`：工具一次返回一页的文本，以及为此读取的本机文件
 
 mod bash;
 mod edit;
@@ -38,44 +37,39 @@ pub use self::search::{FindTool, GrepTool, LsTool};
 pub use self::write::WriteFileTool;
 use crate::executor::Executor;
 
-/// Name of the built-in shell tool.
+/// 内置 shell 工具的名字。
 pub const BASH: &str = "bash";
-/// Name of the built-in file reading tool.
+/// 内置读文件工具的名字。
 pub const READ_FILE: &str = "read_file";
-/// Name of the built-in tool that replaces text in a file.
+/// 替换文件中文本的内置工具的名字。
 pub const EDIT_FILE: &str = "edit_file";
-/// The key of the result details of [`EDIT_FILE`], and of [`WRITE_FILE`] when it replaced a
-/// text file, that holds the unified patch of the change, for a front end that shows what
-/// changed.
+/// [`EDIT_FILE`] 结果详情中（以及 [`WRITE_FILE`] 替换了文本文件时其结果详情中）
+/// 存放改动的统一格式补丁的键，供前端显示改了什么。
 pub const PATCH_DETAIL: &str = "patch";
-/// Name of the built-in tool that creates or overwrites a file.
+/// 创建或覆盖文件的内置工具的名字。
 pub const WRITE_FILE: &str = "write_file";
-/// Name of the built-in tool that searches file contents.
+/// 搜索文件内容的内置工具的名字。
 pub const GREP: &str = "grep";
-/// Name of the built-in tool that finds files by glob.
+/// 按 glob 查找文件的内置工具的名字。
 pub const FIND: &str = "find";
-/// Name of the built-in tool that lists a directory.
+/// 列出目录的内置工具的名字。
 pub const LS: &str = "ls";
-/// Name of the built-in tool that reads on in a stored tool result:
-/// [`ReadOutputTool`](crate::output_store::ReadOutputTool), which comes with the hook that
-/// stores long results.
+/// 在已保存的工具结果中接着读的内置工具的名字：
+/// [`ReadOutputTool`](crate::output_store::ReadOutputTool)，它与保存长结果的钩子一同提供。
 pub const READ_OUTPUT: &str = "read_output";
 
-/// The tools that run commands or read and write files through an executor: the names
-/// [`executor_tools`] builds.
+/// 通过执行环境运行命令或读写文件的工具：[`executor_tools`] 构建的那些名字。
 pub const EXECUTOR_TOOL_NAMES: &[&str] = &[BASH, READ_FILE, EDIT_FILE, WRITE_FILE, GREP, FIND, LS];
 
-/// The largest file edit_file edits and, by default, read_file reads: enough for any source
-/// file, and far more than one call can show.
+/// edit_file 能编辑、read_file 默认能读取的最大文件：对任何源文件都够用，远超一次调用能显示的量。
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Build the tools of [`EXECUTOR_TOOL_NAMES`] named in `names`, in the given order, without
-/// duplicates, running commands and reading and writing files through `executor`, which also
-/// decides what commands must not see (see [`LocalExecutor::hidden_env`]). edit_file and
-/// write_file wait for their turn at each file in `queue`, which the tools of other sessions
-/// may share to coordinate with them. bash stops a command after `bash_timeout` unless the
-/// call sets its own. Errors: a name that is not in [`EXECUTOR_TOOL_NAMES`], and a
-/// `bash_timeout` of zero, which would stop every command at once.
+/// 按给定顺序、不重复地构建 `names` 中列出的 [`EXECUTOR_TOOL_NAMES`] 工具，它们通过 `executor`
+/// 运行命令和读写文件，`executor` 也决定命令不能看到什么（见 [`LocalExecutor::hidden_env`]）。
+/// edit_file 与 write_file 在 `queue` 中按文件排队等候，
+/// 其他会话的工具可以共用这个队列来与它们协调。除非调用自己设置超时，bash 在 `bash_timeout`
+/// 后停止命令。错误：不在 [`EXECUTOR_TOOL_NAMES`] 中的名字，以及为零的
+/// `bash_timeout`（它会立刻停止每条命令）。
 ///
 /// [`LocalExecutor::hidden_env`]: crate::executor::LocalExecutor::hidden_env
 pub fn executor_tools(
@@ -125,20 +119,19 @@ pub fn executor_tools(
     Ok(tools)
 }
 
-/// `args` as a tool's argument type; the error tells the model what was wrong. Public, not
-/// part of the API: zx-app's read_skill and zx-im's send_file use it.
+/// 把 `args` 解析为工具的参数类型；错误会告诉模型哪里不对。公开但不属于 API：zx-app 的 read_skill
+/// 与 zx-im 的 send_file 用到它。
 #[doc(hidden)]
 pub fn parse_args<'de, T: Deserialize<'de>>(args: &'de Value) -> Result<T, String> {
     T::deserialize(args).map_err(|e| format!("invalid arguments: {e}"))
 }
 
-/// `raw` as a path, read with [`path_text`], and against `cwd` when relative.
+/// 把 `raw` 作为路径，用 [`path_text`] 读取，相对路径以 `cwd` 为基准。
 fn resolve(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
     Ok(cwd.join(path_text(raw)?))
 }
 
-/// The path a model wrote as `raw`: trimmed, and without a leading `@`, which some models put
-/// before paths. Errors when nothing is left.
+/// 模型写成 `raw` 的路径：去掉首尾空白，并去掉有些模型加在路径前的 `@`。什么都不剩时报错。
 fn path_text(raw: &str) -> Result<&str, String> {
     let raw = raw.trim();
     let path = raw.strip_prefix('@').unwrap_or(raw);
@@ -148,21 +141,20 @@ fn path_text(raw: &str) -> Result<&str, String> {
     Ok(path)
 }
 
-/// How far into a file the text tools look for a NUL byte, which marks a binary file.
+/// 文本工具在文件开头多大范围内查找 NUL 字节；NUL 字节表示二进制文件。
 const BINARY_SNIFF_BYTES: usize = 8192;
 
-/// Whether `bytes` start like a binary file, which the text tools refuse.
+/// `bytes` 的开头是否像二进制文件；文本工具拒绝二进制文件。
 fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(BINARY_SNIFF_BYTES).any(|&b| b == 0)
 }
 
-/// The error of a read that the call's cancellation stopped. Public, not part of the API:
-/// zx-app's read_skill uses it.
+/// 被调用的取消中止的读取所报的错误。公开但不属于 API：zx-app 的 read_skill 用到它。
 #[doc(hidden)]
 pub const READ_CANCELLED: &str = "the read was cancelled";
 
-/// `operation`, unless the call is cancelled first. Public, not part of the API: zx-app's
-/// read_skill and zx-im's send_file use it.
+/// 执行 `operation`，除非调用先被取消。公开但不属于 API：zx-app 的 read_skill 与 zx-im 的 send_file
+/// 用到它。
 #[doc(hidden)]
 pub async fn unless_cancelled<T>(ctx: &ToolContext, operation: impl Future<Output = T>) -> Option<T> {
     tokio::select! {
@@ -201,7 +193,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_tool_names() {
-        // read_output reads the results a hook stored, not through an executor.
+        // read_output 读取钩子保存的结果，不通过执行环境。
         for name in ["curl", READ_OUTPUT] {
             let error = executor_tools(&[name.to_string()], Duration::from_secs(5), &local(), &Arc::default())
                 .err()

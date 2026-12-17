@@ -1,18 +1,17 @@
-//! What the work of a day may use: once it is used up, in all chats or in one, a message and
-//! `/compact` start no work there and are told so; with a usage store, the day counts on from
-//! what it kept.
+//! 一天的工作可用多少：用完之后（所有聊天合计或单个聊天），那里的消息与 `/compact` 不再启动工作，
+//! 并得到说明；有用量存储时，当天从它保存的用量接着计算。
 
 use super::*;
 
-/// What one answer of the scripted model uses: 10 input and 5 output tokens.
+/// 脚本化模型一次回答的用量：输入 10、输出 5 个 token。
 const ONE_ANSWER: u64 = 15;
 
-/// A day's limit of `tokens` tokens, which is not zero.
+/// 每天 `tokens` 个 token 的上限，不为零。
 fn tokens(tokens: u64) -> DailyLimit {
     DailyLimit::new(Some(NonZeroU64::new(tokens).unwrap()), None).unwrap()
 }
 
-/// What `tokens` of work in the group chat count.
+/// 群里 `tokens` 的工作计入多少。
 fn in_the_group(tokens: u64) -> ChatUsage {
     ChatUsage {
         platform: PLATFORM.into(),
@@ -22,8 +21,7 @@ fn in_the_group(tokens: u64) -> ChatUsage {
     }
 }
 
-/// A usage store that holds `held` for whatever day it is asked about, and records the days
-/// asked about and what is added.
+/// 用量存储：无论问哪一天都返回 `held`，并记下被问到的日期与加入的用量。
 #[derive(Default)]
 struct KeptUsage {
     held: Vec<ChatUsage>,
@@ -44,7 +42,7 @@ impl UsageStore for KeptUsage {
     }
 }
 
-/// A usage store whose database is gone.
+/// 数据库已不存在的用量存储。
 struct UnreachableUsage;
 
 #[async_trait]
@@ -75,7 +73,7 @@ async fn the_day_counts_on_from_what_the_usage_store_kept_and_the_work_is_added_
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.updated(&status, text("first")).await;
 
-    // An earlier process used half of the day: with this answer, it is used up.
+    // 之前的进程已用掉当天的一半：加上这次回答就用完了。
     h.say("m2", None, "again").await;
     h.posted(&thread("m2"), text(&h.replies.daily_limit)).await;
     h.stop().await.unwrap();
@@ -107,13 +105,13 @@ async fn once_the_day_s_usage_is_used_up_a_message_and_compact_start_no_work() {
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.updated(&status, text("first")).await;
 
-    // The first answer used up the day, for a new conversation and for the first one alike.
+    // 第一个回答用完了当天的用量，对新对话与第一个对话都一样。
     h.say("m2", None, "again").await;
     h.posted(&thread("m2"), text(&h.replies.daily_limit)).await;
     h.say("m3", Some("m1"), "/compact").await;
     h.posted(&thread("m1"), text(&h.replies.daily_limit)).await;
     assert_eq!(h.requests().len(), 1);
-    // Nothing waits: the refused messages are handled.
+    // 没有等待的：被拒绝的消息已处理完毕。
     let backlog = Arc::clone(&h.backlog);
     h.stop().await.unwrap();
     assert!(pending(&backlog).await.is_empty());
@@ -138,7 +136,7 @@ async fn a_chat_that_used_up_its_day_leaves_the_other_chats_their_work() {
     h.updated(&status, text("direct")).await;
     h.say_directly("d2", "again").await;
     h.posted(&direct(), text(&h.replies.daily_limit)).await;
-    // The group chat has no limit of its own, and the service none.
+    // 群没有自己的上限，服务也没有。
     h.say("m1", None, "hello").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.updated(&status, text("in the group")).await;

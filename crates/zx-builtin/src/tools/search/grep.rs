@@ -1,4 +1,4 @@
-//! The `grep` tool: file contents matching a pattern, with ripgrep or the system's grep.
+//! `grep` 工具：用 ripgrep 或系统的 grep 找出匹配模式的文件内容。
 
 use std::sync::Arc;
 
@@ -16,15 +16,15 @@ use crate::executor::{Executor, LocalExecutor};
 use crate::tools::parse_args;
 use crate::tools::truncate::{MAX_BYTES, MAX_LINES};
 
-/// Matches shown by default (pi: grep's `DEFAULT_LIMIT`).
+/// 默认显示的匹配数（pi: grep 的 `DEFAULT_LIMIT`）。
 const DEFAULT_LIMIT: usize = 100;
-/// The most context lines on each side.
+/// 每侧最多的上下文行数。
 const MAX_CONTEXT: usize = 10;
 
-/// Searches file contents for a pattern.
+/// 在文件内容中搜索模式。
 pub struct GrepTool {
-    /// Where the search runs, and so what it must not see: on this machine, the variables in
-    /// [`LocalExecutor::hidden_env`]. Defaults to this machine, hiding nothing.
+    /// 搜索在哪里运行，因而它不能看到什么：在本机上是 [`LocalExecutor::hidden_env`] 中的变量。
+    /// 默认为本机，不隐藏任何东西。
     pub executor: Arc<dyn Executor>,
 }
 
@@ -55,7 +55,7 @@ struct Args {
 }
 
 impl Args {
-    /// The arguments of a call, checked, and the most matches it shows.
+    /// 检查过的调用参数，以及调用最多显示的匹配数。
     fn parse(args: &Value) -> Result<(Self, usize), String> {
         let args: Self = parse_args(args)?;
         if args.pattern.is_empty() {
@@ -68,13 +68,13 @@ impl Args {
         Ok((args, limit))
     }
 
-    /// The model's glob, as both programs take it, if it gives one.
+    /// 模型给出的 glob（如果有），转成两个程序都接受的形式。
     fn glob(&self) -> Option<&str> {
         self.glob.as_deref().map(glob_of).filter(|glob| !glob.is_empty())
     }
 
-    /// The shell script: ripgrep when installed, otherwise the system's grep, paths without
-    /// `./`, each line cut, at most `lines` lines.
+    /// shell 脚本：装有 ripgrep 时用它，否则用系统的 grep；路径不带 `./`，每行截短，最多 `lines`
+    /// 行。
     fn script(&self, lines: usize) -> String {
         let path = quote(search_path(self.path.as_deref()));
         let pattern = quote(&self.pattern);
@@ -93,7 +93,7 @@ impl Args {
         }
         if let Some(glob) = self.glob() {
             rg.push(format!("--glob {}", quote(glob)));
-            // grep matches --include against file names only.
+            // grep 的 --include 只与文件名匹配。
             let name = glob.rsplit('/').next().unwrap_or(glob);
             grep.push(format!("--include={}", quote(name)));
         }
@@ -162,8 +162,7 @@ impl Tool for GrepTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let (args, limit) = Args::parse(&args)?;
-        // Without context every line is a match; with it, a match comes with its context and
-        // the separator between groups of them.
+        // 没有上下文时每一行都是匹配；有上下文时，匹配带着它的上下文，组与组之间有分隔符。
         let lines = if args.context == 0 {
             limit
         } else {
@@ -178,7 +177,7 @@ impl Tool for GrepTool {
                 more: "more matches exist",
                 advice: "narrow the pattern, path or glob, or raise limit",
                 long_lines: "long lines were truncated",
-                // grep's --include takes the file name only.
+                // grep 的 --include 只接受文件名。
                 also_not_applied: args
                     .glob()
                     .is_some_and(|glob| glob.contains('/'))

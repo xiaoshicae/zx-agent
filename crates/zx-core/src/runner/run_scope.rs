@@ -257,7 +257,7 @@ impl<'a> RunScope<'a> {
             LastMessage::Answered => {
                 let queues = &self.config.queues;
                 if queues.has(Queue::Steering) {
-                    // 每一步都先取引导消息。
+                    // 每一步都先取插话。
                     Ok(FirstInput::Conversation)
                 } else if queues.has(Queue::FollowUp) {
                     Ok(FirstInput::QueuedFollowUps)

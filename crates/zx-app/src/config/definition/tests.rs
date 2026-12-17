@@ -4,8 +4,7 @@ use std::time::Duration;
 use super::*;
 use crate::config::Config;
 
-/// The agent of a file `name` in a directory of its own, with `front` as front matter and
-/// `body` below it.
+/// 在单独目录中的文件 `name` 所定义的 agent，front matter 为 `front`，其下为 `body`。
 fn load_agent(name: &str, front: &str, body: &str, config: &Config) -> Result<AgentDefinition> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(name);
@@ -13,22 +12,22 @@ fn load_agent(name: &str, front: &str, body: &str, config: &Config) -> Result<Ag
     from_path(&path, config)
 }
 
-/// The agent of the file at `path`, checked against `config`, as a user's agent is loaded.
+/// `path` 处文件定义的 agent，对照 `config` 检查，与加载用户 agent 的方式相同。
 fn from_path(path: &Path, config: &Config) -> Result<AgentDefinition> {
     AgentDefinition::from_file(path, config, &HostTools::default())
 }
 
-/// The file at `path` relative to the repository, two directories above this crate.
+/// 相对于仓库的 `path` 处的文件，仓库在本 crate 上两级目录。
 fn in_repository(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
 }
 
-/// The agent of a shipped file, relative to the repository.
+/// 随项目附带的文件所定义的 agent，路径相对于仓库。
 fn shipped(path: &str) -> AgentDefinition {
     from_path(&in_repository(path), &Config::default()).unwrap()
 }
 
-/// An agent file with `front`, extending the unattended agent unless `front` says otherwise.
+/// 带 `front` 的 agent 文件，除非 `front` 另有说明，否则扩展 unattended agent。
 fn load_with(front: &str, config: &Config) -> Result<AgentDefinition> {
     let front = if front.contains("extends") {
         front.to_string()
@@ -42,15 +41,15 @@ fn load_file(front: &str) -> Result<AgentDefinition> {
     load_with(front, &Config::default())
 }
 
-/// Every built-in agent.
+/// 所有内置 agent。
 const BUILTINS: [Builtin; 2] = [Builtin::Unattended, Builtin::Assistant];
 
-/// The built-in agent `builtin`, without a zx-agent home.
+/// 没有 zx-agent 主目录时的内置 agent `builtin`。
 fn load(builtin: Builtin) -> AgentDefinition {
     AgentDefinition::load(builtin.name(), None, &Config::default(), &HostTools::default()).unwrap()
 }
 
-/// The configuration of a `config.toml` holding `text`.
+/// 内容为 `text` 的 `config.toml` 所定义的配置。
 fn config(text: &str) -> Config {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -58,7 +57,7 @@ fn config(text: &str) -> Config {
     Config::load(&path).unwrap()
 }
 
-/// The body of a built-in agent file: what follows its front matter.
+/// 内置 agent 文件的正文：front matter 之后的部分。
 fn body_of(file: &str) -> &str {
     file.splitn(3, "+++\n").nth(2).unwrap()
 }
@@ -80,7 +79,7 @@ fn each_built_in_agent_has_the_settings_of_its_file() {
             "unattended",
             include_str!("../../../agents/unattended.md"),
         ),
-        // The deployment's report agent keeps the unattended limits and tools.
+        // 部署中的报告 agent 保留 unattended 的上限与工具。
         (
             shipped("deploy/kubernetes/agents/unattended.md"),
             "unattended",
@@ -101,7 +100,7 @@ fn each_built_in_agent_has_the_settings_of_its_file() {
         assistant.instructions,
         body_of(include_str!("../../../agents/assistant.md"))
     );
-    // A person may answer in a terminal, a chat platform or an editor: it names none of them.
+    // 人可能在终端、聊天平台或编辑器中回答：说明中一个都不提。
     assert!(
         assistant
             .instructions
@@ -173,7 +172,7 @@ fn auto_approval_exceptions_replace_the_inherited_ones_and_program_options_limit
     assert!(list.uncovered("tool get pods --raw /api").is_some());
     assert!(list.uncovered("tool get pods -Ap").is_some());
     assert!(list.uncovered("tool get tokens").is_some());
-    // The assistant's "secret" no longer applies: the file's list replaced it.
+    // assistant 的 "secret" 不再适用：文件的列表替换了它。
     assert!(list.uncovered("grep secret app.log").is_none());
 }
 
@@ -198,7 +197,7 @@ fn program_options_that_cannot_match_a_command_are_configuration_errors() {
             "[permissions.allowOptions.tool]\nlong = ['x']\nshort = ['y']",
             "unknown field",
         ),
-        // Allowed only behind another word, the program's commands would pass any option.
+        // 如果只允许它跟在另一个词后面，这个程序的命令就可以传任何选项。
         (
             "[permissions]\nallow = ['bash(sudo tool get)', 'bash(/bin/tool get)']\n[permissions.allowOptions.tool]\nlong = ['x']",
             "begins with",
@@ -215,7 +214,7 @@ fn the_kubernetes_deployment_agent_keeps_kubectl_reads_and_asks_for_the_rest() {
     let agent = shipped("deploy/kubernetes/agents/assistant.md");
     assert_eq!(agent.permissions.ask, ["bash"]);
     assert_eq!(agent.tools, ["bash", "read_file", "read_skill", "read_output"]);
-    // Its body is empty: the instructions are the assistant's.
+    // 它的正文为空：说明是 assistant 的。
     assert_eq!(agent.instructions, load(Builtin::Assistant).instructions);
     let list = agent.permissions.auto_approval();
     for command in [
@@ -287,7 +286,7 @@ fn an_agent_without_extends_starts_from_nothing_and_needs_instructions() {
         agent.compaction.trigger_bytes,
         compaction::Config::default().trigger_bytes
     );
-    // In place of the unattended agent, too, the file starts from nothing.
+    // 代替 unattended agent 时，文件同样从空白开始。
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("agents")).unwrap();
     std::fs::write(home.path().join("agents/unattended.md"), "+++\n+++\nOnly this.\n").unwrap();
@@ -316,7 +315,7 @@ fn a_list_the_file_sets_replaces_the_inherited_one_whole() {
         .unwrap();
     assert_eq!(agent.tools, ["read_file"]);
     assert_eq!(agent.permissions.allowed_commands(), ["kubectl get"]);
-    // A table goes key by key: what the file leaves out is inherited.
+    // 表逐键叠加：文件没写的键继承下来。
     assert_eq!(agent.permissions.ask, ["bash", "edit_file", "write_file"]);
     assert_eq!(agent.permissions.allow_except, ["secret"]);
     let agent = load_file("extends = 'assistant'\n[permissions]\nallow = []").unwrap();
@@ -382,7 +381,7 @@ fn a_file_in_the_home_replaces_the_built_in_agent_of_its_name_only() {
         "+++\nextends = 'assistant'\ntools = []\n+++\nMine.\n",
     )
     .unwrap();
-    // Another agent, which nobody chooses here: never read, even though it is broken.
+    // 另一个 agent，这里没人选择它：即使它有问题，也从不读取。
     std::fs::write(agents.join("ops.md"), "not an agent").unwrap();
     let load_in = |builtin: Builtin| {
         AgentDefinition::load(
@@ -395,13 +394,13 @@ fn a_file_in_the_home_replaces_the_built_in_agent_of_its_name_only() {
     let assistant = load_in(Builtin::Assistant).unwrap();
     assert_eq!(assistant.name, "assistant");
     assert_eq!((assistant.instructions.as_str(), assistant.tools.len()), ("Mine.\n", 0));
-    // Without a file of its name, the built-in agent.
+    // 没有同名文件时，用内置 agent。
     assert_eq!(
         load_in(Builtin::Unattended).unwrap().limits.max_model_requests,
         Some(30)
     );
 
-    // A broken file of a built-in's name stops startup instead of being skipped.
+    // 与内置 agent 同名的文件有问题时，启动停止，而不是跳过它。
     std::fs::write(agents.join("unattended.md"), "no front matter").unwrap();
     let error = format!("{:#}", load_in(Builtin::Unattended).unwrap_err());
     assert!(error.contains("unattended.md"), "{error}");
@@ -428,10 +427,10 @@ fn a_host_chooses_another_agent_of_the_home_by_its_name() {
         (agent.instructions.as_str(), agent.tools.as_slice()),
         ("Only look.\n", &["read_file".to_string()][..])
     );
-    // The assistant's settings that the file leaves out are inherited.
+    // 文件没写的 assistant 设置继承下来。
     assert_eq!(agent.permissions.ask, ["bash", "edit_file", "write_file"]);
 
-    // Another name needs its file, and a home to find it in.
+    // 其他名字需要对应的文件，以及可以在其中找到文件的主目录。
     let missing = load_in("prod", Some(home.path())).unwrap_err();
     assert!(missing.starts_with("agent \"prod\": "), "{missing}");
     assert!(missing.ends_with("prod.md does not exist"), "{missing}");
@@ -439,7 +438,7 @@ fn a_host_chooses_another_agent_of_the_home_by_its_name() {
         load_in("prod-readonly", None).unwrap_err(),
         "agent \"prod-readonly\": there is no zx-agent home to read agents/prod-readonly.md from"
     );
-    // A name only names a file in agents/.
+    // 名字只能指向 agents/ 中的文件。
     for name in ["", "../prod-readonly", "sub/prod", "prod.md", "生产"] {
         let error = load_in(name, Some(home.path())).unwrap_err();
         assert!(
@@ -526,7 +525,7 @@ fn environment_settings_and_unsupported_extensions_are_not_agent_fields() {
 
 #[test]
 fn approving_every_call_needs_no_tool_that_asks() {
-    // Where commands run is the executor's: the assembly checks that one may approve all.
+    // 命令在哪里执行由执行环境决定：由装配检查是否可以批准所有调用。
     let agent = load_file("[permissions]\napproveAll = true\nask = []").unwrap();
     assert!(agent.permissions.approve_all);
     assert!(!load_file("").unwrap().permissions.approve_all);
@@ -544,7 +543,7 @@ fn approve_all_must_be_a_boolean() {
 
 #[test]
 fn redaction_cannot_be_removed_by_an_agent() {
-    // Redaction has no switch: an agent that tries to set one is refused.
+    // 脱敏没有开关：试图设置开关的 agent 被拒绝。
     let error = format!("{:#}", load_file("redaction = false").unwrap_err());
     assert!(error.contains("unknown field `redaction`"), "{error}");
 }
@@ -671,11 +670,11 @@ fn skills_are_refused_where_the_files_tools_leave_read_skill_out() {
         "[[skills]]\nname = 'review'\ndescription = 'Review a change'\npath = '{}'",
         body.display()
     );
-    // The unattended agent enables read_skill, and so does a file that keeps its tools.
+    // unattended agent 启用了 read_skill，保留其工具的文件也一样。
     assert_eq!(load_file(&skills).unwrap().skills.len(), 1);
     let refused = [
         load_file(&format!("tools = ['bash']\n{skills}")),
-        // A file that extends nothing has no tools but its own.
+        // 不扩展任何 agent 的文件只有它自己的工具。
         load_agent("bare.md", &skills, "Only this.\n", &Config::default()),
     ];
     for refused in refused {

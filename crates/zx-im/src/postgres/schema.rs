@@ -1,22 +1,19 @@
-//! The tables, made as the program starts: those of the version it knows, once, while it
-//! holds a lock that other replicas starting at the same time wait for.
+//! 表，在程序启动时创建：创建它知道的版本的表，只建一次，期间持有一个锁，
+//! 同时启动的其他副本会等待这个锁。
 
 use tokio_postgres::Client;
 use zx_util::random::random_u64;
 
 use super::Failure;
 
-/// The version of the tables this program makes and reads.
+/// 本程序创建与读取的表的版本。
 const VERSION: i32 = 3;
-/// The advisory lock a start holds while it makes the tables: "zx-im" and 1, a key no other
-/// program is likely to take.
+/// 启动时创建表期间持有的 advisory lock：“zx-im”与 1，其他程序不太可能用这个 key。
 const MAKING: i64 = 0x7a78_2d69_6d01;
-/// The SQLSTATE of a write that the check made by [`fence`] refuses: a class of its own, so
-/// that no error of Postgres is taken for it.
+/// 被 [`fence`] 的检查拒绝的写入的 SQLSTATE：自成一类，这样不会把 Postgres 的任何错误误认为它。
 pub(super) const FENCED: &str = "ZXI01";
 
-/// The tables of version 3. Texts of JSON are kept as the program wrote them; times are
-/// milliseconds since the Unix epoch.
+/// 版本 3 的表。JSON 文本按程序写入的原样保存；时间为自 Unix 纪元以来的毫秒数。
 const TABLES: &str = "
 -- Who leads: the term of the replica that leads, raised as each takes the lead, and the key of
 -- the advisory lock that the replicas of this deployment contend for. One row.
@@ -77,10 +74,9 @@ CREATE TABLE zx_im_usage (
 );
 ";
 
-/// The check of every write of a store, made with the tables: true while `expected` is the
-/// term, whose row it holds until the write's transaction ends, so that a replica taking the
-/// lead raises the term only once the write is done; an error with the SQLSTATE [`FENCED`]
-/// once another term began.
+/// 存储每次写入的检查，随表一起创建：`expected` 是当前任期时返回 true，
+/// 并持有任期所在的行直到写入的事务结束，这样成为主的副本要等写入完成后才能提高任期；
+/// 另一个任期开始后报错，SQLSTATE 为 [`FENCED`]。
 fn fence() -> String {
     format!(
         "CREATE FUNCTION zx_im_fence(expected BIGINT) RETURNS BOOLEAN LANGUAGE plpgsql AS $fence$
@@ -95,18 +91,17 @@ $fence$;"
     )
 }
 
-/// Make the tables that are missing, holding [`MAKING`] meanwhile, which waits for another
-/// replica that holds it. Fails when the database has tables of another version.
+/// 创建缺少的表，期间持有 [`MAKING`]；若另一个副本持有它则等待。数据库中的表是另一个版本时失败。
 pub(super) async fn make(client: &Client) -> Result<(), Failure> {
     client.execute("SELECT pg_advisory_lock($1)", &[&MAKING]).await?;
     let made = make_while_locked(client).await;
-    // The lock goes with the connection anyway; let go of it before then.
+    // 锁反正会随连接释放；在那之前主动释放它。
     let unlocked = client.execute("SELECT pg_advisory_unlock($1)", &[&MAKING]).await;
     made?;
     Ok(unlocked.map(drop)?)
 }
 
-/// The tables of [`VERSION`]: made when there are none, kept when they are of it.
+/// [`VERSION`] 的表：没有时创建，已是该版本时保留。
 async fn make_while_locked(client: &Client) -> Result<(), Failure> {
     client
         .batch_execute("CREATE TABLE IF NOT EXISTS zx_im_schema (version INT NOT NULL)")
@@ -122,9 +117,9 @@ async fn make_while_locked(client: &Client) -> Result<(), Failure> {
             "they are of version {other}, and this zx-im knows version {VERSION}: use the zx-im that made them, or another database"
         ))),
         None => {
-            // The deployment's own lock: any key will do, and 63 random bits fit in an i64.
+            // 本部署自己的锁：任何 key 都行，63 个随机位放得进 i64。
             let lock_key = i64::try_from(random_u64() >> 1).expect("63 bits fit in an i64");
-            // One transaction: either every table is made, with its version, or none is.
+            // 一个事务：要么所有表连同版本号都建好，要么一张也不建。
             let tables = format!(
                 "BEGIN; {TABLES} {fence} INSERT INTO zx_im_leader (term, lock_key) VALUES (0, {lock_key}); \
                  INSERT INTO zx_im_schema (version) VALUES ({VERSION}); COMMIT;",
@@ -145,7 +140,7 @@ mod tests {
             return;
         };
         let client = database.client().await.unwrap();
-        // Made already by the database's opening: making them again keeps them.
+        // 打开数据库时已经建好了：再建一次不改变它们。
         super::make(&client).await.unwrap();
         let version = client.query("SELECT version FROM zx_im_schema", &[]).await.unwrap();
         assert_eq!(version.len(), 1);

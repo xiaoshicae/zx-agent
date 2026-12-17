@@ -26,7 +26,7 @@ fn invalid_streamed_tool_arguments_keep_what_the_model_sent() {
     assert!(error.starts_with("arguments are not valid JSON: "), "{error}");
     assert!(error.ends_with(&format!("\n\nReceived arguments:\n{raw}")), "{error}");
 
-    // A long one is cut at a character boundary, so the error stays bounded.
+    // 过长的在字符边界处截断，使错误保持有界。
     let long = format!("{{\"text\":\"{}", "界".repeat(2000));
     let error = ToolCall::streamed("c".into(), "bash".into(), &long)
         .arguments_error
@@ -61,7 +61,7 @@ fn provider_error_metadata_is_optional_and_round_trips() {
         json!({"kind": "rate_limited", "status": 429, "code": "rate_limit_exceeded", "retryAfterMs": 2000})
     );
     assert_eq!(serde_json::from_value::<AssistantMessage>(encoded).unwrap(), message);
-    // What the server did not say is left out.
+    // 服务端没说的内容不写出。
     message.provider_error = Some(ProviderErrorKind::ContextOverflow.into());
     let encoded = serde_json::to_value(&message).unwrap();
     assert_eq!(encoded["providerError"], json!({"kind": "context_overflow"}));
@@ -105,7 +105,7 @@ fn assistant() -> AssistantMessage {
     }
 }
 
-/// An answer for which the API dropped earlier thinking from the request.
+/// API 从请求中丢弃了之前 thinking 的一个回答。
 fn answer_after_a_drop() -> AssistantMessage {
     AssistantMessage {
         content: vec![ContentBlock::Text { text: "Done.".into() }],
@@ -119,7 +119,7 @@ fn answer_after_a_drop() -> AssistantMessage {
     }
 }
 
-/// A PNG signature, as an image's base64.
+/// 一个 PNG 签名，作为图片的 base64。
 fn image() -> Image {
     Image {
         mime_type: "image/png".into(),
@@ -127,7 +127,7 @@ fn image() -> Image {
     }
 }
 
-/// A response that failed: the server limited the rate and asked for a wait.
+/// 一个失败的响应：服务端限频并要求等待。
 fn failed_answer() -> AssistantMessage {
     AssistantMessage {
         content: Vec::new(),
@@ -169,7 +169,7 @@ fn tool_result_details_are_recorded_only_when_present() {
 
 #[test]
 fn messages_keep_the_session_file_format() {
-    // Session files store messages in exactly this shape; changing it breaks existing files.
+    // 会话文件存储的消息正是这个形状；改动它会破坏已有的文件。
     let cases = [
         (
             Message::System(SystemMessage {
@@ -309,7 +309,7 @@ fn images_are_recorded_beside_the_text_of_their_message() {
 
 #[test]
 fn tool_call_blocks_keep_the_session_file_format_with_and_without_an_arguments_error() {
-    // Compared as text, so the order of the fields counts too.
+    // 按文本比较，所以字段的顺序也算在内。
     let cases = [
         (
             None,
@@ -368,7 +368,7 @@ fn continuation_kind_round_trips() {
     let json = serde_json::to_value(&message).unwrap();
     assert_eq!(json["kind"], "continueAnswer");
     assert_eq!(serde_json::from_value::<Message>(json).unwrap(), message);
-    // A prompt is written without a kind, so a record without one is a prompt.
+    // 提示词写出时不带 kind，所以没有 kind 的记录就是提示词。
     let prompt: Message = serde_json::from_value(json!({"role": "user", "content": "go", "timestamp": 1})).unwrap();
     assert!(matches!(
         prompt,

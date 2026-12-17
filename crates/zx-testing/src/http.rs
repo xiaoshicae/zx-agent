@@ -1,6 +1,5 @@
-//! What the fake servers share: one HTTP/1.1 request per connection, read and answered; a
-//! listener that never answers; and whether a client closed its WebSocket, waited for as
-//! long as [`WAIT`].
+//! 各个假服务器共用的部分：每条连接读取并回答一个 HTTP/1.1 请求；一个从不应答的监听器；
+//! 以及客户端是否关闭了它的 WebSocket，最多等待 [`WAIT`]。
 
 use futures::StreamExt;
 use tokio::io::AsyncReadExt;
@@ -11,7 +10,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::WAIT;
 
-/// Whether the client closed the WebSocket `stream`, waiting up to [`WAIT`] for it.
+/// 客户端是否关闭了 WebSocket `stream`，最多等待 [`WAIT`]。
 pub(crate) async fn closed_by_client(stream: &mut WebSocketStream<TcpStream>) -> bool {
     loop {
         match tokio::time::timeout(WAIT, stream.next()).await {
@@ -22,19 +21,19 @@ pub(crate) async fn closed_by_client(stream: &mut WebSocketStream<TcpStream>) ->
     }
 }
 
-/// One request as a fake server read it.
+/// 假服务器读到的一个请求。
 pub struct Request {
-    /// The HTTP method, such as `POST`.
+    /// HTTP 方法，例如 `POST`。
     pub method: String,
-    /// Path and query, as in the request line.
+    /// 路径与查询参数，与请求行中的一样。
     pub path: String,
     headers: Vec<(String, String)>,
-    /// The body, as many bytes as `Content-Length` says.
+    /// 请求体，长度为 `Content-Length` 指明的字节数。
     pub body: Vec<u8>,
 }
 
 impl Request {
-    /// The value of the header `name`, matched without regard to case.
+    /// 请求头 `name` 的值，匹配时不区分大小写。
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -42,12 +41,12 @@ impl Request {
             .map(|(_, value)| value.as_str())
     }
 
-    /// The headers, by name as sent and value, in the order sent.
+    /// 请求头，以发送时的名字与值表示，按发送顺序排列。
     pub fn headers(&self) -> &[(String, String)] {
         &self.headers
     }
 
-    /// The request line and the headers, one per line, as they were sent.
+    /// 请求行与各请求头，每行一个，保持发送时的样子。
     pub fn head_text(&self) -> String {
         let mut text = format!("{} {}\n", self.method, self.path);
         for (name, value) in &self.headers {
@@ -56,7 +55,7 @@ impl Request {
         text
     }
 
-    /// The body as JSON; `Null` when empty.
+    /// 解析为 JSON 的请求体；为空时为 `Null`。
     pub fn json(&self) -> serde_json::Value {
         if self.body.is_empty() {
             serde_json::Value::Null
@@ -66,7 +65,7 @@ impl Request {
     }
 }
 
-/// Read one request; `None` if the client closed the connection first.
+/// 读取一个请求；客户端先关闭了连接时返回 `None`。
 pub async fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut data = Vec::new();
     let mut buf = [0u8; 4096];
@@ -110,8 +109,8 @@ pub async fn read_request(stream: &mut TcpStream) -> Option<Request> {
     })
 }
 
-/// A complete response that closes the connection. `status` is the code and reason, such as
-/// `"200 OK"`; `headers` are written as given.
+/// 一个完整的响应，发送后关闭连接。`status` 是状态码与原因短语，例如 `"200 OK"`；`headers`
+/// 按给出的样子写入。
 pub fn response(status: &str, headers: &[(&str, String)], body: &str) -> String {
     let extra: String = headers
         .iter()
@@ -123,7 +122,7 @@ pub fn response(status: &str, headers: &[(&str, String)], body: &str) -> String 
     )
 }
 
-/// A complete response of `body`, bytes of `content_type`, that closes the connection.
+/// 一个完整的响应，内容为 `body`（类型为 `content_type` 的字节），发送后关闭连接。
 pub fn response_bytes(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
     let head = format!(
         "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -134,18 +133,18 @@ pub fn response_bytes(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> 
     bytes
 }
 
-/// A listener that accepts connections and never answers them, for a request or a handshake
-/// that does not end: its address, and a receiver told of each connection it accepts.
+/// 一个接受连接却从不应答的监听器，用于不会结束的请求或握手：返回它的地址，以及一个接收端，
+/// 每接受一条连接就通知它。
 pub async fn silent_listener() -> (String, mpsc::UnboundedReceiver<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let (accepted, connections) = mpsc::unbounded_channel();
-    // Ends with the test's runtime; until then the connections stay open, unanswered.
+    // 随测试的运行时一起结束；在那之前，连接一直开着、无人应答。
     tokio::spawn(async move {
         let mut open = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
             open.push(stream);
-            // The test may no longer be waiting for connections.
+            // 测试可能已经不再等待连接了。
             accepted.send(()).ok();
         }
     });

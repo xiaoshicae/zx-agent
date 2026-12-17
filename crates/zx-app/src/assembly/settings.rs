@@ -1,7 +1,7 @@
-//! The environment a process runs in: config.toml, with the model of the host and the
-//! variables over it in the order
-//! [`Application::from_environment`](super::Application::from_environment) gives, and the
-//! secret files to redact. Every other setting comes from config.toml or its built-in default.
+//! 进程运行的环境：config.toml，按
+//! [`Application::from_environment`](super::Application::from_environment)
+//! 给出的顺序叠加宿主的模型与环境变量，以及要脱敏的密钥文件。其余设置都来自 config.toml
+//! 或其内置默认值。
 
 use std::path::PathBuf;
 
@@ -10,49 +10,46 @@ use zx_agent::builtin::redact::check_secret_files;
 
 use crate::config::{self, Config, Credentials, env_value};
 
-/// The variable that names the model.
+/// 指定模型的变量。
 const MODEL_ENV: &str = "ZX_MODEL";
-/// The variable that names the provider's address.
+/// 指定 provider 地址的变量。
 pub(super) const BASE_URL_ENV: &str = "ZX_BASE_URL";
-/// Comma-separated secret files to redact, added to `secretFiles` of config.toml; deployments
-/// set it, for example to the token that the platform mounts for the agent's own account.
+/// 要脱敏的密钥文件，逗号分隔，加在 config.toml 的 `secretFiles` 之外；由部署设置，例如设为平台为
+/// agent 自己的账号挂载的 token。
 const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
 
-/// No model was given, and the configuration names none: the error of a start without a
-/// model, which a host recognizes by downcasting, to name its own ways to give one.
+/// 没有给出模型，配置中也没有指定：没有模型就启动时的错误，宿主通过 downcast 识别它，
+/// 以便说明自己提供模型的方式。
 #[derive(Debug, thiserror::Error)]
 #[error("no model: none was given, and {config_file} sets no model")]
 pub struct NoModel {
-    /// The configuration that names no model: the path of config.toml, or `config.toml` when
-    /// the configuration was not read from a file.
+    /// 没有指定模型的配置：config.toml 的路径；配置不是从文件读取时为 `config.toml`。
     pub config_file: String,
 }
 
-/// config.toml with the host's model and the variables over it.
+/// 叠加了宿主的模型与环境变量的 config.toml。
 pub(super) struct Settings {
     pub(super) model: String,
-    /// The rest of config.toml: the provider, with `ZX_BASE_URL` over its address, the
-    /// reasoning level, where commands run and how long, the MCP servers, the models, the
-    /// secret files and where long tool results go; with every credential it holds among its
-    /// [`credentials`](Config::credentials).
+    /// config.toml 的其余部分：provider（其地址被 `ZX_BASE_URL` 覆盖）、推理强度、
+    /// 命令在哪里执行与执行多久、MCP 服务器、模型、密钥文件与长工具结果的去处；其中的每个凭据都在
+    /// [`credentials`](Config::credentials) 中。
     pub(super) config: Config,
-    /// The zx-agent home directory, whose `agents/` holds the user's agents.
+    /// zx-agent 主目录，其中的 `agents/` 存放用户的 agent。
     pub(super) home: Option<PathBuf>,
 }
 
 impl Settings {
-    /// Read config.toml from the zx-agent home and lay `model`, the host's, `ZX_MODEL` and
-    /// `ZX_BASE_URL` over it. A process without a model anywhere is a configuration error.
+    /// 从 zx-agent 主目录读取 config.toml，并在其上叠加宿主的 `model`、`ZX_MODEL` 与
+    /// `ZX_BASE_URL`。进程在任何地方都没有模型属于配置错误。
     pub(super) fn from_environment(model: Option<String>) -> Result<Self> {
         let config = Config::from_environment()?;
         let model = model.or_else(|| env_value(MODEL_ENV));
         Self::over(model, env_value(BASE_URL_ENV), config, config::home()?)
     }
 
-    /// `model` and `base_url` over `config`, read from `home`. Every host comes here, so a
-    /// configuration that was built rather than read is checked here as well, and the
-    /// credentials among its values ([`Config::credential_values`]) join its
-    /// [`credentials`](Config::credentials).
+    /// 在从 `home` 读取的 `config` 之上叠加 `model` 与 `base_url`。每个宿主都经过这里，
+    /// 所以构建出来而非读取的配置也在这里检查，其值中的凭据（[`Config::credential_values`]）
+    /// 并入它的 [`credentials`](Config::credentials)。
     pub(super) fn over(
         model: Option<String>,
         base_url: Option<String>,
@@ -83,15 +80,13 @@ impl Settings {
     }
 }
 
-/// The secret files to redact where the environment is read: `ZX_SECRET_FILES` and
-/// `configured`, the `secretFiles` of config.toml, each checked at startup.
+/// 读取环境时要脱敏的密钥文件：`ZX_SECRET_FILES` 与 `configured`（config.toml 的 `secretFiles`），
+/// 每个都在启动时检查。
 ///
-/// Both sources count: a file named in config.toml must not drop the ones a deployment
-/// registered in the environment. A misspelt path would leave a secret unredacted without a
-/// word, so each must exist at startup, and every file must be one the redaction can match;
-/// one that disappears later is skipped, and one that becomes unusable later withholds the
-/// output (`RedactSecrets::with_secret_files`). The notice about short values describes the
-/// configuration, which stays the same while the process runs, so it is said once, at startup.
+/// 两个来源都算：config.toml 中指名的文件不能让部署在环境变量中登记的文件失效。
+/// 路径拼错会让密钥悄无声息地不被脱敏，所以每个文件在启动时都必须存在，且都必须是脱敏能匹配的文件；
+/// 之后消失的文件跳过，之后变得无法使用的文件会让输出被扣下（`RedactSecrets::with_secret_files`）。
+/// 关于值很短的提示描述的是配置，而配置在进程运行期间不变，所以只在启动时说一次。
 pub(super) fn all_secret_files(configured: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let from_environment: Vec<PathBuf> = match std::env::var_os(SECRET_FILES_ENV) {
         Some(value) => value
@@ -110,8 +105,7 @@ pub(super) fn all_secret_files(configured: &[PathBuf]) -> Result<Vec<PathBuf>> {
     checked_secret_files(secret_files).with_context(|| format!("secretFiles in config.toml or {SECRET_FILES_ENV}"))
 }
 
-/// `secret_files`, checked: each exists, and each is a file the redaction can match. No
-/// variable is read.
+/// 检查过的 `secret_files`：每个都存在，且都是脱敏能匹配的文件。不读取任何变量。
 pub(super) fn checked_secret_files(secret_files: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     for path in &secret_files {
         std::fs::metadata(path).with_context(|| format!("cannot use secret file {}", path.display()))?;
@@ -130,7 +124,7 @@ mod tests {
     use super::*;
     use crate::config::{McpServerSettings, OPENAI};
 
-    /// A config.toml that sets every key with a built-in default.
+    /// 设置了每个有内置默认值的键的 config.toml。
     fn file() -> Config {
         let mut config = Config {
             path: Some(PathBuf::from("/home/me/.zx-agent/config.toml")),
@@ -195,8 +189,7 @@ mod tests {
             trust_read_only: false,
             timeout_secs: None,
         };
-        // What a host that builds the configuration names itself: the variable it took the
-        // token from, and the header that carries a credential.
+        // 自己构建配置的宿主要自己指明的：取 token 所用的变量，以及携带凭据的请求头。
         let named = Credentials {
             variables: vec!["PROM_TOKEN".into()],
             values: vec!["Key prom-key".into()],

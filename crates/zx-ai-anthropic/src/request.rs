@@ -1,5 +1,4 @@
-//! The JSON body of a Messages request, and the conversion options recorded with each request
-//! (pi: anthropic-messages.ts).
+//! Messages 请求的 JSON 请求体，以及随每个请求记录的转换选项（pi: anthropic-messages.ts）。
 
 use serde_json::{Map, Value, json};
 use zx_ai::provider::{
@@ -13,42 +12,38 @@ use zx_ai::{
 
 use crate::config::{BodyOptions, REASONING_FIELDS, SystemUpdates};
 
-/// The name of this conversion in the recorded options.
+/// 本转换在记录的选项中的名字。
 const FORMAT: &str = "anthropic-messages";
-/// The version of this conversion in the recorded options, the only one replayed.
+/// 本转换在记录的选项中的版本，只重放这一个版本。
 const VERSION: u32 = 2;
 
-/// The output limit of a request that sets none, which the API requires: room for long
-/// answers on current models, whose responses stream.
+/// 请求没有设置输出上限时使用的上限，API 要求必须有：足以容纳当前模型的长回答，
+/// 这些模型的响应以流式发送。
 pub(crate) const DEFAULT_MAX_TOKENS: u32 = 64_000;
 
-/// What a thinking block the API redacted is recorded with in place of its signature: this
-/// marker, then the block's encrypted data. No signature starts with it.
+/// API 脱敏过的 thinking 块在记录中代替签名的内容：这个标记，后接块的加密数据。没有签名以它开头。
 pub(crate) const REDACTED: &str = "redacted:";
 
-/// What a failed tool result says in place of its images, which the API refuses in a failed
-/// result: they follow the results of the turn instead (pi: `ERROR_TOOL_IMAGE_PLACEHOLDER`).
+/// 失败的工具结果中代替其图片的文字，API 拒绝失败结果中出现图片：图片改放在该回合的各结果之后（pi:
+/// `ERROR_TOOL_IMAGE_PLACEHOLDER`）。
 const IMAGES_AFTER_RESULTS: &str = "(image attached after the tool results)";
 
-/// `options` as recorded with each request.
+/// 随每个请求记录的 `options`。
 pub(crate) fn provider_options(options: &BodyOptions) -> Value {
     record_options(FORMAT, VERSION, options).expect("strings and a JSON map serialize")
 }
 
-/// Rebuild the JSON body of a Messages request from a recorded request and the provider
-/// options recorded with it, for the request audit; as zx-ai-openai's `replay_body` does for its
-/// conversion. Credentials, URLs and HTTP headers are not in it. Rejects another conversion,
-/// any version but this one and an option it does not know, rather than apply a different
-/// conversion.
+/// 为请求审计，由记录的请求与随它记录的 provider 选项重建 Messages 请求的 JSON 请求体；与
+/// zx-ai-openai 的 `replay_body` 对其转换所做的一样。其中没有凭据、URL 与 HTTP 头部。拒绝其他转换、
+/// 本版本以外的任何版本以及它不认识的选项，而不是套用另一种转换。
 pub fn replay_body(request: &Request, provider: &str, provider_options: &Value) -> anyhow::Result<Value> {
     let options: BodyOptions = recorded_options(FORMAT, VERSION, provider_options).map_err(anyhow::Error::msg)?;
     options.check()?;
     Ok(build_body(request, &options, provider))
 }
 
-/// The JSON body of a streaming Messages request to `provider`, the name its answers are
-/// recorded under. The system prompt, the tools and the end of the conversation are cache
-/// breakpoints, so that a conversation's next request reads what this one wrote.
+/// 发给 `provider` 的流式 Messages 请求的 JSON 请求体，`provider` 是记录其回答所用的名字。
+/// 系统提示词、工具与对话末尾都是缓存断点，使对话的下一个请求能读到这一个写入的缓存。
 pub(crate) fn build_body(request: &Request, options: &BodyOptions, provider: &str) -> Value {
     let (system, messages) = convert_messages(request, options.system_updates, provider);
     let mut body = json!({
@@ -63,23 +58,23 @@ pub(crate) fn build_body(request: &Request, options: &BodyOptions, provider: &st
     if !request.tools.is_empty() {
         body["tools"] = tools(&request.tools);
     }
-    // Checked when the provider is built: none replaces a field set above.
+    // 构建 provider 时已检查：没有一个会替换上面设置的字段。
     for (field, value) in &options.extra_fields {
         body[field.as_str()] = value.clone();
     }
-    // After the extra fields, which a request without a level sends as they are.
+    // 放在额外字段之后；不带级别的请求原样发送额外字段。
     if let Some(reasoning) = request.reasoning {
         apply_reasoning(&mut body, reasoning);
     }
     body
 }
 
-/// The cache breakpoint of this provider: the API's default lifetime.
+/// 本 provider 的缓存断点：使用 API 的默认存活时间。
 fn cache_breakpoint() -> Value {
     json!({ "type": "ephemeral" })
 }
 
-/// The tool definitions, the last one a cache breakpoint.
+/// 工具定义，最后一个是缓存断点。
 fn tools(tools: &[ToolDef]) -> Value {
     let last = tools.len().saturating_sub(1);
     tools
@@ -99,18 +94,18 @@ fn tools(tools: &[ToolDef]) -> Value {
         .collect()
 }
 
-/// Write `reasoning` into `body`: adaptive thinking at an effort, with the thinking shown as a
-/// summary, or thinking turned off, which says neither how it is shown nor an effort. Minimal
-/// is the API's lowest effort, `low`. The level alone decides [`REASONING_FIELDS`], so what
-/// the extra fields put there goes first ([`BodyOptions::extra_fields`]); the other settings
-/// of a `thinking` or an `output_config` among them stay, such as `thinking.block_binding`.
+/// 把 `reasoning` 写进 `body`：按某个强度的自适应 thinking，thinking 以摘要形式显示；或者关闭
+/// thinking，此时既不说明显示方式也不给强度。minimal 对应 API 最低的强度 `low`。
+/// [`REASONING_FIELDS`] 只由级别决定，
+/// 所以先去掉额外字段放在那里的值（[`BodyOptions::extra_fields`]）；额外字段中 `thinking` 或
+/// `output_config` 的其他设置保留，例如 `thinking.block_binding`。
 fn apply_reasoning(body: &mut Value, reasoning: Reasoning) {
     for (object, key) in REASONING_FIELDS {
         let emptied = body
             .get_mut(object)
             .and_then(Value::as_object_mut)
             .is_some_and(|settings| settings.remove(key).is_some() && settings.is_empty());
-        // An object that held nothing but the level's settings is not sent empty.
+        // 原来只有级别设置的对象不以空对象发送。
         if emptied && let Some(sent) = body.as_object_mut() {
             sent.remove(object);
         }
@@ -131,7 +126,7 @@ fn apply_reasoning(body: &mut Value, reasoning: Reasoning) {
     object(body, "output_config").insert("effort".into(), json!(effort));
 }
 
-/// The object `body[field]`, an empty one in place of anything else there.
+/// 对象 `body[field]`；那里是其他东西时换成空对象。
 fn object<'a>(body: &'a mut Value, field: &str) -> &'a mut Map<String, Value> {
     if !body[field].is_object() {
         body[field] = json!({});
@@ -139,13 +134,13 @@ fn object<'a>(body: &'a mut Value, field: &str) -> &'a mut Map<String, Value> {
     body[field].as_object_mut().expect("the field holds an object now")
 }
 
-/// The conversation's turns as the body's `messages` are built: a block joins the turn before
-/// it when the role is the same, since the API takes alternating turns.
+/// 构建请求体的 `messages` 过程中对话的各回合：角色相同时块并入前一个回合，因为 API
+/// 接受的是交替的回合。
 #[derive(Default)]
 struct Turns {
     turns: Vec<Value>,
-    /// The images of failed results, each run after a line naming its call, for after the
-    /// results of the turn: the API takes text alone in a failed result.
+    /// 失败结果的图片，每组前面有一行指明对应的调用，放在该回合的各结果之后：API
+    /// 在失败结果中只接受文字。
     deferred: Vec<Value>,
 }
 
@@ -162,8 +157,8 @@ impl Turns {
         self.turns.push(json!({ "role": role, "content": [block] }));
     }
 
-    /// End a run of tool results: a result for each call of `pending` that has none, then the
-    /// images of the failed results, which the API takes after all results of the turn.
+    /// 结束一串工具结果：为 `pending` 中每个没有结果的调用补一个结果，然后是失败结果的图片，API
+    /// 接受把它们放在该回合所有结果之后。
     fn close_tool_results(&mut self, pending: &mut Vec<String>) {
         for id in pending.drain(..) {
             self.push("user", tool_result(&id, MISSING_TOOL_RESULT, true));
@@ -173,9 +168,8 @@ impl Turns {
         }
     }
 
-    /// The result of a tool call with its images, or, for a failed result, with a note
-    /// that they follow the results of the turn; to a model that takes no images, with a
-    /// note in their place.
+    /// 工具调用的结果连同其图片；失败的结果则附一段说明，表示图片放在该回合的各结果之后；
+    /// 对不接受图片的模型，用一段说明代替图片。
     fn push_result(&mut self, result: &ToolResultMessage, takes_images: bool) {
         let id = result.tool_call_id.as_str();
         if result.images.is_empty() {
@@ -201,8 +195,7 @@ impl Turns {
         }
     }
 
-    /// The system prompt changes held back, as one system turn, which the API takes after a
-    /// user turn and before an answer.
+    /// 暂缓发送的系统提示词改动，合为一个 system 回合，API 接受它出现在用户回合之后、回答之前。
     fn release(&mut self, held: &mut Vec<String>) {
         if !held.is_empty() {
             self.push("system", text_block(&held.join("\n\n")));
@@ -210,8 +203,7 @@ impl Turns {
         }
     }
 
-    /// Make the end of the conversation a cache breakpoint. Only a user or system turn ends
-    /// with a block that takes one.
+    /// 把对话末尾设为缓存断点。只有用户或 system 回合以可以设断点的块结尾。
     fn mark_end_cached(&mut self) {
         if let Some(last) = self.turns.last_mut()
             && last["role"] != "assistant"
@@ -222,18 +214,16 @@ impl Turns {
     }
 }
 
-/// The top-level system prompt and the body's `messages`, with tool calls and results
-/// paired: the API refuses a call without a result and a result without its call, which a
-/// run cancelled between them leaves, so a missing result gets a placeholder and an
-/// unmatched one is left out.
+/// 顶层的系统提示词与请求体的 `messages`，工具调用与结果成对：API 拒绝没有结果的调用，
+/// 也拒绝没有对应调用的结果，而在两者之间被取消的运行会留下这样的缺口，所以缺少的结果补一个占位，
+/// 不匹配的结果省略。
 ///
-/// The first system prompt goes to the top level. Later changes follow `updates`: folded
-/// into it, or sent as system turns, held back until the next answer of the model, since the
-/// API takes a system turn only after a user turn and a tool result must follow its call.
+/// 第一个系统提示词放在顶层。之后的改动按 `updates` 处理：合并进顶层，或者作为 system 回合发送，
+/// 暂缓到模型的下一个回答之前，因为 API 只接受出现在用户回合之后的 system 回合，
+/// 而工具结果必须紧跟其调用。
 ///
-/// Thinking is sent back only to the provider and model that produced it: its signature is
-/// valid for that model alone (pi: `transformMessages`). The images of a user message precede
-/// its text, as the API advises; to a model that takes no images, a note goes in their place.
+/// thinking 只发回给生成它的 provider 与模型：它的签名只对那个模型有效（pi: `transformMessages`）。
+/// 用户消息的图片放在文字之前，这是 API 建议的做法；对不接受图片的模型，用一段说明代替图片。
 fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -> (Option<String>, Vec<Value>) {
     let (messages, model) = (&request.messages, request.model.as_str());
     let inline = updates == SystemUpdates::Inline;
@@ -243,7 +233,7 @@ fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -
         system = (!prompt.is_empty()).then(|| prompt.render());
     }
     let mut turns = Turns::default();
-    // Inline mode: the prompt so far, and the changes waiting for their place.
+    // 内联模式：到目前为止的提示词，以及等待放入位置的改动。
     let mut prompt = SystemPrompt::default();
     let mut held = Vec::new();
     let mut pending: Vec<String> = Vec::new();
@@ -301,10 +291,9 @@ fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -
     (system, turns.turns)
 }
 
-/// The blocks of an answer as the API takes them back, and the ids of the tool calls it
-/// makes; none for an empty failed or aborted attempt, which carries nothing for the model.
-/// Thinking goes back unchanged with its signature to the `provider` and `model` that
-/// produced it; a block cut off before its signature arrived cannot go back.
+/// 以 API 接受发回的形式表示的回答中的块，以及回答发出的工具调用的 id；
+/// 空的失败或中止尝试对模型没有任何内容，返回空。thinking 连同其签名原样发回给生成它的 `provider`
+/// 与 `model`；签名到达前就被截断的块不能发回。
 fn answer_blocks(answer: &AssistantMessage, provider: &str, model: &str) -> (Vec<Value>, Vec<String>) {
     let thinking_goes_back = answer.provider == provider && answer.model == model;
     let mut blocks = Vec::new();
@@ -327,7 +316,7 @@ fn answer_blocks(answer: &AssistantMessage, provider: &str, model: &str) -> (Vec
                 }
             }
             ContentBlock::ToolCall(call) => {
-                // The API takes an object; arguments that were not one were refused already.
+                // API 接受的是对象；不是对象的参数之前已经被拒绝。
                 let input = if call.arguments.is_object() {
                     call.arguments.clone()
                 } else {
@@ -345,22 +334,21 @@ fn text_block(text: &str) -> Value {
     json!({ "type": "text", "text": text })
 }
 
-/// An image as the API takes it, in base64.
+/// 以 API 接受的形式表示的图片，用 base64 编码。
 fn image_block(image: &Image) -> Value {
     json!({ "type": "image", "source": { "type": "base64", "media_type": image.mime_type, "data": image.data } })
 }
 
-/// The result of the call `id`: its `content`, a text or a list of blocks.
+/// 调用 `id` 的结果：它的 `content`，为文字或块的列表。
 fn tool_result(id: &str, content: impl Into<Value>, is_error: bool) -> Value {
     json!({ "type": "tool_result", "tool_use_id": tool_id(id), "content": content.into(), "is_error": is_error })
 }
 
-/// A tool call's id in the form the API takes, letters, digits, `_` and `-`, at most 64
-/// characters: the ids of another provider's answers may hold other characters (pi:
-/// `normalizeToolCallId`).
+/// API 接受的形式的工具调用 id：字母、数字、`_` 与 `-`，最多 64 个字符：其他 provider 的回答中的 id
+/// 可能含有别的字符（pi: `normalizeToolCallId`）。
 fn tool_id(id: &str) -> String {
     let mut id = api_identifier(id);
-    // ASCII only now, so a byte is a character.
+    // 现在只有 ASCII，所以一个字节就是一个字符。
     id.truncate(64);
     id
 }

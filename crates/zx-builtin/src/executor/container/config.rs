@@ -1,6 +1,5 @@
-//! How a container is started and described: its settings and their checks, with what the
-//! start found when the command user cannot use the workspace, the network it joins, what it
-//! reports about itself and the prompt section that tells the model where commands run.
+//! 容器怎样启动、怎样描述：它的设置与检查（以及命令用户无法使用工作区时启动的发现）、它加入的网络、
+//! 它对自身的报告，以及告诉模型命令在哪里运行的提示词段落。
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -11,17 +10,16 @@ use serde::Deserialize;
 
 use crate::executor::environment::{OPENED_LABEL, OS_LABEL, WORKING_DIRECTORY_LABEL, current_time, pretty_name};
 
-/// The user commands run as when the agent itself runs as root, or off Unix: nobody.
+/// agent 自己以 root 运行或不在 Unix 上时，命令所用的用户：nobody。
 const NOBODY: &str = "65534:65534";
-/// The prefix of the line of the start-up probe's output that holds `uname -m`.
+/// 启动探测输出中存放 `uname -m` 的那一行的前缀。
 pub(super) const ARCH_FIELD: &str = "arch=";
-/// The prefix of the line of the start-up probe's output that holds `uname -r`.
+/// 启动探测输出中存放 `uname -r` 的那一行的前缀。
 pub(super) const KERNEL_FIELD: &str = "kernel=";
-/// The line of the start-up probe's output after which the image's `/etc/os-release` follows.
+/// 启动探测输出中的一行，其后跟着镜像的 `/etc/os-release`。
 pub(super) const OS_RELEASE_HEADER: &str = "--- os-release";
 
-/// Whether the container may change a part of its file system. In configuration files,
-/// `readWrite` or `readOnly`.
+/// 容器能否修改其文件系统的某个部分。配置文件中写作 `readWrite` 或 `readOnly`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Access {
@@ -30,45 +28,42 @@ pub enum Access {
     ReadOnly,
 }
 
-/// How to start a container: what every container of a host has alike. The workspace, which
-/// differs from one container to the next, is given to
-/// [`ContainerExecutor::start`](super::ContainerExecutor::start).
+/// 怎样启动容器：一个宿主的所有容器共同的部分。各容器不同的工作区交给
+/// [`ContainerExecutor::start`](super::ContainerExecutor::start)。
 #[derive(Clone, Debug)]
 pub struct ContainerConfig {
-    /// Image to run. It must already be present locally; nothing is pulled.
+    /// 要运行的镜像。必须已经在本地；不会拉取。
     pub image: String,
-    /// Docker client program; looked up on `PATH` unless it is a path.
+    /// Docker 客户端程序；不是路径时在 `PATH` 上查找。
     pub docker: PathBuf,
-    /// Whether commands may change the workspace, which holds the host's own files.
+    /// 命令能否修改工作区，工作区里是宿主机自己的文件。
     pub workspace_access: Access,
-    /// Whether commands may change the container's root filesystem, such as installed packages.
-    /// Changes are discarded with the container. With [`Access::ReadOnly`] only a `/tmp` in
-    /// memory is writable.
+    /// 命令能否修改容器的根文件系统，例如安装软件包。修改随容器一起丢弃。使用 [`Access::ReadOnly`]
+    /// 时只有内存中的 `/tmp` 可写。
     pub rootfs_access: Access,
-    /// Docker network the container joins.
+    /// 容器加入的 Docker 网络。
     pub network: Network,
-    /// `uid:gid` that commands run as. Must not be root: the keep-alive processes run as root,
-    /// and cleanup stops every process of this user.
+    /// 命令运行所用的 `uid:gid`。不能是 root：维持存活的进程以 root 运行，
+    /// 而清理会停止这个用户的所有进程。
     pub user: String,
-    /// Memory limit in Docker's syntax, such as `1g`.
+    /// 内存上限，采用 Docker 的写法，例如 `1g`。
     pub memory: String,
-    /// Maximum number of processes in the container.
+    /// 容器中进程数的上限。
     pub pids_limit: u32,
-    /// Value of the `zx-agent.session` label, for example the session ID.
+    /// `zx-agent.session` 标签的值，例如会话 ID。
     pub label: String,
 }
 
 impl ContainerConfig {
-    /// The memory limit by default, in Docker's syntax.
+    /// 默认的内存上限，采用 Docker 的写法。
     pub const DEFAULT_MEMORY: &'static str = "1g";
-    /// The limit on processes by default.
+    /// 默认的进程数上限。
     pub const DEFAULT_PIDS_LIMIT: u32 = 256;
 
-    /// Settings for `image` with the defaults: a writable workspace and root, the `bridge`
-    /// network, the agent's own `uid:gid` (so that files written in the workspace belong to
-    /// the agent's user; nobody, `65534:65534`, when the agent runs as root or off Unix),
-    /// [`Self::DEFAULT_MEMORY`] of memory, [`Self::DEFAULT_PIDS_LIMIT`] processes, no label,
-    /// and the `docker` client found on `PATH`.
+    /// `image` 的默认设置：可写的工作区与根文件系统、`bridge` 网络、agent 自己的
+    /// `uid:gid`（这样在工作区里写的文件属于 agent 的用户；agent 以 root 运行或不在 Unix 上时为
+    /// nobody，即 `65534:65534`）、[`Self::DEFAULT_MEMORY`] 的内存、[`Self::DEFAULT_PIDS_LIMIT`]
+    /// 个进程、没有标签，以及在 `PATH` 上找到的 `docker` 客户端。
     pub fn new(image: impl Into<String>) -> Self {
         Self {
             image: image.into(),
@@ -83,10 +78,9 @@ impl ContainerConfig {
         }
     }
 
-    /// Check the settings, as [`ContainerExecutor::start`](super::ContainerExecutor::start)
-    /// does before Docker runs: an image, a user and a memory limit that are not empty, a user
-    /// that is not root, room for a process, and a network of the container's own. The start
-    /// also checks the effective UID inside the container, which catches names mapped to 0.
+    /// 检查设置，与 [`ContainerExecutor::start`](super::ContainerExecutor::start) 在运行 Docker
+    /// 之前做的一样：镜像、用户与内存上限不为空，用户不是 root，至少能容纳一个进程，
+    /// 网络为容器独有。启动时还会检查容器内的有效 UID，可以发现映射为 0 的用户名。
     pub fn validate(&self) -> Result<(), InvalidContainerConfig> {
         if self.image.trim().is_empty() {
             return Err(InvalidContainerConfig::EmptyImage);
@@ -94,7 +88,7 @@ impl ContainerConfig {
         if self.user.trim().is_empty() {
             return Err(InvalidContainerConfig::EmptyUser);
         }
-        // Splitting yields at least one piece, so the default is never used.
+        // 切分至少得到一段，所以永远用不到默认值。
         let uid = self.user.split(':').next().unwrap_or_default().trim();
         if uid == "root" || uid.parse::<u32>() == Ok(0) {
             return Err(InvalidContainerConfig::RootUser(self.user.clone()));
@@ -109,50 +103,48 @@ impl ContainerConfig {
     }
 }
 
-/// A setting of a [`ContainerConfig`] that cannot be used. `Display` names the field as the
-/// struct does; a host that reads the settings from a file of its own matches the variant to
-/// name its own key.
+/// [`ContainerConfig`] 中无法使用的设置。`Display` 按结构体中的写法称呼字段；
+/// 从自己的文件读取设置的宿主可以匹配变体，写出自己的键名。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidContainerConfig {
-    /// `image` is empty.
+    /// `image` 为空。
     #[error("image is empty")]
     EmptyImage,
-    /// `user` is empty.
+    /// `user` 为空。
     #[error("user is empty")]
     EmptyUser,
-    /// `user`, given here, is root, by name or by UID 0.
+    /// `user`（值在这里给出）是 root，按名字或按 UID 0。
     #[error("user {0:?} is root; commands must run as an unprivileged user")]
     RootUser(String),
-    /// `memory` is empty.
+    /// `memory` 为空。
     #[error("memory is empty")]
     EmptyMemory,
-    /// `pids_limit` is zero.
+    /// `pids_limit` 为零。
     #[error("pids_limit must be greater than zero")]
     ZeroPidsLimit,
-    /// `network` names no network.
+    /// `network` 没有指明网络。
     #[error("network is empty")]
     EmptyNetwork,
-    /// `network`, given here, would share a network namespace outside the sandbox: `host` or
-    /// `container:<name>`.
+    /// `network`（值在这里给出）会共享沙箱之外的网络命名空间：`host` 或 `container:<name>`。
     #[error(
         "network {0:?} would share a network namespace outside the sandbox; use bridge, none or a network of your own"
     )]
     SharedNetwork(String),
 }
 
-/// The command user of a container cannot use its workspace as it is mounted, which
-/// [`ContainerExecutor::start`](super::ContainerExecutor::start) found. `Display` names the
-/// settings that change it as [`ContainerConfig`] does; a host that reads them from a file of
-/// its own finds this error by downcasting and names its own keys.
+/// 容器的命令用户无法以挂载的方式使用工作区，这是
+/// [`ContainerExecutor::start`](super::ContainerExecutor::start) 发现的。`Display` 按
+/// [`ContainerConfig`] 中的写法称呼能改变这一点的设置；从自己的文件读取设置的宿主可以通过 downcast
+/// 找到这个错误，写出自己的键名。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UnusableWorkspace {
-    /// `user` cannot read the workspace.
+    /// `user` 无法读取工作区。
     #[error(
         "user {user} cannot read the workspace {}; make it readable by others, or set `user` to one who can read it",
         .workspace.display()
     )]
     Unreadable { user: String, workspace: PathBuf },
-    /// `user` cannot write the workspace, which is mounted writable.
+    /// `user` 无法写入以可写方式挂载的工作区。
     #[error(
         "user {user} cannot write the workspace {}; set `user` to its owner, or mount it read-only (`workspace_access: Access::ReadOnly`)",
         .workspace.display()
@@ -160,8 +152,8 @@ pub enum UnusableWorkspace {
     Unwritable { user: String, workspace: PathBuf },
 }
 
-/// Check that `workspace` can be mounted at its own path: absolute, and UTF-8 without the
-/// characters that `--mount` would read as the end of a field.
+/// 检查 `workspace` 能否挂载在它自己的路径上：是绝对路径，是 UTF-8，且不含 `--mount`
+/// 会当作字段结束的字符。
 pub(super) fn check_workspace(workspace: &Path) -> Result<()> {
     ensure!(
         workspace.is_absolute(),
@@ -176,20 +168,20 @@ pub(super) fn check_workspace(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The Docker network a container joins. `host` and `container:<name>` are never among them:
-/// they would share a network namespace outside the sandbox.
+/// 容器加入的 Docker 网络。其中永远没有 `host` 与 `container:<name>`：
+/// 它们会共享沙箱之外的网络命名空间。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Network {
-    /// Docker's default bridge: the container can reach the network.
+    /// Docker 默认的 bridge：容器可以访问网络。
     Bridge,
-    /// No network.
+    /// 没有网络。
     None,
-    /// A user-defined network, by name.
+    /// 用户定义的网络，按名字指定。
     Named(String),
 }
 
 impl Network {
-    /// Refuse a named network that is empty or shares a namespace outside the sandbox.
+    /// 拒绝为空或会共享沙箱之外命名空间的网络名。
     fn check(&self) -> Result<(), InvalidContainerConfig> {
         let Self::Named(name) = self else {
             return Ok(());
@@ -208,8 +200,7 @@ impl Network {
 impl FromStr for Network {
     type Err = InvalidContainerConfig;
 
-    /// `bridge`, `none` (both case-insensitive) or the name of a user-defined network;
-    /// surrounding whitespace is ignored.
+    /// `bridge`、`none`（都不区分大小写）或用户定义网络的名字；忽略首尾空白。
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let name = text.trim();
         let network = match name.to_ascii_lowercase().as_str() {
@@ -232,22 +223,22 @@ impl fmt::Display for Network {
     }
 }
 
-/// What the container reports about itself at start.
+/// 容器启动时对自身的报告。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Platform {
-    /// Contents of `/etc/os-release`; empty when the image has none.
+    /// `/etc/os-release` 的内容；镜像中没有时为空。
     os_release: String,
-    /// `uname -r`: the kernel the container shares with its host.
+    /// `uname -r`：容器与宿主机共用的内核。
     kernel: String,
-    /// `uname -m`.
+    /// `uname -m`。
     arch: String,
 }
 
-/// The agent's own `uid:gid`, so that files written in the workspace belong to its user; nobody
-/// when the agent runs as root, since commands must not.
+/// agent 自己的 `uid:gid`，这样在工作区里写的文件属于它的用户；agent 以 root 运行时为 nobody，
+/// 因为命令不能以 root 运行。
 #[cfg(unix)]
 fn default_user() -> String {
-    // SAFETY: getuid and getgid take no arguments, always succeed and touch no memory.
+    // SAFETY: getuid 与 getgid 不接受参数，总是成功，也不访问内存。
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     if uid == 0 {
         NOBODY.into()
@@ -261,7 +252,7 @@ fn default_user() -> String {
     NOBODY.into()
 }
 
-/// The platform the start-up probe printed in `output`.
+/// 启动探测在 `output` 中打印的平台信息。
 pub(super) fn parse_platform(output: &str) -> Platform {
     let (head, os_release) = output
         .split_once(&format!("{OS_RELEASE_HEADER}\n"))
@@ -280,10 +271,8 @@ pub(super) fn parse_platform(output: &str) -> Platform {
     }
 }
 
-/// The `environment` section of a prompt when commands run in the container that `config`
-/// started with `workspace` mounted: its system, the working directory `cwd`, and what
-/// commands may change and reach. The workspace is named on its own line when `cwd` is
-/// another directory.
+/// 命令在 `config` 启动、挂载了 `workspace` 的容器中运行时，提示词的 `environment` 段落：
+/// 容器的系统、工作目录 `cwd`，以及命令能修改和访问什么。`cwd` 是别的目录时，工作区单独占一行写出。
 pub(super) fn container_section(config: &ContainerConfig, workspace: &Path, platform: &Platform, cwd: &Path) -> String {
     let name = pretty_name(&platform.os_release).unwrap_or_else(|| "Linux".to_string());
     let access = match config.workspace_access {
@@ -336,8 +325,7 @@ mod tests {
     #[test]
     fn commands_run_as_the_agents_own_user_unless_it_is_root() {
         use std::os::unix::fs::MetadataExt;
-        // A new file belongs to the process's user. Its group may be the directory's, as on
-        // macOS, so only the user is compared.
+        // 新文件属于进程的用户。它的属组可能是所在目录的属组（如 macOS 上），所以只比较用户。
         let file = tempfile::NamedTempFile::new().unwrap();
         let uid = file.as_file().metadata().unwrap().uid();
         let user = ContainerConfig::new("image").user;
@@ -373,7 +361,7 @@ mod tests {
                 },
                 InvalidContainerConfig::ZeroPidsLimit,
             ),
-            // A network built directly is held to the rule that parsing one follows.
+            // 直接构造的网络也要遵守解析时的规则。
             (
                 ContainerConfig {
                     network: Network::Named("host".into()),

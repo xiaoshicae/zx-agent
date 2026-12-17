@@ -1,8 +1,7 @@
-//! Where a session's commands run: the factory registered under the name config.toml gives in
-//! `execution` starts an executor for each session. `local`, this machine, and
-//! `container`, a Docker container for each session, are built in, the latter with the checks
-//! it needs and its failures in the terms of config.toml; a host registers others with
-//! [`Application::register_executor`](super::Application::register_executor).
+//! 会话的命令在哪里执行：按 config.toml 在 `execution` 中所给名字登记的工厂为每个会话启动执行环境。
+//! 内置的有 `local`（本机）与 `container`（每个会话一个 Docker 容器），后者带有所需的检查，失败以
+//! config.toml 的说法报告；宿主用
+//! [`Application::register_executor`](super::Application::register_executor) 登记其他执行环境。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,37 +13,33 @@ use zx_util::registry::Registry;
 
 use crate::config::{CONTAINER, Config, ContainerSettings, LOCAL};
 
-/// Starts the executor each session runs its commands with, for the `execution` of
-/// config.toml that names it.
+/// 为指名它的 config.toml `execution` 启动执行环境，每个会话用它执行命令。
 #[async_trait]
 pub trait ExecutorFactory: Send + Sync {
-    /// Whether commands run apart from this machine, in a sandbox: only then may an agent
-    /// approve every call (`permissions.approveAll`). They do not unless the factory says so.
+    /// 命令是否在本机之外的隔离环境中执行：只有这样 agent
+    /// 才可以批准所有调用（`permissions.approveAll`）。工厂不声明时视为不隔离。
     fn isolates(&self) -> bool {
         false
     }
 
-    /// The executor of `session`, started when the session is created or opened and kept
-    /// until it is closed. Fails when it cannot start.
+    /// `session` 的执行环境，在会话创建或打开时启动，保留到会话关闭。无法启动时失败。
     async fn start(&self, session: ExecutorSession<'_>) -> Result<Arc<dyn Executor>>;
 }
 
-/// The session an executor is started for.
+/// 要为之启动执行环境的会话。
 pub struct ExecutorSession<'a> {
-    /// Its working directory, which exists.
+    /// 它的工作目录，已存在。
     pub cwd: &'a Path,
-    /// Its ID, to label what is started for it.
+    /// 它的 ID，用于给为它启动的东西加标签。
     pub id: &'a str,
-    /// Where its records are kept on this machine: its file, or the directory its file is
-    /// in; `None` in memory or in the host's store. A sandbox that can read the working
-    /// directory must not reach them.
+    /// 它的记录在本机上存放的位置：它的文件，或文件所在的目录；在内存或宿主的存储中时为 `None`。
+    /// 能读取工作目录的隔离环境不能触及它们。
     pub location: Option<&'a Path>,
-    /// Variables that commands must not see: the API key's and the other credentials'.
+    /// 命令不能看到的变量：API key 与其他凭据的变量。
     pub hidden_env: &'a [String],
 }
 
-/// The executors every application has: `local`, and `container` with the settings of
-/// `[container]`.
+/// 每个应用都有的执行环境：`local`，以及使用 `[container]` 设置的 `container`。
 pub(super) fn built_in(container: &ContainerSettings) -> Registry<dyn ExecutorFactory> {
     let local: Arc<dyn ExecutorFactory> = Arc::new(Local);
     let container: Arc<dyn ExecutorFactory> = Arc::new(Container(container.clone()));
@@ -54,9 +49,8 @@ pub(super) fn built_in(container: &ContainerSettings) -> Registry<dyn ExecutorFa
     )
 }
 
-/// What startup says when `config` has `[container]` settings that its `execution` does not
-/// use: the table may stay while `execution` names another executor, but then nothing of it
-/// is in force, and with `local` the commands run on this machine.
+/// `config` 中有其 `execution` 用不到的 `[container]` 设置时启动给出的提示：`execution`
+/// 指名别的执行环境时这张表可以留着，但其中的设置都不生效；为 `local` 时命令在本机执行。
 pub(super) fn unused_container_notice(config: &Config) -> Option<String> {
     let execution = config.execution.as_str();
     if execution == CONTAINER || config.container == ContainerSettings::default() {
@@ -74,7 +68,7 @@ pub(super) fn unused_container_notice(config: &Config) -> Option<String> {
     ))
 }
 
-/// Commands on this machine, as the agent's user, without the hidden variables.
+/// 在本机以 agent 的用户身份执行命令，去掉隐藏的变量。
 struct Local;
 
 #[async_trait]
@@ -86,8 +80,8 @@ impl ExecutorFactory for Local {
     }
 }
 
-/// Commands in a Docker container started for each session and labelled with its ID, with
-/// the settings of `[container]`; they see none of the agent's environment.
+/// 在为每个会话启动、以会话 ID 加标签的 Docker 容器中执行命令，使用 `[container]` 的设置；
+/// 命令看不到 agent 的任何环境变量。
 struct Container(ContainerSettings);
 
 #[async_trait]
@@ -96,10 +90,9 @@ impl ExecutorFactory for Container {
         true
     }
 
-    /// Configuration errors are reported before the container starts.
+    /// 配置错误在容器启动之前报告。
     async fn start(&self, session: ExecutorSession<'_>) -> Result<Arc<dyn Executor>> {
-        // A few synchronous reads of metadata: the location's parts that do not exist yet, and
-        // the real path of the rest.
+        // 几次同步读取元数据：位置中尚不存在的部分，以及其余部分的真实路径。
         check_session_outside(session.location, session.cwd)?;
         let config = ContainerConfig {
             label: session.id.into(),
@@ -113,9 +106,9 @@ impl ExecutorFactory for Container {
     }
 }
 
-/// The container reads the whole working directory, so the session file must be outside it:
-/// masking one path would leave hard links to it and earlier session files beside it readable.
-/// `location` is the session file or the directory it is kept in; `None` in memory.
+/// 容器能读取整个工作目录，所以会话文件必须在它之外：只遮住一个路径，
+/// 指向它的硬链接和旁边较早的会话文件仍然可读。`location` 是会话文件或存放它的目录；在内存中时为
+/// `None`。
 fn check_session_outside(location: Option<&Path>, cwd: &Path) -> Result<()> {
     if let Some(path) = location {
         anyhow::ensure!(
@@ -128,8 +121,7 @@ fn check_session_outside(location: Option<&Path>, cwd: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `path` with its deepest existing ancestor resolved, so that a file that does not exist yet
-/// is still compared by where it will be created.
+/// 把最深的已存在祖先解析之后的 `path`，这样尚不存在的文件也按它将被创建的位置比较。
 fn resolve_location(path: &Path) -> Result<PathBuf> {
     let absolute = std::env::current_dir()
         .context("cannot find the current directory")?
@@ -152,8 +144,7 @@ fn resolve_location(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// `error`, the failure of a container's start, with the advice that names the executor's
-/// settings said in the keys of config.toml instead.
+/// 容器启动失败的 `error`，其中提及执行环境设置的建议改用 config.toml 的键来表述。
 fn in_config_terms(error: anyhow::Error) -> anyhow::Error {
     let Some(problem) = error.downcast_ref::<UnusableWorkspace>() else {
         return error;

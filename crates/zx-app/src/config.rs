@@ -1,25 +1,19 @@
-//! The configuration, outside the agent loop: the zx-agent home directory, the `config.toml`
-//! in it, which says where and with what an agent runs, and the agents, which say what an
-//! agent does and may do. Loading is synchronous, bounded startup I/O; the assembly
-//! (`crate::assembly`) makes agents from what is loaded here.
+//! agent 循环之外的配置：zx-agent 主目录、其中的 `config.toml`（说明 agent 在哪里、用什么运行），
+//! 以及各 agent（说明 agent 做什么、可以做什么）。加载是同步的、有界的启动 I/O；
+//! 装配（`crate::assembly`）用这里加载的内容做出 agent。
 //!
-//! - `environment`: `config.toml`: the model, where commands run, the MCP servers, what is
-//!   known about models, and where long tool results are saved
-//! - `provider`: its `[provider]` table: which provider reaches the model, and the keys of
-//!   the built-in ones
-//! - `definition`: an agent: the built-in agents, the user's files that replace them, and the
-//!   checks of the result
-//! - `agent_file`: an agent file: TOML front matter and instructions, and how it goes over the
-//!   built-in agent it extends
-//! - `permissions`: an agent's `[permissions]`: the tools that ask, the calls allowed and
-//!   the ones denied, in the terms of the policies
-//! - `context`: the project context: `AGENTS.md` files from the Git root down to the working
-//!   directory
-//! - `skills`: an agent's skills: their catalog, whose bodies a tool reads on demand
-//! - `placeholders`: the `${NAME}` placeholders of config.toml and of a host's own files, and
-//!   the credentials among the strings
-//! - `env`: an environment variable that counts only when it is set and not empty, and the
-//!   `${NAME}` syntax itself: one string with its placeholders replaced by variables
+//! - `environment`：`config.toml`：模型、命令在哪里执行、MCP 服务器、关于模型的已知信息，
+//!   以及长工具结果保存在哪里
+//! - `provider`：其 `[provider]` 表：由哪个 provider 访问模型，以及内置 provider 的键
+//! - `definition`：agent：内置的 agent、替换它们的用户文件，以及对结果的检查
+//! - `agent_file`：agent 文件：TOML front matter 与说明，以及它怎样叠加在所扩展的内置 agent 之上
+//! - `permissions`：agent 的 `[permissions]`：要询问的工具、允许的调用与拒绝的调用，
+//!   用策略的语言表达
+//! - `context`：项目上下文：从 Git 根目录到工作目录的 `AGENTS.md` 文件
+//! - `skills`：agent 的 skills：它们的目录，正文由工具按需读取
+//! - `placeholders`：config.toml 与宿主自己文件中的 `${NAME}` 占位符，以及字符串中的凭据
+//! - `env`：只在已设置且非空时才算数的环境变量，以及 `${NAME}` 语法本身：
+//!   把一个字符串中的占位符替换为变量
 
 mod agent_file;
 mod context;
@@ -48,23 +42,21 @@ pub use self::provider::{ANTHROPIC, OPENAI, ProviderSettings};
 pub(crate) use self::provider::{anthropic_config, openai_config};
 pub(crate) use self::skills::{READ_SKILL, Skill};
 
-/// The variable that names the zx-agent home directory instead of `~/.zx-agent`.
+/// 用来代替 `~/.zx-agent` 指定 zx-agent 主目录的变量。
 pub const HOME_ENV: &str = "ZX_AGENT_HOME";
 
-/// Under the user's home directory: the zx-agent home directory, unless [`HOME_ENV`] names
-/// another.
+/// 在用户的主目录下：zx-agent 主目录，除非 [`HOME_ENV`] 指定了别处。
 const HOME_DIR: &str = ".zx-agent";
 
-/// The configuration file in the zx-agent home.
+/// zx-agent 主目录中的配置文件。
 pub(crate) const CONFIG_FILE: &str = "config.toml";
 
-/// Maximum size of an agent file, context file or skill body.
+/// agent 文件、上下文文件或 skill 正文的最大大小。
 pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 64 * 1024;
 
-/// The zx-agent home directory, which holds `config.toml`, `agents/` and `sessions/`:
-/// [`HOME_ENV`] when it is set and not empty, else `~/.zx-agent`; `None` when neither is
-/// known. A relative [`HOME_ENV`] is an error: it would depend on the working directory. A
-/// value that is not UTF-8 counts as unset.
+/// zx-agent 主目录，存放 `config.toml`、`agents/` 与 `sessions/`：[`HOME_ENV`] 已设置且非空时取它，
+/// 否则为 `~/.zx-agent`；两者都无从得知时为 `None`。相对路径的 [`HOME_ENV`] 是错误：
+/// 它会依赖工作目录。不是 UTF-8 的值视为未设置。
 pub fn home() -> Result<Option<PathBuf>> {
     match env_value(HOME_ENV) {
         Some(value) => {
@@ -80,17 +72,15 @@ pub fn home() -> Result<Option<PathBuf>> {
     }
 }
 
-/// Read a configuration file the way config.toml is read: a regular UTF-8 file of at most
-/// 64 KiB, the limit of agent files too.
+/// 以读取 config.toml 的方式读取配置文件：最多 64 KiB 的普通 UTF-8 文件，这也是 agent 文件的上限。
 ///
-/// Synchronous: meant for startup, before anything runs concurrently. Fails when the file
-/// cannot be read, is not a regular file, is larger or is not UTF-8; the error names the
-/// path.
+/// 同步：用于启动阶段，在任何东西并发运行之前。文件无法读取、不是普通文件、过大或不是 UTF-8
+/// 时失败；错误中写明路径。
 pub fn read_text(path: &Path) -> Result<String> {
     read_text_blocking(path, MAX_CONFIG_FILE_BYTES)
 }
 
-/// `value` parsed by its type, with `key` naming it in the error.
+/// 按其类型解析的 `value`，错误中以 `key` 称呼它。
 fn parsed<T: std::str::FromStr<Err = String>>(key: &str, value: Option<String>) -> Result<Option<T>> {
     value
         .map(|text| text.parse().map_err(|error: String| anyhow::anyhow!("{key}: {error}")))

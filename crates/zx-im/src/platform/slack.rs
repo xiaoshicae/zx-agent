@@ -1,11 +1,11 @@
-//! Slack: messages and button clicks arrive over Socket Mode, posts go through the Web API.
+//! Slack：消息与按钮点击经 Socket Mode 到达，发送走 Web API。
 //!
-//! Socket Mode needs no public URL: the channel opens a WebSocket to Slack and acknowledges
-//! each envelope once its message is kept, before handling it.
+//! Socket Mode 不需要公网 URL：通道向 Slack 打开一个 WebSocket，每个信封在其消息存入后、
+//! 处理之前就确认。
 //!
-//! - `api`: the Web API calls
-//! - `connection`: the Socket Mode connection
-//! - `events`: what arrives over it, and the text and blocks the channel posts
+//! - `api`：Web API 调用
+//! - `connection`：Socket Mode 连接
+//! - `events`：经连接到达的内容，以及通道发出的文本与 block
 
 mod api;
 mod connection;
@@ -32,34 +32,32 @@ use crate::{
     Replacement, Said, ThreadId, UserId,
 };
 
-/// Where the Web API lives.
+/// Web API 的地址。
 const DEFAULT_API_BASE: &str = "https://slack.com/api";
-/// Where Slack keeps the files of messages, which its private URLs name.
+/// Slack 存放消息文件的位置，私有 URL 指向这里。
 const FILE_HOST: &str = "files.slack.com";
-/// The variables that hold the tokens, unless the `[slack]` section of im.toml names others.
+/// 存放 token 的变量，除非 im.toml 的 `[slack]` 段指定了别的变量。
 const DEFAULT_APP_TOKEN_ENV: &str = "SLACK_APP_TOKEN";
 const DEFAULT_BOT_TOKEN_ENV: &str = "SLACK_BOT_TOKEN";
-/// Keepalive pings over the Socket Mode connection, by default: often enough to notice a
-/// connection that died within half a minute, rare enough to cost nothing.
+/// 默认情况下 Socket Mode 连接上保活 ping 的间隔：足够频繁，能在半分钟内发现已断的连接；
+/// 又足够稀疏，几乎没有开销。
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(10);
-/// Least time between two posts to one chat, by default: see [`SlackConfig::post_interval`].
+/// 默认情况下向同一个聊天两次发消息的最短间隔：见 [`SlackConfig::post_interval`]。
 const DEFAULT_POST_INTERVAL: Duration = Duration::from_secs(1);
-/// `action_id`s of the two card buttons; their `value` is the approval ID.
+/// 卡片两个按钮的 `action_id`；它们的 `value` 是审批 ID。
 const ALLOW_ACTION: &str = "zx_allow_once";
 const DENY_ACTION: &str = "zx_deny";
-/// Characters of a section block's text (Block Kit section block).
+/// section block 文本的字符数（Block Kit section block）。
 const MAX_SECTION_CHARS: usize = 3000;
-/// The reaction that acknowledges a message steered into a run: "seen".
+/// 确认插话已进入运行的表情回应：“已看到”。
 const ACK_REACTION: &str = "eyes";
-/// Messages asked for in one `conversations.replies` or `conversations.history` call: the
-/// most Slack recommends (both methods, "Pagination": "We recommend no more than 200 results
-/// at a time").
+/// 一次 `conversations.replies` 或 `conversations.history` 调用请求的消息数：Slack
+/// 建议的最大值（两个方法的 “Pagination”：“We recommend no more than 200 results at a time”）。
 const HISTORY_PAGE_MESSAGES: usize = 200;
-/// Pages read of one thread at most, from its start: as many messages as Slack returns of a
-/// thread without pagination (conversations.replies, "Pagination by time": "up to 1000
-/// messages").
+/// 一个线程最多从开头读取的页数：与 Slack 不分页时返回的线程消息数相当（conversations.replies，
+/// “Pagination by time”：“up to 1000 messages”）。
 const MAX_HISTORY_PAGES: usize = 5;
-/// Method errors that retrying cannot fix: the token or the app's setup is wrong.
+/// 重试也无法修复的方法错误：token 或应用的设置有误。
 const SETUP_ERRORS: [&str; 9] = [
     "invalid_auth",
     "missing_args",
@@ -72,38 +70,35 @@ const SETUP_ERRORS: [&str; 9] = [
     "no_permission",
 ];
 
-/// Settings of a [`SlackChannel`]. The tokens are sent only to `api_base`, the bot token
-/// also to Slack's file host for the images of messages, and never shown.
+/// [`SlackChannel`] 的设置。token 只发给 `api_base`，bot token 还会为获取消息中的图片发给 Slack
+/// 的文件主机，且从不显示。
 pub struct SlackConfig {
-    /// App-level token (`xapp-`) for Socket Mode.
+    /// 用于 Socket Mode 的应用级 token（`xapp-`）。
     pub app_token: String,
-    /// Bot token (`xoxb-`) for posting.
+    /// 用于发消息的 bot token（`xoxb-`）。
     pub bot_token: String,
-    /// Web API base URL: `https://slack.com/api` unless a proxy or a test server is used. An
-    /// `http://` or `https://` URL without a query or a fragment: the name of each method
-    /// follows it.
+    /// Web API 的基址 URL：除非使用代理或测试服务器，否则为 `https://slack.com/api`。须是不带 query
+    /// 或 fragment 的 `http://` 或 `https://` URL：每个方法名都接在它后面。
     pub api_base: String,
-    /// Limit for each Web API call and for opening the WebSocket.
+    /// 每次 Web API 调用与打开 WebSocket 的时限。
     pub request_timeout: Duration,
-    /// Least time between two posts to one chat: Slack generally allows one message per
-    /// second per channel (chat.postMessage, "Rate limiting").
+    /// 向同一个聊天两次发消息的最短间隔：Slack 一般允许每个频道每秒一条消息（chat.postMessage，
+    /// “Rate limiting”）。
     pub post_interval: Duration,
-    /// Time between two keepalive pings over the Socket Mode connection; a connection that
-    /// answers nothing for twice this, plus a margin, is taken as lost and opened again.
-    /// Ten seconds by default.
+    /// Socket Mode 连接上两次保活 ping 之间的时长；连接在两倍于此再加一点余量的时间内毫无回应，
+    /// 就视为已断并重新打开。默认十秒。
     pub ping_interval: Duration,
     pub labels: CardLabels,
-    /// Called with what the channel goes on after, so that an operator can see it: each
-    /// failed attempt to connect, before the channel waits and tries again, a connection
-    /// that went silent, a frame it cannot read, and a thread it could not read to its end.
+    /// 通道遇到问题但继续运行时调用，传入发生的事，让运维人员能看到：
+    /// 每次连接失败的尝试（在通道等待并重试之前）、变得静默的连接、读不出的帧，
+    /// 以及没能读到末尾的线程。
     pub on_error: Option<ErrorReport>,
-    /// How the Web API and the Socket Mode connection are reached: by default, the API
-    /// through the environment's proxies and the connection directly.
+    /// 连接 Web API 与 Socket Mode 的方式：默认 API 走环境中的代理，Socket Mode 连接直连。
     pub proxy: Proxy,
 }
 
 impl SlackConfig {
-    /// Settings for an app with these tokens, and the defaults of every other field.
+    /// 使用这些 token 的应用的设置，其他字段都取默认值。
     pub fn new(app_token: String, bot_token: String) -> Self {
         Self {
             app_token,
@@ -119,34 +114,33 @@ impl SlackConfig {
     }
 }
 
-/// The `[slack]` section of im.toml, its placeholders replaced: the tokens, and where the Web
-/// API is.
+/// im.toml 的 `[slack]` 段，占位符已替换：token，以及 Web API 的位置。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SlackSection {
-    /// The app-level token (`xapp-`), used for Socket Mode.
+    /// 应用级 token（`xapp-`），用于 Socket Mode。
     app_token: String,
-    /// The bot token (`xoxb-`), used to post.
+    /// bot token（`xoxb-`），用于发消息。
     bot_token: String,
-    /// Web API base URL, for a proxy or a test server.
+    /// Web API 的基址 URL，用于代理或测试服务器。
     api_base: Option<String>,
 }
 
-/// The tokens, by their keys, and the variables they are in unless the section says.
+/// 各 token 的键，以及段里没有指定时存放它们的变量。
 const TOKENS: [(&str, &str); 2] = [("appToken", DEFAULT_APP_TOKEN_ENV), ("botToken", DEFAULT_BOT_TOKEN_ENV)];
 
-/// Slack, configured by the `[slack]` section of im.toml.
+/// Slack，由 im.toml 的 `[slack]` 段配置。
 pub(super) struct Slack;
 
 impl PlatformFactory for Slack {
-    /// The tokens are the credentials. Fails when a token's variable has no value, when
-    /// `apiBase` is not an address calls can go to, and when the channel cannot be built.
+    /// token 就是凭据。某个 token 的变量没有值、`apiBase` 不是可以调用的地址，
+    /// 或通道无法构建时失败。
     fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel> {
         let (section, credentials) = expanded_section(input.section, &TOKENS, &TOKENS.map(|(key, _)| key))?;
         let section: SlackSection = toml::Value::Table(section).try_into()?;
         let mut config = SlackConfig::new(section.app_token, section.bot_token);
         if let Some(base) = section.api_base {
-            // Refused here under the key's name; the channel checks its setting under its own.
+            // 在这里按键名拒绝；通道按自己的设置名检查其设置。
             ApiBase::of("apiBase", &base)?;
             config.api_base = base;
         }
@@ -161,32 +155,29 @@ impl PlatformFactory for Slack {
     }
 }
 
-/// Slack through Socket Mode. Needs an app with Socket Mode and Interactivity on, the
-/// `app_mention` and `message.im` events, and the scopes to read them and `chat:write`.
+/// 经 Socket Mode 接入的 Slack。需要一个开启了 Socket Mode 与 Interactivity 的应用，订阅
+/// `app_mention` 与 `message.im` 事件，并有读取它们的 scope 与 `chat:write`。
 ///
-/// Optional, each for one more part of the conversation: the `message.channels` and
-/// `message.groups` events (scopes `channels:history`, `groups:history`) bring replies in a
-/// thread that do not mention the bot, and let it read a thread it is first mentioned in and
-/// a channel since it was last mentioned there;
-/// `users:read` gives senders' names; `reactions:write` acknowledges steering. Without them
-/// the bot answers mentions only and shows user IDs.
+/// 以下各项可选，每项多覆盖对话的一部分：`message.channels` 与 `message.groups` 事件（scope 为
+/// `channels:history`、`groups:history`）会送来线程中没有 @ 机器人的回复，也让它能读取第一次被 @
+/// 的线程，以及频道中自上次 @ 它以来的消息；`users:read` 提供发送者的名字；`reactions:write`
+/// 用于确认插话。没有这些时，机器人只回答 @ 它的消息，并显示用户 ID。
 ///
-/// What other bots post in a thread is heard like anyone's talk there, an alert that someone
-/// asks about for one, and read with the thread; it is never answered, and starts nothing.
+/// 其他机器人在线程中发的消息与任何人在那里说的话一样会被听到（例如有人问起的一条告警），
+/// 并随线程一起读取；但从不回答，也不会发起任何事。
 pub struct SlackChannel {
     config: SlackConfig,
-    /// `config.api_base`, checked as the channel was made.
+    /// `config.api_base`，已在建通道时检查过。
     api_base: ApiBase,
     http: reqwest::Client,
     posts: Pacer,
-    /// Who the bot is, once `run` has asked: a thread read before that leaves every bot out.
+    /// 机器人是谁，`run` 问过之后才知道：在那之前读取的线程会把所有机器人都排除在外。
     me: OnceLock<Me>,
 }
 
 impl SlackChannel {
-    /// A channel for `config`. A configuration error when [`SlackConfig::api_base`] is not an
-    /// address calls can go to, which names the setting, and when the HTTP client cannot be
-    /// built, as for a proxy that is not the `http://` URL of one.
+    /// `config` 对应的通道。[`SlackConfig::api_base`] 不是可以调用的地址时是配置错误，
+    /// 报错列出设置名；HTTP 客户端无法构建时（例如代理不是 `http://` 形式的代理 URL）也是配置错误。
     pub fn new(config: SlackConfig) -> Result<Self, ImError> {
         Ok(Self {
             api_base: ApiBase::of("api_base", &config.api_base)?,
@@ -206,7 +197,7 @@ impl ImChannel for SlackChannel {
 
     async fn run(&self, inlet: Inlet, cancel: &CancellationToken) -> Result<(), ImError> {
         let mut backoff = Backoff::default();
-        // The bot's own IDs tell its messages apart; asking also checks the bot token.
+        // 靠机器人自己的 ID 区分它的消息；询问的同时也检查了 bot token。
         let me = loop {
             let answer = tokio::select! {
                 biased;
@@ -249,7 +240,7 @@ impl ImChannel for SlackChannel {
             };
             let why = match self.receive(*socket, &inlet, me, cancel).await {
                 Ended::Cancelled => return Ok(()),
-                // Slack refreshes connections every few hours; reconnect at once.
+                // Slack 每隔几小时刷新连接；立即重连。
                 Ended::Closed => None,
                 Ended::Lost(why) => Some(format!("was lost ({why})")),
                 Ended::Silent(silence) => Some(format!("was silent for {silence:?}")),
@@ -267,7 +258,7 @@ impl ImChannel for SlackChannel {
             Post::Text(text) => {
                 let (first, rest) = split(text, MAX_TEXT_CHARS);
                 let posted = self.post(to, &first, None).await?;
-                // The rest go to the same thread, which a first post in the chat itself starts.
+                // 其余部分发到同一个线程；第一条直接发在聊天里时由它开启这个线程。
                 let thread = posted.thread();
                 for part in &rest {
                     self.post(&thread, part, None).await?;
@@ -277,8 +268,7 @@ impl ImChannel for SlackChannel {
             Post::ApprovalRequest { id, card } => {
                 let labels = &self.config.labels;
                 let request = card_request(labels, card);
-                // The thread travels in the button value: the documented block_actions
-                // fields do not include the message's thread.
+                // 线程放在按钮的 value 里传递：文档列出的 block_actions 字段不包括消息所在的线程。
                 let value = match &to.thread {
                     Some(thread) => format!("{thread}/{id}"),
                     None => id.0.clone(),
@@ -306,8 +296,8 @@ impl ImChannel for SlackChannel {
                 let thread = posted.thread();
                 match self.edit(posted, &first, None).await {
                     Ok(()) => {}
-                    // Slack refused the edit, as for a message deleted since: the text is
-                    // posted instead of lost. A call without an answer may have edited it.
+                    // Slack 拒绝了编辑（例如原消息已被删除）：改为发出文本，不让它丢失。
+                    // 没有收到回应的调用可能已经编辑成功。
                     Err(CallError::Refused { .. }) => {
                         self.post(&thread, &first, None).await?;
                     }
@@ -327,19 +317,17 @@ impl ImChannel for SlackChannel {
         }
     }
 
-    /// An external upload (needs `files:write`).
+    /// 外部上传（需要 `files:write`）。
     async fn send_file(&self, to: &Destination, file: &Attachment) -> Result<(), ImError> {
         self.upload(to, file).await
     }
 
-    /// `conversations.replies`, page by page to the thread's end (needs `channels:history` or
-    /// `groups:history`): Slack returns a thread's root and replies oldest first ("The
-    /// earliest messages in the time range are returned first"), so the latest are on the
-    /// last page.
+    /// `conversations.replies`，逐页读到线程末尾（需要 `channels:history` 或 `groups:history`）：
+    /// Slack 按从旧到新返回线程的根消息与回复（“The earliest messages in the time range are
+    /// returned first”），所以最新的在最后一页。
     ///
-    /// Only the first page fails the call. A later page that cannot be read, or a thread of
-    /// more than `MAX_HISTORY_PAGES` pages, ends the reading with the latest of the messages
-    /// read so far, and is reported.
+    /// 只有第一页失败才让调用失败。之后某一页读不出，或线程超过 `MAX_HISTORY_PAGES` 页时，
+    /// 以到那时读到的最新消息结束读取，并报告。
     async fn thread_history(&self, at: &Destination, limit: usize) -> Result<Vec<Said>, ImError> {
         let Some(thread) = &at.thread else {
             return Ok(Vec::new());
@@ -349,8 +337,7 @@ impl ImChannel for SlackChannel {
         let mut latest = Vec::new();
         let mut cursor = String::new();
         for page in 0..MAX_HISTORY_PAGES {
-            // A later page is given up at once: waiting out its rate limit could outlast the
-            // caller, and the pages read would be lost with it.
+            // 之后的页立即放弃：等过它的限频可能比调用方等得还久，已读到的页也会随之丢失。
             let retries = if page == 0 { RATE_LIMIT_RETRIES } else { 0 };
             let answer = match self.replies_page(at, thread, &cursor, retries).await {
                 Ok(answer) => answer,
@@ -364,7 +351,7 @@ impl ImChannel for SlackChannel {
                 }
             };
             latest.extend(history(&answer, me));
-            // Only the latest are asked for: the older ones go as the pages come.
+            // 调用方只要最新的：随着各页读入，较旧的丢掉。
             let older = latest.len().saturating_sub(limit);
             latest.drain(..older);
             match next_cursor(&answer) {
@@ -377,12 +364,11 @@ impl ImChannel for SlackChannel {
         Ok(latest)
     }
 
-    /// `conversations.history` up to `mention` (needs `channels:history` or
-    /// `groups:history`): one page, which Slack returns the latest first ("The most recent
-    /// messages in the time range are returned first"), and which holds `limit` messages
-    /// unless most of it is left out, such as joins. The method leaves threads to
-    /// `conversations.replies` ("To retrieve a message from a thread, check out
-    /// conversations.replies").
+    /// 读到 `mention` 为止的 `conversations.history`（需要 `channels:history` 或
+    /// `groups:history`）：一页，Slack 按最新的在前返回（“The most recent messages in the time
+    /// range are returned first”），除非其中大部分被剔除（例如加入频道的消息），否则包含 `limit`
+    /// 条消息。这个方法把线程留给 `conversations.replies`（“To retrieve a message from a thread,
+    /// check out conversations.replies”）。
     async fn chat_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
         let unknown = Me::default();
         let me = self.me.get().unwrap_or(&unknown);
@@ -393,9 +379,8 @@ impl ImChannel for SlackChannel {
         Ok(latest)
     }
 
-    /// `users.info` (needs `users:read`): the display name, else the real name. An
-    /// integration that posts without a user is known by its bot ID, which `bots.info` names
-    /// (the same scope).
+    /// `users.info`（需要 `users:read`）：显示名，没有时用真实姓名。不以用户身份发消息的集成以其
+    /// bot ID 识别，名字由 `bots.info` 给出（同一个 scope）。
     async fn display_name(&self, user: &UserId) -> Result<Option<String>, ImError> {
         let token = &self.config.bot_token;
         let answer = match self.call("users.info", token, &[("user", user.0.as_str())], None).await {
@@ -417,20 +402,20 @@ impl ImChannel for SlackChannel {
         .map(String::from))
     }
 
-    /// `reactions.add` with the `eyes` reaction (needs `reactions:write`).
+    /// 用 `eyes` 表情调用 `reactions.add`（需要 `reactions:write`）。
     async fn acknowledge(&self, message: &MessageRef) -> Result<(), ImError> {
         let body = json!({"channel": message.at.chat.0, "timestamp": message.id.0, "name": ACK_REACTION});
         match self
             .call("reactions.add", &self.config.bot_token, &[], Some(&body))
             .await
         {
-            // Acknowledged before, as by a redelivery.
+            // 之前已确认过，例如因重新投递。
             Err(CallError::Refused { code, .. }) if code == "already_reacted" => Ok(()),
             other => other.map(drop).map_err(ImError::from),
         }
     }
 
-    /// The file behind `image`'s private URL, fetched with the bot token (needs `files:read`).
+    /// `image` 的私有 URL 背后的文件，用 bot token 获取（需要 `files:read`）。
     async fn image(&self, _message: &MessageRef, image: &ImageRef, max_bytes: usize) -> Result<Vec<u8>, ImError> {
         let failed = |why: String| ImError::Transport(format!("slack file {}: {why}", image.name));
         let url = self.file_url(&image.key)?;
@@ -445,7 +430,7 @@ impl ImChannel for SlackChannel {
         if !status.is_success() {
             return Err(failed(format!("HTTP {status}")));
         }
-        // Slack answers a token it does not take with its sign-in page, under status 200.
+        // Slack 对不接受的 token 回应其登录页，状态为 200。
         if content_type_is(&response, "text/html") {
             return Err(failed(
                 "Slack sent a page instead of the file; the bot token may lack files:read".into(),
@@ -456,9 +441,9 @@ impl ImChannel for SlackChannel {
 }
 
 impl SlackChannel {
-    /// `key`, a file's private URL, as a URL the bot token may go to: on Slack's file host, or
-    /// on the host of `api_base`, such as a test server. A file elsewhere, such as a remote
-    /// file another app shared, is refused unfetched: its URL is not Slack's.
+    /// 把文件的私有 URL `key` 转成 bot token 可以访问的 URL：在 Slack 的文件主机上，或在 `api_base`
+    /// 的主机上（例如测试服务器）。其他位置的文件（例如别的应用分享的远程文件）不去获取，直接拒绝：
+    /// 它的 URL 不属于 Slack。
     fn file_url(&self, key: &str) -> Result<Url, ImError> {
         let refused = || ImError::Transport(format!("slack: {key} is not a URL of a file Slack keeps"));
         let url = Url::parse(key).map_err(|_| refused())?;
@@ -475,16 +460,16 @@ impl SlackChannel {
     }
 }
 
-/// The cursor of the page after the `conversations.replies` answer `answer`; `None` on the
-/// thread's last page, whose cursor is empty or missing.
+/// `conversations.replies` 的回应 `answer` 之后一页的游标；线程最后一页的游标为空或缺失，此时为
+/// `None`。
 fn next_cursor(answer: &Value) -> Option<&str> {
     answer["response_metadata"]["next_cursor"]
         .as_str()
         .filter(|cursor| !cursor.is_empty())
 }
 
-/// What the operator is told when the thread `thread` of `at`'s chat was not read to its
-/// end, and `why`: the messages used are then the latest of those read, not of the thread.
+/// `at` 所在聊天的线程 `thread` 没有读到末尾时告诉运维人员的内容，以及原因 `why`：
+/// 此时用的消息是已读到的消息中最新的，而不是整个线程中最新的。
 fn read_in_part(at: &Destination, thread: &ThreadId, why: &str) -> ImError {
     ImError::Transport(format!(
         "slack conversations.replies: thread {thread} in {} was not read to its end, so its latest messages may be missing: {why}",

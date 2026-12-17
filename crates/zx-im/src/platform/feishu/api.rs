@@ -1,5 +1,4 @@
-//! The open API: the tenant token, calls with frequency limits waited out, and why a call
-//! did not succeed.
+//! 开放 API：租户 token、等过频率限制的调用，以及调用没有成功的原因。
 
 use std::time::Duration;
 
@@ -13,23 +12,20 @@ use super::FeishuChannel;
 use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, asked_wait, body_within, content_type_is};
 use crate::{Attachment, ImError};
 
-/// A token is renewed when less than this remains; the Go SDK renews three minutes early.
+/// token 剩余时间少于这个值时续期；Go SDK 提前三分钟续期。
 const TOKEN_MARGIN: Duration = Duration::from_secs(5 * 60);
-/// Longest token lifetime accepted; tenant tokens last at most two hours.
+/// 接受的 token 最长有效期；租户 token 最多有效两小时。
 const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(24 * 3600);
-/// Codes that mean a frequency limit: 99991400 from the gateway (frequency-control guide)
-/// and 230020 from the message APIs.
+/// 表示频率限制的错误码：网关返回的 99991400（频控指南）与消息 API 返回的 230020。
 const RATE_LIMIT_CODES: [i64; 2] = [99_991_400, 230_020];
-/// Header with the seconds to wait after a frequency limit.
+/// 给出触发频率限制后需等待秒数的头部。
 const RATE_LIMIT_RESET: &str = "x-ogw-ratelimit-reset";
 
-/// Why an API call failed.
+/// API 调用失败的原因。
 pub(super) enum CallError {
-    /// Feishu answered with a code other than 0: it refused the call, as this says for the
-    /// operator, the code included.
+    /// 飞书回应的错误码不是 0：它拒绝了调用，原因写在这里供运维人员查看，包括错误码。
     Refused(String),
-    /// No answer came that says how the call went, or no token could be had: the secret
-    /// was refused, or the token endpoint failed.
+    /// 没有收到能说明调用结果的回应，或者拿不到 token：密钥被拒，或 token 端点失败。
     Failed(ImError),
 }
 
@@ -43,8 +39,7 @@ impl From<CallError> for ImError {
 }
 
 impl FeishuChannel {
-    /// The tenant token, renewed when it is about to expire. A refused secret is a
-    /// configuration error.
+    /// 租户 token，快过期时续期。密钥被拒是配置错误。
     async fn token(&self) -> Result<String, ImError> {
         let mut cached = self.token.lock().await;
         if let Some((token, until)) = cached.as_ref()
@@ -90,9 +85,8 @@ impl FeishuChannel {
         Ok(token.to_string())
     }
 
-    /// The file a resource API answers `path` with, `args` in its query, at most `max_bytes`.
-    /// An answer in JSON, or one with a status other than success, is a refusal, its code
-    /// included.
+    /// 资源 API 对 `path`（query 为 `args`）回应的文件，最多 `max_bytes`。回应是 JSON，
+    /// 或状态不是成功时，视为拒绝，并带上错误码。
     pub(super) async fn resource(
         &self,
         path: &str,
@@ -100,7 +94,7 @@ impl FeishuChannel {
         max_bytes: usize,
     ) -> Result<Vec<u8>, ImError> {
         let url = self.api_base.at(path, args);
-        // Named with its query, which says what kind of resource is asked for.
+        // 带上 query 来称呼，因为 query 说明请求的是哪种资源。
         let what = match url.query() {
             Some(query) => format!("feishu {path}?{query}"),
             None => format!("feishu {path}"),
@@ -115,7 +109,7 @@ impl FeishuChannel {
             .map_err(|error| ImError::Transport(format!("{what}: {error}")))?;
         let status = response.status();
         if !status.is_success() || content_type_is(&response, "application/json") {
-            // A body that is not JSON leaves no code; the status then explains the failure.
+            // 正文不是 JSON 时没有错误码；此时由状态说明失败原因。
             let answer: Option<Value> = response.json().await.ok();
             let code = answer.as_ref().map_or(Value::Null, |answer| answer["code"].clone());
             let detail = answer
@@ -131,8 +125,8 @@ impl FeishuChannel {
             .map_err(|error| ImError::Transport(format!("{what}: {error}")))
     }
 
-    /// Call an open API method, with `args` added to the query and a JSON `body` if any. A
-    /// frequency limit is waited out and retried.
+    /// 调用一个开放 API 方法，把 `args` 加进 query，有 JSON `body` 时一并发送。
+    /// 遇到频率限制时等待后重试。
     pub(super) async fn api(
         &self,
         method: Method,
@@ -151,9 +145,8 @@ impl FeishuChannel {
         .await
     }
 
-    /// Upload `file` for a file message (`im/v1/files`, needs `im:resource` or
-    /// `im:resource:upload`): the key that names it there. Uploaded as a `stream`, the type
-    /// for any file.
+    /// 为文件消息上传 `file`（`im/v1/files`，需要 `im:resource` 或 `im:resource:upload`），
+    /// 返回它在飞书那边的 key。以 `stream` 类型上传，这是适用于任何文件的类型。
     pub(super) async fn upload(&self, file: &Attachment) -> Result<String, ImError> {
         const PATH: &str = "/open-apis/im/v1/files";
         let url = self.api_base.at(PATH, &[]);
@@ -174,9 +167,8 @@ impl FeishuChannel {
             .ok_or_else(|| ImError::Transport(format!("feishu {PATH}: no file_key in the answer")))
     }
 
-    /// The answer to the request that `request` makes with the tenant token to `path`. A
-    /// frequency limit is waited out and the request made again, within `RateLimitWaits`; a
-    /// code other than 0 is a refusal.
+    /// `request` 带着租户 token 向 `path` 发出的请求得到的回应。遇到频率限制时在 `RateLimitWaits`
+    /// 的范围内等待后重发；错误码不是 0 视为拒绝。
     async fn answer(&self, path: &str, request: impl Fn(&str) -> RequestBuilder) -> Result<Value, CallError> {
         let mut waits = RateLimitWaits::new(RATE_LIMIT_RETRIES);
         loop {
@@ -187,7 +179,7 @@ impl FeishuChannel {
                 .map_err(|error| CallError::Failed(ImError::Transport(format!("feishu {path}: {error}"))))?;
             let status = response.status();
             let asked = asked_wait(response.headers(), RATE_LIMIT_RESET);
-            // A body that is not JSON leaves no code; the status then explains the failure.
+            // 正文不是 JSON 时没有错误码；此时由状态说明失败原因。
             let answer: Option<Value> = response.json().await.ok();
             let code = answer.as_ref().and_then(|answer| answer["code"].as_i64());
             let limited =
@@ -211,7 +203,7 @@ impl FeishuChannel {
                         Some(code) => {
                             CallError::Refused(format!("feishu {path}: HTTP {status}, code {code}: {detail}"))
                         }
-                        // A body that is not JSON, or has no code, does not say how the call went.
+                        // 正文不是 JSON 或没有错误码时，无法说明调用结果。
                         None => CallError::Failed(ImError::Transport(format!(
                             "feishu {path}: HTTP {status}, no code: {detail}"
                         ))),
@@ -222,18 +214,18 @@ impl FeishuChannel {
     }
 }
 
-/// A `multipart/form-data` body (RFC 7578): text fields, then one file, under `file`.
+/// `multipart/form-data` 正文（RFC 7578）：先是文本字段，再是 `file` 下的一个文件。
 struct Multipart {
-    /// The body's type, with the boundary between its parts.
+    /// 正文的类型，带各部分之间的分隔符（boundary）。
     content_type: String,
     body: Vec<u8>,
 }
 
 impl Multipart {
-    /// The text `fields`, then the file `name` with its `bytes`.
+    /// 先是文本 `fields`，再是文件 `name` 及其 `bytes`。
     fn new(fields: &[(&str, &str)], name: &str, bytes: &[u8]) -> Self {
-        // Random, so that no part holds it: "the boundary delimiter MUST NOT appear inside
-        // any of the encapsulated parts" (RFC 2046, 5.1.1).
+        // 随机生成，使任何部分都不含它：“the boundary delimiter MUST NOT appear inside any of the
+        // encapsulated parts”（RFC 2046，5.1.1）。
         let boundary = format!("zx-im-{:016x}{:016x}", random_u64(), random_u64());
         let mut body = Vec::with_capacity(bytes.len() + 512);
         for (field, value) in fields {
@@ -254,8 +246,7 @@ impl Multipart {
     }
 }
 
-/// `name` as the value of a quoted parameter: the quote, the backslash and line breaks, which
-/// would end it or the header, become `_`.
+/// 把 `name` 作为带引号参数的值：引号、反斜杠与换行会结束参数或头部，替换为 `_`。
 fn quoted(name: &str) -> String {
     name.chars()
         .map(|c| if matches!(c, '"' | '\\' | '\r' | '\n') { '_' } else { c })
@@ -285,7 +276,7 @@ mod tests {
              Content-Type: application/octet-stream\r\n\r\n# done\r\n--{boundary}--\r\n"
         );
         assert_eq!(body, expected);
-        // Each body has a boundary of its own.
+        // 每个正文都有自己的分隔符。
         let other = Multipart::new(&[], "a", b"");
         assert_ne!(other.content_type, form.content_type);
     }

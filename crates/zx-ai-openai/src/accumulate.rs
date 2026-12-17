@@ -1,4 +1,4 @@
-//! The assistant message, built from the chunks of a streamed response.
+//! 由流式响应的各个分块构建的 assistant 消息。
 
 use std::collections::HashMap;
 
@@ -9,14 +9,14 @@ use zx_util::time::now_ms;
 
 use crate::failure::kind;
 
-/// Response fields that carry reasoning text: `reasoning_content` (DeepSeek, vLLM) or
-/// `reasoning` (OpenRouter, Ollama). The first one present wins; replay uses the same name.
+/// 携带推理文字的响应字段：`reasoning_content`（DeepSeek、vLLM）或 `reasoning`（OpenRouter、
+/// Ollama）。以先出现的为准；发回时用同一个名字。
 pub(crate) const REASONING_TEXT_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
 
-/// One block of the answer as it arrives.
+/// 回答中正在到达的一个块。
 enum Block {
     Text(String),
-    /// Reasoning text and the response field it arrived in.
+    /// 推理文字及其所在的响应字段。
     Thinking {
         text: String,
         field: &'static str,
@@ -28,24 +28,24 @@ enum Block {
     },
 }
 
-/// Builds the assistant message from streamed chunks.
+/// 由流式分块构建 assistant 消息。
 pub(crate) struct Accumulator {
     provider: String,
     model: String,
     timestamp: u64,
     blocks: Vec<Block>,
-    /// OpenAI tool-call index -> position in `blocks`.
+    /// OpenAI 工具调用的 index -> 在 `blocks` 中的位置。
     tool_positions: HashMap<u64, usize>,
     usage: Usage,
     finish_reason: Option<String>,
-    /// The first `id` a chunk carried.
+    /// 分块带来的第一个 `id`。
     response_id: Option<String>,
-    /// The first `model` a chunk named, when it is not the one requested.
+    /// 分块指明的第一个 `model`，与请求的模型不同时才有。
     response_model: Option<String>,
 }
 
 impl Accumulator {
-    /// The answer of `model` through `provider` to a request that starts now.
+    /// `model` 经 `provider` 对现在开始的请求给出的回答。
     pub(crate) fn new(provider: &str, model: &str) -> Self {
         Self {
             provider: provider.to_string(),
@@ -60,7 +60,7 @@ impl Accumulator {
         }
     }
 
-    /// Take in one chunk, as the deltas it carries. Error chunks are the caller's to notice.
+    /// 接收一个分块，取出其中的增量。错误分块由调用方识别。
     pub(crate) fn apply(&mut self, chunk: &Value) -> Vec<Delta> {
         if self.response_id.is_none()
             && let Some(id) = chunk.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())
@@ -117,8 +117,7 @@ impl Accumulator {
         deltas
     }
 
-    /// Add a text or thinking block: to the last block when it is of the same kind,
-    /// otherwise as a new block.
+    /// 添加文本或 thinking 块：最后一个块同类时并入它，否则作为新块。
     fn append(&mut self, block: Block) {
         match (self.blocks.last_mut(), block) {
             (Some(Block::Text(existing)), Block::Text(text))
@@ -127,11 +126,10 @@ impl Accumulator {
         }
     }
 
-    /// The position in `blocks` of the call that a tool-call chunk continues, if it
-    /// continues one: the call of its `index`. Some servers send no index; then it is the
-    /// call with the chunk's `id`, and for a chunk without an id the latest call, since a
-    /// chunk that names no call can only go on with the one under way. The chunk's place in
-    /// its array says nothing: two chunks at the same place can belong to different calls.
+    /// 工具调用分块所接续的调用在 `blocks` 中的位置（如果它接续某个调用）：即其 `index`
+    /// 对应的调用。有些服务端不发 index；这时是与分块 `id` 相同的调用，没有 id
+    /// 的分块则是最近的调用，因为没有指明调用的分块只能接续正在进行的那个。
+    /// 分块在数组中的位置说明不了什么：同一位置上的两个分块可能属于不同的调用。
     fn tool_position(&self, index: Option<u64>, id: Option<&str>) -> Option<usize> {
         match (index, id) {
             (Some(index), _) => self.tool_positions.get(&index).copied(),
@@ -165,8 +163,8 @@ impl Accumulator {
                 position
             }
             None => {
-                // Without an id the call is named by its index. A call with neither is the
-                // answer's first: a later chunk like it continues the call before it.
+                // 没有 id 时用 index 指称调用。两者都没有的调用是回答的第一个调用：
+                // 之后同样没有两者的分块接续它前面的调用。
                 let id = id.map_or_else(|| format!("call_{}", index.unwrap_or(0)), str::to_string);
                 self.blocks.push(Block::Tool {
                     id: id.clone(),
@@ -198,8 +196,8 @@ impl Accumulator {
         }
     }
 
-    /// Read the counts a usage object reports. A count it leaves out keeps its value: a
-    /// server that reports usage in several chunks may leave some counts out of one.
+    /// 读取 usage 对象报告的计数。它省略的计数保持原值：
+    /// 分几个分块报告用量的服务端可能在某个分块里省略部分计数。
     fn apply_usage(&mut self, usage: &Value) {
         let count = |key: &str| usage.get(key).and_then(Value::as_u64);
         let detail = |details: &str, key: &str| {
@@ -214,14 +212,14 @@ impl Accumulator {
         if let Some(output) = count("completion_tokens") {
             self.usage.output = output;
         }
-        // OpenAI reports cache hits in `prompt_tokens_details.cached_tokens`, DeepSeek in
-        // `prompt_cache_hit_tokens`.
+        // OpenAI 在 `prompt_tokens_details.cached_tokens` 中报告缓存命中，DeepSeek 在
+        // `prompt_cache_hit_tokens` 中报告。
         if let Some(read) =
             detail("prompt_tokens_details", "cached_tokens").or_else(|| count("prompt_cache_hit_tokens"))
         {
             self.usage.cache_read = read;
         }
-        // Reported by a few servers only (pi: `cache_write_tokens`, `reasoning_tokens`).
+        // 只有少数服务端报告（pi: `cache_write_tokens`、`reasoning_tokens`）。
         if let Some(written) = detail("prompt_tokens_details", "cache_write_tokens") {
             self.usage.cache_write = written;
         }
@@ -230,7 +228,7 @@ impl Accumulator {
         }
         self.usage.total_tokens = match count("total_tokens") {
             Some(total) if total > 0 => total,
-            // Counts come from the server, so a bogus value must not overflow.
+            // 计数来自服务端，所以虚假的值不能导致溢出。
             _ => self.usage.input.saturating_add(self.usage.output),
         };
     }
@@ -253,17 +251,16 @@ impl Accumulator {
 }
 
 impl Answer for Accumulator {
-    /// The complete message, from the finish reason: only the known endings succeed, and any
-    /// other value means the server interrupted or rejected the answer, a failure of the kind
-    /// [`kind::of_finish_reason`] gives, with the reason as its code. Fails on a stream that
-    /// ended without a finish reason.
+    /// 根据结束原因得出完整的消息：只有已知的结束方式算成功，
+    /// 其他任何值都说明服务端中断或拒绝了回答，这是 [`kind::of_finish_reason`] 给出的那一种失败，
+    /// 以该原因为错误码。流没有结束原因就结束时失败。
     fn finish(&self) -> Result<AssistantMessage, String> {
         let Some(reason) = self.finish_reason.as_deref() else {
             return Err("stream ended without a finish_reason".to_string());
         };
         let has_tool_calls = self.blocks.iter().any(|block| matches!(block, Block::Tool { .. }));
         let (stop_reason, error) = match reason {
-            // Some servers report "stop" with tool calls.
+            // 有些服务端在有工具调用时报告 "stop"。
             "stop" | "end" if has_tool_calls => (StopReason::ToolUse, None),
             "stop" | "end" => (StopReason::Stop, None),
             "tool_calls" | "function_call" => (StopReason::ToolUse, None),
@@ -372,7 +369,7 @@ mod tests {
         );
     }
 
-    /// An answer whose tool call broke off in its arguments, before a finish reason came.
+    /// 一个回答，其工具调用在参数中途断开，结束原因还没有到达。
     fn cut_off_call() -> Accumulator {
         let mut acc = Accumulator::new("p", "m");
         acc.apply(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"bash","arguments":"{\"command\":"}}]}}]}));
@@ -492,7 +489,7 @@ mod tests {
         assert_eq!(acc.finish().unwrap().tool_calls().next().unwrap().id, "call_2");
     }
 
-    /// The calls of the answer that `chunks` stream, as `(id, name, arguments)`.
+    /// `chunks` 流式发来的回答中的调用，以 `(id, name, arguments)` 表示。
     fn streamed_calls(chunks: &[Value]) -> Vec<(String, String, Value)> {
         let mut acc = Accumulator::new("p", "m");
         apply_all(&mut acc, chunks);
@@ -543,7 +540,7 @@ mod tests {
             json!({"choices":[{"delta":{"tool_calls":[{"function":{"name":"bash","arguments":"{\"comm"}}]}}]}),
             json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"and\":\"ls\"}"}}]}}]}),
         ]);
-        // Named like a call that gave its index but no id.
+        // 名字与给了 index 却没有 id 的调用相同。
         assert_eq!(
             calls,
             [("call_0".to_string(), "bash".to_string(), json!({"command": "ls"}))]

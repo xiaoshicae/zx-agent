@@ -1,5 +1,4 @@
-//! The sessions a client opens again: found by ID among the session files of a directory,
-//! replayed when it loads one, and listed.
+//! 客户端再次打开的会话：按 ID 在某个目录的会话文件中查找，加载时重放，以及列出。
 
 use std::path::{Path, PathBuf};
 
@@ -16,17 +15,16 @@ use super::updates::{ClientSupport, Updates};
 use crate::application::open_session;
 use crate::render::{preview_text, utc_time, visible};
 
-/// The session `id` for `cwd`, to go on with: the one this process has open, or the one kept
-/// among the session files, opened, when it was started in `cwd`. `session/resume` goes on
-/// with it as it is, without a replay: the client keeps what it shows; [`load`] replays it.
+/// `cwd` 的会话 `id`，用来接着进行：本进程已打开的那个，或保存在会话文件中、在 `cwd`
+/// 中启动的那个（将其打开）。`session/resume` 按原样接着进行，不重放：客户端保留它已显示的内容；
+/// [`load`] 则会重放。
 ///
-/// A kept session is asked for by its ID: its file must be among the sessions of `cwd`
-/// before it is opened, which sets it up. A listing of the directory would read every
-/// session in it.
+/// 保存的会话按 ID 查找：它的文件必须在 `cwd` 的会话之中，才会打开它（打开时装配会话）。
+/// 列出目录则要读取其中的每个会话。
 pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &Path) -> Result<Session> {
     let open = configured.agent().session(&id.0);
     let (id, place) = (&*id.0, configured.place());
-    // Resolving the directory is a synchronous read of its metadata.
+    // 解析目录是对其元数据的一次同步读取。
     let cwd = resolve_cwd(Some(cwd))?;
     let directory = place.location(&cwd);
     let unknown = || {
@@ -34,7 +32,7 @@ pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &P
         unknown_session(id, &format!("no such session in {}", searched.display()))
     };
     if let Some(session) = open {
-        // Open in this process, it is still only a session of the directory it works in.
+        // 即使已在本进程中打开，它也只属于它工作所在的目录。
         return if session.cwd() == cwd {
             Ok(session)
         } else {
@@ -49,21 +47,19 @@ pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &P
         return Err(unknown().into());
     }
     let session = open_session(configured, id).await?;
-    // Two directories can share a directory name of sessions (`/a-b` and `/a/b`).
+    // 两个目录可能对应同一个会话目录名（`/a-b` 与 `/a/b`）。
     if session.cwd() != cwd {
-        // Started in another directory: not a session of this one, and not left open,
-        // where the next request would find it whatever directory it names.
+        // 在别的目录中启动：不是这个目录的会话，也不留着打开，
+        // 否则下一个请求不论指明哪个目录都会找到它。
         configured.agent().close_session(id);
         return Err(unknown().into());
     }
     Ok(session)
 }
 
-/// Load the session `request` names from the session directory of its `cwd`, replaying
-/// the conversation to the client first.
+/// 从 `request` 的 `cwd` 对应的会话目录加载它指明的会话，先把对话重放给客户端。
 ///
-/// A session this process has open already is replayed as it is, without opening its
-/// file again.
+/// 本进程已打开的会话按原样重放，不再打开它的文件。
 pub(super) async fn load(
     configured: &ConfiguredAgent,
     cx: &ConnectionTo<Client>,
@@ -79,9 +75,9 @@ pub(super) async fn load(
     Ok(session)
 }
 
-/// The sessions kept that were started in `request.cwd`, or in `--cwd`'s directory when
-/// the request names none, most recently active first; none with `--no-session`, which
-/// keeps none. A listing is one page, so a cursor is never one of ours.
+/// 保存的、在 `request.cwd` 中启动的会话（请求没有指明目录时用 `--cwd` 的目录），
+/// 最近活动的排在前面；`--no-session` 时不保存会话，所以一个也没有。列出的结果只有一页，
+/// 所以游标永远不是我们给出的。
 pub(super) async fn list(configured: &ConfiguredAgent, request: &ListSessionsRequest) -> Result<Vec<SessionInfo>> {
     if let Some(cursor) = &request.cursor {
         return Err(Error::new(
@@ -95,24 +91,24 @@ pub(super) async fn list(configured: &ConfiguredAgent, request: &ListSessionsReq
         return Ok(Vec::new());
     }
     let kept = configured.place().started_in(&cwd).await?;
-    // The client gets what could be read; stderr is where the agent reports the rest.
+    // 客户端得到能读出的部分；其余的由 agent 在 stderr 上报告。
     for unreadable in &kept.unreadable {
         eprint_line(&format!("[acp] {}", visible(&unreadable.error)));
     }
     Ok(kept.transcripts.iter().map(session_info).collect())
 }
 
-/// A listed session as the client shows it: its name, else its first prompt, as the title,
-/// and its last activity as the time.
+/// 列出的会话在客户端里的样子：标题是它的名字，没有名字时用它的第一个提示词；
+/// 时间是它最后的活动时间。
 fn session_info(session: &ListedTranscript) -> SessionInfo {
-    // RFC 3339 in UTC to the millisecond, as `1970-01-01T00:00:02.000Z`.
+    // UTC 的 RFC 3339，精确到毫秒，如 `1970-01-01T00:00:02.000Z`。
     let updated_at = utc_time(session.last_activity_ms).map(|time| format!("{time:.3}"));
     SessionInfo::new(SessionId::new(session.id.as_str()), PathBuf::from(&session.cwd))
         .title(session.title().map(preview_text))
         .updated_at(updated_at)
 }
 
-/// The error for a session the agent does not have, with the reason.
+/// agent 没有该会话时的错误，附原因。
 pub(super) fn unknown_session(id: &str, why: &str) -> Error {
     Error::new(ErrorCode::INVALID_PARAMS, format!("unknown session {id}: {why}"))
 }

@@ -1,5 +1,4 @@
-//! Recovery from a request the model rejects as too long for its context: with automatic
-//! compaction enabled, the runner omits the failed answer, summarizes once and continues.
+//! 请求被模型以超出上下文为由拒绝后的恢复：开启自动摘要时，runner 省略失败的回答，摘要一次后继续。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,13 +18,12 @@ use zx_testing::{
 
 const OVERFLOW: &str = "HTTP 400: This model's maximum context length is 65536 tokens";
 
-/// A response that fails because the request does not fit the model's context.
+/// 因请求超出模型上下文而失败的响应。
 fn overflow() -> FauxStep {
     FauxStep::fail(ProviderErrorKind::ContextOverflow, OVERFLOW)
 }
 
-/// Automatic compaction is enabled, but the context stays below its byte threshold, so only
-/// an overflow makes the runner summarize.
+/// 开启了自动摘要，但上下文一直低于其字节阈值，所以只有溢出才会让 runner 做摘要。
 fn compaction() -> Config {
     Config {
         trigger_bytes: Some(100_000),
@@ -35,13 +33,12 @@ fn compaction() -> Config {
     }
 }
 
-/// A runner over `session` that asks `provider`, with automatic compaction enabled and no
-/// retries.
+/// 基于 `session`、向 `provider` 请求的 runner，开启自动摘要，不重试。
 async fn runner(provider: &Arc<FauxProvider>, session: Seed, limits: RunLimits) -> (Driven, Arc<Collect>) {
     retrying_runner(provider, session, limits, fast_retry(0)).await
 }
 
-/// `runner` that retries failed responses as `retry` says.
+/// 按 `retry` 重试失败响应的 `runner`。
 async fn retrying_runner(
     provider: &Arc<FauxProvider>,
     session: Seed,
@@ -85,13 +82,12 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "answer");
-    // The summary counts as a request; the recovery is not a retry.
+    // 摘要算一个请求；恢复不算重试。
     assert_eq!((report.model_requests, report.retries), (3, 0));
     let requests = provider.requests();
     assert_eq!(requests.len(), 3);
     assert!(requests[1].tools.is_empty(), "the second request is the summary");
-    // The new attempt sends the compacted projection: without the failed answer, with the
-    // prompt once, and without the summarized message.
+    // 新的尝试发送摘要后的投影：不含失败的回答，提示词只出现一次，也不含已被摘要的消息。
     let messages = runner.transcript().messages();
     assert_eq!(requests[2].messages, messages[..messages.len() - 1]);
     assert_eq!(failed_answers(&requests[2].messages), 0);
@@ -102,7 +98,7 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
         .count();
     assert_eq!(prompts, 1);
     assert!(!format!("{:?}", requests[2].messages).contains("observed observed"));
-    // The failed answer stays in the session for the audit.
+    // 失败的回答留在会话里供审计。
     let recorded = runner
         .transcript()
         .entries()
@@ -172,7 +168,7 @@ async fn a_recovery_starts_an_attempt_but_is_not_a_retry() {
             _ => None,
         })
         .collect();
-    // The recovery starts attempt 2 without a retry, so the first retry starts attempt 3.
+    // 恢复不经重试就开始第 2 次尝试，所以第一次重试开始的是第 3 次尝试。
     assert_eq!(numbers, [("attempt", 1), ("attempt", 2), ("retry", 1), ("attempt", 3)]);
 }
 
@@ -231,8 +227,8 @@ async fn an_answer_after_a_recovery_allows_another_recovery() {
 
     let report = runner.run("continue").await;
 
-    // The answer with the tool call succeeded, so the second overflow is recovered from
-    // again; there is nothing new before the latest input to summarize, so that fails.
+    // 带工具调用的回答成功了，所以第二次溢出仍会尝试恢复；最新输入之前没有新内容可摘要，
+    // 于是恢复失败。
     assert_eq!(report.outcome, RunOutcome::Failed);
     assert_eq!(count(&events, "context_overflow"), 2);
     let error = report.error.unwrap_or_default();
@@ -263,8 +259,8 @@ async fn an_overflow_is_recovered_from_while_automatic_compaction_is_paused() {
         Some(Entry::CompactionFailed(_))
     ));
 
-    // The failed summary paused automatic compaction until the context grows, but a context
-    // that overflows fits again only once summarized: the next run still recovers, once.
+    // 失败的摘要让自动摘要暂停到上下文增长为止，但溢出的上下文只有摘要后才能重新放得下：
+    // 下一次运行仍会恢复，且只恢复一次。
     let second = runner.run("try again").await;
     assert_eq!(second.outcome, RunOutcome::Completed, "{second:?}");
     assert_eq!(second.final_text, "answer");

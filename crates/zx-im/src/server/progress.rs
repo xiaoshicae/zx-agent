@@ -1,5 +1,5 @@
-//! What the task that reads a run tells the conversation's worker while the run goes on: the
-//! approvals it asks for and how they end, and each answer the run goes on from.
+//! 运行进行中，读取运行的任务告诉对话 worker 的内容：运行请求的审批及其结束方式，
+//! 以及运行接着继续的每个回答。
 
 use std::sync::Arc;
 
@@ -10,22 +10,21 @@ use zx_agent::events::{Event, EventKind, RequestKind};
 use super::approval::{ApprovalUpdate, approval_update};
 use super::{ServerEvent, ServerSink, SessionKey};
 
-/// What the worker learns while a run goes on, in the order the run reported it: one channel
-/// carries all of it, so that an answer is posted before a card that came after it.
+/// 运行进行中 worker 得知的内容，按运行报告的顺序：全部经同一个通道传递，
+/// 这样回答会先于在它之后到来的卡片发出。
 pub(super) enum RunUpdate {
     Approval(ApprovalUpdate),
-    /// The model finished this answer, and the run went on to what was steered into it
-    /// meanwhile: the worker posts it now, as the end of a run says only its last answer.
+    /// 模型完成了这个回答，运行接着处理期间发进来的插话：worker 现在就发出它，
+    /// 因为运行结束时只说最后一个回答。
     Answered(String),
 }
 
-/// Passes on to the worker what it shows of a run: its approvals, and each answer the run goes
-/// on from.
+/// 把它看到的运行情况转交给 worker：运行的审批，以及运行接着继续的每个回答。
 pub(super) struct RunEvents {
     updates: mpsc::Sender<RunUpdate>,
     key: SessionKey,
     sink: Arc<dyn ServerSink>,
-    /// The answer the model finished last, until the run asks the model again or ends.
+    /// 模型最后完成的回答，直到运行再次请求模型或结束。
     answer: Option<String>,
 }
 
@@ -39,17 +38,16 @@ impl RunEvents {
         }
     }
 
-    /// Pass on what `event` tells the worker: an approval, or that the run asks the model
-    /// again after an answer. A summary request does not count: one made after the last
-    /// answer would post that answer twice, once here and once as the run ends.
+    /// 转交 `event` 告诉 worker 的内容：一次审批，或运行在一个回答之后再次请求模型。摘要请求不算：
+    /// 在最后一个回答之后发出的摘要请求会让那个回答发两次，一次在这里，一次在运行结束时。
     pub(super) fn forward(&mut self, event: &Event) {
         if let EventKind::MessageEnd {
             message: Message::Assistant(message),
             ..
         } = &event.event
         {
-            // Only an answer the model finished: not what it writes before a tool call, nor
-            // a part cut off at the output limit, which the run continues.
+            // 只算模型完成的回答：不算它在工具调用前写的内容，也不算在输出上限处被截断、
+            // 由运行续写的部分。
             let text = message.text();
             self.answer = (message.stop_reason == StopReason::Stop && !text.trim().is_empty()).then_some(text);
         } else if let EventKind::RequestStart {
@@ -65,12 +63,11 @@ impl RunEvents {
     }
 
     fn send(&self, update: RunUpdate) {
-        // Reading the run must not wait for the worker, which may be waiting for the run.
-        // The channel holds two updates per approval, asked one at a time, and at most one
-        // answer per model request; the worker drains it between its other steps, so it is
-        // not expected to fill. If it did, a request would get no card and end when nobody
-        // answers it in time, a card would stay open, or an answer would not be posted. A
-        // closed channel means the worker has ended: nobody needs the update.
+        // 读取运行不能等 worker，worker 可能正在等运行。
+        // 通道每次审批容纳两条更新（审批一次只问一个），每次模型请求至多一个回答；worker
+        // 在其他步骤之间把它取空，所以预计不会填满。万一填满，某个请求会得不到卡片、
+        // 在没人及时回答时结束，某张卡片会一直开着，或某个回答不会发出。通道关闭说明 worker
+        // 已经结束：没人需要这条更新。
         match self.updates.try_send(update) {
             Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
             Err(mpsc::error::TrySendError::Full(update)) => {

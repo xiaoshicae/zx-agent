@@ -1,10 +1,10 @@
-//! The server's life: idle release, the stop, the backlog a restart answers, sessions that
-//! close or cannot be opened, and a channel that fails or is configured twice.
+//! 服务器的生命周期：空闲释放、停机、重启后回答的 backlog、自行关闭或打不开的会话，
+//! 以及失败或配置了两次的通道。
 
 use super::*;
 
-/// Keep `event` in `backlog` as the channel `PLATFORM` does as it receives it: what a server
-/// that ended before handling it leaves behind.
+/// 像通道 `PLATFORM` 收到 `event` 时那样把它存进 `backlog`：
+/// 这就是还没处理就结束的服务器留下的东西。
 async fn kept_before(backlog: &Arc<MemoryBacklog>, event: &Inbound) {
     let (unread, _) = mpsc::channel(1);
     let inlet = Inlet::new(PLATFORM, unread, backlog.clone());
@@ -67,8 +67,7 @@ async fn stopping_leaves_a_message_waiting_for_a_run_slot_in_the_backlog() {
     h.say("b", None, "task b").await;
     h.posted(&thread("b"), text(&replies.queued)).await;
     let (sent, events) = h.stop_and_take().await;
-    // The run had taken in all its input, so its thread only learns that the stop cancelled
-    // it. Thread b never ran: its message waits for the next start.
+    // 运行已收下全部输入，所以它的线程只得知停机取消了它。线程 b 从未运行：它的消息等下次启动。
     assert_eq!(
         sent,
         [Sent::Update {
@@ -93,7 +92,7 @@ async fn stopping_leaves_steering_its_run_did_not_take_in_in_the_backlog() {
     let (id, card) = h.card(&thread("m1")).await;
     h.say("m2", Some("m1"), "also check the logs").await;
     h.acknowledged(&thread("m1"), "m2").await;
-    // The worker answers this click only after it has steered the message before it.
+    // worker 先把这次点击之前的消息插进运行，才回应这次点击。
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
     h.posted(&thread("m1"), text(&replies.not_approver)).await;
     let (sent, events) = h.stop_and_take().await;
@@ -117,7 +116,7 @@ async fn stopping_leaves_steering_its_run_did_not_take_in_in_the_backlog() {
         ]
     );
     assert!(matches!(events.as_slice(), [ServerEvent::Approval(_)]), "{events:?}");
-    // The run recorded its prompt; the steering it never took waits for the next start.
+    // 运行记下了它的提问；它没来得及接收的插话等下次启动。
     assert_eq!(pending(&backlog).await, ["m2"]);
 }
 
@@ -149,10 +148,10 @@ async fn a_message_an_earlier_server_left_in_the_backlog_is_answered() {
         backlog: backlog.clone(),
         ..Setup::default()
     });
-    // Delivered again by the platform, it is known and not answered twice.
+    // 平台重投时能认出它，不会回答两次。
     h.say("m1", None, "left behind").await;
     h.say("m2", None, "new").await;
-    // The two threads may run at the same time.
+    // 两个线程可以同时运行。
     let mut answers = 0;
     while answers < 2 {
         if let Sent::Update { message, .. } = h.next().await {
@@ -171,8 +170,8 @@ async fn a_message_an_earlier_server_left_in_the_backlog_is_answered() {
 
 #[tokio::test]
 async fn messages_an_earlier_server_left_within_the_pending_limit_are_all_taken() {
-    // More messages in one conversation than a conversation's inbox used to hold, all within
-    // max_pending_messages: replayed at once, before the conversation takes any of them.
+    // 一个对话里的消息多于对话收件箱过去能容纳的数量，但都在 max_pending_messages 之内：
+    // 在对话取走其中任何一条之前就一次性重放。
     let count = 40;
     let backlog = Arc::new(MemoryBacklog::default());
     kept_before(&backlog, &message(CHAT, "m0", None, "first")).await;
@@ -337,14 +336,13 @@ async fn a_session_closed_under_its_conversation_is_opened_again_for_the_next_me
     h.say_directly("d1", "first").await;
     let status = h.posted(&direct(), working.clone()).await;
     h.updated(&status, text("one")).await;
-    // Closed by someone other than the conversation, which still holds it: a session also
-    // closes itself this way when it can no longer write its records.
+    // 被对话以外的人关闭，而对话仍持有它：会话无法再写入记录时也会这样自行关闭。
     let id = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&id));
     h.say_directly("d2", "second").await;
     let status = h.posted(&direct(), working).await;
     h.updated(&status, text("two")).await;
-    // The message that found the session closed is answered in the session opened again.
+    // 发现会话已关闭的那条消息，在重新打开的会话里得到回答。
     assert_eq!(h.requests()[1], ["user:first", "assistant:one", "user:second"]);
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
@@ -359,7 +357,7 @@ async fn a_session_closed_during_its_run_is_let_go_and_opened_again_for_the_next
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
     let status = h.posted(&direct(), text(&replies.working)).await;
-    // The run waits for an approval, so it is in progress when its session is closed.
+    // 运行在等审批，所以会话被关闭时它还在进行。
     let (id, card) = h.card(&direct()).await;
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
@@ -371,7 +369,7 @@ async fn a_session_closed_during_its_run_is_let_go_and_opened_again_for_the_next
     };
     h.updated(&card, closed).await;
     h.updated(&status, text(&replies.cancelled)).await;
-    // The approval that the closing cancelled is reported before the release.
+    // 被关闭取消的审批在释放之前报告。
     while h.event().await != (ServerEvent::Released { key: direct_key() }) {}
     h.say_directly("d2", "again").await;
     let status = h.posted(&direct(), text(&replies.working)).await;
@@ -391,11 +389,11 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
     h.say_directly("d1", "run echo").await;
     let status = h.posted(&direct(), text(&replies.working)).await;
     let (id, card) = h.card(&direct()).await;
-    // Asked while the run waits for its approval: acknowledged, and queued for the run.
+    // 在运行等审批时提问：已确认，并为运行排队。
     h.say_directly("d2", "meanwhile").await;
     h.acknowledged(&direct(), "d2").await;
-    // Closed under the conversation, as a session closes itself when it can no longer write
-    // its records: the run ends without taking what was queued.
+    // 会话在对话不知情时被关闭，就像会话无法再写入记录时自行关闭那样：运行结束，
+    // 没有取走排队的消息。
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
     let closed = Replacement::ApprovalResolved {

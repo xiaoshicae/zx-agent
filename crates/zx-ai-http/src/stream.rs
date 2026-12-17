@@ -1,5 +1,5 @@
-//! The stream of one request: the data of each Server-Sent Event of the response, read within
-//! the provider's limits. A provider ends its own stream with `zx_ai::provider::end`.
+//! 一个请求的流：在 provider 的上限内读取的响应中每个 Server-Sent Event 的数据。provider 用
+//! `zx_ai::provider::end` 结束自己的流。
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -10,22 +10,22 @@ use zx_ai::provider::Failure;
 use crate::failure::transport_failure;
 use crate::sse::SseParser;
 
-/// The data of each event of a streaming response, in order, read as the caller asks for it.
+/// 流式响应中每个事件的数据，按顺序，在调用方索取时读取。
 pub struct SseEvents {
     response: reqwest::Response,
     parser: SseParser,
     idle_timeout: Duration,
     max_response_bytes: usize,
     received_bytes: usize,
-    /// Events read and not yet asked for.
+    /// 已读出、尚未被索取的事件。
     ready: VecDeque<String>,
-    /// Whether the body has ended: what is left is in `ready`.
+    /// 响应体是否已结束：剩下的都在 `ready` 中。
     ended: bool,
 }
 
 impl SseEvents {
-    /// The events of `response`, whose body may take `max_response_bytes` in all and each of
-    /// its events `max_sse_event_bytes`, with no more than `idle_timeout` without data.
+    /// `response` 的事件：响应体总共最多 `max_response_bytes`，每个事件最多 `max_sse_event_bytes`，
+    /// 无数据的间隔不超过 `idle_timeout`。
     pub fn new(
         response: reqwest::Response,
         idle_timeout: Duration,
@@ -43,9 +43,8 @@ impl SseEvents {
         }
     }
 
-    /// The data of the next event, or `None` at the end of the body. Fails when no data comes
-    /// within the idle timeout, when the body or one of its events is over its byte limit, and
-    /// when the read fails.
+    /// 下一个事件的数据，响应体结束时为 `None`。空闲超时内没有数据到达、
+    /// 响应体或其中某个事件超过字节上限、读取失败时失败。
     pub async fn next(&mut self) -> Result<Option<String>, Failure> {
         loop {
             if let Some(data) = self.ready.pop_front() {

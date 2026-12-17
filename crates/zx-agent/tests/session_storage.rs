@@ -1,6 +1,5 @@
-//! A transcript store of the host's own, through the public SDK: what a store backed by a
-//! database implements, and that an agent creates its sessions in it, lists them from it and
-//! continues them from it.
+//! 经由公开 SDK 的、宿主自己的会话记录存储：以数据库为后端的存储要实现什么，以及 agent
+//! 在其中创建会话、从中列出会话并继续会话。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -16,8 +15,8 @@ use zx_agent::transcript::{
 use zx_agent::{Agent, AgentConfig, SessionOptions};
 use zx_testing::{config, header, summarize};
 
-/// Two tables, as a database would hold them: the transcripts by ID, and their records under
-/// the unique key of transcript ID and `seq`.
+/// 两张表，像数据库保存的那样：按 ID 存放的会话记录，以及以会话记录 ID 与 `seq`
+/// 为唯一键存放的记录。
 #[derive(Default)]
 struct TableStore {
     transcripts: Mutex<BTreeMap<String, TranscriptHeader>>,
@@ -37,23 +36,23 @@ impl TranscriptStore for TableStore {
         Ok(())
     }
 
-    /// A second writer opens it too: of the two, the one that appends a `seq` second fails.
+    /// 第二个写入者也打开了它：两者之中，第二个追加某个 `seq` 的那个失败。
     async fn open(&self, id: &str) -> Result<LoadedTranscript> {
         self.read(id).await
     }
 
     async fn append(&self, id: &str, seq: u64, json: &str) -> Result<()> {
-        // The foreign key: records belong to a transcript the store holds.
+        // 外键：记录属于存储中已有的某个会话记录。
         ensure!(self.transcripts.lock().unwrap().contains_key(id), "no session {id}");
         let mut records = self.records.lock().unwrap();
         let key = (id.to_string(), seq);
-        // The unique key: where a record is already, the second writer's is refused.
+        // 唯一键：某处已有记录时，第二个写入者的记录被拒绝。
         ensure!(!records.contains_key(&key), "duplicate key ({id}, {seq})");
         records.insert(key, json.to_string());
         Ok(())
     }
 
-    /// Nothing to let go: the unique key refuses the second append of a `seq` instead.
+    /// 没有什么要释放：改由唯一键拒绝对同一 `seq` 的第二次追加。
     fn close(&self, _id: &str) {}
 
     async fn read(&self, id: &str) -> Result<LoadedTranscript> {
@@ -93,7 +92,7 @@ fn of_tenant(tenant: &str) -> TranscriptQuery {
     }
 }
 
-/// A new session of `tenant` in the current directory.
+/// `tenant` 在当前目录下的一个新会话。
 fn for_tenant(tenant: &str) -> SessionOptions {
     SessionOptions {
         labels: labels(tenant),
@@ -101,7 +100,7 @@ fn for_tenant(tenant: &str) -> SessionOptions {
     }
 }
 
-/// An agent of `provider` that keeps its sessions in `store`.
+/// 使用 `provider`、把会话保存在 `store` 里的 agent。
 fn agent(provider: &Arc<FauxProvider>, store: &Arc<TableStore>) -> Agent {
     Agent::new(AgentConfig {
         store: store.clone(),
@@ -123,7 +122,7 @@ async fn an_agent_keeps_its_sessions_in_a_custom_store_and_a_later_agent_continu
     first.create_session(for_tenant("other")).await.unwrap();
     drop((first, session));
 
-    // Another process, as far as the kernel can tell: all it has is the store.
+    // 在内核看来是另一个进程：它拥有的只有存储。
     let second = agent(&provider, &store);
     let listed = second.list_sessions(&of_tenant("acme")).await.unwrap();
     assert_eq!(listed.transcripts.len(), 1, "{listed:?}");

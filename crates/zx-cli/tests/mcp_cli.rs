@@ -1,10 +1,8 @@
-//! The compiled program with MCP servers from config.toml: run and chat connect them at
-//! startup; a tool the agent's permissions.allow lists runs, the others ask (and `run`, with no one
-//! to ask, refuses them), but those a trusted server says only read; the configured headers
-//! go with every request, through the proxy of config.toml when it has one; the token and the
-//! header variables are hidden from commands and
-//! redacted; a server that cannot be used stops startup. The IM service's test of the same is
-//! with its program (`crates/zx-im/tests/im_cli.rs`).
+//! 编译出的程序加上 config.toml 中的 MCP 服务器：run 与 chat 在启动时连接它们；agent 的
+//! permissions.allow 列出的工具直接执行，其他的会询问（`run` 没有可询问的人，于是拒绝它们），
+//! 但受信任的服务器声明为只读的工具除外；配置的头部随每个请求发送，config.toml 设了代理时经由代理；
+//! token 与头部变量对命令隐藏并被脱敏；无法使用的服务器会让启动停止。IM
+//! 服务的同类测试在它的程序里（`crates/zx-im/tests/im_cli.rs`）。
 
 mod common;
 
@@ -25,7 +23,7 @@ use self::common::zx_agent_in;
 const TOKEN_VAR: &str = "ZX_MCP_CLI_TEST_TOKEN";
 const TOKEN: &str = "mcp-cli-secret-5678";
 const KEY_VAR: &str = "ZX_MCP_CLI_TEST_KEY";
-/// The variable holding the value of the server's `X-Api-Key` header.
+/// 保存服务器 `X-Api-Key` 头部值的变量。
 const HEADER_VAR: &str = "ZX_MCP_CLI_TEST_HEADER";
 const HEADER_VALUE: &str = "mcp-cli-header-9012";
 
@@ -37,13 +35,13 @@ async fn prom() -> FakeMcp {
     .await
 }
 
-/// A zx-agent home in `dir` whose agents enable `builtin_tools`, and whose config.toml has one
-/// MCP server, where `query` runs without approval and `range` asks.
+/// `dir` 中的 zx-agent 主目录：其 agent 启用 `builtin_tools`，其 config.toml 有一个 MCP 服务器，
+/// 其中 `query` 无需审批即可执行，`range` 会询问。
 fn agent_home(dir: &Path, url: &str, builtin_tools: &str) -> PathBuf {
     agent_home_with(dir, url, builtin_tools, "")
 }
 
-/// [`agent_home`] with the lines of `more` added to the server's `[[mcp]]` entry.
+/// [`agent_home`]，并在服务器的 `[[mcp]]` 条目中加上 `more` 的各行。
 fn agent_home_with(dir: &Path, url: &str, builtin_tools: &str, more: &str) -> PathBuf {
     let home = dir.join(".zx-agent-home");
     for builtin in ["unattended", "assistant"] {
@@ -62,10 +60,10 @@ fn agent_home_with(dir: &Path, url: &str, builtin_tools: &str, more: &str) -> Pa
     home
 }
 
-/// `zx-agent <subcommand>` against `model` with the zx-agent home `home`, the token and the
-/// header variable set and no API key.
+/// 以 zx-agent 主目录 `home` 对 `model` 执行 `zx-agent <subcommand>`，设置了 token 与头部变量，没有
+/// API key。
 fn program(subcommand: &str, model: &MockServer, dir: &Path, home: &Path) -> Command {
-    // chat keeps sessions under the zx-agent home by default; never the real one.
+    // chat 默认把会话保存在 zx-agent 主目录下；绝不能是真实的主目录。
     let mut command = zx_agent_in(dir, Home::Agent(home));
     command
         .args([subcommand, "--model", "mock"])
@@ -81,7 +79,7 @@ fn run(model: &MockServer, dir: &Path, home: &Path) -> Command {
     command
 }
 
-/// The tool results in the model's last request.
+/// 模型最后一个请求中的工具结果。
 fn tool_results(model: &MockServer) -> Vec<String> {
     model.requests().last().unwrap().tool_result_texts()
 }
@@ -124,8 +122,7 @@ async fn the_tools_of_a_server_are_offered_before_those_of_the_session() {
     let output = run(&model, dir.path(), &home).output().await.unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let tools = &model.requests()[0].body["tools"];
-    // Every session shares the servers' tools; a session's own, which work in its
-    // directory, come after them.
+    // 所有会话共用服务器的工具；会话自己的工具在它的目录中工作，排在这些工具之后。
     assert_eq!(tools[0]["function"]["name"], "prom__query");
     assert_eq!(tools[1]["function"]["name"], "prom__range");
     assert_eq!(tools[2]["function"]["name"], "read_file");
@@ -265,7 +262,7 @@ async fn every_mcp_request_carries_the_configured_headers() {
             .filter(|(name, _)| name.starts_with("x-"))
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
-        // The transport keeps the headers in a hash map: their order is not fixed.
+        // 传输层把头部存在哈希表里：顺序不固定。
         sent.sort_unstable();
         assert_eq!(
             sent,
@@ -378,17 +375,17 @@ async fn startup_stops_when_an_mcp_server_cannot_be_used() {
     let dir = tempfile::tempdir().unwrap();
     let fake = prom().await;
     let model = MockServer::start(vec![Reply::text("never sent")]).await;
-    // The token variable is not set.
+    // token 变量未设置。
     let mut unset = run(&model, dir.path(), &agent_home(dir.path(), &fake.url, "[]"));
     unset.env_remove(TOKEN_VAR);
-    // Nothing listens on port 9. Each has a home of its own, with its own config.toml.
+    // 端口 9 上没有监听者。每个用例有自己的主目录和自己的 config.toml。
     let other = tempfile::tempdir().unwrap();
     let unreachable = run(
         &model,
         other.path(),
         &agent_home(other.path(), "http://127.0.0.1:9/mcp", "[]"),
     );
-    // The variable of a header is not set.
+    // 某个头部的变量未设置。
     let third = tempfile::tempdir().unwrap();
     let more = format!("headers = {{ X-Api-Key = \"${{{HEADER_VAR}}}\" }}");
     let mut no_header = run(

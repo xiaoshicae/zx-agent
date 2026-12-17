@@ -1,5 +1,4 @@
-//! The settings of the provider and their checks: where to connect, how to authenticate, and
-//! how requests are written.
+//! provider 的设置及其检查：连接到哪里、如何认证、请求如何写。
 
 use std::fmt;
 use std::time::Duration;
@@ -12,9 +11,8 @@ use zx_ai::{ApiKey, Proxy};
 use zx_ai_http::settings::{check_base_url, check_headers, check_limits, check_provider_name};
 use zx_ai_http::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_SSE_EVENT_BYTES};
 
-/// Request body fields that the provider sets itself, so that
-/// [`BodyOptions::extra_fields`] cannot replace them. The output token limit is the
-/// provider's under both of its names ([`MaxTokensField`]): a request carries one of them.
+/// 由 provider 自己设置的请求体字段，[`BodyOptions::extra_fields`] 不能替换它们。输出 token
+/// 上限的两个名字（[`MaxTokensField`]）都归 provider 设置：一个请求只带其中一个。
 pub(crate) const RESERVED_FIELDS: [&str; 7] = [
     "model",
     "messages",
@@ -25,34 +23,29 @@ pub(crate) const RESERVED_FIELDS: [&str; 7] = [
     "max_completion_tokens",
 ];
 
-/// Connection settings for an OpenAI-compatible server. Debug output redacts the API key.
+/// OpenAI 兼容服务端的连接设置。Debug 输出隐去 API key。
 #[derive(Clone)]
 pub struct OpenAiConfig {
-    /// Base URL without `/chat/completions`, e.g. `https://api.openai.com/v1`: an http or
-    /// https address that ends with its path, without a query or a fragment.
+    /// 不含 `/chat/completions` 的基础 URL，例如 `https://api.openai.com/v1`：以路径结尾的 http 或
+    /// https 地址，不带查询或片段。
     pub base_url: String,
-    /// The bearer token, fixed or asked for before each request. Local servers often need
-    /// none.
+    /// bearer token，固定的或每次请求前索取的。本地服务端常常不需要。
     pub api_key: ApiKey,
-    /// Headers added to every request, such as a gateway's routing header. `Authorization`
-    /// is refused: the key goes through `api_key`. Neither the names nor the values are
-    /// recorded in the session.
+    /// 加到每个请求上的头部，例如网关的路由头。拒绝 `Authorization`：key 经 `api_key` 给出。
+    /// 头部的名字与值都不记录在会话中。
     pub headers: Vec<(String, String)>,
-    /// Name recorded on assistant messages and with every request; not blank. Thinking goes
-    /// back only to answers of the same name and model, so a provider of another protocol
-    /// needs another name.
+    /// 记录在 assistant 消息上以及随每个请求记录的名字；不能为空白。thinking 只发回给同名、
+    /// 同模型的回答，所以另一种协议的 provider 需要另一个名字。
     pub provider_name: String,
-    /// Longest wait for each step of a request: the key from its source, the response
-    /// headers, each stream chunk, and the body of an error response.
+    /// 请求每一步的最长等待：从来源取 key、响应头部、每个流分块，以及错误响应的响应体。
     pub idle_timeout: Duration,
-    /// How requests reach the network: the environment's proxies by default.
+    /// 请求如何访问网络：默认经环境中的代理。
     pub proxy: Proxy,
-    /// Maximum raw streaming response bytes per request.
+    /// 每个请求的流式响应最多的原始字节数。
     pub max_response_bytes: usize,
-    /// Maximum bytes in a single SSE event, including framing.
+    /// 单个 SSE 事件最多的字节数，含分帧。
     pub max_sse_event_bytes: usize,
-    /// How request bodies are written: the one part of these settings that the session
-    /// records with every request.
+    /// 请求体如何写：这些设置中会话随每个请求记录的唯一部分。
     pub body: BodyOptions,
 }
 
@@ -73,9 +66,8 @@ impl Default for OpenAiConfig {
 }
 
 impl OpenAiConfig {
-    /// Check the settings. Errors: a blank provider name, an address requests cannot go to,
-    /// a byte budget or a timeout of zero, an extra field the provider sets itself, and a
-    /// header the client cannot send.
+    /// 检查设置。出错的情形：空白的 provider 名字、请求无法发往的地址、为零的字节预算或超时、
+    /// provider 自己设置的额外字段，以及客户端无法发送的头部。
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         check_provider_name(&self.provider_name)?;
         check_base_url(&self.base_url)?;
@@ -87,7 +79,7 @@ impl OpenAiConfig {
 
 impl fmt::Debug for OpenAiConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Debug output can reach logs and panic messages; the key must not.
+        // Debug 输出可能进入日志与 panic 消息；key 不能。
         f.debug_struct("OpenAiConfig")
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key)
@@ -105,43 +97,41 @@ impl fmt::Debug for OpenAiConfig {
     }
 }
 
-/// How the body of a request is written: every setting that changes it, and nothing secret.
+/// 请求体如何写：会改变请求体的每项设置，不含任何机密。
 ///
-/// This one value is what [`Provider::provider_options`](zx_ai::Provider::provider_options)
-/// gives the session to record with each request and what [`replay_body`](crate::replay_body)
-/// rebuilds a body from, so a setting added here is recorded and replayed with the others.
-/// The record leaves out a setting at its default, except `system_updates`.
+/// [`Provider::provider_options`](zx_ai::Provider::provider_options) 交给会话随每个请求记录的、
+/// [`replay_body`](crate::replay_body) 用来重建请求体的，就是这一个值，
+/// 所以在这里新增的设置会与其他设置一起被记录和重放。记录中省略取默认值的设置，`system_updates`
+/// 除外。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BodyOptions {
-    /// How system prompt changes after the first one reach the model.
+    /// 第一次之后的系统提示词改动如何传给模型。
     pub system_updates: SystemUpdates,
-    /// Fields added as they are to every request body, for settings that some servers offer,
-    /// such as `thinking` or `reasoning_effort`. The fields the provider sets itself are
-    /// refused when the provider is built; those a request's reasoning level decides are left
-    /// out of a request that carries a level ([`ReasoningFormat`]).
+    /// 原样加到每个请求体中的字段，用于某些服务端提供的设置，例如 `thinking` 或
+    /// `reasoning_effort`。provider 自己设置的字段在构建 provider 时被拒绝；
+    /// 由请求的推理级别决定的字段，在带级别的请求中不发送（[`ReasoningFormat`]）。
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra_fields: Map<String, Value>,
-    /// Once one assistant message of a request carries `reasoning_content`, give the others
-    /// an empty one, for servers that reject a history in which only some answers carry
-    /// reasoning. Off unless set: other servers have no use for the field.
+    /// 一旦请求中某条 assistant 消息带有 `reasoning_content`，就给其他 assistant
+    /// 消息一个空的该字段，用于拒绝只有部分回答带推理的历史的服务端。不设置则关闭：
+    /// 其他服务端用不到这个字段。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub fill_missing_reasoning: bool,
-    /// How a request's [`Reasoning`](zx_ai::Reasoning) level is written.
+    /// 请求的 [`Reasoning`](zx_ai::Reasoning) 级别如何写。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub reasoning_format: ReasoningFormat,
-    /// Send the request's [`Request::cache_key`](zx_ai::Request::cache_key) as
-    /// `prompt_cache_key`, for servers that take one (OpenAI does). Off by default: other
-    /// servers reject unknown fields.
+    /// 把请求的 [`Request::cache_key`](zx_ai::Request::cache_key) 作为 `prompt_cache_key` 发送，
+    /// 用于接受该字段的服务端（OpenAI 接受）。默认关闭：其他服务端拒绝未知字段。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub prompt_cache_key: bool,
-    /// The field that carries a request's output token limit.
+    /// 携带请求输出 token 上限的字段。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub max_tokens_field: MaxTokensField,
 }
 
 impl BodyOptions {
-    /// Refuse extra fields that would replace what the provider sets itself.
+    /// 拒绝会替换 provider 自己所设字段的额外字段。
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         let fields = &self.extra_fields;
         if let Some(field) = fields.keys().find(|field| RESERVED_FIELDS.contains(&field.as_str())) {
@@ -155,10 +145,9 @@ impl BodyOptions {
         Ok(())
     }
 
-    /// The first extra field that a request's reasoning level decides, in the format these
-    /// options write it in, such as `reasoning_effort`: one that only a request without a
-    /// level sends ([`ReasoningFormat`]). A host that sets a level refuses such a field, so
-    /// that one setting says how hard the model thinks.
+    /// 由请求的推理级别决定、按这些选项的格式写出的第一个额外字段，例如 `reasoning_effort`：
+    /// 这种字段只有不带级别的请求才发送（[`ReasoningFormat`]）。设置了级别的宿主拒绝这种字段，
+    /// 使模型思考的强度只由一项设置决定。
     pub fn reasoning_overlap(&self) -> Option<String> {
         self.reasoning_format
             .fields()
@@ -168,32 +157,29 @@ impl BodyOptions {
     }
 }
 
-/// How a request's reasoning level is written into the body.
+/// 请求的推理级别如何写进请求体。
 ///
-/// Servers differ, and the provider does not guess from a server's name: the formats are
-/// named after the field they write, not after a service.
+/// 各服务端不同，provider 不根据服务端的名字猜测：格式以它写出的字段命名，而不以服务命名。
 ///
-/// A level chosen for a request decides the fields of the format alone, at every level, `off`
-/// included: a value that [`BodyOptions::extra_fields`] fixes for one of them is not sent
-/// with that request. A request without a level sends the extra fields as they are, and the
-/// format writes nothing.
+/// 为请求选定级别时，格式的字段只由级别决定，每个级别都是如此，包括 `off`：
+/// [`BodyOptions::extra_fields`] 为其中某个字段固定的值不随这个请求发送。
+/// 不带级别的请求原样发送额外字段，格式什么也不写。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReasoningFormat {
-    /// `reasoning_effort: "<level>"`, the OpenAI field. `off` sends nothing, since the field
-    /// has no such value.
+    /// `reasoning_effort: "<level>"`，OpenAI 的字段。`off` 不发送任何内容，因为该字段没有这个取值。
     #[default]
     Effort,
-    /// `thinking: {"type": "enabled"}` with `reasoning_effort`, or `{"type": "disabled"}` for
-    /// `off`, for servers that switch thinking on and off with a `thinking` object.
+    /// `thinking: {"type": "enabled"}` 加上 `reasoning_effort`，`off` 时为 `{"type": "disabled"}`，
+    /// 用于以 `thinking` 对象开关 thinking 的服务端。
     Thinking,
-    /// `reasoning: {"effort": "<level>"}`, with `none` for `off`, for servers that take an
-    /// object named `reasoning`.
+    /// `reasoning: {"effort": "<level>"}`，`off` 时为 `none`，用于接受名为 `reasoning`
+    /// 的对象的服务端。
     ReasoningObject,
 }
 
 impl ReasoningFormat {
-    /// The request body fields this format writes: the ones a request's level decides.
+    /// 这种格式写出的请求体字段：即由请求的级别决定的字段。
     pub(crate) fn fields(self) -> &'static [&'static str] {
         match self {
             ReasoningFormat::Effort => &["reasoning_effort"],
@@ -203,38 +189,36 @@ impl ReasoningFormat {
     }
 }
 
-/// How system prompt changes after the first one are sent.
+/// 第一次之后的系统提示词改动如何发送。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SystemUpdates {
-    /// Fold versions into one leading system message, for servers that reject mid-conversation
-    /// system messages. Prompt changes can reduce reuse of the previous request prefix.
+    /// 把各版本合并为开头的一条 system 消息，用于拒绝对话中途出现 system 消息的服务端。
+    /// 提示词改动可能减少对上一个请求前缀的复用。
     #[default]
     Collapse,
-    /// Send changes at their original positions. With other request settings unchanged,
-    /// earlier messages remain a prefix. The server must accept mid-conversation system messages.
+    /// 在改动原来的位置发送。其他请求设置不变时，较早的消息仍是前缀。服务端必须接受对话中途的
+    /// system 消息。
     Inline,
 }
 
-/// The request body field that carries a request's output token limit.
+/// 携带请求输出 token 上限的请求体字段。
 ///
-/// The provider does not guess the field from a server's name. The OpenAI API deprecated
-/// `max_tokens` for `max_completion_tokens`, and its o-series models do not take the older
-/// field; which of the two another server takes is in its documentation. The values are
-/// named after the field they write.
+/// provider 不根据服务端的名字猜测这个字段。OpenAI API 已弃用 `max_tokens`，改用
+/// `max_completion_tokens`，其 o 系列模型不接受旧字段；其他服务端接受哪一个，见它的文档。
+/// 各取值以它写出的字段命名。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MaxTokensField {
-    /// `max_tokens`, the original name of the limit.
+    /// `max_tokens`，上限最初的名字。
     #[default]
     MaxTokens,
-    /// `max_completion_tokens`, the name that replaced it in the OpenAI API.
+    /// `max_completion_tokens`，在 OpenAI API 中取代它的名字。
     MaxCompletionTokens,
 }
 
-/// `Display` and `FromStr` for settings whose values have names: the names serde gives the
-/// variants, so that configuration, the record of a request and messages spell a value one
-/// way. Parsing ignores case and surrounding whitespace; its error lists the names.
+/// 为取值有名字的设置实现 `Display` 与 `FromStr`：使用 serde 给各变体的名字，使配置、
+/// 请求的记录与消息对同一个值只有一种写法。解析时不区分大小写并忽略两侧空白；错误会列出所有名字。
 macro_rules! named_values {
     ($($setting:ty),+) => {$(
         impl fmt::Display for $setting {
@@ -342,7 +326,7 @@ mod tests {
         assert!("other".parse::<ReasoningFormat>().is_err());
     }
 
-    /// Check that each of `values` displays the name its record holds and parses from it.
+    /// 检查 `values` 中每个值显示为记录中的名字，并能从该名字解析回来。
     fn assert_named<T>(values: &[T])
     where
         T: Copy + PartialEq + fmt::Debug + fmt::Display + Serialize + std::str::FromStr<Err = String>,

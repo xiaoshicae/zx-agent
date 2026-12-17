@@ -1,10 +1,9 @@
-//! What the `environment` section of a system prompt says about where commands run.
+//! 系统提示词的 `environment` 段落里关于命令在哪里运行的说明。
 //!
-//! Facts the model needs, such as the operating system and the date, are written into the
-//! prompt when a session is opened instead of being left for the model to discover:
-//! discovering them costs tool calls, and a policy may deny or ask for the commands that would
-//! reveal them. [`machine_section`] describes this machine, for [`LocalExecutor`]; a container
-//! describes itself with the same labels, time and OS name ([`current_time`], [`pretty_name`]).
+//! 模型需要的事实（例如操作系统与日期）在打开会话时写进提示词，而不是留给模型自己去发现：
+//! 发现它们要花工具调用，而且策略可能拒绝或询问那些能揭示它们的命令。[`machine_section`] 为
+//! [`LocalExecutor`] 描述本机；容器用同样的标签、时间与操作系统名称描述自己（[`current_time`]、
+//! [`pretty_name`]）。
 //!
 //! [`LocalExecutor`]: super::LocalExecutor
 
@@ -13,19 +12,19 @@ use std::path::Path;
 use crate::calendar::civil_from_days;
 use crate::time::now_ms;
 
-/// The label of the line that says what system commands run on.
+/// 说明命令运行在什么系统上的那一行的标签。
 pub(super) const OS_LABEL: &str = "OS: ";
-/// The label of the line that says when the section was made.
+/// 说明段落生成时间的那一行的标签。
 pub(super) const OPENED_LABEL: &str = "Session opened: ";
-/// The label of the line that names the working directory.
+/// 写出工作目录的那一行的标签。
 pub(super) const WORKING_DIRECTORY_LABEL: &str = "Working directory: ";
 
-/// Facts about the machine; Claude Code, Codex, and Gemini CLI give the model similar ones.
-/// Host and user names are left out because the prompt goes to a third-party model.
+/// 关于本机的事实；Claude Code、Codex 与 Gemini CLI 也给模型类似的信息。主机名与用户名不写，
+/// 因为提示词会发给第三方模型。
 ///
-/// The section is made when the session is opened, and says so: the runs of a session that
-/// stays open, as in a chat, come later. The time is part of the prompt, so a resumed session
-/// gets a new prompt prefix and misses the provider's prompt cache on its first request.
+/// 段落在打开会话时生成，并注明这一点：一直开着的会话（如聊天）中的运行会在之后才发生。
+/// 时间是提示词的一部分，所以恢复的会话会得到新的提示词前缀，第一次请求时不会命中 provider
+/// 的提示词缓存。
 pub(super) fn machine_section(cwd: &Path) -> String {
     let os = format!("{} ({})", os_release(), std::env::consts::ARCH);
     format!(
@@ -35,8 +34,7 @@ pub(super) fn machine_section(cwd: &Path) -> String {
     )
 }
 
-/// The current UTC time, with this machine's time zone when it is known, as an environment
-/// section states it.
+/// 当前的 UTC 时间，已知时附上本机的时区，按 environment 段落的写法。
 pub(super) fn current_time() -> String {
     let utc = format_utc(now_ms() / 1000);
     match time_zone() {
@@ -45,10 +43,9 @@ pub(super) fn current_time() -> String {
     }
 }
 
-/// The OS name and version, read from files rather than by running commands. Falls back to
-/// the target OS name when the files are missing or unreadable.
+/// 操作系统的名称与版本，从文件读取，不运行命令。文件不存在或不可读时退回到目标平台的操作系统名。
 fn os_release() -> String {
-    // Read errors only make the description less specific, so they are dropped.
+    // 读取错误只会让描述不那么具体，所以丢弃。
     let release = match std::env::consts::OS {
         "linux" => std::fs::read_to_string("/etc/os-release")
             .ok()
@@ -74,13 +71,13 @@ fn os_release() -> String {
     release.unwrap_or_else(|| std::env::consts::OS.to_string())
 }
 
-/// `PRETTY_NAME` from an os-release file, such as `Ubuntu 24.04.1 LTS`.
+/// os-release 文件中的 `PRETTY_NAME`，例如 `Ubuntu 24.04.1 LTS`。
 pub(super) fn pretty_name(os_release: &str) -> Option<String> {
     let value = os_release.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
     Some(value.trim().trim_matches('"').to_string())
 }
 
-/// The string value of `key` in an XML property list.
+/// XML property list 中 `key` 的字符串值。
 fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     let (_, after_key) = plist.split_once(&format!("<key>{key}</key>"))?;
     let (_, after_open) = after_key.split_once("<string>")?;
@@ -88,21 +85,21 @@ fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     Some(value.trim())
 }
 
-/// The IANA time zone name, such as `Asia/Shanghai`, from `TZ` or the `/etc/localtime` link.
+/// IANA 时区名，例如 `Asia/Shanghai`，取自 `TZ` 或 `/etc/localtime` 链接。
 fn time_zone() -> Option<String> {
-    // An unset or non-Unicode `TZ` falls back to the system setting below.
+    // `TZ` 未设置或不是 Unicode 时，退回到下面的系统设置。
     let from_env = std::env::var("TZ").ok().filter(|zone| !zone.trim().is_empty());
     if let Some(zone) = from_env {
         return Some(zone.trim_start_matches(':').to_string());
     }
-    // No link (or not a link) means the zone is unknown; the prompt then omits it.
+    // 没有链接（或不是链接）表示时区未知；提示词中就不写时区。
     let target = std::fs::read_link("/etc/localtime").ok()?;
     let target = target.to_string_lossy();
     let (_, zone) = target.split_once("zoneinfo/")?;
     Some(zone.to_string())
 }
 
-/// Seconds since the Unix epoch as `YYYY-MM-DD HH:MM UTC`.
+/// 把自 Unix 纪元以来的秒数写成 `YYYY-MM-DD HH:MM UTC`。
 fn format_utc(secs: u64) -> String {
     let (hour, minute) = (secs % 86_400 / 3600, secs % 3600 / 60);
     let (year, month, day) = civil_from_days(secs / 86_400);

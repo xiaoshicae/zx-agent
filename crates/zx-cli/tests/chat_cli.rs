@@ -1,4 +1,4 @@
-//! Interactive frontend contracts against the local fake HTTP service; no paid APIs.
+//! 交互式前端对本地假 HTTP 服务的契约测试；不调用付费 API。
 
 mod common;
 #[cfg(unix)]
@@ -27,13 +27,12 @@ fn chat(server: &MockServer, cwd: &Path, args: &[&str]) -> Command {
     chat_retrying(server, cwd, args, 0)
 }
 
-/// Like `chat`, with the given number of retries for transient errors, unless the test wrote
-/// a config.toml of its own with [`configure`].
+/// 与 `chat` 相同，带给定次数的临时错误重试，除非测试已用 [`configure`] 写了自己的 config.toml。
 fn chat_retrying(server: &MockServer, cwd: &Path, args: &[&str], retries: u32) -> Command {
     if !agent_home(cwd).join("config.toml").exists() {
         write_config(&agent_home(cwd), &base_config(retries, "", ""));
     }
-    // chat keeps sessions under the home directory by default; never the real one.
+    // chat 默认把会话保存在主目录下；绝不能是真实的主目录。
     let mut command = zx_agent_in(cwd, Home::User(&cwd.join(".home")));
     command
         .arg("chat")
@@ -70,8 +69,8 @@ async fn seed_context(dir: &Path, bytes: usize) -> String {
     id
 }
 
-/// For chat in `dir`: the assistant agent with `extra`, and a config.toml with `window` as the
-/// context window of `mock-model`.
+/// 供在 `dir` 中运行的 chat 使用：带 `extra` 的 assistant agent，以及以 `window` 作为 `mock-model`
+/// 上下文窗口的 config.toml。
 fn window_agent(dir: &Path, window: u64, extra: &str) {
     config(
         dir,
@@ -80,29 +79,29 @@ fn window_agent(dir: &Path, window: u64, extra: &str) {
     agent(dir, extra);
 }
 
-/// For chat in `dir`, whose home is `dir/.home`: the assistant agent with `front` over it.
+/// 供在 `dir` 中运行、主目录为 `dir/.home` 的 chat 使用：assistant agent，其上覆盖 `front`。
 fn agent(dir: &Path, front: &str) {
     write_agent(&agent_home(dir), "assistant", front);
 }
 
-/// The zx-agent home of chat in `dir`, whose home directory is `dir/.home`.
+/// 在 `dir` 中运行、主目录为 `dir/.home` 的 chat 的 zx-agent 主目录。
 fn agent_home(dir: &Path) -> std::path::PathBuf {
     dir.join(".home/.zx-agent")
 }
 
-/// The config.toml of these tests: the key in [`KEY_VAR`], `retries` retries, a 10-second
-/// idle timeout, `top` before the `[provider]` table and `rest` after its keys.
+/// 这些测试的 config.toml：[`KEY_VAR`] 中的 key、`retries` 次重试、10 秒空闲超时，`[provider]`
+/// 表之前是 `top`，其键之后是 `rest`。
 fn base_config(retries: u32, top: &str, rest: &str) -> String {
     retrying_fake_model_config(KEY_VAR, retries, top, &format!("idleTimeoutSecs = 10\n{rest}"))
 }
 
-/// Write the config.toml of chat in `dir`, without retries, with `top` and `rest` as
-/// [`base_config`] places them.
+/// 写入在 `dir` 中运行的 chat 的 config.toml，不重试，`top` 与 `rest` 按 [`base_config`]
+/// 的方式放置。
 fn configure(dir: &Path, top: &str, rest: &str) {
     write_config(&agent_home(dir), &base_config(0, top, rest));
 }
 
-/// Write the config.toml of chat in `dir` with `tables` after the provider's keys.
+/// 写入在 `dir` 中运行的 chat 的 config.toml，provider 的键之后是 `tables`。
 fn config(dir: &Path, tables: &str) {
     configure(dir, "", tables);
 }
@@ -127,7 +126,7 @@ async fn multiple_prompts_keep_history_and_stream_each_answer_once() {
         .to_string();
     assert!(system.contains("working with a person"));
     assert!(!system.contains("No one will answer"));
-    // Without tools nothing asks, so the prompt says nothing about approvals.
+    // 没有工具就不会询问，所以提示词里不提审批。
     assert!(!system.contains("<approvals>"), "{system}");
 }
 
@@ -153,7 +152,7 @@ async fn slash_commands_are_local_and_compact_without_history_is_a_noop() {
 async fn an_oversized_input_line_is_rejected_and_the_conversation_continues() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("still here")]).await;
-    // One byte over the 1 MiB line limit, followed by an ordinary prompt.
+    // 比 1 MiB 的行长上限多一个字节，后面跟一条普通的提示词。
     let input = format!("{}\n你好\n/quit\n", "x".repeat(1024 * 1024 + 1));
     let output = run(&server, dir.path(), &["--tools", ""], &input).await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -165,7 +164,7 @@ async fn an_oversized_input_line_is_rejected_and_the_conversation_continues() {
 #[tokio::test]
 async fn a_compaction_that_fails_after_its_request_says_why_once_and_counts_in_status() {
     let dir = tempfile::tempdir().unwrap();
-    // An old message shorter than any summary of it: the summary cannot reduce the context.
+    // 一条比它的任何摘要都短的旧消息：摘要无法缩减上下文。
     let id = seed_context(dir.path(), 10).await;
     agent(dir.path(), "[compaction]\nkeepRecentBytes = 1");
     let server = MockServer::start(vec![Reply::text(&summary_json(&id))]).await;
@@ -179,7 +178,7 @@ async fn a_compaction_that_fails_after_its_request_says_why_once_and_counts_in_s
     let err = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{err}");
     assert_eq!(err.matches("summary did not reduce the context").count(), 1, "{err}");
-    // The summary request used the fake's usage: 10 tokens in, 2 out.
+    // 摘要请求用的是假服务给出的用量：输入 10 个 token，输出 2 个。
     assert!(
         err.contains("[status] this conversation: 0 turn(s) · 1 request(s) · 10 in · 2 out · 0 cached"),
         "{err}"
@@ -449,7 +448,7 @@ async fn continue_command_answers_again_after_a_failed_answer() {
     assert_eq!(server.requests().len(), 2);
     assert_eq!(users(&server, 1), ["first"]);
     assert!(stdout(&output).contains("second try"), "{}", stdout(&output));
-    // The second /continue finds a finished answer and makes no request.
+    // 第二次 /continue 发现回答已完成，不发请求。
     assert!(
         stderr(&output).contains("ends with a finished answer"),
         "{}",
@@ -524,7 +523,7 @@ async fn approving_once_allows_the_displayed_shell_call() {
     assert!(stderr(&output).contains(
         "  the agent requires tool approval; not auto-approved: it contains '>', which can change what the shell runs"
     ));
-    // The scope and the auto-approved commands are stated once, at startup.
+    // 范围与自动批准的命令在启动时说明一次。
     assert!(
         stderr(&output).contains(
             "[chat] tools=bash · bash asks first, except grep, head, tail, wc, jq · commands run with this process's permissions · /help for commands"
@@ -545,7 +544,7 @@ async fn an_auto_approved_command_is_shown_with_a_preview_of_its_result() {
     let log = stderr(&output);
     assert!(!log.contains("[approval"), "{log}");
     assert!(log.contains("[tool] bash: seq 1 5 -> ok"), "{log}");
-    // Three lines of the result, then the count of the rest (the exit code line included).
+    // 结果的前三行，然后是其余行数（包括退出码那一行）。
     assert!(log.contains("\n    1\n    2\n    3\n    … 3 more line(s)\n"), "{log}");
 }
 
@@ -587,7 +586,7 @@ async fn the_prompt_names_the_tools_that_ask_the_person() {
         .as_str()
         .unwrap()
         .to_string();
-    // write_file asks too, but the agent does not have it here.
+    // write_file 也会询问，但这里的 agent 没有它。
     assert!(
         system.contains(
             "<approvals>\nA person approves each call of these tools before it runs: bash, edit_file. \
@@ -788,7 +787,7 @@ async fn ctrl_c_twice_while_idle_exits() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![]).await;
     let mut child = chat(&server, dir.path(), &["--tools", ""]).spawn().unwrap();
-    // Kept open: closing stdin would end the conversation by itself.
+    // 保持打开：关闭 stdin 本身就会结束对话。
     let _stdin = child.stdin.take().unwrap();
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
     read_error_until(&mut errors, "/help for commands").await;
@@ -823,7 +822,7 @@ async fn a_file_write_waits_for_an_approval_by_default() {
         Reply::text("done"),
     ])
     .await;
-    // The default assistant agent enables write_file and asks before it runs.
+    // 默认的 assistant agent 启用 write_file，并在它执行前询问。
     let mut child = chat(&server, dir.path(), &[]).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
@@ -981,7 +980,7 @@ async fn an_agent_auto_approve_list_replaces_the_one_it_extends() {
     let output = run(&server, dir.path(), &["--tools", "bash"], "go\n3\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(server.requests()[1].body["messages"].to_string().contains("flagged"));
-    // head is no longer listed, so it is the run's first approval request.
+    // head 不再在列表里，所以它是这次运行的第一个审批请求。
     assert!(stderr(&output).contains("[approval 1]"));
     assert!(stderr(&output).contains("head -n 1 app.log"));
     assert!(!stderr(&output).contains("[approval 2]"));
@@ -1137,7 +1136,7 @@ async fn read_error_until(lines: &mut Lines<BufReader<tokio::process::ChildStder
     .unwrap();
 }
 
-/// Read the terminal until `needle` has been seen, keeping everything read in `seen`.
+/// 读终端直到看到 `needle`，读到的内容都保存在 `seen` 中。
 async fn read_terminal_until(terminal: &mut tokio::fs::File, seen: &mut Vec<u8>, needle: &str) {
     tokio::time::timeout(Duration::from_secs(8), async {
         let mut chunk = [0; 4096];
@@ -1155,7 +1154,7 @@ async fn read_terminal_until(terminal: &mut tokio::fs::File, seen: &mut Vec<u8>,
 async fn deltas_without_jsonl_output_are_a_usage_error() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("never sent")]).await;
-    // At the end of its input, a chat that starts ends with code 0.
+    // 输入结束时，已启动的 chat 以退出码 0 结束。
     let output = chat(&server, dir.path(), &["--tools", "", "--no-session", "--deltas"])
         .stdin(Stdio::null())
         .output()
@@ -1268,7 +1267,7 @@ async fn a_terminal_separates_answers_with_blank_lines() {
     let mut child = command.spawn().unwrap();
     drop(command);
     let mut seen = Vec::new();
-    // Typed after the prompt, as a person would, so the echo lands below it.
+    // 像人一样在提示符之后输入，这样回显出现在它下方。
     read_terminal_until(&mut terminal, &mut seen, "zx> ").await;
     terminal.write_all(b"go\n").await.unwrap();
     terminal.flush().await.unwrap();
@@ -1429,7 +1428,7 @@ async fn an_expired_approval_frees_the_next_scripted_line() {
     read_error_until(&mut errors, "[approval] choose 1, 2, 3 or 4:").await;
     let resolved = read_event_until(&mut events, |event| event["type"] == "approval_resolved").await;
     assert_eq!(resolved["approval"], "timed_out");
-    // The task goes on without the call, so a line written now is the next question.
+    // 任务在没有这次调用的情况下继续，所以现在写入的一行是下一个问题。
     stdin.write_all(b"second\n/quit\n").await.unwrap();
     drop(stdin);
     read_event_until(&mut events, |event| event["type"] == "run_end").await;
@@ -1554,8 +1553,7 @@ async fn a_hook_failure_is_reported_with_its_reason() {
     let dir = tempfile::tempdir().unwrap();
     let token = dir.path().join("token");
     std::fs::write(&token, "token-value").unwrap();
-    // The command grows the secret file past the limit: redaction fails and discards the
-    // output.
+    // 命令让密钥文件增长到超过上限：脱敏失败，丢弃输出。
     let server = MockServer::start(vec![
         Reply::bash("c", "head -c 70000 /dev/zero | tr '\\0' x > token; echo hi"),
         Reply::text("done"),
@@ -1598,7 +1596,7 @@ async fn config_prices_the_model_and_the_cost_shows_in_turn_and_status_lines() {
     .await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let err = stderr(&output);
-    // The fake server reports 10 input and 2 output tokens: 10 + 4, in the prices' unit.
+    // 假服务器报告输入 10 个、输出 2 个 token：按价格的单位是 10 + 4。
     assert!(err.contains("· 10 in · 2 out · cost 14.0000 ·"), "{err}");
     assert!(err.contains("· 10 in · 2 out · 0 cached · cost 14.0000"), "{err}");
 }
@@ -1636,8 +1634,8 @@ async fn a_known_context_window_adds_a_token_trigger_to_automatic_summaries() {
     let dir = tempfile::tempdir().unwrap();
     let id = seed_context(dir.path(), 120 * 1024).await;
     let server = MockServer::start(vec![Reply::text(&summary_json(&id)), Reply::text("answer")]).await;
-    // Some 120 KiB of context: about 30000 tokens by the estimate, below the 256 KiB byte
-    // budget but above the 23616 tokens a 40000-token window leaves under the reserve.
+    // 约 120 KiB 的上下文：按估算约 30000 token，低于 256 KiB 的字节预算，但高于 40000 token
+    // 的窗口扣除预留后剩下的 23616 token。
     window_agent(dir.path(), 40000, "");
     let output = run(
         &server,
@@ -1654,8 +1652,7 @@ async fn a_known_context_window_adds_a_token_trigger_to_automatic_summaries() {
     );
     assert_eq!(server.requests().len(), 2);
 
-    // A window far above the context, a window too small to leave room for the recent
-    // messages, and summaries switched off: no summary.
+    // 窗口远大于上下文、窗口太小以至于容不下最近的消息、摘要已关闭：这三种情况都不做摘要。
     for (window, compaction) in [
         (1_000_000, ""),
         (17000, ""),
@@ -1678,8 +1675,8 @@ async fn a_token_trigger_of_zero_is_not_replaced_by_one_from_the_context_window(
     let dir = tempfile::tempdir().unwrap();
     seed_context(dir.path(), 120 * 1024).await;
     let server = MockServer::start(vec![Reply::text("answer")]).await;
-    // The byte trigger stays on, above this context; only the token trigger is switched off,
-    // for a window that would otherwise put one below the context.
+    // 字节触发阈值保持开启，且高于这段上下文；只关闭 token 触发阈值，
+    // 否则这个窗口会给出一个低于上下文的 token 阈值。
     window_agent(dir.path(), 40000, "[compaction]\ntriggerTokens = 0");
     let args = ["--tools", "", "--session", "chat.jsonl", "--output", "jsonl"];
 
@@ -1695,8 +1692,8 @@ async fn after_a_model_switch_the_token_trigger_follows_the_window_of_the_new_mo
     let dir = tempfile::tempdir().unwrap();
     let id = seed_context(dir.path(), 120 * 1024).await;
     let server = MockServer::start(vec![Reply::text(&summary_json(&id)), Reply::text("answer")]).await;
-    // Some 30000 estimated tokens of context: far below what the window of mock-model leaves
-    // under the reserve, above the 23616 tokens that the window of small-model leaves.
+    // 约 30000 个估算 token 的上下文：远低于 mock-model 的窗口扣除预留后剩下的量，高于 small-model
+    // 的窗口剩下的 23616 token。
     config(
         dir.path(),
         "[[models]]\nid = \"mock-model\"\ncontextWindow = 1000000\n\

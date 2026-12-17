@@ -1,7 +1,6 @@
-//! The MCP client against a fake MCP server (`zx_testing::fake_mcp`): both
-//! protocol eras, tool selection and naming, calls and their results, errors, timeouts and
-//! cancellation; calls once a server that was down or restarted answers again; configured
-//! headers; trusted read-only annotations.
+//! MCP 客户端对接假的 MCP 服务器（`zx_testing::fake_mcp`）：两个协议时代，工具的选择与命名，
+//! 调用及其结果，错误、超时与取消；停机或重启过的服务器重新应答后的调用；配置的请求头；
+//! 可信的只读标注。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -62,7 +61,7 @@ async fn a_current_server_is_discovered_and_only_the_configured_tools_are_offere
     assert_eq!(definitions[0].description, "Run an instant query.");
     assert_eq!(definitions[0].parameters, tool("query", "")["inputSchema"]);
     assert!(fake.requests("initialize").is_empty());
-    // One tool per page: every page was read.
+    // 每页一个工具：每一页都读过了。
     assert_eq!(fake.requests("tools/list").len(), 3);
 }
 
@@ -140,7 +139,7 @@ async fn a_call_sends_the_arguments_to_the_tool_and_returns_its_text() {
     assert_eq!(sent[0].protocol_version.as_deref(), Some("2026-07-28"));
 }
 
-/// A PNG of one transparent pixel, in base64.
+/// 一个透明像素的 PNG，base64 编码。
 const ONE_PIXEL_PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -165,7 +164,7 @@ async fn results_are_rendered_as_text_for_the_model() {
     let mixed = call(&server, "prom__query", json!({})).await.unwrap();
     let lines: Vec<&str> = mixed.content.lines().collect();
     assert_eq!(lines[0], "two series");
-    // Only the PNG's signature: an image that cannot be decoded is a line that says why.
+    // 只有 PNG 的签名：无法解码的图片变成一行说明原因的文字。
     assert!(
         lines[1].starts_with("[image image/png omitted: cannot decode the image: "),
         "{}",
@@ -266,7 +265,7 @@ async fn a_call_without_an_answer_times_out_and_is_abandoned() {
         .unwrap();
         let error = call(&server, "prom__query", json!({})).await.unwrap_err();
         assert!(error.contains("did not answer within"), "{era:?}: {error}");
-        // The client closed the request; an older server is also told with a notification.
+        // 客户端关闭了请求；对旧版服务器还会另发一条通知。
         fake.wait_abandoned(1).await;
         if era == Era::Legacy {
             fake.wait_for("notifications/cancelled", 1).await;
@@ -311,13 +310,13 @@ async fn cancelling_a_run_gives_up_the_call_it_was_waiting_for() {
                 report = &mut run => panic!("{era:?}: the run ended before its call was sent: {report:?}"),
                 _ = fake.wait_for("tools/call", 1) => {}
             }
-            // The loop stops waiting at once and drops the call, which never sees the token.
+            // 循环立即停止等待并丢弃这次调用，调用永远看不到 token。
             runner.cancel();
             run.await
         };
 
         assert_eq!(report.outcome, RunOutcome::Cancelled, "{era:?}");
-        // As when a call times out: the request is closed, and an older server is also told.
+        // 与调用超时时一样：请求被关闭，旧版服务器还会另外收到通知。
         fake.wait_abandoned(1).await;
         if era == Era::Legacy {
             fake.wait_for("notifications/cancelled", 1).await;
@@ -347,7 +346,7 @@ async fn long_results_are_truncated() {
 async fn arguments_must_be_a_json_object() {
     let fake = FakeMcp::start(Era::Modern, three_tools()).await;
     let server = connect(&fake, &["query"]).await;
-    // The loop rejects non-objects before any tool sees them; a direct call is refused too.
+    // 循环在任何工具看到之前就拒绝非对象的参数；直接调用也会被拒绝。
     let refused = call(&server, "prom__query", json!(["up"])).await.unwrap_err();
     assert_eq!(refused, "the arguments must be a JSON object");
     assert!(fake.requests("tools/call").is_empty());
@@ -384,7 +383,7 @@ async fn an_unreachable_or_silent_server_fails_the_connection() {
     .err()
     .unwrap();
     assert!(refused.starts_with("MCP server prom:"), "{refused}");
-    // Accepts connections and never answers.
+    // 接受连接，但从不应答。
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", silent.local_addr().unwrap());
     tokio::spawn(async move {
@@ -446,7 +445,7 @@ async fn the_model_calls_a_server_tool_through_the_loop() {
     );
 }
 
-/// A tool context whose progress updates are collected.
+/// 收集进度更新的工具上下文。
 fn observed() -> (ToolContext, tokio::sync::mpsc::Receiver<String>) {
     let (progress, updates) = tokio::sync::mpsc::channel(16);
     let mut ctx = tool_context(Path::new("."));
@@ -466,8 +465,8 @@ fn progress_steps() -> Vec<serde_json::Value> {
 async fn progress_notifications_reach_the_tool_context_and_re_arm_the_timeout() {
     for era in [Era::Modern, Era::Legacy] {
         let fake = FakeMcp::start(era, three_tools()).await;
-        // Three notifications and then the answer, 150 ms apart: 600 ms in all, longer than
-        // the 450 ms a call may go without news, while each of them comes well within it.
+        // 三条通知后再给出回答，每次间隔 150 ms：总共 600 ms，超过一次调用可以没有消息的 450 ms，
+        // 而每次消息都远在这个时限之内到达。
         fake.reply(
             "query",
             vec![Reply::Progress {
@@ -493,7 +492,7 @@ async fn progress_notifications_reach_the_tool_context_and_re_arm_the_timeout() 
             seen.push(update);
         }
         assert_eq!(seen, ["step 1", "progress 2/3", "done"], "{era:?}");
-        // The request carried a progress token, which the notifications named.
+        // 请求带有进度 token，通知里指明了它。
         let call = &fake.requests("tools/call")[0];
         assert!(
             !call.params["_meta"]["progressToken"].is_null(),
@@ -503,7 +502,7 @@ async fn progress_notifications_reach_the_tool_context_and_re_arm_the_timeout() 
     }
 }
 
-/// The JSON-RPC method and session of each POST the server received, in order.
+/// 服务器收到的每个 POST 的 JSON-RPC 方法与会话，按顺序排列。
 fn posts(fake: &FakeMcp) -> Vec<(String, Option<String>)> {
     fake.received()
         .into_iter()
@@ -528,7 +527,7 @@ async fn a_call_after_an_older_server_restarted_is_sent_again_in_a_new_session()
         after_listing,
         [
             ("tools/call".to_string(), session(SESSION)),
-            // Refused with 404 for the lost session: a new one, and the call again.
+            // 因会话丢失被以 404 拒绝：建立新会话，然后再调用一次。
             ("tools/call".to_string(), session(SESSION)),
             ("initialize".to_string(), None),
             ("notifications/initialized".to_string(), session("session-2")),
@@ -548,7 +547,7 @@ async fn a_call_while_the_server_is_down_fails_and_calls_succeed_once_it_is_back
         fake.come_back();
         let output = call(&server, "prom__query", json!({"q": "up"})).await.unwrap();
 
-        // The transport's own words, with the URL shown as its origin and none of rmcp's types.
+        // 传输层自己的措辞，URL 只显示其 origin，不出现 rmcp 的类型。
         let origin = fake.url.trim_end_matches("/mcp");
         assert!(
             error.starts_with("MCP server prom: query failed: ") && error.contains(&format!("({origin})")),
@@ -610,13 +609,13 @@ async fn every_request_carries_the_configured_headers() {
             };
             assert_eq!(header("x-scope-orgid"), ["tenant-a"], "{era:?} {}", request.method);
             assert_eq!(header("x-api-key"), ["key-1"], "{era:?} {}", request.method);
-            // Beside the token, not instead of it.
+            // 与 token 并存，而不是取代它。
             assert_eq!(header("authorization"), [format!("Bearer {TOKEN}").as_str()]);
         }
     }
 }
 
-/// `tools` with the `readOnlyHint` given for each, by name.
+/// `tools`，按名字为每个工具给出 `readOnlyHint`。
 fn annotated(hints: &[(&str, Option<bool>)]) -> Vec<serde_json::Value> {
     hints
         .iter()

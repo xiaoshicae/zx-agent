@@ -1,5 +1,5 @@
-//! What hooks and a host can do at run time: send the model messages, record state and
-//! change the tools the model is offered; and how queued input is taken.
+//! 钩子与宿主在运行时能做的事：给模型发消息、记录状态、改变提供给模型的工具；
+//! 以及排队的输入如何被取走。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ fn tool_names(provider: &FauxProvider, request: usize) -> Vec<String> {
         .collect()
 }
 
-/// After each tool result: sends the model a note and records state.
+/// 每个工具结果之后：给模型发一条备注并记录状态。
 struct Reminder;
 
 #[async_trait]
@@ -74,12 +74,12 @@ async fn a_hook_sends_the_model_a_message_and_records_state_during_the_run() {
     let report = session.prompt("go").await.unwrap();
 
     assert_eq!(report.outcome, RunOutcome::Completed);
-    // The next request sees the note as a user message after the tool result.
+    // 下一个请求在工具结果之后看到这条备注，作为用户消息。
     assert_eq!(
         summarize(&provider.requests()[1].messages),
         ["user:go", "assistant:calls[c1]", "tool:c1=hi", "user:echo ran"]
     );
-    // Both are recorded at the start of the next step, the state before the message.
+    // 两者都在下一个步骤开始时记录，状态在消息之前。
     let kinds = kinds(&file);
     let state = kinds.iter().position(|kind| *kind == "custom").unwrap();
     assert_eq!(kinds[state + 1], "custom_message", "{kinds:?}");
@@ -112,7 +112,7 @@ async fn a_hook_sends_the_model_a_message_and_records_state_during_the_run() {
     )));
 }
 
-/// Records state when the attempt ends: the last events of a run.
+/// 在这次尝试结束时记录状态：运行的最后几个事件。
 struct AtEnd;
 
 #[async_trait]
@@ -183,7 +183,7 @@ async fn the_host_limits_the_tools_the_model_is_offered_and_the_audit_records_ea
     assert_eq!(declared, [vec!["echo"], vec!["echo"], vec!["echo", "note"]]);
 }
 
-/// Keeps only `echo` once any tool ran.
+/// 一旦有工具运行过，就只保留 `echo`。
 struct OnlyEcho;
 
 #[async_trait]
@@ -220,8 +220,7 @@ async fn state_queued_while_idle_is_recorded_before_the_input_of_the_next_run() 
     let provider = Arc::new(FauxProvider::new([FauxStep::text("looking")]));
     let (session, _) = session_in(&file, config(provider.clone(), vec![])).await;
 
-    // What a host does for a command of its own: record what was asked for, then send the
-    // model a message, which starts the run.
+    // 宿主为自己的命令所做的事：记录要求了什么，然后给模型发一条消息，由此开始运行。
     session
         .queues()
         .append_custom_entry(custom_type("jira"), json!({"key": "ABC-1"}));
@@ -235,7 +234,7 @@ async fn state_queued_while_idle_is_recorded_before_the_input_of_the_next_run() 
         summarize(&provider.requests()[0].messages),
         ["user:Issue ABC-1: broken"]
     );
-    // The queued state is written at the run's first step, before its input.
+    // 排队的状态在运行的第一个步骤写入，早于它的输入。
     assert_eq!(&kinds(&file)[..2], ["custom", "custom_message"]);
 }
 
@@ -253,8 +252,7 @@ async fn an_idle_session_records_entries_and_messages_at_once_and_a_running_one_
         .unwrap();
     let id = session.append_custom_message(note("remember")).await.unwrap();
     assert_eq!(kinds(&file), ["custom", "custom_message"]);
-    // An entry refused before it is written leaves the session open: this one is nested
-    // deeper than a record is read back.
+    // 在写入前就被拒绝的条目不会让会话关闭：这个条目的嵌套深度超过读回记录时允许的深度。
     let deep = (0..200).fold(json!(null), |inner, _| json!([inner]));
     let refused = session.append_custom_entry(state.clone(), deep).await;
     assert!(
@@ -275,7 +273,7 @@ async fn an_idle_session_records_entries_and_messages_at_once_and_a_running_one_
     assert!(session.cancel());
     assert_eq!(running.await.unwrap().outcome, RunOutcome::Cancelled);
 
-    // The message recorded while idle is in the context of every later request.
+    // 空闲时记录的消息出现在之后每个请求的上下文里。
     assert_eq!(
         summarize(&provider.requests()[0].messages),
         ["user:remember", "user:go"]
@@ -284,7 +282,7 @@ async fn an_idle_session_records_entries_and_messages_at_once_and_a_running_one_
     assert_eq!(transcript.projection()[0].entry_id, id);
 }
 
-/// Steers two messages when the tool runs.
+/// 工具运行时发出两条插话。
 struct TwoSteers;
 
 #[async_trait]

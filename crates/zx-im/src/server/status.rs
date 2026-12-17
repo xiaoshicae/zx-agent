@@ -1,5 +1,4 @@
-//! Statuses of runs in progress, kept so that the next start can replace those a crash left
-//! behind.
+//! 进行中的运行的状态，保存下来以便下次启动替换崩溃留下的那些。
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,49 +13,45 @@ use super::{SessionKey, Shared};
 use crate::files::{RECORD, blocking, read_record, record_paths, remove_record, segment, write_record};
 use crate::{ChatId, Destination, ImChannel, MessageId, MessageRef, Replacement, ThreadId};
 
-/// What [`blocking`] names in its error.
+/// [`blocking`] 在其错误中所用的名称。
 const FILES: &str = "status files";
 
-/// Keeps the status message of each run while it runs: the one that says
-/// [`Replies::working`](super::Replies::working).
+/// 在每次运行期间保存其状态消息：即内容为 [`Replies::working`](super::Replies::working) 的那条。
 ///
-/// The server keeps a status once it is posted and removes it just before it is replaced: by
-/// an answer, by how the run ended, or by
-/// [`Replies::answer_below`](super::Replies::answer_below) when the answer follows a card. A
-/// run that goes on after an answer posts a new status, kept in turn. What
-/// [`list`](Self::list) returns as the server starts is therefore what an
-/// earlier process left behind when it ended without replacing them, by a crash or a kill;
-/// the server replaces those with [`Replies::interrupted`](super::Replies::interrupted).
+/// 服务端在状态发出后保存它，在替换之前一刻删除它：替换为回答、运行的结束方式，
+/// 或在回答跟在卡片之后时替换为 [`Replies::answer_below`](super::Replies::answer_below)。
+/// 在一个回答之后继续的运行会发一条新状态，同样保存。因此服务端启动时 [`list`](Self::list) 返回的，
+/// 就是早先进程因崩溃或被杀掉、没来得及替换而留下的状态；服务端把它们替换为
+/// [`Replies::interrupted`](super::Replies::interrupted)。
 #[async_trait]
 pub trait StatusStore: Send + Sync {
-    /// Keep `status`, posted as a run of `key` started.
+    /// 保存 `status`，它是在 `key` 的一次运行开始时发出的。
     async fn insert(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String>;
 
-    /// Forget `status`. Forgetting a status that is not kept succeeds.
+    /// 忘掉 `status`。忘掉没有保存的状态也算成功。
     async fn remove(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String>;
 
-    /// The statuses kept. The server calls this once, before it receives anything.
+    /// 保存的状态。服务端只调用一次，在接收任何内容之前。
     async fn list(&self) -> Result<Vec<(SessionKey, MessageRef)>, String>;
 }
 
-/// A [`StatusStore`] with one JSON file per status in a directory.
+/// 在一个目录中每个状态一个 JSON 文件的 [`StatusStore`]。
 ///
-/// A record is written under a temporary name and then renamed, so that a crash never leaves
-/// part of one. On Unix only the owner may read a record, as with session files.
+/// 记录先以临时名字写入再改名，这样崩溃永远不会留下半条记录。在 Unix 上只有所有者能读记录，
+/// 与会话文件一样。
 pub(crate) struct StatusFiles {
     dir: PathBuf,
 }
 
 impl StatusFiles {
-    /// Keep statuses in `dir`, which holds nothing else and is created when it is missing,
-    /// readable only by this user. Fails when it cannot be.
+    /// 把状态存在 `dir` 中，该目录不存放别的东西，缺少时创建，只有本用户能读。无法做到时失败。
     pub(crate) fn open(dir: &Path) -> io::Result<Self> {
         create_private_dir(dir)?;
         Ok(Self { dir: dir.to_path_buf() })
     }
 
-    /// `<platform>.<conversation>.<message>.json`, each part encoded ([`segment`]) so that it
-    /// never contains a `.`.
+    /// `<platform>.<conversation>.<message>.json`，每部分都经过编码（[`segment`]），因而永远不含
+    /// `.`。
     fn path(&self, key: &SessionKey, status: &MessageRef) -> PathBuf {
         self.dir.join(format!(
             "{}.{}.{}.{RECORD}",
@@ -86,7 +81,7 @@ impl StatusStore for StatusFiles {
     }
 }
 
-/// The records in `dir`, in the order of their names.
+/// `dir` 中的记录，按名字排序。
 fn read_records(dir: &Path) -> Result<Vec<(SessionKey, MessageRef)>, String> {
     let paths = record_paths(dir)?;
     let mut kept = Vec::with_capacity(paths.len());
@@ -97,18 +92,18 @@ fn read_records(dir: &Path) -> Result<Vec<(SessionKey, MessageRef)>, String> {
     Ok(kept)
 }
 
-/// One kept status, as stored.
+/// 保存的一个状态，按存储的形式。
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Record {
     platform: String,
     chat: String,
-    /// `None` for a direct chat.
+    /// 私聊为 `None`。
     thread: Option<String>,
     status: StoredStatus,
 }
 
-/// The status message as stored: where it was posted, and its ID.
+/// 按存储形式的状态消息：发在哪里，以及它的 ID。
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct StoredStatus {
@@ -148,8 +143,7 @@ impl Record {
     }
 }
 
-/// The statuses an earlier process left behind; none when nothing keeps statuses or they
-/// cannot be read, which is reported.
+/// 早先进程留下的状态；没有东西保存状态或读不出时为空，后者会报告。
 pub(super) async fn left_behind(shared: &Shared) -> Vec<(SessionKey, MessageRef)> {
     let Some(statuses) = shared.statuses() else {
         return Vec::new();
@@ -160,10 +154,10 @@ pub(super) async fn left_behind(shared: &Shared) -> Vec<(SessionKey, MessageRef)
         .unwrap_or_default()
 }
 
-/// Replace each status in `left` with [`Replies::interrupted`], then forget it.
+/// 把 `left` 中的每个状态替换为 [`Replies::interrupted`]，然后忘掉它。
 ///
-/// Each is tried once, so a message the platform no longer lets the bot edit is not tried at
-/// every start. The stop gives up on the rest, which stay kept.
+/// 每个只试一次，这样平台不再允许机器人编辑的消息不会在每次启动时都去试。停机时放弃剩下的，
+/// 它们仍保存着。
 pub(super) async fn replace_left_behind(
     left: Vec<(SessionKey, MessageRef)>,
     channels: Vec<Arc<dyn ImChannel>>,
@@ -223,7 +217,7 @@ mod tests {
         assert_eq!(store.list().await.unwrap(), [(key.clone(), posted.clone())]);
         store.remove(&key, &posted).await.unwrap();
         assert!(store.list().await.unwrap().is_empty());
-        // Removing it again changes nothing.
+        // 再删除一次不改变任何东西。
         store.remove(&key, &posted).await.unwrap();
         assert!(names(dir.path()).is_empty());
     }

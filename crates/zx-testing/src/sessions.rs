@@ -1,8 +1,7 @@
-//! Where a test's session comes from and where it is kept. An agent creates or opens every
-//! test session, as it does a host's ([`Start`]); a session with history is a [`Seed`],
-//! which the test writes first through the store that keeps it, in memory or in a session
-//! file, records that only the kernel writes during a run included. A [`TestStore`] hands a
-//! session's records to a function the test chooses, such as [`refuse_every_record`].
+//! 测试的会话从哪里来、保存在哪里。每个测试会话都由 agent 创建或打开，
+//! 与宿主的会话一样（[`Start`]）；有历史的会话是一个 [`Seed`]，
+//! 由测试先通过保存它的存储写入（在内存里或会话文件里），包括只有内核才会在运行中写的记录。
+//! [`TestStore`] 把会话的记录交给测试选定的函数，例如 [`refuse_every_record`]。
 
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
@@ -19,42 +18,41 @@ use zx_agent::transcript::{
 };
 use zx_util::time::now_ms;
 
-/// The header of a new session that works in the current directory.
+/// 在当前目录中工作的新会话的头部。
 pub fn header() -> TranscriptHeader {
     header_in(Path::new("."))
 }
 
-/// The header of a new session that works in `cwd`.
+/// 在 `cwd` 中工作的新会话的头部。
 pub fn header_in(cwd: &Path) -> TranscriptHeader {
     TranscriptHeader::new(cwd)
 }
 
-/// Which session the runs of a [`RunnerSetup`](crate::RunnerSetup) go to. The agent makes it
-/// as it makes a host's: it creates a new one, or opens one that the test wrote first.
+/// [`RunnerSetup`](crate::RunnerSetup) 的运行所用的会话。agent 像为宿主那样得到它：创建一个新会话，
+/// 或打开测试先写好的会话。
 pub enum Start {
-    /// A new session, which the agent creates in its store (the setup's `config.store`,
-    /// in memory unless the test sets another) with these options.
+    /// 一个新会话，由 agent 以这些选项在它的存储中创建（即设置中的 `config.store`，
+    /// 除非测试另行设置，否则在内存中）。
     New(SessionOptions),
-    /// The session `id`, which the test wrote into `store`; the agent opens it there. A
-    /// [`Seed`] converts into it.
+    /// 测试写入 `store` 的会话 `id`；agent 在那里打开它。[`Seed`] 可以转换为它。
     Open {
-        /// Where the session is kept: the agent's store.
+        /// 会话保存的位置：agent 的存储。
         store: Arc<dyn TranscriptStore>,
-        /// The session's ID.
+        /// 会话的 ID。
         id: String,
     },
 }
 
 impl Default for Start {
-    /// A new session that works in the current directory.
+    /// 在当前目录中工作的新会话。
     fn default() -> Self {
         Start::New(SessionOptions::new("."))
     }
 }
 
 impl Start {
-    /// A new session that works in the current directory, whose records go to `append`, such
-    /// as [`refuse_every_record`] or a function that hands them on; a [`TestStore`] keeps it.
+    /// 在当前目录中工作的新会话，其记录交给 `append`，例如 [`refuse_every_record`]
+    /// 或把记录转交出去的函数；由 [`TestStore`] 保存。
     pub fn with_records(append: impl Fn(u64, &str) -> anyhow::Result<()> + Send + Sync + 'static) -> Self {
         let header = header();
         let id = header.id.clone();
@@ -71,48 +69,45 @@ impl Start {
 }
 
 impl From<Seed> for Start {
-    /// The session `seed` wrote, which the agent opens once the seed has let go of it.
+    /// `seed` 写入的会话，seed 释放它之后由 agent 打开。
     fn from(seed: Seed) -> Self {
         let Seed { store, transcript } = seed;
         let id = transcript.header().id.clone();
-        // A session has one writer: the seed's goes before the agent's comes.
+        // 会话只有一个写入者：seed 的写入者离开后，agent 的才进来。
         drop(transcript);
         Start::Open { store, id }
     }
 }
 
-/// A session that a test writes before its runs, through the store that keeps it, as the
-/// runs of a host would have written it. It derefs to its [`Transcript`], to append to and
-/// to read. Given to [`RunnerSetup::session`](crate::RunnerSetup::session) (with `into()`),
-/// it lets go of the session, which the agent then opens in that store.
+/// 测试在运行之前通过保存它的存储写入的会话，就像宿主的运行写下的那样。它解引用为自己的
+/// [`Transcript`]，供追加与读取。交给 [`RunnerSetup::session`](crate::RunnerSetup::session)（用
+/// `into()`）时，它释放会话，随后 agent 在那个存储中打开它。
 pub struct Seed {
     store: Arc<dyn TranscriptStore>,
     transcript: Transcript,
 }
 
 impl Seed {
-    /// A new session with `header`, kept in memory.
+    /// 头部为 `header`、保存在内存中的新会话。
     pub async fn in_memory(header: TranscriptHeader) -> Self {
         Self::create(Arc::new(MemoryStore::default()), header)
             .await
             .expect("a new store in memory takes a session of the current format")
     }
 
-    /// A new session with `header` in `store`.
+    /// `store` 中头部为 `header` 的新会话。
     async fn create(store: Arc<dyn TranscriptStore>, header: TranscriptHeader) -> anyhow::Result<Self> {
         let transcript = Transcript::create(Arc::clone(&store), header).await?;
         Ok(Self { store, transcript })
     }
 
-    /// Append `entry` as one record, through the store that keeps the session, as a run that
-    /// stopped right after writing it leaves it: for the records that only the kernel writes,
-    /// such as the start of a tool call or of a compaction. The session is then opened again
-    /// from the store, which checks the record as it checks every record of a session it
-    /// opens; an error says why the store or that check refused it.
+    /// 通过保存会话的存储把 `entry` 作为一条记录追加，就像刚写完它就停下的运行留下的那样：
+    /// 用于只有内核才会写的记录，例如工具调用或摘要的开始记录。随后从存储重新打开会话，
+    /// 存储会像检查它打开的会话的每条记录那样检查这条记录；出错时说明存储或那项检查为什么拒绝它。
     pub async fn append_record(&mut self, entry: Entry) -> anyhow::Result<()> {
         let id = self.transcript.header().id.clone();
         let json = serde_json::to_string(&entry)?;
-        // The session's one writer lets go, so that the store takes a record from this one.
+        // 会话唯一的写入者先离开，这样存储才会接受来自这里的记录。
         let header = self.transcript.header().clone();
         drop(std::mem::replace(&mut self.transcript, Transcript::in_memory(header)));
         let loaded = self.store.open(&id).await?;
@@ -124,8 +119,7 @@ impl Seed {
         Ok(())
     }
 
-    /// Append a message long enough to be worth summarizing, as an old turn of a long
-    /// conversation; returns its entry ID, which a summary of it cites.
+    /// 追加一条足够长、值得摘要的消息，就像长对话中较早的一个回合；返回它的条目 ID，摘要会引用它。
     pub async fn append_old_observation(&mut self) -> String {
         self.transcript
             .append_message(Message::user("observed ".repeat(600)))
@@ -133,10 +127,9 @@ impl Seed {
             .expect("the session takes the message")
     }
 
-    /// Record, after the session's last record, that the call `tool_call_id` to `tool_name`
-    /// started, as [`append_record`](Self::append_record) does: what the kernel writes
-    /// before it runs a call with side effects, and what a run that crashed while the call ran
-    /// leaves behind.
+    /// 在会话的最后一条记录之后，像 [`append_record`](Self::append_record) 那样记录对 `tool_name`
+    /// 的调用 `tool_call_id` 已开始：这是内核在执行有副作用的调用之前写的内容，
+    /// 也是调用执行期间崩溃的运行留下的内容。
     pub async fn record_tool_call_started(&mut self, tool_call_id: &str, tool_name: &str) -> anyhow::Result<()> {
         let entry = Entry::ToolCallStarted(ToolCallStartedEntry {
             id: format!("started-{tool_call_id}"),
@@ -163,8 +156,7 @@ impl DerefMut for Seed {
     }
 }
 
-/// A session in memory with one old message worth summarizing and a recent input; returns
-/// the old message's entry ID.
+/// 内存中的一个会话，有一条值得摘要的旧消息和一条近期输入；返回旧消息的条目 ID。
 pub async fn seeded_session() -> (Seed, String) {
     let mut seed = Seed::in_memory(header()).await;
     let old = seed.append_old_observation().await;
@@ -172,12 +164,12 @@ pub async fn seeded_session() -> (Seed, String) {
     (seed, old)
 }
 
-/// A new session with `header` in the file `path`, through the store of that one file.
+/// 在文件 `path` 中、头部为 `header` 的新会话，通过只管这一个文件的存储创建。
 pub async fn create_session_file(path: &Path, header: TranscriptHeader) -> anyhow::Result<Seed> {
     Seed::create(Arc::new(JsonlStore::file(path)), header).await
 }
 
-/// The session in the file `path`, opened for appending through the store of that one file.
+/// 文件 `path` 中的会话，通过只管这一个文件的存储打开以追加。
 pub async fn open_session_file(path: &Path) -> anyhow::Result<Seed> {
     let id = read_session_file(path)?.header().id.clone();
     let store: Arc<dyn TranscriptStore> = Arc::new(JsonlStore::file(path));
@@ -185,8 +177,7 @@ pub async fn open_session_file(path: &Path) -> anyhow::Result<Seed> {
     Ok(Seed { store, transcript })
 }
 
-/// A snapshot of the session in the file `path`: its header and complete lines, read here
-/// and now, so that a callback, which cannot wait for a store, can read it too.
+/// 文件 `path` 中会话的快照：当场读出的头部与完整的行，这样不能等待存储的回调也能读取它。
 pub fn read_session_file(path: &Path) -> anyhow::Result<Transcript> {
     let text = std::fs::read_to_string(path)?;
     let mut lines = text.lines();
@@ -198,29 +189,27 @@ pub fn read_session_file(path: &Path) -> anyhow::Result<Transcript> {
     })
 }
 
-/// Refuses every record, like a database that no longer accepts writes: given to
-/// [`Start::with_records`], it makes a session that closes itself once the operation that
-/// tried to write ends.
+/// 拒绝每条记录，就像不再接受写入的数据库：交给 [`Start::with_records`] 时，
+/// 它构造的会话会在尝试写入的操作结束时自行关闭。
 pub fn refuse_every_record(_seq: u64, _json: &str) -> anyhow::Result<()> {
     anyhow::bail!("the database is read-only")
 }
 
-/// A store of one session whose records go to a function the test gives, such as
-/// [`refuse_every_record`] or one that sends them to a table the test reads back. The agent
-/// opens the session once, with the records the test gave; the store keeps nothing itself,
-/// so it lists no session and reads none back.
+/// 只有一个会话的存储，其记录交给测试给出的函数，例如 [`refuse_every_record`]，
+/// 或把记录发到测试会读回的表里的函数。agent 用测试给的记录打开该会话一次；存储自己什么都不保存，
+/// 所以不列出任何会话，也不读回任何会话。
 pub struct TestStore {
     loaded: LoadedTranscript,
-    /// Whether the session was opened, which it is once.
+    /// 会话是否已被打开（只会打开一次）。
     opened: AtomicBool,
     append: Append,
 }
 
-/// What a [`TestStore`] does with each record, given its `seq` and JSON.
+/// [`TestStore`] 拿到每条记录的 `seq` 与 JSON 后如何处理。
 type Append = Box<dyn Fn(u64, &str) -> anyhow::Result<()> + Send + Sync>;
 
 impl TestStore {
-    /// A store of the session `loaded`, whose records go to `append` from then on.
+    /// 会话 `loaded` 的存储，此后其记录交给 `append`。
     pub fn holding(
         loaded: LoadedTranscript,
         append: impl Fn(u64, &str) -> anyhow::Result<()> + Send + Sync + 'static,
@@ -232,7 +221,7 @@ impl TestStore {
         }
     }
 
-    /// An error unless `id` is the session this store holds.
+    /// 除非 `id` 正是本存储保存的会话，否则返回错误。
     fn holds(&self, id: &str) -> anyhow::Result<()> {
         anyhow::ensure!(id == self.loaded.header.id, "no session {id} in the store");
         Ok(())

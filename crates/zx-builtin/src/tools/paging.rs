@@ -1,8 +1,7 @@
-//! Text that a tool returns a page at a time. Each page but the last ends with a footer that
-//! names the tool, the argument that names the text, and the UTF-8 byte offset to read on
-//! from. read_output pages the results the output store keeps this way, and a host's own tool
-//! can page a file of this machine with [`read_text`] and a [`Pager`], as zx-app's read_skill
-//! does.
+//! 工具一次返回一页的文本。除最后一页外，每页末尾都有一个页脚，写明工具、指定文本的参数，
+//! 以及接着读的 UTF-8 字节偏移量。read_output 以这种方式为输出存储保存的结果翻页；
+//! 宿主自己的工具也可以用 [`read_text`] 和 [`Pager`] 为本机文件翻页，zx-app 的 read_skill
+//! 就是这样做的。
 
 use std::path::Path;
 
@@ -10,28 +9,23 @@ use super::truncate::{MAX_LINES, truncate_head};
 pub use crate::files::Links;
 use crate::files::{Unreadable, read_regular};
 
-/// How a tool returns long text a page at a time.
+/// 工具怎样一次一页地返回长文本。
 ///
-/// A page is whole lines while they fit: at most [`MAX_LINES`] of them, and at most
-/// `max_bytes` together with the footer. A line too long for a page is cut at a character
-/// boundary, and the next page goes on from there. Text that fits is returned whole, without
-/// a footer.
+/// 放得下时一页由整行组成：最多 [`MAX_LINES`] 行，连同页脚最多 `max_bytes`。
+/// 一页放不下的长行在字符边界处切开，下一页从那里接着开始。放得下的文本整体返回，不带页脚。
 #[derive(Clone, Copy, Debug)]
 pub struct Pager<'a> {
-    /// The tool the model calls to read on, such as `read_output`.
+    /// 模型接着读时调用的工具，例如 `read_output`。
     pub tool: &'a str,
-    /// The argument of that tool that names the text, and its value, such as
-    /// `("id", "<output ID>")`.
+    /// 那个工具中指定文本的参数及其值，例如 `("id", "<output ID>")`。
     pub argument: (&'a str, &'a str),
-    /// The most bytes of a page, footer included. A page holds at least one character, even
-    /// when that and the footer are more.
+    /// 一页（含页脚）的最大字节数。即使一个字符加上页脚已超出，一页也至少包含一个字符。
     pub max_bytes: usize,
 }
 
 impl Pager<'_> {
-    /// The page of `text` that starts at byte `offset`, with a footer that tells the model how
-    /// to read on when more follows. Errors, written for the model: an offset past the end of
-    /// `text` or inside a character.
+    /// `text` 从字节 `offset` 开始的一页，后面还有内容时附上告诉模型如何接着读的页脚。
+    /// 错误（写给模型看）：偏移量超出 `text` 末尾或落在一个字符中间。
     pub fn page(&self, text: &str, offset: usize) -> Result<String, String> {
         let rest = text.get(offset..).ok_or_else(|| {
             format!(
@@ -42,11 +36,11 @@ impl Pager<'_> {
         if !whole.truncated {
             return Ok(whole.text);
         }
-        // The footer is longest with the largest offset it can name.
+        // 页脚在写出它能指定的最大偏移量时最长。
         let budget = self.max_bytes.saturating_sub(self.footer(text.len()).len());
         let mut page = truncate_head(rest, MAX_LINES, budget).text;
         if page.is_empty() {
-            // Every page moves on, however small the budget.
+            // 无论预算多小，每一页都会前进。
             page = rest.chars().take(1).collect();
         }
         let footer = self.footer(offset + page.len());
@@ -54,21 +48,19 @@ impl Pager<'_> {
         Ok(page)
     }
 
-    /// The footer that tells the model to read on from byte `next`.
+    /// 告诉模型从字节 `next` 接着读的页脚。
     fn footer(&self, next: usize) -> String {
         let (name, value) = self.argument;
         format!("\n[use {} with {name}={value:?}, offset={next} to continue]", self.tool)
     }
 }
 
-/// The text of the file at `path` on this machine, read to be paged: a regular UTF-8 file of
-/// at most `max_bytes`, opened without waiting for the writer of a FIFO, and with a symbolic
-/// link in its place followed or refused as `links` says. Refuse links for a file in a
-/// directory that commands can write.
+/// 本机上 `path` 处文件的文本，读出来用于翻页：必须是不超过 `max_bytes` 的 UTF-8 普通文件，
+/// 打开时不等待 FIFO 的写入者，文件位置上的符号链接按 `links` 的设置跟随或拒绝。
+/// 对命令可写的目录中的文件，要拒绝链接。
 ///
-/// Errors, written for the model, name the path; the caller says what it was reading, as in
-/// `cannot read tool output: <error>`. Callers that must respond to cancellation race this
-/// future against their token.
+/// 错误写给模型看，其中写明路径；调用方说明自己在读什么，例如 `cannot read tool output: <error>`。
+/// 必须响应取消的调用方让这个 future 与自己的令牌竞速。
 pub async fn read_text(path: &Path, max_bytes: u64, links: Links) -> Result<String, String> {
     let bytes = read_regular(path, max_bytes, links)
         .await
@@ -93,7 +85,7 @@ mod tests {
         }
     }
 
-    /// The text of `page` and the offset its footer names, if it has one.
+    /// `page` 的文本，以及其页脚（如果有）指定的偏移量。
     fn split(page: &str) -> (&str, Option<usize>) {
         match page.split_once("\n[use read_text with name=\"notes\", offset=") {
             Some((text, footer)) => (text, footer.split(' ').next().and_then(|next| next.parse().ok())),
@@ -157,7 +149,7 @@ mod tests {
         }
     }
 
-    // Opening a directory to inspect it, as the reader does, is Unix behavior.
+    // 像读取方那样打开目录来检查它，是 Unix 的行为。
     #[cfg(unix)]
     #[tokio::test]
     async fn files_that_cannot_be_paged_are_refused_with_their_path() {
@@ -200,7 +192,7 @@ mod tests {
         let fifo = dir.path().join("fifo");
         crate::test_support::make_fifo(&fifo);
 
-        // A read that waited for a writer would never end: nothing writes.
+        // 等待写入者的读取永远不会结束：没有人写。
         let read = tokio::time::timeout(std::time::Duration::from_secs(5), read_text(&fifo, 10, Links::Follow)).await;
 
         let error = read.expect("the read waited for a writer").unwrap_err();

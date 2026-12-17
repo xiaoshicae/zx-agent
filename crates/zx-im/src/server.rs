@@ -1,24 +1,19 @@
-//! The server and its contracts: the session key, the operator's [`ServerSink`], the
-//! configuration, and the server itself.
+//! 服务端及其契约：会话键、运维人员的 [`ServerSink`]、配置，以及服务端本身。
 //!
-//! - `replies`: the texts the server posts besides the model's answers
-//! - `access`: who may use the server, which the host may replace while it runs
-//! - `shared`: what every conversation shares: settings, the agent, the run slots and the
-//!   outbound timeout
-//! - `router`: takes each platform event and hands it to its conversation's worker
-//! - `worker`: one conversation: its session, its runs and what waits for them
-//! - `admission`: how much input a conversation may have waiting at once
-//! - `outlet`: where a conversation posts, and the session it holds
-//! - `render`: the text that says how a conversation's work ended
-//! - `approval`: approval requests of a run, as cards in the conversation
-//! - `progress`: what a run tells its conversation while it goes on: its approvals, and the
-//!   answers it goes on from
-//! - `status`: the status message of each run, kept so that a restart can replace it
-//! - `received`: each message's receipt until it is handled, and what an earlier process
-//!   left pending in the backlog
-//! - `trigger`: conversations the server starts without a message, and the handle that asks
-//!   for them
-//! - `usage`: what the work of a day may use, in all and in each chat, and what it used
+//! - `replies`：服务端在模型回答之外发出的文案
+//! - `access`：谁可以使用服务端，宿主可以在运行期间替换
+//! - `shared`：所有对话共用的部分：设置、agent、运行名额与出站超时
+//! - `router`：接收每个平台事件，交给其对话的 worker
+//! - `worker`：一个对话：它的会话、它的运行，以及等待这些运行的输入
+//! - `admission`：一个对话同时可以有多少输入在等待
+//! - `outlet`：对话往哪里发消息，以及它持有的会话
+//! - `render`：说明对话的工作如何结束的文字
+//! - `approval`：一次运行的审批请求，以对话中的卡片呈现
+//! - `progress`：运行进行中告诉其对话的内容：它的审批，以及它接着继续的回答
+//! - `status`：每次运行的状态消息，保存下来以便重启后替换
+//! - `received`：每条消息在处理完之前的回执，以及早先的进程留在 backlog 中未处理的内容
+//! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
+//! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
 
 mod access;
 mod admission;
@@ -65,31 +60,28 @@ const DEFAULT_MAX_CONVERSATIONS: NonZeroUsize = NonZeroUsize::new(128).expect("1
 const DEFAULT_PENDING_MESSAGES: NonZeroUsize = NonZeroUsize::new(32).expect("32 is not zero");
 const DEFAULT_PENDING_BYTES: NonZeroUsize = NonZeroUsize::new(256 * 1024).expect("256 KiB is not zero");
 const DEFAULT_IDLE: Duration = Duration::from_secs(30 * 60);
-/// Two messages of text (`platform::MAX_TEXT_CHARS` each): a longer answer is read better as
-/// a file than as a run of messages.
+/// 两条文本消息（每条 `platform::MAX_TEXT_CHARS`）：更长的回答作为文件读起来比一串消息更好。
 const DEFAULT_LONG_ANSWER_CHARS: NonZeroUsize = NonZeroUsize::new(8000).expect("8000 is not zero");
 
-/// One conversation, with a session of its own: a direct chat, or a thread in a group.
+/// 一个对话，有自己的会话：一个私聊，或群里的一个线程。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SessionKey {
     pub platform: String,
     pub chat: ChatId,
-    /// The thread in a group; `None` for a direct chat, which is one conversation as a whole.
+    /// 群里的线程；私聊为 `None`，整个私聊就是一个对话。
     pub thread: Option<ThreadId>,
 }
 
-/// The labels of a conversation's sessions: its platform, its chat, and its thread, which is
-/// empty for a direct chat.
+/// 对话的会话所带的标签：它的平台、它的聊天，以及它的线程（私聊为空）。
 const PLATFORM_LABEL: &str = "im.platform";
 const CHAT_LABEL: &str = "im.chat";
 const THREAD_LABEL: &str = "im.thread";
 
 impl SessionKey {
-    /// The labels of this conversation's sessions, whatever store the agent keeps them in:
-    /// the server gives them to each session it creates for the conversation, and finds the
-    /// conversation's sessions again by asking for them
-    /// ([`TranscriptQuery`](zx_agent::transcript::TranscriptQuery)). A direct chat has
-    /// an empty thread label, so that asking for its sessions never finds a thread's.
+    /// 本对话的会话所带的标签，不管 agent 把会话存在哪种存储里：
+    /// 服务端把它们交给为这个对话创建的每个会话，
+    /// 并通过按标签查询来重新找到对话的会话（[`TranscriptQuery`](zx_agent::transcript::TranscriptQuery)）。
+    /// 私聊的线程标签为空，这样查询它的会话时永远不会找到某个线程的会话。
     pub fn labels(&self) -> BTreeMap<String, String> {
         let thread = self.thread.as_ref().map(|thread| thread.0.clone());
         BTreeMap::from([
@@ -99,8 +91,8 @@ impl SessionKey {
         ])
     }
 
-    /// The conversation whose sessions carry `labels`, as [`labels`](Self::labels) gives them;
-    /// `None` for a session of something else.
+    /// 会话带有 `labels`（形如 [`labels`](Self::labels) 给出的）的那个对话；对于其他用途的会话为
+    /// `None`。
     pub(crate) fn of_labels(labels: &BTreeMap<String, String>) -> Option<Self> {
         let thread = labels.get(THREAD_LABEL)?;
         Some(Self {
@@ -110,7 +102,7 @@ impl SessionKey {
         })
     }
 
-    /// Where the server posts for this conversation: the direct chat, or the thread.
+    /// 服务端为这个对话发消息的地方：私聊，或线程。
     pub(crate) fn destination(&self) -> Destination {
         Destination {
             chat: self.chat.clone(),
@@ -119,128 +111,112 @@ impl SessionKey {
     }
 }
 
-/// Receives what the server reports besides chat messages. Called from the server's tasks;
-/// must return promptly.
+/// 接收服务端在聊天消息之外报告的内容。在服务端的任务里调用；必须尽快返回。
 pub trait ServerSink: Send + Sync {
     fn emit(&self, event: &ServerEvent);
 }
 
-/// Something for the operator.
+/// 给运维人员的事项。
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerEvent {
-    /// An approval ended: who decided what.
+    /// 一次审批结束了：谁做了什么决定。
     Approval(ApprovalRecord),
-    /// An idle conversation released its session; the next message opens it again.
+    /// 一个空闲的对话释放了它的会话；下一条消息会再次打开它。
     Released { key: SessionKey },
-    /// A message meant for the bot came from a chat the server does not serve and got
-    /// [`Replies::unauthorized`]: where it came from and who wrote it, the IDs that adding the
-    /// chat to [`ServerConfig::served_chats`] or the person to [`ServerConfig::approvers`]
-    /// takes.
+    /// 一条发给机器人的消息来自服务端不服务的聊天，得到了 [`Replies::unauthorized`]：它来自哪里、
+    /// 谁写的，即把该聊天加进 [`ServerConfig::served_chats`] 或把这个人加进
+    /// [`ServerConfig::approvers`] 所需的 ID。
     Unauthorized { key: SessionKey, user: UserId },
-    /// A [`Trigger`] of `source` opened the thread of the conversation `key`, which now
-    /// answers its prompt.
+    /// `source` 的一个 [`Trigger`] 开启了对话 `key` 的线程，该对话正在回答它的提示词。
     Triggered { key: SessionKey, source: String },
-    /// A failure nobody in the chat sees, such as a reply that could not be posted.
+    /// 聊天里没人看得到的失败，例如没能发出的回复。
     Failed { key: Option<SessionKey>, error: String },
-    /// A run of a conversation ended: what the operator's metrics count.
+    /// 一个对话的一次运行结束了：运维人员的指标所统计的内容。
     Ran(RunRecord),
 }
 
-/// One ended run of a conversation, a prompt's or `/compact`'s, with what it used.
+/// 一个对话结束的一次运行（提示词的或 `/compact` 的），连同它的用量。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunRecord {
     pub key: SessionKey,
     pub end: RunEnd,
-    /// Model requests made, summary requests and failed attempts included.
+    /// 发出的模型请求数，包括摘要请求与失败的尝试。
     pub model_requests: u32,
-    /// What its responses used, those of failed attempts and summaries included.
+    /// 它的各次回应的用量，包括失败的尝试与摘要的回应。
     pub usage: Usage,
-    /// From its start, once it had a run slot, to its end, in milliseconds.
+    /// 从拿到运行名额后开始到结束的时长，单位毫秒。
     pub duration_ms: u64,
 }
 
-/// What a run of a conversation was, and how it ended.
+/// 对话的一次运行是什么，以及如何结束。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RunEnd {
-    /// A run that answered what people asked, as its report states its end.
+    /// 回答人们提问的一次运行，按其报告所述的结束方式。
     Prompt(RunOutcome),
-    /// The summary that `/compact` asked for.
+    /// `/compact` 请求的摘要。
     Compaction(compaction::Outcome),
 }
 
-/// One ended approval.
+/// 一次已结束的审批。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalRecord {
     pub key: SessionKey,
     pub tool_call_id: String,
     pub tool: String,
-    /// The card; `None` when none was posted, for example because posting failed.
+    /// 卡片；没有发出卡片时为 `None`，例如发送失败。
     pub approval_id: Option<ApprovalId>,
-    /// Who clicked; `None` when nobody decided: timeout, cancellation or a failure.
+    /// 谁点击的；没有人做决定时为 `None`：超时、取消或失败。
     pub user: Option<UserId>,
     pub result: ApprovalResult,
-    /// When it ended, in milliseconds since the Unix epoch.
+    /// 结束的时刻，自 Unix 纪元以来的毫秒数。
     pub ended_ms: u64,
 }
 
-/// Who may use the server, where its sessions work and how much it runs at once. [`Default`]
-/// sets the limits the program `zx-im` has unless its im.toml sets them
-/// (docs/CONFIGURATION.md).
+/// 谁可以使用服务端、它的会话在哪里工作，以及它同时运行多少。[`Default`] 设置的是程序 `zx-im` 在
+/// im.toml 没有设置时所用的上限（docs/CONFIGURATION.md）。
 pub struct ServerConfig {
-    /// Where the session of a new conversation works, and goes on working when it is
-    /// opened again; the current directory by default.
+    /// 新对话的会话在哪里工作，再次打开时也继续在那里工作；默认为当前目录。
     pub cwd: PathBuf,
-    /// Chats the server answers in, per platform. A message from another chat gets
-    /// [`Replies::unauthorized`] and nothing else. [`Server::access`] replaces this list and
-    /// [`approvers`](Self::approvers) while the server runs.
+    /// 服务端在其中回答的聊天，按平台区分。来自其他聊天的消息只得到 [`Replies::unauthorized`]。
+    /// [`Server::access`] 在服务端运行期间替换这个名单与 [`approvers`](Self::approvers)。
     pub served_chats: Vec<(String, ChatId)>,
-    /// Users whose clicks decide approvals, per platform, in the chats without approvers of
-    /// their own ([`chats`](Self::chats)). A click by anyone else gets
-    /// [`Replies::not_approver`] and decides nothing.
+    /// 在没有自己审批人的聊天里（[`chats`](Self::chats)），其点击能决定审批的用户，按平台区分。
+    /// 其他人点击只得到 [`Replies::not_approver`]，不决定任何事。
     pub approvers: Vec<(String, UserId)>,
-    /// Chats among [`served_chats`](Self::served_chats) with an agent, approvers or a daily
-    /// limit of their own. [`Server::new`] refuses one that is not among them, and one given
-    /// twice. The settings of a chat that the lists later lose ([`Access::replace`]) go unused.
+    /// [`served_chats`](Self::served_chats) 中有自己的 agent、审批人或每日上限的聊天。
+    /// [`Server::new`] 拒绝不在其中的聊天，以及给出两次的聊天。
+    /// 之后从名单中去掉的聊天（[`Access::replace`]），其设置不再用到。
     pub chats: Vec<ChatConfig>,
-    /// Conversations that may run at once; the others wait in arrival order.
+    /// 可以同时运行的对话数；其余的按到达顺序等待。
     pub max_running: NonZeroUsize,
-    /// Conversations served at once: running, waiting for a run slot, or idle until their
-    /// session is released. A message that would start one more is not accepted
-    /// ([`Replies::overloaded`]).
+    /// 同时服务的对话数：正在运行、在等运行名额，或空闲直到会话被释放。
+    /// 会再开一个对话的消息不被接受（[`Replies::overloaded`]）。
     pub max_conversations: NonZeroUsize,
-    /// Messages, other than its commands, that a conversation may have pending at once: from
-    /// their arrival until its session records them or they are dropped. One more is not
-    /// accepted.
+    /// 一个对话同时可以有多少条待处理的消息（命令除外）：从到达起，直到会话把它们记录下来或丢弃。
+    /// 再多一条就不被接受。
     pub max_pending_messages: NonZeroUsize,
-    /// UTF-8 bytes of text that a conversation's pending messages may hold together, and so
-    /// the most one message may hold.
+    /// 一个对话的待处理消息合计可以有多少 UTF-8 文本字节，因而也是单条消息的上限。
     pub max_pending_bytes: NonZeroUsize,
-    /// How long a conversation may go without input before its session is released.
+    /// 对话多久没有输入后释放它的会话。
     pub idle: Duration,
-    /// An answer of more characters than this is posted as a Markdown file, `answer.md`, with
-    /// [`Replies::answer_attached`] in the place of its text; as text when the file cannot be
-    /// posted ([`ImChannel::send_file`]).
+    /// 超过这个字符数的回答以 Markdown 文件 `answer.md` 发出，原文的位置换成
+    /// [`Replies::answer_attached`]；文件发不出时以文本发出（[`ImChannel::send_file`]）。
     pub long_answer_chars: NonZeroUsize,
-    /// What the work of all chats may use in a day. Once it is used up, a message or `/compact`
-    /// that would start work gets [`Replies::daily_limit`], and a trigger is reported instead
-    /// of opening a thread. The day's usage is counted in memory, and kept in
-    /// [`usage_store`](Self::usage_store) when there is one.
+    /// 所有聊天的工作一天可以用多少。用完后，会开始工作的消息或 `/compact` 得到
+    /// [`Replies::daily_limit`]，触发则只报告、不开线程。当天的用量在内存中统计，有
+    /// [`usage_store`](Self::usage_store) 时也存进去。
     pub daily: DailyLimit,
-    /// Keeps what the work of each day used, so that a restart counts the day on, and so does
-    /// the replica that takes over ([`UsageStore`]); read as the server starts. `None`, the
-    /// default, counts in memory only: a restart starts the day over.
+    /// 保存每天的工作用量，让重启后、以及接手的副本接着统计当天（[`UsageStore`]）；
+    /// 服务端启动时读取。默认为 `None`，只在内存中统计：重启后当天从头算起。
     pub usage_store: Option<Arc<dyn UsageStore>>,
     pub replies: Replies,
-    /// Keeps the status of each run while it runs, so that a crash or a kill does not leave
-    /// threads saying that the work goes on.
+    /// 在每次运行期间保存其状态，这样崩溃或被杀掉时不会留下一直说工作还在进行的线程。
     ///
-    /// The next start replaces those statuses with [`Replies::interrupted`]. `None`, the
-    /// default, keeps nothing; the program `zx-im` keeps them where it keeps the sessions:
-    /// in files under its session directory, or in Postgres.
+    /// 下次启动时把这些状态替换为 [`Replies::interrupted`]。默认为 `None`，什么也不保存；程序
+    /// `zx-im` 把它们存在存放会话的地方：会话目录下的文件，或 Postgres。
     pub statuses: Option<Arc<dyn StatusStore>>,
-    /// Keeps each message from its arrival until it is handled, and knows a message delivered
-    /// again ([`Backlog`]). [`MemoryBacklog`] by default, which keeps nothing across a restart;
-    /// the program `zx-im` keeps its backlog where it keeps the sessions.
+    /// 从每条消息到达起保存它直到处理完，并识别出重复投递的消息（[`Backlog`]）。默认为
+    /// [`MemoryBacklog`]，重启后什么也不保留；程序 `zx-im` 把 backlog 存在存放会话的地方。
     pub backlog: Arc<dyn Backlog>,
 }
 
@@ -266,82 +242,69 @@ impl Default for ServerConfig {
     }
 }
 
-/// What a chat the server serves has of its own, in place of what [`ServerConfig`] gives
-/// every chat: such as an agent that only reads, with fewer approvers, in a chat about
-/// production.
+/// 服务端所服务的某个聊天自己的设置，取代 [`ServerConfig`] 给所有聊天的设置：
+/// 例如在讨论生产环境的聊天里用一个只读的 agent，审批人也更少。
 pub struct ChatConfig {
     pub platform: String,
     pub chat: ChatId,
-    /// The agent whose sessions the chat's conversations are, in place of the server's. It
-    /// keeps them in the store of the server's agent, where the server looks for the
-    /// session of each conversation as it starts.
+    /// 该聊天的对话所属会话的 agent，取代服务端的 agent。它把会话存在服务端 agent 的存储里，
+    /// 服务端启动时就在那里查找每个对话的会话。
     pub agent: Option<Agent>,
-    /// The users whose clicks decide approvals in the chat, on its platform, in place of
-    /// [`ServerConfig::approvers`].
+    /// 在该聊天里（在其平台上）其点击能决定审批的用户，取代 [`ServerConfig::approvers`]。
     pub approvers: Option<Vec<UserId>>,
-    /// What the work of the chat may use in a day, within [`ServerConfig::daily`].
+    /// 该聊天的工作一天可以用多少，在 [`ServerConfig::daily`] 以内。
     pub daily: DailyLimit,
 }
 
-/// Answers chat messages, one session per conversation, as a person in the chat would.
+/// 像聊天里的一个人那样回答聊天消息，每个对话一个会话。
 ///
-/// The sessions are the agent's, or in a chat with an agent of its own, that agent's
-/// ([`ServerConfig::chats`]): it chooses the model, tools, policies and limits, and keeps
-/// the sessions in its store, where [`SessionKey::labels`] marks those of a conversation.
-/// Their approvals must wait for the host
-/// ([`ApprovalMode::Wait`](zx_agent::policy::ApprovalMode::Wait)): the server posts a card for
-/// each request in the conversation and resolves it when an approver clicks. A session that
-/// cannot be opened is reported to the conversation after [`Replies::cannot_open`]; the next
-/// message tries again.
+/// 会话属于该 agent，在有自己 agent 的聊天里则属于那个 agent（[`ServerConfig::chats`]）：
+/// 由它选择模型、工具、策略与上限，并把会话存在它的存储里，其中 [`SessionKey::labels`]
+/// 标出属于某个对话的会话。
+/// 这些会话的审批必须等待宿主（[`ApprovalMode::Wait`](zx_agent::policy::ApprovalMode::Wait)）：
+/// 服务端在对话里为每个请求发一张卡片，审批人点击时解决该请求。打不开的会话会在
+/// [`Replies::cannot_open`] 之后报告给对话；下一条消息会再试。
 ///
-/// - A direct chat is one conversation. `/new` alone starts a new session for the
-///   conversation at once, and the earlier ones are kept: a run in progress is cancelled
-///   first, and what is asked before that run has ended is answered in the new session.
-/// - In a group, a message that mentions the bot starts a thread under it, and each thread
-///   is a conversation. The first mention in a thread someone else started reads what was
-///   said there before ([`ImChannel::thread_history`]), unless `/new` came first.
-/// - In a thread the bot takes part in, a message is answered when it mentions the bot, or
-///   when it comes from the person the bot just answered, mentions no one, and nobody else
-///   spoke in between. Other messages there are only recorded, for the next answer.
-///   Messages from a group reach the model with their sender's name.
-/// - A conversation that is already running takes the messages it answers as steering, and
-///   acknowledges them ([`ImChannel::acknowledge`]).
-/// - `/cancel` alone cancels the conversation's run.
-/// - At most [`ServerConfig::max_running`] conversations run at once.
-/// - Approval requests become cards; a click by an approver decides, and the card shows the
-///   result however the approval ended.
-/// - A [`Trigger`] starts a conversation without a message ([`Server::triggers`]): its post
-///   in a chat the server serves opens a thread, where its prompt is asked. It counts toward
-///   [`ServerConfig::max_conversations`] like a mention, and is not kept in the backlog: one
-///   not started before the stop is lost.
-/// - Once the day's usage of all chats or of a chat is used up ([`ServerConfig::daily`],
-///   [`ChatConfig::daily`]), no work starts there: a message or `/compact` gets
-///   [`Replies::daily_limit`], and a trigger is reported. Work in progress finishes.
-/// - Each call to a channel but [`ImChannel::run`], and each call to
-///   [`ServerConfig::statuses`], to [`ServerConfig::usage_store`] and to the
-///   [`ServerConfig::backlog`] but [`Backlog::keep`], may take 30 seconds; one that takes
-///   longer counts as failed. A call of a built-in platform waits out rate limits for less,
-///   20 seconds in all, so that a call the platform limits fails as rate limited, not as slow.
+/// - 一个私聊是一个对话。单独发 `/new` 立即为这个对话开始一个新会话，之前的会话保留：
+///   进行中的运行先被取消，在那次运行结束前提的问题在新会话里回答。
+/// - 在群里，@ 机器人的消息会在其下开一个线程，每个线程是一个对话。在别人开的线程里第一次 @
+///   机器人时，会读取那里之前说过的内容（[`ImChannel::thread_history`]），除非之前先发了 `/new`。
+/// - 在机器人参与的线程里，一条消息在 @ 了机器人时得到回答；或者它来自机器人刚回答过的人、没有 @
+///   任何人、且中间没有别人说话时也得到回答。那里的其他消息只记录下来，供下次回答使用。
+///   来自群的消息带着发送人的名字交给模型。
+/// - 已在运行的对话把它要回答的消息作为插话接收，并确认收到（[`ImChannel::acknowledge`]）。
+/// - 单独发 `/cancel` 取消对话的运行。
+/// - 最多同时运行 [`ServerConfig::max_running`] 个对话。
+/// - 审批请求变成卡片；审批人点击即做出决定，不管审批如何结束，卡片都显示结果。
+/// - [`Trigger`] 不经消息开始一个对话（[`Server::triggers`]）：
+///   它在服务端所服务的聊天里发的消息开出一个线程，在其中提出它的提示词。它与一次 @ 一样计入
+///   [`ServerConfig::max_conversations`]，不存进 backlog：停机前没有开始的触发会丢失。
+/// - 所有聊天或某个聊天当天的用量用完后（[`ServerConfig::daily`]、[`ChatConfig::daily`]），
+///   那里不再开始工作：消息或 `/compact` 得到 [`Replies::daily_limit`]，触发则被报告。
+///   进行中的工作会完成。
+/// - 对通道除 [`ImChannel::run`] 以外的每次调用，以及对 [`ServerConfig::statuses`]、
+///   [`ServerConfig::usage_store`] 和对 [`ServerConfig::backlog`] 除 [`Backlog::keep`]
+///   以外的每次调用，最多可以用 30 秒；更久就算失败。内置平台的调用等待限频的时间更短，合计 20 秒，
+///   这样被平台限频的调用以限频而非太慢的原因失败。
 pub struct Server {
     config: ServerConfig,
     agent: Agent,
     sink: Arc<dyn ServerSink>,
-    /// The handle [`triggers`](Self::triggers) hands out clones of, and what they send.
+    /// [`triggers`](Self::triggers) 分发其克隆的句柄，以及这些克隆发送的内容。
     triggers: Triggers,
     triggered: mpsc::Receiver<Trigger>,
-    /// The lists of `config`, which [`access`](Self::access) hands out to replace.
+    /// `config` 的名单，[`access`](Self::access) 把它分发出去供替换。
     access: Access,
 }
 
 impl Server {
-    /// A server for `config` whose conversations are sessions of `agent`, but in the chats
-    /// with an agent of their own, and which reports to `sink`.
+    /// 按 `config` 运行的服务端，其对话是 `agent` 的会话（有自己 agent 的聊天除外），并向 `sink`
+    /// 报告。
     ///
-    /// A configuration error when [`ServerConfig::idle`] is zero, or a chat with settings of
-    /// its own ([`ServerConfig::chats`]) is not among [`ServerConfig::served_chats`], or is
-    /// given more than once. The lists are checked here, as the server is made with them, and
-    /// not again: a chat that [`Access::replace`] takes off them afterwards, before or while
-    /// the server runs, only leaves its settings unused.
+    /// [`ServerConfig::idle`] 为零，或有自己设置的聊天（[`ServerConfig::chats`]）不在
+    /// [`ServerConfig::served_chats`] 中，或给出了不止一次时，返回配置错误。名单在这里、
+    /// 用它们创建服务端时检查，之后不再检查：之后（服务端运行前或运行中）被 [`Access::replace`]
+    /// 从名单中去掉的聊天，只是不再用到它的设置。
     pub fn new(mut config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
         if config.idle.is_zero() {
             return Err(ImError::Config("the idle time must be greater than zero".into()));
@@ -362,36 +325,32 @@ impl Server {
         })
     }
 
-    /// Where the host asks this server for conversations it starts without a message, such
-    /// as on a timer or for an alert ([`Trigger`]). Those asked for before [`run`](Self::run)
-    /// wait for it; once the server has stopped, [`Triggers::start`] returns false.
+    /// 宿主在这里请求本服务端不经消息开始对话，例如定时或为一条告警（[`Trigger`]）。在
+    /// [`run`](Self::run) 之前请求的会等它开始；服务端停止后，[`Triggers::start`] 返回 false。
     pub fn triggers(&self) -> Triggers {
         self.triggers.clone()
     }
 
-    /// Where the host replaces, before the server runs and while it does, the chats it
-    /// answers in and the users whose clicks decide approvals ([`Access::replace`]), such as
-    /// when its configuration changes.
+    /// 宿主在这里替换服务端在其中回答的聊天，以及其点击能决定审批的用户（[`Access::replace`]），
+    /// 服务端运行前和运行中都可以，例如配置变化时。
     pub fn access(&self) -> Access {
         self.access.clone()
     }
 
-    /// Serve `channels` until `cancel` is triggered or a channel fails.
+    /// 服务 `channels`，直到 `cancel` 被触发或某个通道失败。
     ///
-    /// Stopping cancels the runs and waits until each conversation has posted how it ended,
-    /// [`Replies::stopped`] for a cancelled run. A message not handled by then, waiting for a
-    /// run slot, steered into a run that did not take it in, or received during the stop,
-    /// stays pending in the [`backlog`](ServerConfig::backlog). A channel's error is then
-    /// returned. Two channels with the same platform name are a configuration error.
+    /// 停止时取消各次运行，并等每个对话都发出了结束方式（被取消的运行发 [`Replies::stopped`]）。
+    /// 到那时还没处理的消息，无论在等运行名额、作为插话发进运行却没被接收，还是停机期间收到的，
+    /// 都留在 [`backlog`](ServerConfig::backlog) 中待处理。随后返回通道的错误。
+    /// 两个通道的平台名相同属于配置错误。
     ///
-    /// As the server starts, it handles what the backlog holds pending, in the order kept,
-    /// before anything new. With [`ServerConfig::statuses`], the statuses an earlier process
-    /// left behind are read before anything is received, then replaced with
-    /// [`Replies::interrupted`] while the server runs: each is tried once and then forgotten.
-    /// The stop gives up on the rest, which stay for the next start.
+    /// 服务端启动时，先按保存的顺序处理 backlog 中待处理的内容，再处理新的。有
+    /// [`ServerConfig::statuses`] 时，在接收任何内容之前读取早先的进程留下的状态，
+    /// 然后在服务端运行期间替换为 [`Replies::interrupted`]：每个只试一次，然后忘掉。
+    /// 停机时放弃剩下的，它们留到下次启动。
     pub async fn run(self, channels: Vec<Arc<dyn ImChannel>>, cancel: &CancellationToken) -> Result<(), ImError> {
         distinct_platforms(&channels)?;
-        // The server's own handle goes, so that triggers fail once the router is gone.
+        // 服务端自己的句柄在这里丢弃，这样 router 不在之后触发就会失败。
         let Server {
             config,
             agent,
@@ -404,9 +363,9 @@ impl Server {
         let shared = Arc::new(Shared::new(config, agent, access, Arc::clone(&sink)));
         shared.index_sessions().await?;
         shared.load_usage().await?;
-        // Read before any run can start, so that no status of this process is among them.
+        // 在任何运行能开始之前读取，这样其中不会有本进程的状态。
         let left = left_behind(&shared).await;
-        // Read before any channel runs, so that nothing kept by this process is among them.
+        // 在任何通道运行之前读取，这样其中不会有本进程存的内容。
         let pending = left_pending(&shared, backlog.as_ref()).await;
         let stop = cancel.child_token();
         let replacing = tokio::spawn(replace_left_behind(
@@ -427,8 +386,7 @@ impl Server {
         });
         router.replay(pending);
         let result = router.run().await;
-        // Every receipt is gone with the router: the task completes what was handled before
-        // the stop, and ends.
+        // 所有回执随 router 一起消失：任务把停机前处理完的消息标为完成，然后结束。
         if let Err(error) = completing.await {
             sink.emit(&ServerEvent::Failed {
                 key: None,
@@ -439,7 +397,7 @@ impl Server {
     }
 }
 
-/// An error when a chat of `chats` is not among those `served`, or is given more than once.
+/// `chats` 中的某个聊天不在 `served` 中，或给出了不止一次时返回错误。
 fn served_once(chats: &[ChatConfig], served: &Access) -> Result<(), ImError> {
     let mut seen = HashSet::new();
     for ChatConfig { platform, chat, .. } in chats {
@@ -457,7 +415,7 @@ fn served_once(chats: &[ChatConfig], served: &Access) -> Result<(), ImError> {
     Ok(())
 }
 
-/// An error when two of `channels` have the same platform name.
+/// `channels` 中有两个平台名相同时返回错误。
 fn distinct_platforms(channels: &[Arc<dyn ImChannel>]) -> Result<(), ImError> {
     let mut platforms = HashSet::new();
     for channel in channels {

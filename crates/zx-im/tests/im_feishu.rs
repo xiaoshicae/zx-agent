@@ -1,7 +1,5 @@
-//! The Feishu channel against a fake open platform: the long connection (pings, pongs,
-//! acknowledgements, fragments, redeliveries, reconnection), messages and card clicks,
-//! tokens, replies in topics, edits, cards, rate limits, the images of messages, files posted
-//! and the stop.
+//! 对接假开放平台的飞书通道：长连接（ping、pong、确认、分片、重投、重连）、消息与卡片点击、token、
+//! 话题内回复、编辑、卡片、限频、消息中的图片、发出的文件，以及停机。
 
 mod common;
 
@@ -33,7 +31,7 @@ fn channel(fake: &FakeFeishu) -> Arc<FeishuChannel> {
     Arc::new(FeishuChannel::new(config(fake)).unwrap())
 }
 
-/// A channel that passes each error it reports on as text.
+/// 把报告的每个错误都作为文本转交的通道。
 fn reporting_channel(fake: &FakeFeishu) -> (Arc<FeishuChannel>, mpsc::UnboundedReceiver<String>) {
     let (reported, reports) = mpsc::unbounded_channel();
     let mut config = config(fake);
@@ -68,12 +66,12 @@ fn received(event: &Value) -> Vec<u8> {
     payload("im.message.receive_v1", event)
 }
 
-/// A message from ou_u1 in a group that mentions the bot.
+/// ou_u1 在群里发的、@ 了机器人的消息。
 fn message(id: &str, at: Destination, text: &str) -> Inbound {
     said(id, at, ChatKind::Group, Addressee::Bot, text)
 }
 
-/// A message from ou_u1 in the direct chat oc_d.
+/// ou_u1 在私聊 oc_d 中发的消息。
 fn direct(id: &str, text: &str) -> Inbound {
     said(id, at("oc_d", None), ChatKind::Direct, Addressee::Bot, text)
 }
@@ -240,7 +238,7 @@ async fn a_message_that_cannot_be_kept_is_reported_and_left_unacknowledged() {
     let mut socket = fake.socket().await;
     let kept = text_message("om_1", "oc_d", "p2p", None, "keep me", &json!([]));
     socket.send(&TestFrame::event("f1", 1, 0, &received(&kept))).await;
-    // An event with no message to keep is acknowledged; the first one was not.
+    // 没有消息要保存的事件也会确认；第一个事件没有确认。
     let other = payload("im.chat.updated_v1", &json!({}));
     socket.send(&TestFrame::event("f2", 1, 0, &other)).await;
     assert_eq!(socket.receive_data().await.header("message_id"), Some("f2"));
@@ -265,7 +263,7 @@ async fn a_fragmented_event_is_joined_and_acknowledged_once() {
     let ack = socket.receive_data().await;
     assert_eq!((ack.header("message_id"), ack.header("seq")), (Some("f9"), Some("0")));
     assert_eq!(running.next().await, direct("om_1", "joined"));
-    // The next data frame is the acknowledgement of a later event: the first fragment had none.
+    // 下一个数据帧是后一个事件的确认：第一个分片没有得到确认。
     let later = text_message("om_2", "oc_d", "p2p", None, "later", &json!([]));
     socket.send(&TestFrame::event("f10", 1, 0, &received(&later))).await;
     assert_eq!(socket.receive_data().await.header("message_id"), Some("f10"));
@@ -311,7 +309,7 @@ async fn a_pong_can_shorten_the_ping_interval() {
         ..TestFrame::default()
     };
     socket.send(&pong).await;
-    // Without the new interval the next ping would come after 120 seconds.
+    // 没有新的间隔时，下一次 ping 要在 120 秒后才来。
     assert_eq!(socket.receive().await.header("type"), Some("ping"));
     running.stop().await.unwrap();
 }
@@ -327,7 +325,7 @@ async fn a_refused_endpoint_stops_the_channel_with_a_configuration_error() {
     }
 }
 
-/// The configuration error of a channel made with the settings that `set` changes.
+/// 用 `set` 修改过的设置建出的通道所报的配置错误。
 fn refused(set: impl FnOnce(&mut FeishuConfig)) -> String {
     let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into());
     set(&mut config);
@@ -372,11 +370,11 @@ async fn a_dropped_connection_is_opened_again() {
 
 #[tokio::test]
 async fn a_silent_connection_is_reported_and_opened_again() {
-    // Pings every second: three seconds of silence end the connection.
+    // 每秒 ping 一次：静默三秒即结束连接。
     let mut fake = FakeFeishu::start(1).await;
     let (channel, mut reports) = reporting_channel(&fake);
     let running = run_channel(channel, WAIT);
-    // Answers nothing, not even the pings.
+    // 什么都不回，连 ping 也不回。
     let first = fake.socket().await;
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("silent"), "{report}");
@@ -391,7 +389,7 @@ async fn a_lost_connection_is_reported_and_opened_again() {
     let mut fake = FakeFeishu::start(120).await;
     let (channel, mut reports) = reporting_channel(&fake);
     let running = run_channel(channel, WAIT);
-    // Gone without a close frame.
+    // 没有发关闭帧就断开了。
     drop(fake.socket().await);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("lost"), "{report}");
@@ -627,7 +625,7 @@ async fn a_busy_endpoint_is_reported_and_retried() {
     let running = run_channel(channel, WAIT);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("code 1"), "{report}");
-    // The next attempt connects.
+    // 下一次尝试连上了。
     fake.socket().await;
     running.stop().await.unwrap();
 }
@@ -638,7 +636,7 @@ async fn a_frame_that_cannot_be_decoded_is_reported_and_the_connection_goes_on()
     let (channel, mut reports) = reporting_channel(&fake);
     let mut running = run_channel(channel, WAIT);
     let mut socket = fake.socket().await;
-    // Wire type 3, which the frame codec does not read.
+    // wire type 3，帧编解码器不读这种类型。
     socket.send_bytes(vec![0x0b]).await;
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("malformed frame"), "{report}");
@@ -654,7 +652,7 @@ async fn stopping_does_not_wait_for_a_connection_being_opened() {
     let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into());
     config.api_base = format!("http://{address}");
     config.token_url = format!("http://{address}/oauth/v3/token");
-    // Longer than the test waits, so that only the stop can end the attempt in time.
+    // 比测试等待的时间长，这样只有停机能及时结束这次尝试。
     config.request_timeout = 3 * WAIT;
     let running = run_channel(Arc::new(FeishuChannel::new(config).unwrap()), WAIT);
     connections.recv().await.unwrap();
@@ -673,7 +671,7 @@ async fn stopping_closes_the_connection() {
     assert!(socket.closed_by_client().await);
 }
 
-/// The direct message `id` of ou_u1 of the kind `kind` with `content`.
+/// ou_u1 的私聊消息 `id`，类型为 `kind`，内容为 `content`。
 fn direct_of_kind(id: &str, kind: &str, content: &Value) -> Value {
     let mut event = text_message(id, "oc_d", "p2p", None, "", &json!([]));
     event["message"]["message_type"] = json!(kind);
@@ -681,7 +679,7 @@ fn direct_of_kind(id: &str, kind: &str, content: &Value) -> Value {
     event
 }
 
-/// The image `key`, as the channel passes it on.
+/// 图片 `key`，按通道转交时的样子。
 fn image(key: &str) -> ImageRef {
     ImageRef {
         key: key.into(),
@@ -740,7 +738,7 @@ async fn an_image_and_rich_text_are_passed_on_with_their_images() {
     running.stop().await.unwrap();
 }
 
-/// The message `om_1` of the direct chat, whose images are fetched.
+/// 私聊中的消息 `om_1`，要下载它的图片。
 fn posted() -> MessageRef {
     MessageRef {
         at: at("oc_d", None),
@@ -776,8 +774,8 @@ async fn an_image_feishu_refuses_or_one_too_large_is_an_error() {
     );
 }
 
-/// A message as the message APIs give it: `id`, sent at `sent_ms` by `sender`, of `kind` with
-/// `content`, mentioning `mentions`.
+/// 消息 API 给出的一条消息：`id`，由 `sender` 在 `sent_ms` 发出，类型为 `kind`，内容为 `content`，@
+/// 了 `mentions`。
 fn listed(id: &str, sent_ms: &str, sender: Value, kind: &str, content: &Value, mentions: Value) -> Value {
     let mut item = json!({
         "message_id": id, "create_time": sent_ms, "msg_type": kind, "chat_id": "oc_1", "deleted": false,
@@ -788,34 +786,34 @@ fn listed(id: &str, sent_ms: &str, sender: Value, kind: &str, content: &Value, m
     item
 }
 
-/// [`listed`] for a text message.
+/// 文本消息的 [`listed`]。
 fn listed_text(id: &str, sent_ms: &str, sender: Value, text: &str, mentions: Value) -> Value {
     listed(id, sent_ms, sender, "text", &json!({"text": text}), mentions)
 }
 
-/// A person as the sender of a message, by open_id.
+/// 作为消息发送人的一个人，以 open_id 标识。
 fn person(open_id: &str) -> Value {
     json!({"id": open_id, "id_type": "open_id", "sender_type": "user", "tenant_key": "t1"})
 }
 
-/// An app as the sender of a message, by App ID.
+/// 作为消息发送人的一个应用，以 App ID 标识。
 fn app(app_id: &str) -> Value {
     json!({"id": app_id, "id_type": "app_id", "sender_type": "app", "tenant_key": "t1"})
 }
 
-/// A mention of the bot as the message APIs give it: by its open_id, with no type.
+/// 消息 API 给出的对机器人的 @：以它的 open_id 标识，不带类型。
 fn listed_bot_mention() -> Value {
     json!([{"key": "@_user_1", "id": "ou_bot", "id_type": "open_id", "name": "zx", "tenant_key": "t1"}])
 }
 
-/// An answer of the message APIs with these messages.
+/// 消息 API 返回这些消息的应答。
 fn messages(items: Vec<Value>) -> Answer {
     let mut answer = json!({"code": 0, "msg": "success", "data": {"has_more": false}});
     answer["data"]["items"] = Value::Array(items);
     Answer::Json(answer)
 }
 
-/// The mention of the bot `id` posted in the group oc_1 itself.
+/// 直接发在群 oc_1 里（不在线程中）、@ 了机器人的消息 `id`。
 fn group_mention(id: &str) -> MessageRef {
     MessageRef {
         at: at("oc_1", None),
@@ -842,7 +840,7 @@ async fn a_group_is_read_before_a_mention_up_to_its_time() {
     fake.script(
         "list",
         vec![messages(vec![
-            // The latest first, as asked.
+            // 按请求的那样，最新的在前。
             listed_text("om_after", "1700000000900", person("ou_u2"), "just after", json!([])),
             mention,
             listed_text(
@@ -873,8 +871,8 @@ async fn a_group_is_read_before_a_mention_up_to_its_time() {
         ])],
     );
     let read = channel(&fake).chat_history(&group_mention("om_m"), 50).await.unwrap();
-    // What came after the mention within its second, the mention, this app's own answer, the
-    // recalled message and the image are left out; another app's message is never for the bot.
+    // @ 之后同一秒内到达的消息、@ 本身、本应用自己的回答、撤回的消息与图片都被略去；
+    // 其他应用的消息从来不是给机器人的。
     assert_eq!(
         read,
         [
@@ -904,7 +902,7 @@ async fn a_group_read_before_a_mention_gives_its_latest_messages_up_to_the_limit
             listed_text("om_1", "0", person("ou_u1"), "first", json!([])),
         ])],
     );
-    // The fake gives the mention as sent at 0.
+    // 假平台给出的 @ 发送时间为 0。
     let read = channel(&fake).chat_history(&group_mention("om_0"), 2).await.unwrap();
     let ids: Vec<&str> = read.iter().map(|said| said.id.0.as_str()).collect();
     assert_eq!(ids, ["om_2", "om_3"]);
@@ -928,7 +926,7 @@ async fn a_topic_is_read_from_its_root_oldest_first() {
             ),
             listed_text("om_2", "1700000000200", app("cli_test"), "an earlier answer", json!([])),
             listed_text("om_1", "1700000000100", person("ou_u3"), "me too", json!([])),
-            // Read by itself, the root is not read twice.
+            // 根消息单独读取，不读两遍。
             root,
         ])],
     );
@@ -967,7 +965,7 @@ async fn a_reply_outside_topics_reads_only_its_root() {
 #[tokio::test]
 async fn a_group_feishu_refuses_to_list_is_an_error_with_its_code() {
     let fake = FakeFeishu::start(120).await;
-    // As without the permission to read every group message.
+    // 与没有读取所有群消息的权限时相同。
     fake.script("list", vec![Answer::Code(230_027)]);
     let refused = channel(&fake)
         .chat_history(&group_mention("om_0"), 50)
@@ -1003,7 +1001,7 @@ async fn without_the_bots_open_id_no_message_read_is_taken_as_meant_for_it() {
     );
 }
 
-/// A Markdown file named in Chinese, as people name theirs.
+/// 用中文命名的 Markdown 文件，就像人们给自己的文件起名那样。
 fn report() -> Attachment {
     Attachment {
         name: "报告.md".into(),

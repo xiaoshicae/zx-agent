@@ -1,8 +1,8 @@
-//! Helpers on a type's default value.
+//! 与类型默认值有关的辅助。
 
-/// Whether `value` is its type's default: for a field that
-/// `#[serde(skip_serializing_if = "zx_util::default::is_default")]` leaves out of a record
-/// while it holds the default, such as a zero count or a setting that was not changed.
+/// `value` 是否为其类型的默认值：供字段用
+/// `#[serde(skip_serializing_if = "zx_util::default::is_default")]` 在取默认值时不写进记录，
+/// 例如为零的计数或没有改过的设置。
 pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }

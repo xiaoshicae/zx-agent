@@ -1,13 +1,12 @@
-//! The options a provider records with each request
-//! ([`Provider::provider_options`](crate::Provider::provider_options)), and reading them back to
-//! rebuild the request's body for the request audit.
+//! provider
+//! 随每个请求记录的选项（[`Provider::provider_options`](crate::Provider::provider_options)），
+//! 以及把它们读回，为请求审计重建请求体。
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// What is recorded with each request: which conversion turned the transcript into a body,
-/// then its options, side by side in one object.
+/// 随每个请求记录的内容：哪种转换把会话记录变成了请求体，以及该转换的选项，并列在同一个对象里。
 #[derive(Serialize)]
 struct Record<'a, O> {
     format: &'a str,
@@ -16,17 +15,16 @@ struct Record<'a, O> {
     options: &'a O,
 }
 
-/// The conversion a record names. Read apart from the options, which may refuse a field they
-/// do not know: serde cannot do that for a flattened value.
+/// 记录中指明的转换。与选项分开读取，因为选项可能拒绝它不认识的字段：对展平的值，serde
+/// 做不到这一点。
 #[derive(Deserialize)]
 struct Conversion {
     format: String,
     version: u32,
 }
 
-/// `options` as recorded with each request: `format` and `version`, which name the
-/// conversion that writes the body, beside the fields of `options`. Fails for options that do
-/// not serialize to a JSON object.
+/// 随每个请求记录的 `options`：指明写出请求体的转换的 `format` 与 `version`，与 `options`
+/// 的字段并列。选项不能序列化为 JSON 对象时失败。
 pub fn record_options<O: Serialize>(format: &str, version: u32, options: &O) -> serde_json::Result<Value> {
     serde_json::to_value(Record {
         format,
@@ -35,9 +33,8 @@ pub fn record_options<O: Serialize>(format: &str, version: u32, options: &O) -> 
     })
 }
 
-/// The options of a `recorded` value that [`record_options`] wrote for the conversion
-/// `format` at `version`. Fails for another conversion, any other version and options that
-/// `O` does not take, rather than apply a different conversion.
+/// [`record_options`] 为 `version` 版本的转换 `format` 写出的 `recorded` 值中的选项。转换不同、
+/// 版本不同或选项不被 `O` 接受时失败，而不是套用另一种转换。
 pub fn recorded_options<O: DeserializeOwned>(format: &str, version: u32, recorded: &Value) -> Result<O, String> {
     let conversion = Conversion::deserialize(recorded).map_err(|error| error.to_string())?;
     if conversion.format != format {

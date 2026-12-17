@@ -1,7 +1,7 @@
-//! Retry decisions and backoff (pi: packages/ai/src/utils/retry.ts; the jitter follows
-//! provider-retry.ts; the defaults are those of coding-agent/src/core/settings-defaults.ts).
+//! 重试的判断与退避（pi: packages/ai/src/utils/retry.ts；抖动沿用 provider-retry.ts；默认值取自
+//! coding-agent/src/core/settings-defaults.ts）。
 //!
-//! The decisions read the [`ProviderErrorKind`] of a failed message, as that type says.
+//! 判断依据失败消息的 [`ProviderErrorKind`]，如该类型所述。
 
 use std::time::Duration;
 
@@ -9,24 +9,23 @@ use zx_util::random::random_fraction;
 
 use crate::{AssistantMessage, ProviderErrorKind, StopReason};
 
-/// How often and how patiently to retry failed responses.
+/// 失败的响应重试几次、等多久。
 #[derive(Clone, Debug)]
 pub struct RetryPolicy {
-    /// Retries after the first attempt. 0 disables retrying.
+    /// 第一次尝试之后的重试次数。0 表示不重试。
     pub max_retries: u32,
-    /// The delay before the first retry, doubled for each one after it.
+    /// 第一次重试前的延迟，之后每次翻倍。
     pub base_delay: Duration,
-    /// The longest wait before a retry: a longer backoff is cut to it, and a server that asks
-    /// for a longer wait is not retried ([`wait_beyond_limit`](Self::wait_beyond_limit)).
+    /// 重试前最长的等待：更长的退避被截到这个值，
+    /// 服务端要求更长的等待时不重试（[`wait_beyond_limit`](Self::wait_beyond_limit)）。
     pub max_delay: Duration,
-    /// How much of a backoff is taken off at random, at most: 0.25 shortens each wait by up
-    /// to a quarter, so that clients that failed together do not retry together. 0 waits
-    /// exactly the backoff. A server's `Retry-After` is kept as it is.
+    /// 退避中随机减去的比例上限：0.25 让每次等待最多缩短四分之一，使一起失败的客户端不会一起重试。0
+    /// 表示精确等待退避时长。服务端的 `Retry-After` 保持原样。
     pub jitter: f64,
 }
 
 impl Default for RetryPolicy {
-    /// 3 retries, a 2 s base delay, a 60 s cap and up to a quarter of jitter.
+    /// 重试 3 次，基础延迟 2 秒，上限 60 秒，抖动最多四分之一。
     fn default() -> Self {
         Self {
             max_retries: 3,
@@ -38,28 +37,27 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// The nominal delay before the `retry`th retry (1-based): `base * 2^(retry-1)`, capped.
+    /// 第 `retry` 次重试（从 1 起）前的名义延迟：`base * 2^(retry-1)`，有上限。
     fn delay(&self, retry: u32) -> Duration {
         let factor = 2u32.saturating_pow(retry.saturating_sub(1));
         self.base_delay.saturating_mul(factor).min(self.max_delay)
     }
 
-    /// The wait before the `retry`th retry: the nominal delay with jitter taken off, or the
-    /// server's `Retry-After` when that is longer; never above `max_delay`.
+    /// 第 `retry` 次重试前的等待：名义延迟减去抖动，或服务端的 `Retry-After`（更长时）；从不超过
+    /// `max_delay`。
     pub fn delay_for(&self, retry: u32, message: &AssistantMessage) -> Duration {
         let hint = asked_wait(message).unwrap_or(Duration::ZERO);
         self.jittered(self.delay(retry)).max(hint).min(self.max_delay)
     }
 
-    /// The wait that `message`'s server asks for before it is asked again (`Retry-After`),
-    /// when that is longer than `max_delay`: a sooner retry would most likely be refused the
-    /// same way, so the failure stands (pi: `maxRetryDelayMs`).
+    /// `message` 的服务端要求再次请求前等待的时间（`Retry-After`），比 `max_delay` 长时才有：
+    /// 提前重试很可能以同样方式被拒绝，所以失败成立（pi: `maxRetryDelayMs`）。
     pub fn wait_beyond_limit(&self, message: &AssistantMessage) -> Option<Duration> {
         asked_wait(message).filter(|asked| *asked > self.max_delay)
     }
 
-    /// `delay` shortened by a random share of at most `jitter`; a jitter that is not a number
-    /// takes nothing off, as `clamp` would keep it and `mul_f64` panic on it.
+    /// `delay` 减去一个不超过 `jitter` 的随机比例；`jitter` 不是数字时不减，因为 `clamp` 会保留它，
+    /// 而 `mul_f64` 会因它 panic。
     fn jittered(&self, delay: Duration) -> Duration {
         let jitter = if self.jitter.is_nan() {
             0.0
@@ -71,7 +69,7 @@ impl RetryPolicy {
     }
 }
 
-/// The wait that the server of the failed `message` asks for before it is asked again.
+/// 失败的 `message` 的服务端要求再次请求前等待的时间。
 fn asked_wait(message: &AssistantMessage) -> Option<Duration> {
     message
         .provider_error
@@ -80,8 +78,7 @@ fn asked_wait(message: &AssistantMessage) -> Option<Duration> {
         .map(Duration::from_millis)
 }
 
-/// The kind of failure that ended `message`: `None` when it did not fail, was cancelled, or
-/// failed in a way its provider did not classify.
+/// 结束 `message` 的失败种类：没有失败、被取消或以 provider 没有归类的方式失败时为 `None`。
 fn failure_kind(message: &AssistantMessage) -> Option<ProviderErrorKind> {
     if message.stop_reason != StopReason::Error {
         return None;
@@ -89,9 +86,8 @@ fn failure_kind(message: &AssistantMessage) -> Option<ProviderErrorKind> {
     message.provider_error.as_ref().map(|error| error.kind)
 }
 
-/// Whether asking again may get past a failed response: one that was rate limited, found the
-/// service unavailable, lost its connection or timed out. Nothing else is retried, a failure
-/// its provider did not classify included.
+/// 再请求一次能否越过失败的响应：被限频、服务不可用、连接中断或超时的响应。其他都不重试，包括
+/// provider 没有归类的失败。
 pub fn is_retryable(message: &AssistantMessage) -> bool {
     match failure_kind(message) {
         Some(
@@ -113,10 +109,8 @@ pub fn is_retryable(message: &AssistantMessage) -> bool {
     }
 }
 
-/// Whether a failed response says the request was too long for the model's context
-/// ([`ProviderErrorKind::ContextOverflow`]): a smaller context may fix it, repeating the
-/// request never does. Silent overflow, where a service truncates the input instead of
-/// failing, is not detected.
+/// 失败的响应是否说明请求超出了模型的上下文（[`ProviderErrorKind::ContextOverflow`]）：
+/// 缩小上下文可能解决，重复请求从来不能。不检测静默溢出，即服务截断输入而不报失败的情形。
 pub fn is_context_overflow(message: &AssistantMessage) -> bool {
     failure_kind(message) == Some(ProviderErrorKind::ContextOverflow)
 }
@@ -126,14 +120,14 @@ mod tests {
     use super::*;
     use crate::ProviderError;
 
-    /// A failed message whose provider reported `error`.
+    /// provider 报告了 `error` 的失败消息。
     fn failed(error: impl Into<ProviderError>) -> AssistantMessage {
         let mut message = AssistantMessage::failure("p", "m", StopReason::Error, "failed");
         message.provider_error = Some(error.into());
         message
     }
 
-    /// Asked for a retry after `retry_after_ms`, as a rate limited response says.
+    /// 要求在 `retry_after_ms` 后重试，与被限频的响应所说的一样。
     fn hinted(retry_after_ms: u64) -> AssistantMessage {
         failed(ProviderError {
             status: Some(429),
@@ -170,7 +164,7 @@ mod tests {
             policy.wait_beyond_limit(&hinted(120_000)),
             Some(Duration::from_secs(120))
         );
-        // Up to the limit, the wait is waited.
+        // 不超过上限时，照要求的时长等待。
         assert_eq!(policy.wait_beyond_limit(&hinted(60_000)), None);
         assert_eq!(policy.delay_for(1, &hinted(60_000)), Duration::from_secs(60));
         assert_eq!(policy.wait_beyond_limit(&failed(ProviderErrorKind::RateLimited)), None);

@@ -1,4 +1,4 @@
-//! Session-host summaries, task request accounting and cancellation.
+//! 会话宿主的摘要、任务请求的计数与取消。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -97,7 +97,7 @@ async fn automatic_compaction_counts_against_task_request_budget_and_usage() {
     assert_eq!(provider.requests().len(), 2);
     let messages = runner.transcript().messages();
     assert_eq!(provider.requests()[1].messages, messages[..messages.len() - 1]);
-    // The summary request counts against the budget, but only the task request is a step.
+    // 摘要请求计入预算，但只有任务请求算一个步骤。
     let steps: Vec<_> = events
         .events()
         .iter()
@@ -236,7 +236,7 @@ async fn sdk_defaults_do_not_make_summary_requests() {
     .await;
     assert_eq!(runner.run("go").await.outcome, RunOutcome::Completed);
     assert_eq!(provider.requests().len(), 1);
-    // Request checkpoints are always written; no compaction record may appear.
+    // 请求检查点总会写入；不能出现摘要记录。
     assert!(runner.transcript().entries().iter().all(|entry| matches!(
         entry,
         Entry::Message(_) | Entry::RequestConfig(_) | Entry::RequestStarted(_)
@@ -305,7 +305,7 @@ async fn a_repeated_compaction_reads_the_previous_summary_and_what_followed_it()
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Noop);
     runner.run("new task").await;
-    // The second summary may cite what the first one cited, which it does not read again.
+    // 第二次摘要可以引用第一次引用过的内容，而不必再读一遍。
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     let requests = provider.requests();
     let source = serde_json::to_string(&requests[2].messages).unwrap();
@@ -313,7 +313,7 @@ async fn a_repeated_compaction_reads_the_previous_summary_and_what_followed_it()
     assert!(source.contains("Old observation"), "{source}");
     assert!(source.contains("new task"), "{source}");
     assert!(!source.contains("observed observed"), "{source}");
-    // The session rebuilds the request as it was sent.
+    // 会话按发送时的样子重建请求。
     assert_eq!(replayed_requests(&runner.transcript()), requests);
 }
 
@@ -338,7 +338,7 @@ async fn the_latest_summary_covers_a_boundary_before_its_own_when_an_edit_omits_
     .await;
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     drop(runner);
-    // A hook may omit any message, the one the summary keeps from too.
+    // 钩子可以省略任何消息，包括摘要保留下来的那条。
     let mut seed = open_session_file(&path).await.unwrap();
     seed.append_context_edit(&boundary, None).await.unwrap();
     let (runner, _) = RunnerSetup {
@@ -348,7 +348,7 @@ async fn the_latest_summary_covers_a_boundary_before_its_own_when_an_edit_omits_
     .build()
     .await;
 
-    // What is before "next task" is what the summary stands for already.
+    // "next task" 之前的内容已经由摘要代表。
     let report = runner.compact().await.unwrap();
 
     assert_eq!(report.outcome, Outcome::Noop, "{report:?}");
@@ -379,8 +379,7 @@ async fn a_failed_automatic_summary_leaves_the_context_and_the_run_goes_on_witho
         .build()
         .await;
         let report = runner.run("continue").await;
-        // The summary is neither retried nor taken for the task's answer: the task request
-        // follows it, with the context as it was.
+        // 摘要既不重试，也不当作任务的回答：摘要之后接着发任务请求，上下文保持原样。
         assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
         assert_eq!(report.final_text, "answered");
         assert_eq!(report.model_requests, 2);
@@ -419,7 +418,7 @@ async fn a_run_whose_summary_failed_does_not_summarize_before_its_later_requests
 
     let report = runner.run("continue").await;
 
-    // One summary, then both task steps, though the context stays over the trigger.
+    // 一次摘要，然后是两个任务步骤，尽管上下文仍超过触发值。
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "answered");
     assert_eq!(provider.requests().len(), 3);
@@ -440,7 +439,7 @@ async fn a_summary_citing_a_record_it_did_not_read_fails_as_an_invalid_answer() 
     let report = runner.compact().await.unwrap();
 
     assert_eq!(report.outcome, Outcome::Failed);
-    // The answer is at fault, so the error does not blame the session for refusing a record.
+    // 错在回答，所以报错不会归咎于会话拒绝了一条记录。
     assert_eq!(
         report.error.as_deref(),
         Some("summary reference \"unknown\" is not in the source messages")
@@ -450,7 +449,7 @@ async fn a_summary_citing_a_record_it_did_not_read_fails_as_an_invalid_answer() 
 #[tokio::test]
 async fn a_fact_citing_a_record_it_read_drops_a_mistyped_reference_beside_it() {
     let (seed, old) = seeded_session().await;
-    // As a model wrote it in a real session: the right ID and a mistyped copy of it.
+    // 照搬模型在一次真实会话里写的：正确的 ID，以及抄错的一份。
     let answer = json!({
         "facts": [{"text": "Old observation", "sourceEntryIds": [old, "mistyped"]}],
         "inferences": [],
@@ -530,7 +529,7 @@ async fn a_failed_automatic_summary_is_not_paid_for_again_on_the_next_prompt() {
 
 #[tokio::test]
 async fn the_pause_survives_a_run_whose_future_is_dropped() {
-    /// Holds the input "hold" forever, after telling the test it is waiting.
+    /// 告诉测试它在等待之后，永远扣住输入 "hold"。
     struct Hold(Arc<tokio::sync::Notify>);
 
     #[async_trait]
@@ -567,7 +566,7 @@ async fn the_pause_survives_a_run_whose_future_is_dropped() {
     let first = runner.run("continue").await;
     assert_eq!(first.final_text, "first answer", "{first:?}");
     {
-        // Dropped while its input waits in a hook, before it reaches the summary step.
+        // 在输入还停在钩子里、尚未到达摘要步骤时被丢弃。
         let held = runner.run("hold");
         tokio::pin!(held);
         tokio::select! {
@@ -584,14 +583,14 @@ async fn the_pause_survives_a_run_whose_future_is_dropped() {
 async fn a_successful_manual_summary_resumes_automatic_summaries() {
     let (seed, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([
-        // The automatic attempt fails and pauses automatic summaries; the run goes on.
+        // 自动摘要失败，自动摘要随之暂停；运行继续。
         FauxStep::text("not JSON"),
         FauxStep::text("first answer"),
-        // A manual summary succeeds.
+        // 手动摘要成功。
         FauxStep::text(summary_json(&old)),
-        // A long answer grows the context over the trigger again.
+        // 一个长回答再次让上下文超过触发值。
         FauxStep::text("y".repeat(3000)),
-        // The next automatic attempt is made instead of being skipped, and fails again.
+        // 下一次自动摘要照常进行而不是被跳过，并再次失败。
         FauxStep::text("not JSON"),
         FauxStep::text("last answer"),
     ]));
@@ -619,13 +618,12 @@ async fn a_successful_manual_summary_resumes_automatic_summaries() {
 async fn a_paused_automatic_summary_is_tried_again_once_the_context_has_grown() {
     let (seed, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([
-        // The automatic attempt fails and pauses automatic summaries; the run goes on.
+        // 自动摘要失败，自动摘要随之暂停；运行继续。
         FauxStep::text("not JSON"),
         FauxStep::text("first answer"),
-        // Less than what one compaction frees: still paused. A long answer then grows the
-        // context by more than that.
+        // 增长少于一次摘要能腾出的量：仍然暂停。随后一个长回答让上下文增长超过这个量。
         FauxStep::text("y".repeat(3000)),
-        // The next automatic attempt is made and succeeds.
+        // 下一次自动摘要照常进行并成功。
         FauxStep::text(summary_json(&old)),
         FauxStep::text("last answer"),
     ]));
@@ -665,7 +663,7 @@ async fn an_input_over_the_trigger_with_nothing_to_summarize_goes_to_the_model_w
     .await;
     let input = "界".repeat(1000);
     let report = runner.run(input.as_str()).await;
-    // No summary could bring it under the trigger; the model alone can say it is too long.
+    // 没有哪个摘要能让它降到触发值以下；只有模型能判断它是否太长。
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "answered");
     assert_eq!(report.model_requests, 1);
@@ -777,7 +775,7 @@ async fn a_context_plan_that_edits_a_summary_is_rejected_before_any_edit_is_writ
     .await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Failed);
-    // A hook rejection, decided while validating the plan, not a failed session write.
+    // 这是校验计划时作出的钩子拒绝，不是会话写入失败。
     let error = report.error.unwrap();
     assert!(error.contains("transform_context"), "{error}");
     assert!(!error.contains("cannot persist"), "{error}");
@@ -891,8 +889,8 @@ async fn a_summary_over_its_byte_limit_is_not_kept() {
     assert!(runner.transcript().latest_compaction().is_none());
 }
 
-/// Compact the seeded session once. The model answers with the blocks `answer` makes from
-/// the ID of the old entry; the result tells whether the session now has a summary.
+/// 对预置的会话做一次摘要。模型的回答是 `answer` 根据旧条目的 ID 生成的块；
+/// 结果表示会话现在是否有摘要。
 async fn compact_answering(answer: impl FnOnce(&str) -> Vec<ContentBlock>) -> (Report, bool) {
     let (seed, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::Respond {
@@ -911,8 +909,7 @@ async fn compact_answering(answer: impl FnOnce(&str) -> Vec<ContentBlock>) -> (R
     (report, summarized)
 }
 
-/// A server streams about a token per event. The summary's limit is on its text, not on the
-/// events that carry it.
+/// 服务器大约每个事件流出一个 token。摘要的上限针对它的文本，而不是承载文本的事件。
 #[tokio::test]
 async fn a_summary_streamed_in_small_pieces_is_measured_by_its_text() {
     let (report, summarized) = compact_answering(|old| {
@@ -923,8 +920,7 @@ async fn a_summary_streamed_in_small_pieces_is_measured_by_its_text() {
         })
         .to_string();
         assert!(answer.len() < 4 * 1024);
-        // One event per character: each, encoded as a stream event, takes more than 25
-        // bytes, over 64 KiB in all.
+        // 每个字符一个事件：每个事件编码成流事件后超过 25 字节，总共超过 64 KiB。
         answer
             .chars()
             .map(|piece| ContentBlock::Text { text: piece.into() })
@@ -936,12 +932,12 @@ async fn a_summary_streamed_in_small_pieces_is_measured_by_its_text() {
     assert!(summarized);
 }
 
-/// Reasoning that a model streams before its answer is not part of the summary.
+/// 模型在回答之前流出的推理不属于摘要。
 #[tokio::test]
 async fn reasoning_before_a_summary_does_not_count_toward_its_size_limit() {
     let (report, summarized) = compact_answering(|old| {
         vec![
-            // 125 KiB, more than a summary may take.
+            // 125 KiB，超过摘要允许的大小。
             ContentBlock::Thinking {
                 thinking: "Considering the records. ".repeat(5 * 1024),
                 signature: Some("reasoning_content".into()),
@@ -1004,7 +1000,7 @@ fn invalid_budgets_are_rejected_before_use() {
 
 #[test]
 fn a_trigger_whose_first_summary_cannot_be_read_is_rejected() {
-    // A summary reads what precedes the kept recent messages, at most 2 MiB.
+    // 摘要读取保留的近期消息之前的内容，最多 2 MiB。
     let keep = 64 * 1024;
     let readable = Config {
         trigger_bytes: Some(2 * 1024 * 1024 + keep),
@@ -1056,7 +1052,7 @@ async fn one_prompt_whose_tool_calls_pass_the_trigger_is_compacted_within_its_tu
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": text})),
         FauxStep::tool_call("c2", "echo", json!({"text": text})),
-        // The second result takes the context over the trigger: the summary comes first.
+        // 第二个结果让上下文超过触发值：先做摘要。
         FauxStep::compute(|request| FauxStep::text(zx_testing::summary_of_the_source(request))),
         FauxStep::text("done"),
     ]));
@@ -1077,15 +1073,15 @@ async fn one_prompt_whose_tool_calls_pass_the_trigger_is_compacted_within_its_tu
     assert!(events.kinds().contains(&"compaction_end"), "{:?}", events.kinds());
     let requests = provider.requests();
     assert!(requests[2].tools.is_empty(), "the third request is the summary's");
-    // What the model is asked after it: the prompt as it was sent, the summary of what the
-    // turn did before, and the latest exchange.
+    // 摘要之后向模型提问的内容：按发送时的样子的提示词、本回合之前所做之事的摘要，
+    // 以及最近一轮交互。
     let context = summarize(&requests[3].messages);
     assert_eq!(context.len(), 4, "{context:?}");
     assert_eq!(context[0], "user:go");
     assert!(context[1].starts_with("user:<context_summary>"), "{}", context[1]);
     assert_eq!(context[2], "assistant:calls[c2]");
     assert!(context[3].starts_with("tool:c2=xxx"), "{}", context[3]);
-    // The session alone rebuilds every request, the summary's and the one after it included.
+    // 每个请求都只由会话重建，摘要请求及其后的请求也不例外。
     assert_eq!(replayed_requests(&runner.transcript()), requests);
 }
 
@@ -1125,7 +1121,7 @@ fn each_planted_fact_of_the_scripted_session_first_appears_in_its_round() {
         assert!(fact.stated_in(fact.text), "{} states itself", fact.id);
         let first = (1..=ROUNDS).find(|n| stated(fact, *n));
         assert_eq!(first, Some(fact.round), "{}", fact.id);
-        // Otherwise a summary could state it again after its replacement.
+        // 否则摘要可能在事实被替换之后又把它说一遍。
         if let Some(by) = fact.replacement() {
             let after = (by.round + 1..=ROUNDS).find(|n| stated(fact, *n));
             assert_eq!(after, None, "{} after its replacement {}", fact.id, by.id);
@@ -1133,16 +1129,14 @@ fn each_planted_fact_of_the_scripted_session_first_appears_in_its_round() {
     }
 }
 
-/// A summarizer that knows the planted facts. It states each one that a record it reads
-/// states, unless the input also states its replacement: citing that record, or, when the
-/// record is a previous summary, the records that summary cites for the fact.
+/// 一个知道预置事实的摘要器。它读到的记录陈述了哪个事实，它就陈述哪个，除非输入里也有该事实的替换：
+/// 陈述时引用那条记录；那条记录是之前的摘要时，引用该摘要为这个事实引用的记录。
 fn oracle(request: &Request) -> FauxStep {
     let Message::User(UserMessage { content, .. }) = &request.messages[1] else {
         panic!("a summary request ends with its input");
     };
     let records: Vec<Value> = serde_json::from_str(content).unwrap();
-    // The text of each record, without its entry ID and timestamps, whose digits could
-    // match a planted number.
+    // 每条记录的文本，不含条目 ID 与时间戳，因为其中的数字可能与预置的数字相同。
     let texts: Vec<(&Value, String)> = records
         .iter()
         .map(|record| {
@@ -1162,8 +1156,8 @@ fn oracle(request: &Request) -> FauxStep {
     FauxStep::text(json!({"facts": facts, "inferences": ["A scripted incident"], "plans": ["Continue"]}).to_string())
 }
 
-/// What a fact that the record `id` with `text` states cites: the record, or, when it is a
-/// summary, the IDs it lists after the fact (`- text [id, ...]`).
+/// 文本为 `text` 的记录 `id` 所陈述的事实引用什么：引用这条记录；记录是摘要时，引用它在事实后列出的
+/// ID（`- text [id, ...]`）。
 fn cited(id: &Value, text: &str, fact: &Planted) -> Vec<Value> {
     if !text.starts_with("<context_summary>") {
         return vec![id.clone()];
@@ -1183,7 +1177,7 @@ async fn the_evaluation_scores_a_summarizer_that_keeps_every_fact_as_keeping_the
 
     let evaluation = evaluate(provider, "faux-model", Config::default(), dir.path()).await;
 
-    // Captured; shown when an assertion fails.
+    // 捕获下来；断言失败时显示。
     evaluation.print("faux-model");
     for (index, round) in evaluation.rounds.iter().enumerate() {
         let round_number = index + 1;
@@ -1200,7 +1194,7 @@ async fn the_evaluation_scores_a_summarizer_that_keeps_every_fact_as_keeping_the
             "round {round_number}"
         );
     }
-    // 24 planted facts, 6 of them replaced.
+    // 24 个预置事实，其中 6 个被替换。
     assert_eq!(evaluation.rounds[ROUNDS - 1].expected, 18);
     assert_eq!(evaluation.facts.len(), 18);
 }

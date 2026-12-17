@@ -1,6 +1,5 @@
-//! The Slack channel against a fake Slack: Socket Mode messages and clicks, acknowledgement,
-//! deduplication, reconnection, credential errors, posting, cards, rate limits, the images of
-//! messages, files posted, the way through a proxy and the stop.
+//! 对接假 Slack 的 Slack 通道：Socket Mode 的消息与点击、确认、去重、重连、凭据错误、发消息、卡片、
+//! 限频、消息中的图片、发出的文件、经代理的连接，以及停机。
 
 mod common;
 
@@ -41,7 +40,7 @@ fn channel(slack: &FakeSlack) -> Arc<SlackChannel> {
     channel_with(slack, Duration::ZERO)
 }
 
-/// A channel for `config` that passes each error it reports on as text.
+/// 为 `config` 建的、把报告的每个错误都作为文本转交的通道。
 fn reporting(mut config: SlackConfig) -> (Arc<SlackChannel>, mpsc::UnboundedReceiver<String>) {
     let (reported, reports) = mpsc::unbounded_channel();
     config.on_error = Some(Arc::new(move |error: &ImError| {
@@ -76,17 +75,17 @@ fn direct(ts: &str, extra: Value) -> Value {
     event(&message)
 }
 
-/// A message from U1 in a channel that mentions the bot.
+/// U1 在频道里发的、@ 了机器人的消息。
 fn message(ts: &str, at: Destination, text: &str) -> Inbound {
     said(ts, at, ChatKind::Group, Addressee::Bot, text)
 }
 
-/// A message from U1 in the direct chat D1.
+/// U1 在私聊 D1 中发的消息。
 fn direct_message(ts: &str, text: &str) -> Inbound {
     said(ts, at("D1", None), ChatKind::Direct, Addressee::Bot, text)
 }
 
-/// The message `ts` from U1 at `at`, in a chat of kind `chat`, addressed to `addressee`.
+/// U1 在 `at` 发出的消息 `ts`，位于 `chat` 类的聊天中，发给 `addressee`。
 fn said(ts: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, text: &str) -> Inbound {
     Inbound::Message {
         id: MessageId(ts.into()),
@@ -139,7 +138,7 @@ async fn the_web_api_and_the_socket_mode_connection_go_through_the_proxy_with_it
     assert_eq!(running.next().await, message("1.000100", at("C1", None), "hi"));
     running.stop().await.unwrap();
 
-    // `bot:p@ss`, the user and password of the proxy's URL, decoded.
+    // `bot:p@ss`，代理 URL 中的用户名与密码，已解码。
     let credentials = Some("Basic Ym90OnBAc3M=".to_string());
     let asked = proxy.asked();
     let api_call = format!("POST {}/auth.test", slack.api_base);
@@ -232,7 +231,7 @@ async fn a_message_that_cannot_be_kept_is_reported_and_left_unacknowledged() {
     socket
         .send(envelope("e1", "events_api", &mention("5.1", None, "<@UBOT> keep me")))
         .await;
-    // An envelope with no message to keep is acknowledged; the first one was not.
+    // 没有消息要保存的信封也会确认；第一个信封没有确认。
     socket
         .send(envelope("e2", "events_api", &direct("5.2", json!({"bot_id": "BBOT"}))))
         .await;
@@ -284,7 +283,7 @@ async fn a_click_finds_its_thread_in_the_button_value() {
     let mut slack = FakeSlack::start().await;
     let mut running = run_channel(channel(&slack), WAIT);
     let mut socket = slack.socket().await;
-    // Only fields the block_actions reference documents: no thread anywhere but the value.
+    // 只有 block_actions 参考文档记载的字段：除了值以外，哪里都没有线程。
     let click = json!({
         "type": "block_actions",
         "user": {"id": "U2"},
@@ -310,7 +309,7 @@ async fn an_event_without_its_wrapper_is_passed_on_too() {
     let mut slack = FakeSlack::start().await;
     let mut running = run_channel(channel(&slack), WAIT);
     let mut socket = slack.socket().await;
-    // The Socket Mode page's own example puts the bare event in the payload.
+    // Socket Mode 页面自己的示例把裸事件放在 payload 里。
     let bare = json!({"type": "app_mention", "user": "U1", "text": "<@UBOT> bare", "ts": "4.5", "channel": "C1"});
     socket.send(envelope("e1", "events_api", &bare)).await;
     assert_eq!(running.next().await, message("4.5", at("C1", None), "bare"));
@@ -436,7 +435,7 @@ async fn an_approval_card_has_two_buttons_that_carry_the_approval_id() {
         .iter()
         .map(|button| (button["action_id"].as_str().unwrap(), button["value"].as_str().unwrap()))
         .collect();
-    // The value carries the thread as well, as the click payload documents no thread.
+    // 值里也带着线程，因为点击的 payload 文档没有记载线程。
     assert_eq!(buttons, [("zx_allow_once", "7.1/A1"), ("zx_deny", "7.1/A1")]);
 }
 
@@ -562,19 +561,18 @@ async fn a_failed_connection_attempt_is_reported_and_retried() {
     let running = run_channel(channel, WAIT);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("internal_error"), "{report}");
-    // The next attempt connects.
+    // 下一次尝试连上了。
     slack.socket().await;
     running.stop().await.unwrap();
 }
 
-/// `wss://` goes through rustls' process-wide crypto provider. A build in which two providers
-/// are enabled makes the connection panic instead of failing, which only `wss://` addresses
-/// reach; the fake's own socket is plain `ws://`.
+/// `wss://` 要经过 rustls 进程级的加密 provider。启用了两个 provider 的构建会让连接 panic
+/// 而不是失败，而只有 `wss://` 地址会走到这一步；假服务自己的 socket 是普通的 `ws://`。
 #[tokio::test]
 async fn a_failed_tls_handshake_is_reported_and_retried() {
     let tls = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tls_url = format!("wss://{}/link", tls.local_addr().unwrap());
-    // Accepts and closes, so the handshake fails.
+    // 接受连接后立即关闭，因此握手失败。
     tokio::spawn(async move {
         while let Ok((stream, _)) = tls.accept().await {
             drop(stream);
@@ -589,7 +587,7 @@ async fn a_failed_tls_handshake_is_reported_and_retried() {
     let running = run_channel(channel, WAIT);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("cannot open the Socket Mode connection"), "{report}");
-    // The next attempt gets the fake's plain socket.
+    // 下一次尝试拿到假服务的普通 socket。
     slack.socket().await;
     running.stop().await.unwrap();
 }
@@ -629,7 +627,7 @@ async fn stopping_does_not_wait_for_a_connection_being_opened() {
         vec![Answer::Json(json!({"ok": true, "url": format!("ws://{address}/link")}))],
     );
     let mut config = config(&slack);
-    // Longer than the test waits, so that only the stop can end the attempt in time.
+    // 比测试等待的时间长，这样只有停机能及时结束这次尝试。
     config.request_timeout = 3 * WAIT;
     let running = run_channel(Arc::new(SlackChannel::new(config).unwrap()), WAIT);
     connections.recv().await.unwrap();
@@ -646,7 +644,7 @@ async fn a_silent_connection_is_reported_and_opened_again() {
     config.ping_interval = Duration::from_millis(100);
     let (channel, mut reports) = reporting(config);
     let running = run_channel(channel, WAIT);
-    // Answers nothing, not even the pings.
+    // 什么都不回，连 ping 也不回。
     let first = slack.socket().await;
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("silent"), "{report}");
@@ -661,7 +659,7 @@ async fn a_lost_connection_is_reported_and_opened_again() {
     let mut slack = FakeSlack::start().await;
     let (channel, mut reports) = reporting(config(&slack));
     let running = run_channel(channel, WAIT);
-    // Gone without a close frame.
+    // 没有发关闭帧就断开了。
     drop(slack.socket().await);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("was lost"), "{report}");
@@ -686,7 +684,7 @@ async fn a_message_without_text_is_not_passed_on() {
     running.stop().await.unwrap();
 }
 
-/// A message in channel C1 from U1, in the thread `thread` when given.
+/// U1 在频道 C1 中发的消息，给出 `thread` 时位于该线程中。
 fn channel_message(ts: &str, thread: Option<&str>, text: &str) -> Value {
     let mut message =
         json!({"type": "message", "channel_type": "channel", "channel": "C1", "user": "U1", "text": text, "ts": ts});
@@ -753,12 +751,12 @@ async fn another_bots_reply_in_a_thread_is_heard_and_starts_nothing() {
         event(&message)
     };
     let frames = [
-        // An integration's post has no user, and may name the bot: it is heard, not answered.
+        // 集成发的消息没有用户，可能提到机器人：它会被听到，但不回答。
         by_bot(
             "9.1",
             json!({"subtype": "bot_message", "bot_id": "B9", "text": "<@UBOT> resolved", "thread_ts": "9.0"}),
         ),
-        // The bot's own posts, as Slack sends them back, with and without its user.
+        // 机器人自己发的消息，按 Slack 发回的样子，带用户与不带用户的都有。
         by_bot(
             "9.2",
             json!({"subtype": "bot_message", "bot_id": "BBOT", "text": "mine", "thread_ts": "9.0"}),
@@ -767,7 +765,7 @@ async fn another_bots_reply_in_a_thread_is_heard_and_starts_nothing() {
             "9.3",
             json!({"user": "UBOT", "bot_id": "BBOT", "text": "mine too", "thread_ts": "9.0"}),
         ),
-        // Outside a thread a bot starts no conversation, even by a mention, nor in a direct chat.
+        // 在线程之外，机器人发的消息不会开始对话，即使 @ 了也不会，私聊里也不会。
         event(
             &json!({"type": "app_mention", "user": "UB9", "bot_id": "B9", "text": "<@UBOT> wake up", "ts": "9.4", "channel": "C1"}),
         ),
@@ -845,7 +843,7 @@ async fn a_thread_is_read_without_the_messages_of_bots_or_edits() {
     );
     let calls = slack.calls("conversations.replies");
     assert_eq!(calls.len(), 1, "an answer without a cursor is the thread's last page");
-    // A page holds as many messages as Slack recommends asking for, however few are kept.
+    // 一页包含 Slack 建议请求的消息数，无论最后保留多少。
     assert_eq!(
         (calls[0].arg("channel"), calls[0].arg("ts"), calls[0].arg("limit")),
         (Some("C1"), Some("8.0"), Some("200"))
@@ -860,7 +858,7 @@ async fn a_thread_is_read_with_what_other_bots_said_once_the_bot_knows_itself() 
     slack.script(
         "conversations.replies",
         vec![Answer::Json(json!({"ok": true, "messages": [
-            // An alert as integrations post it: no text of its own, what it says attached.
+            // 集成发出的告警：自身没有正文，内容在附件里。
             {"type": "message", "subtype": "bot_message", "bot_id": "B9", "text": "", "ts": "8.0", "thread_ts": "8.0",
              "attachments": [
                 {"fallback": "[FIRING:1] DiskFull | http://alerts", "title": "[FIRING:1] DiskFull", "text": "node-3 at 97% &amp; rising"},
@@ -873,7 +871,7 @@ async fn a_thread_is_read_with_what_other_bots_said_once_the_bot_knows_itself() 
         ]}))],
     );
     let channel = channel(&slack);
-    // Connected, the channel has asked Slack who it is.
+    // 连上之后，通道已经向 Slack 问过自己是谁。
     let running = run_channel(channel.clone(), WAIT);
     let _socket = slack.socket().await;
 
@@ -895,7 +893,7 @@ async fn a_thread_is_read_with_what_other_bots_said_once_the_bot_knows_itself() 
     running.stop().await.unwrap();
 }
 
-/// The mention of the bot posted in C1 itself at `ts`.
+/// 在 `ts` 直接发在 C1 里（不在线程中）、@ 了机器人的消息。
 fn mention_at(ts: &str) -> MessageRef {
     MessageRef {
         at: at("C1", None),
@@ -909,7 +907,7 @@ async fn a_channel_is_read_before_a_mention_oldest_first_with_whom_each_message_
     slack.script(
         "conversations.history",
         vec![Answer::Json(json!({"ok": true, "messages": [
-            // The latest first, as Slack returns a channel.
+            // 最新的在前，与 Slack 返回频道消息的顺序相同。
             {"type": "message", "user": "U2", "text": "me &amp; too", "ts": "9.4"},
             {"type": "message", "user": "UBOT", "bot_id": "BBOT", "text": "an earlier answer", "ts": "9.3"},
             {"type": "message", "subtype": "channel_join", "user": "U3", "text": "joined", "ts": "9.2"},
@@ -918,13 +916,13 @@ async fn a_channel_is_read_before_a_mention_oldest_first_with_whom_each_message_
         ]}))],
     );
     let channel = channel(&slack);
-    // Connected, the channel has asked Slack who it is.
+    // 连上之后，通道已经向 Slack 问过自己是谁。
     let running = run_channel(channel.clone(), WAIT);
     let _socket = slack.socket().await;
 
     let read = channel.chat_history(&mention_at("9.5"), 50).await.unwrap();
 
-    // Another bot's mention starts nothing; the bot's own answer and the join are left out.
+    // 另一个机器人的 @ 不会开始任何东西；机器人自己的回答与加入频道的消息被略去。
     assert_eq!(
         read,
         [
@@ -958,8 +956,8 @@ async fn a_channel_read_before_a_mention_gives_its_latest_messages_up_to_the_lim
     assert_eq!(timestamps(&read), ["9.1", "9.2"]);
 }
 
-/// One page of `conversations.replies`: messages of U1 with these timestamps, oldest first
-/// as Slack returns them, and the cursor of the next page, empty on the last one.
+/// `conversations.replies` 的一页：U1 的、带这些时间戳的消息，按 Slack 返回的顺序最旧的在前，
+/// 以及下一页的游标，最后一页为空。
 fn replies_page(timestamps: &[&str], next_cursor: &str) -> Answer {
     let messages: Vec<Value> = timestamps
         .iter()
@@ -973,7 +971,7 @@ fn replies_page(timestamps: &[&str], next_cursor: &str) -> Answer {
     }))
 }
 
-/// The timestamps of the messages read, in order.
+/// 读到的消息的时间戳，按顺序。
 fn timestamps(read: &[Said]) -> Vec<&str> {
     read.iter().map(|said| said.id.0.as_str()).collect()
 }
@@ -1003,7 +1001,7 @@ async fn a_later_page_that_cannot_be_read_leaves_the_messages_read_so_far() {
         "conversations.replies",
         vec![
             replies_page(&["8.0", "8.1"], "page-2"),
-            // Waiting this out would never end: a later page is given up at once instead.
+            // 等它过去会永远等不完：因此立即放弃后面的页。
             Answer::RateLimited {
                 retry_after_secs: 100_000,
             },
@@ -1025,7 +1023,7 @@ async fn a_later_page_that_cannot_be_read_leaves_the_messages_read_so_far() {
 #[tokio::test]
 async fn a_thread_of_too_many_pages_gives_the_latest_messages_of_those_read() {
     let slack = FakeSlack::start().await;
-    // One page more than the channel reads of a thread.
+    // 比通道读取一个线程时所读的页数多一页。
     let pages = ["8.0", "8.1", "8.2", "8.3", "8.4", "8.5"]
         .iter()
         .map(|ts| replies_page(&[ts], "more"))
@@ -1053,7 +1051,7 @@ async fn a_name_is_the_display_name_or_else_the_real_name() {
     let [ann, bob, nameless] = ["U1", "U2", "U3"].map(|user| UserId(user.into()));
     assert_eq!(channel.display_name(&ann).await.unwrap().as_deref(), Some("ann"));
     assert_eq!(channel.display_name(&bob).await.unwrap().as_deref(), Some("Bob Ray"));
-    // The fake's own answer has no name at all.
+    // 假服务自己的应答完全没有名字。
     assert_eq!(channel.display_name(&nameless).await.unwrap(), None);
     assert_eq!(slack.calls("users.info")[0].arg("user"), Some("U1"));
 }
@@ -1095,7 +1093,7 @@ async fn an_acknowledgement_is_a_reaction_and_a_repeated_one_is_no_error() {
     );
 }
 
-/// A message of the direct chat D1, for fetching its images.
+/// 私聊 D1 中的一条消息，用于下载它的图片。
 fn posted_message() -> MessageRef {
     MessageRef {
         at: at("D1", None),
@@ -1217,7 +1215,7 @@ async fn a_file_is_uploaded_then_shared_in_its_thread() {
         ),
         (Some("report.md"), Some("8"), format!("Bearer {BOT_TOKEN}").as_str())
     );
-    // The bytes go to the address Slack gave, without the token.
+    // 字节发往 Slack 给出的地址，不带 token。
     let upload = &slack.calls("/upload/v1/F1")[0];
     assert_eq!(
         (upload.bytes.as_slice(), upload.authorization.as_str()),

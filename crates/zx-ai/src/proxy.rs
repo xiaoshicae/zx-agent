@@ -1,42 +1,38 @@
-//! How a program's own connections reach the network: through the proxies the environment
-//! names, directly, or through proxies its configuration gives. The commands an agent runs are
-//! not among them: they see the environment as it is.
+//! 程序自己的连接如何访问网络：经环境指定的代理、直连，或经配置给出的代理。agent
+//! 运行的命令不在此列：它们看到的是原样的环境。
 
 use std::fmt;
 use std::net::IpAddr;
 
-/// How the connections of a provider, an MCP client or a chat platform reach the network.
+/// provider、MCP 客户端或聊天平台的连接如何访问网络。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Proxy {
-    /// Through the proxies of the environment, as the HTTP client reads them: `HTTP_PROXY`,
-    /// `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`. A WebSocket goes direct.
+    /// 经环境中的代理，按 HTTP 客户端读取的方式：`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 与
+    /// `NO_PROXY`。WebSocket 直连。
     #[default]
     FromEnvironment,
-    /// Directly, whatever the environment says.
+    /// 直连，不论环境怎么说。
     Direct,
-    /// Through the proxies given, which are all there is.
+    /// 经给出的代理，只用这些。
     Through(Proxies),
 }
 
-/// Proxies a configuration gives. Shown without their URLs, which may hold a password.
+/// 配置给出的代理。显示时不带 URL，因为其中可能有密码。
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Proxies {
-    /// The proxy of `http://` and `ws://` destinations, as `http://[user:password@]host:port`.
+    /// `http://` 与 `ws://` 目标的代理，写成 `http://[user:password@]host:port`。
     pub http: Option<String>,
-    /// The proxy of `https://` and `wss://` destinations, which it tunnels to, written the
-    /// same way.
+    /// `https://` 与 `wss://` 目标的代理，经它建立隧道，写法相同。
     pub https: Option<String>,
-    /// The hosts reached directly, each entry one or several separated by commas, as
-    /// `NO_PROXY` writes them: a name covers itself and its subdomains, with or without a
-    /// leading `.`; an IP address covers itself, a CIDR block (`10.0.0.0/8`) the addresses in
-    /// it; `*` covers every host. Addresses are compared as the destination writes them: a
-    /// name is not resolved.
+    /// 直连的主机，每一项是一个或几个以逗号分隔的条目，写法与 `NO_PROXY` 相同：
+    /// 名字覆盖它自己及其子域名，开头有没有 `.` 都一样；IP 地址覆盖它自己，CIDR 块（`10.0.0.0/8`）
+    /// 覆盖其中的地址；`*` 覆盖所有主机。地址按目标的写法比较：不解析名字。
     pub no_proxy: Vec<String>,
 }
 
 impl Proxies {
-    /// The proxy of a destination of `scheme` on `host`, as a URL: `None` when it goes
-    /// directly, for want of a proxy of its scheme or because `no_proxy` covers the host.
+    /// `host` 上 `scheme` 目标的代理，以 URL 表示：没有该 scheme 的代理或 `no_proxy`
+    /// 覆盖该主机而直连时为 `None`。
     pub fn route(&self, scheme: &str, host: &str) -> Option<&str> {
         let proxy = match scheme {
             "http" | "ws" => self.http.as_deref(),
@@ -46,8 +42,7 @@ impl Proxies {
         (!self.bypasses(host)).then_some(proxy)
     }
 
-    /// Whether `no_proxy` covers `host`, compared without case and, for an IPv6 address,
-    /// without its brackets.
+    /// `no_proxy` 是否覆盖 `host`，比较时不区分大小写，IPv6 地址不带方括号。
     fn bypasses(&self, host: &str) -> bool {
         let host = bare(host);
         let address = host.parse::<IpAddr>();
@@ -69,18 +64,17 @@ impl Proxies {
     }
 }
 
-/// The network and prefix length of `entry` when it is a CIDR block, such as `10.0.0.0/8`.
+/// `entry` 为 CIDR 块（例如 `10.0.0.0/8`）时的网络与前缀长度。
 fn block(entry: &str) -> Option<(IpAddr, u32)> {
     let (network, prefix) = entry.split_once('/')?;
-    // An entry that does not parse as a block is compared as a name.
+    // 不能解析为块的条目按名字比较。
     let network: IpAddr = network.parse().ok()?;
     let prefix: u32 = prefix.parse().ok()?;
     let bits = if network.is_ipv4() { 32 } else { 128 };
     (prefix <= bits).then_some((network, prefix))
 }
 
-/// Whether `address` is in the block of `network` with a prefix of `prefix` bits, which is
-/// at most the width of the address.
+/// `address` 是否在网络为 `network`、前缀为 `prefix` 位的块中，前缀不超过地址的位宽。
 fn within(address: IpAddr, network: IpAddr, prefix: u32) -> bool {
     match (address, network) {
         (IpAddr::V4(address), IpAddr::V4(network)) => {
@@ -91,7 +85,7 @@ fn within(address: IpAddr, network: IpAddr, prefix: u32) -> bool {
             let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
             u128::from(address) & mask == u128::from(network) & mask
         }
-        // An IPv4 address is never in an IPv6 block, nor the other way round.
+        // IPv4 地址从不在 IPv6 块中，反之亦然。
         (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => false,
     }
 }
@@ -108,7 +102,7 @@ impl fmt::Debug for Proxies {
     }
 }
 
-/// `host` in lowercase, without the brackets of an IPv6 address.
+/// 小写的 `host`，IPv6 地址去掉方括号。
 fn bare(host: &str) -> String {
     host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
 }
@@ -166,7 +160,7 @@ mod tests {
             assert!(proxies.route("https", host).is_some(), "{host}");
         }
         assert_eq!(self::proxies(&["*"]).route("http", "anything"), None);
-        // An empty entry covers nothing.
+        // 空条目什么也不覆盖。
         assert!(self::proxies(&["", "."]).route("http", "example.").is_some());
     }
 
@@ -186,7 +180,7 @@ mod tests {
             assert!(proxies.route("https", host).is_some(), "{host}");
         }
         assert_eq!(self::proxies(&["0.0.0.0/0"]).route("https", "8.8.8.8"), None);
-        // Not a block: compared as a name, which no address is.
+        // 不是块：按名字比较，而地址都不是名字。
         assert!(self::proxies(&["10.0.0.0/33"]).route("https", "10.0.0.1").is_some());
     }
 

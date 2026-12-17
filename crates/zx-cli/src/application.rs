@@ -1,5 +1,4 @@
-//! The application a subcommand runs on, read and connected once for the process, and the
-//! sessions of its agents, with what opening them has to say on stderr.
+//! 子命令所依托的应用，每个进程读取与连接一次；以及它的 agent 的会话，打开时要说的话写到 stderr。
 
 use anyhow::Result;
 use zx_agent::Session;
@@ -9,23 +8,22 @@ use zx_util::stdio::eprint_line;
 
 use crate::render::visible;
 
-/// What the process shares, read and connected once, with its startup notices written to
-/// stderr. Without a model, the error names the program's ways to give one. zx-im connects
-/// the same way: zx-app neither prints nor names the programs' options, and the two programs
-/// share no code.
+/// 进程共享的部分，读取与连接一次，启动时的提示写到 stderr。没有模型时，
+/// 报错列出本程序给出模型的方式。zx-im 也以同样的方式连接：zx-app 既不打印，也不提及各程序的选项，
+/// 两个程序不共用代码。
 pub(crate) async fn connect(overrides: Overrides) -> Result<Application> {
     let app = Application::from_environment(overrides)
         .await
         .map_err(with_model_hint)?;
-    // A notice may quote an MCP server, such as the protocol version it settled on.
+    // 提示可能引用 MCP 服务器的内容，例如协商好的协议版本。
     for notice in app.notices() {
         eprint_line(&visible(notice));
     }
     Ok(app)
 }
 
-/// `error`, or, when no model was given, the ways to give one: `--model`, over `ZX_MODEL`,
-/// which the application reads, over config.toml.
+/// `error`；没有给出模型时，改为列出给出模型的方式：`--model` 优先于应用读取的 `ZX_MODEL`，
+/// 后者又优先于 config.toml。
 fn with_model_hint(error: anyhow::Error) -> anyhow::Error {
     match error.downcast_ref::<NoModel>() {
         Some(no_model) => anyhow::anyhow!(
@@ -36,8 +34,7 @@ fn with_model_hint(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// The stored session `id` of `agent`, opened. A cut-short final record, which the next
-/// record replaces, is reported on stderr.
+/// 打开 `agent` 已保存的会话 `id`。被截断的最后一条记录（下一条记录会替换它）在 stderr 上报告。
 pub(crate) async fn open_session(agent: &ConfiguredAgent, id: &str) -> Result<Session> {
     let session = agent.open(id).await?;
     let cut_off = session.with_transcript(Transcript::incomplete_tail_bytes)?;
@@ -49,8 +46,7 @@ pub(crate) async fn open_session(agent: &ConfiguredAgent, id: &str) -> Result<Se
     Ok(session)
 }
 
-/// The session `id` of `agent`, opened as [`open_session`] opens it, or a new session of
-/// `agent` without an ID.
+/// 像 [`open_session`] 那样打开 `agent` 的会话 `id`；没有 ID 时新建 `agent` 的会话。
 pub(crate) async fn open_or_create(agent: &ConfiguredAgent, id: Option<&str>) -> Result<Session> {
     match id {
         Some(id) => open_session(agent, id).await,

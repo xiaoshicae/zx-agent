@@ -1,19 +1,18 @@
-//! Randomness for spreading retries and reconnections: the standard library's randomly keyed
-//! hasher is enough for that, without a random number generator among the dependencies.
+//! 让重试与重连错开的随机数：标准库随机取键的哈希器就够用，依赖里不必有随机数生成器。
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
-/// A random number: a constant hashed under a newly keyed hasher.
+/// 一个随机数：用新取键的哈希器对一个常量求哈希。
 pub fn random_u64() -> u64 {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(0x5eed);
     hasher.finish()
 }
 
-/// A random number in `[0, 1)`.
+/// `[0, 1)` 中的一个随机数。
 pub fn random_fraction() -> f64 {
-    // The top 53 bits make an exact double in [0, 1).
+    // 取最高的 53 位，正好构成 [0, 1) 中一个精确的 double。
     (random_u64() >> 11) as f64 / (1u64 << 53) as f64
 }
 

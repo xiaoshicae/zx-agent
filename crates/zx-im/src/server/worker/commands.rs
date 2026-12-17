@@ -1,24 +1,22 @@
-//! The conversation's commands, `/cancel`, `/new` and `/compact`: what each is, and what the
-//! worker does for it.
+//! 对话的命令 `/cancel`、`/new` 与 `/compact`：各是什么，以及 worker 为它们做什么。
 
 use std::sync::Arc;
 
 use super::{AfterRun, OpenFailure, Phase, Worker};
 
-/// A conversation's commands, each sent alone.
+/// 对话的命令，每条都单独发送。
 #[derive(Clone, Copy)]
 pub(in crate::server) enum Command {
-    /// `/cancel`: cancels the conversation's run.
+    /// `/cancel`：取消对话的运行。
     Cancel,
-    /// `/new`: starts a new session for the conversation, as chat's `/new` does.
+    /// `/new`：为对话开一个新会话，与 chat 的 `/new` 相同。
     New,
-    /// `/compact`: summarizes the earlier part of the conversation, as chat's `/compact` does.
+    /// `/compact`：摘要对话较早的部分，与 chat 的 `/compact` 相同。
     Compact,
 }
 
 impl Command {
-    /// The command `text` is, alone but for the whitespace around it; `None` for anything
-    /// else, which is to be answered.
+    /// `text` 是哪条命令（除前后空白外只有命令本身）；其他内容为 `None`，按普通消息回答。
     pub(in crate::server) fn parse(text: &str) -> Option<Self> {
         match text.trim() {
             "/cancel" => Some(Self::Cancel),
@@ -30,12 +28,11 @@ impl Command {
 }
 
 impl Worker {
-    /// `/cancel`: cancel the run in progress, or what waits for a run slot.
+    /// `/cancel`：取消进行中的运行，或正在等运行名额的输入。
     pub(super) async fn cancel(&mut self) {
         if let Phase::Running(running) = &mut self.phase {
-            // The run ends as aborted, and its status message then says so. What was steered
-            // into it is dropped with it, also when the run ended just before; what is asked
-            // from now on waits for the next run.
+            // 运行以中止结束，其状态消息随即说明这一点。插进运行的消息随之丢弃，
+            // 运行刚好在此之前结束时也一样；此后的提问等下一次运行。
             running.open.session.cancel();
             if running.after == AfterRun::Continue {
                 running.after = AfterRun::Cancel;
@@ -44,13 +41,12 @@ impl Worker {
         }
         let asked = self.stop_waiting();
         self.out.answer_cancel(asked.len()).await;
-        // Waiting only to record what was heard is not something to cancel: that waits again.
+        // 只为记下听到的内容而等待的，不属于要取消的东西：它会重新等待。
         self.record_heard().await;
     }
 
-    /// `/new`: the conversation goes on in a new session. A run in progress is cancelled
-    /// first, and its end starts the new session; input that waited for a run slot is
-    /// dropped with the session it was meant for.
+    /// `/new`：对话在新会话里继续。进行中的运行先被取消，它结束时开始新会话；
+    /// 等运行名额的输入与它原本要进入的会话一起丢弃。
     pub(super) async fn renew(&mut self) {
         self.answering = None;
         self.heard.clear();
@@ -68,12 +64,10 @@ impl Worker {
         self.phase = Phase::idle(open);
     }
 
-    /// `/compact`: summarize the earlier part of the conversation, as work of its own that
-    /// holds a run slot, shows its status, and that `/cancel`, `/new` and the stop end like a
-    /// run. Only while the conversation is idle and a slot is free: otherwise it says that it
-    /// is busy, and the command is to be sent again. A conversation without a session has
-    /// nothing to summarize, and none is made for the command. Once the day's usage is used
-    /// up, nothing is summarized.
+    /// `/compact`：摘要对话较早的部分。它是一项独立的工作：占用运行名额、显示状态消息，
+    /// 并像运行一样可被 `/cancel`、`/new` 与停机结束。只在对话空闲且有空闲名额时进行，
+    /// 否则回复正忙，需要重新发送命令。没有会话的对话没有可摘要的内容，也不会为这条命令新建会话。
+    /// 当天用量用完后不做摘要。
     pub(super) async fn compact(&mut self) {
         if self.out.daily_limit_refuses().await {
             return;

@@ -1,24 +1,24 @@
-//! Output truncation (pi: truncateHead / truncateTail). Tools must bound what they return,
-//! or large outputs overflow the model context.
+//! 输出截断（pi: truncateHead / truncateTail）。工具必须限制返回内容的大小，
+//! 否则大输出会撑爆模型的上下文。
 
 use crate::text::prefix_within;
 
-/// Default line limit for tool output (pi: DEFAULT_MAX_LINES).
+/// 工具输出的默认行数上限（pi: DEFAULT_MAX_LINES）。
 pub const MAX_LINES: usize = 2000;
-/// Default byte limit for tool output (pi: DEFAULT_MAX_BYTES).
+/// 工具输出的默认字节数上限（pi: DEFAULT_MAX_BYTES）。
 pub const MAX_BYTES: usize = 50 * 1024;
 
-/// Truncated text and what was cut.
+/// 截断后的文本，以及截掉了什么。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Truncated {
     pub text: String,
     pub truncated: bool,
     pub total_lines: usize,
-    /// Lines included, counting a line that was cut short.
+    /// 包含的行数，被截短的行也计入。
     pub kept_lines: usize,
 }
 
-/// Keep the beginning. Suits file reads and search results.
+/// 保留开头。适合读文件与搜索结果。
 pub(super) fn truncate_head(text: &str, max_lines: usize, max_bytes: usize) -> Truncated {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut out = String::new();
@@ -47,8 +47,7 @@ pub(super) fn truncate_head(text: &str, max_lines: usize, max_bytes: usize) -> T
     }
 }
 
-/// Keep the beginning within the tool output bounds and, when something was cut, add a note
-/// naming `what` was cut and how many of its lines are shown.
+/// 在工具输出的上限内保留开头；有内容被截掉时附上说明，写明截掉的是 `what`，以及显示了其中多少行。
 pub(crate) fn truncate_head_noted(text: &str, what: &str) -> String {
     let kept = truncate_head(text, MAX_LINES, MAX_BYTES);
     let mut content = kept.text;
@@ -61,7 +60,7 @@ pub(crate) fn truncate_head_noted(text: &str, what: &str) -> String {
     content
 }
 
-/// Keep the end. Suits command output and logs, where the latest lines matter most.
+/// 保留末尾。适合命令输出与日志，最新的行最重要。
 pub(super) fn truncate_tail(text: &str, max_lines: usize, max_bytes: usize) -> Truncated {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut kept_rev: Vec<&str> = Vec::new();

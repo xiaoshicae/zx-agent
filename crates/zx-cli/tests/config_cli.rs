@@ -1,6 +1,5 @@
-//! `config.toml` through the compiled program: where it is found, that its values are used,
-//! and how `--model`, `ZX_MODEL` and `ZX_BASE_URL` go over it. Every test has its own home
-//! directory.
+//! 经编译出的程序测试 `config.toml`：在哪里找到它、它的值确实被使用，以及 `--model`、`ZX_MODEL` 与
+//! `ZX_BASE_URL` 如何覆盖它。每个测试有自己的主目录。
 
 mod common;
 
@@ -15,7 +14,7 @@ use zx_testing::stderr;
 
 use self::common::zx_agent_in;
 
-/// `run` in `cwd` with `home`, without a model on the command line.
+/// 以 `home` 在 `cwd` 中执行 `run`，命令行上不指定模型。
 fn run(cwd: &Path, home: Home<'_>, args: &[&str]) -> Command {
     let mut command = zx_agent_in(cwd, home);
     command
@@ -33,7 +32,7 @@ async fn output(mut command: Command) -> Output {
         .unwrap()
 }
 
-/// The model the only request to `server` named.
+/// 发给 `server` 的唯一请求所指定的模型。
 fn requested_model(server: &MockServer) -> String {
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
@@ -85,7 +84,7 @@ async fn a_relative_zx_agent_home_is_refused() {
     assert!(server.requests().is_empty());
 }
 
-/// Which server and model a run used, with the file setting both and `env` and `flags` over it.
+/// 一次运行用了哪个服务器与模型：文件设置了两者，`env` 与 `flags` 覆盖在它之上。
 async fn chosen(env: &[(&str, &str)], flags: &[&str], file: &MockServer) -> Output {
     let home = AgentHome::new(&model_and_url("file-model", file));
     let dir = tempfile::tempdir().unwrap();

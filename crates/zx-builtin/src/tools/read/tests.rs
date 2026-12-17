@@ -76,8 +76,7 @@ async fn refuses_named_pipes() {
     let path = dir.path().join("fifo");
     crate::test_support::make_fifo(&path);
     let writer_path = path.clone();
-    // This writer also lets the old implementation complete, so a failing regression
-    // test never leaves a blocking read behind during runtime shutdown.
+    // 这个写入者也让旧的实现能够完成，这样失败的回归测试不会在运行时关闭期间留下一个阻塞的读取。
     let writer = tokio::task::spawn_blocking(move || {
         let mut file = std::fs::OpenOptions::new().write(true).open(writer_path).unwrap();
         file.write_all(b"pipe contents")
@@ -85,13 +84,13 @@ async fn refuses_named_pipes() {
     let result = ReadFileTool::default()
         .execute(json!({"path": "fifo"}), &ctx(dir.path()))
         .await;
-    // Release the writer if the reader rejected the FIFO before opening it.
+    // 如果读取方在打开 FIFO 之前就拒绝了它，放开写入者。
     let _unblock = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&path)
         .unwrap();
-    // Broken pipe is expected when rejection closes the read descriptor first.
+    // 拒绝先关闭了读描述符时，出现 broken pipe 是预期的。
     let _ = writer.await.unwrap();
     assert!(result.unwrap_err().contains("not a regular file"));
 }
@@ -105,16 +104,15 @@ async fn refusing_a_named_pipe_does_not_open_it() {
     let path = dir.path().join("fifo");
     crate::test_support::make_fifo(&path);
     let writer_path = path.clone();
-    // Opening a FIFO for writing waits until something opens it for reading: the writer
-    // is released only if the reader opens the FIFO it refuses, as opening a device would
-    // set off whatever the device does on open.
+    // 为写入打开 FIFO 会一直等到有人为读取打开它：写入者只在读取方打开了它要拒绝的 FIFO
+    // 时才被放开；而打开设备会触发设备在打开时要做的任何事。
     let mut writer =
         tokio::task::spawn_blocking(move || std::fs::OpenOptions::new().write(true).open(writer_path).map(drop));
     let result = ReadFileTool::default()
         .execute(json!({"path": "fifo"}), &ctx(dir.path()))
         .await;
-    // Showing that the writer stays blocked needs a bounded wait. A reader that does not
-    // open the FIFO never releases it, so the wait cannot fail a correct implementation.
+    // 要表明写入者一直阻塞，需要有限时长的等待。不打开 FIFO 的读取方永远不会放开它，
+    // 所以这次等待不会让正确的实现失败。
     let released = tokio::time::timeout(std::time::Duration::from_millis(300), &mut writer)
         .await
         .is_ok();
@@ -154,7 +152,7 @@ async fn long_files_end_with_a_hint_to_continue() {
 #[tokio::test]
 async fn a_line_over_the_byte_limit_is_reported_as_cut() {
     let dir = tempfile::tempdir().unwrap();
-    // One line, as in minified JSON. The byte limit falls inside a 3-byte character.
+    // 一行，像压缩过的 JSON 那样。字节上限落在一个 3 字节字符中间。
     let line = "界".repeat(MAX_BYTES / 3 + 10);
     std::fs::write(dir.path().join("one.json"), &line).unwrap();
     let output = ReadFileTool::default()
@@ -288,7 +286,7 @@ async fn refuses_directories_binaries_and_bad_offsets() {
     assert!(tool.execute(json!({"path": "missing"}), &c).await.is_err());
 }
 
-/// A PNG of `width` by `height` black pixels.
+/// `width` 乘 `height` 个黑色像素的 PNG。
 fn black_png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     image::DynamicImage::new_rgb8(width, height)

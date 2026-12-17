@@ -1,5 +1,5 @@
-//! Who may use the server: the chats it answers in and the users whose clicks decide
-//! approvals, which the host may replace while the server runs ([`Access`]).
+//! 谁可以使用服务端：它在其中回答的聊天，以及其点击能决定审批的用户，
+//! 宿主可以在服务端运行期间替换（[`Access`]）。
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -9,14 +9,14 @@ use zx_util::sync::lock;
 
 use crate::{ChatId, UserId};
 
-/// The lists, by platform, as the server looks them up.
+/// 各名单，按平台区分，供服务端查找。
 struct Lists {
     served_chats: HashMap<String, HashSet<ChatId>>,
     approvers: HashMap<String, HashSet<UserId>>,
 }
 
 impl Lists {
-    /// `served_chats` and `approvers`, by platform.
+    /// `served_chats` 与 `approvers`，按平台区分。
     fn new(served_chats: Vec<(String, ChatId)>, approvers: Vec<(String, UserId)>) -> Self {
         Self {
             served_chats: group(served_chats),
@@ -25,9 +25,8 @@ impl Lists {
     }
 }
 
-/// Where the host replaces who may use a server, before it runs and while it does
-/// ([`Server::access`]): the chats it answers in, and the users whose clicks decide approvals
-/// in the chats without approvers of their own. Its clones share the lists.
+/// 宿主在这里替换谁可以使用服务端，服务端运行前和运行中都可以（[`Server::access`]）：
+/// 它在其中回答的聊天，以及在没有自己审批人的聊天里其点击能决定审批的用户。它的克隆共用这些名单。
 ///
 /// [`Server::access`]: super::Server::access
 #[derive(Clone)]
@@ -38,16 +37,13 @@ impl Access {
         Self(Arc::new(Mutex::new(Lists::new(served_chats, approvers))))
     }
 
-    /// Answer in `served_chats` and take the clicks of `approvers` from now on, in place of
-    /// the lists so far, given as [`ServerConfig::served_chats`] and
-    /// [`ServerConfig::approvers`] are. Work that runs goes on. A message from a chat no longer
-    /// served gets [`Replies::unauthorized`], and a click by a user no longer listed decides
-    /// nothing. What chats have of their own ([`ServerConfig::chats`]) stays as the server was
-    /// made with it, and is not checked against the new lists: the settings of a chat no
-    /// longer served go unused until a later list serves it again. A chat that a new list
-    /// starts to serve is served with those settings, or as a chat without any: a host whose
-    /// configuration gives it others leaves it off the list until it makes the server again,
-    /// as the program `zx-im` does.
+    /// 从现在起在 `served_chats` 中回答，接受 `approvers` 的点击，取代此前的名单，格式与
+    /// [`ServerConfig::served_chats`] 和 [`ServerConfig::approvers`] 相同。正在运行的工作继续。
+    /// 来自不再服务的聊天的消息得到 [`Replies::unauthorized`]，不再在名单中的用户点击不决定任何事。
+    /// 聊天自己的设置（[`ServerConfig::chats`]）保持创建服务端时的样子，也不对照新名单检查：
+    /// 不再服务的聊天，其设置在之后的名单重新服务它之前不会用到。
+    /// 新名单开始服务的聊天按那些设置服务，没有设置的就按没有自己设置的聊天服务：
+    /// 配置给它另一套设置的宿主，要等重新创建服务端时才把它放进名单，程序 `zx-im` 就是这样做的。
     ///
     /// [`ServerConfig::served_chats`]: super::ServerConfig::served_chats
     /// [`ServerConfig::approvers`]: super::ServerConfig::approvers
@@ -58,8 +54,8 @@ impl Access {
         *lock(&self.0) = lists;
     }
 
-    /// Whether the server answers in the chat `chat` on `platform`. The program asks as well,
-    /// to tell the chats that a reload of im.toml newly serves.
+    /// 服务端是否在 `platform` 上的聊天 `chat` 里回答。程序也会问，用来区分哪些聊天是 im.toml
+    /// 重读后新加服务的。
     pub(crate) fn serves(&self, platform: &str, chat: &ChatId) -> bool {
         lock(&self.0)
             .served_chats
@@ -67,8 +63,7 @@ impl Access {
             .is_some_and(|chats| chats.contains(chat))
     }
 
-    /// Whether a click by `user` on `platform` decides approvals in a chat without approvers of
-    /// its own.
+    /// `platform` 上的 `user` 点击能否在没有自己审批人的聊天里决定审批。
     pub(super) fn approves(&self, platform: &str, user: &UserId) -> bool {
         lock(&self.0)
             .approvers
@@ -77,7 +72,7 @@ impl Access {
     }
 }
 
-/// `pairs` by platform.
+/// 按平台区分的 `pairs`。
 fn group<T: Eq + Hash>(pairs: Vec<(String, T)>) -> HashMap<String, HashSet<T>> {
     let mut grouped: HashMap<String, HashSet<T>> = HashMap::new();
     for (platform, item) in pairs {

@@ -1,4 +1,4 @@
-//! What a conversation runs on, shown at startup and by `/status`, and `/help`.
+//! 对话的运行环境（启动时与 `/status` 显示），以及 `/help`。
 
 use std::path::PathBuf;
 
@@ -13,24 +13,23 @@ use super::term::Tone;
 use super::{APPROVAL_MENU, QUIT_INTERRUPT_WINDOW};
 use crate::render::{local_time, visible};
 
-/// What a conversation runs on, shown at startup and by `/status`.
+/// 对话的运行环境，启动时与 `/status` 显示。
 pub(super) struct About {
     pub(super) agent: String,
     pub(super) tools: Vec<String>,
-    /// [`ConfiguredAgent::auto_approve_commands`]: `None` when no bash command asks.
+    /// [`ConfiguredAgent::auto_approve_commands`]：没有任何 bash 命令需要询问时为 `None`。
     pub(super) auto_approve_commands: Option<Vec<String>>,
-    /// Whether commands run apart from this machine, in a sandbox such as the container.
+    /// 命令是否在与本机隔离的环境（如容器）中运行。
     pub(super) isolated: bool,
     pub(super) cwd: PathBuf,
     pub(super) file: Option<PathBuf>,
-    /// What a listing shows of the conversation the session file held already, when it held
-    /// one.
+    /// 会话文件中已有对话时，列表里显示的该对话信息。
     pub(super) resumed: Option<ListedTranscript>,
 }
 
 impl About {
-    /// What `session` of `agent` runs on, read before its first run; `file` is the session's
-    /// file, `None` for a session in memory.
+    /// `agent` 的 `session` 的运行环境，在首次运行前读取；`file` 是会话的文件，内存中的会话为
+    /// `None`。
     pub(super) fn of(agent: &ConfiguredAgent, session: &Session, file: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
             agent: agent.name().to_string(),
@@ -53,7 +52,7 @@ fn session_text(about: &About) -> String {
         .map_or_else(|| "memory".to_string(), |path| path.display().to_string())
 }
 
-/// `model= · agent= · session= · cwd=` after `prefix`, for the banner and `/status`.
+/// `prefix` 之后的 `model= · agent= · session= · cwd=`，用于启动横幅与 `/status`。
 fn about_line(prefix: &str, model: &str, about: &About) -> String {
     format!(
         "{prefix} model={} · agent={} · session={} · cwd={}",
@@ -64,7 +63,7 @@ fn about_line(prefix: &str, model: &str, about: &About) -> String {
     )
 }
 
-/// How much of an earlier conversation the session file held, when it held one.
+/// 会话文件中已有之前的对话时，其中有多少内容。
 fn resumed_line(about: &About) -> Option<String> {
     let resumed = about.resumed.as_ref()?;
     let when = local_time(resumed.last_activity_ms)
@@ -76,7 +75,7 @@ fn resumed_line(about: &About) -> Option<String> {
     ))
 }
 
-/// What the conversation runs on, once at startup.
+/// 对话的运行环境，启动时显示一次。
 pub(super) fn banner(output: &Output, model: &str, about: &About) {
     output.line(Tone::Dim, &about_line("[chat]", model, about));
     if let Some(line) = resumed_line(about) {
@@ -92,8 +91,8 @@ pub(super) fn banner(output: &Output, model: &str, about: &About) {
     );
 }
 
-/// ` · <which bash commands ask> · <where commands run>` for the banner, when the conversation
-/// has bash; else nothing.
+/// 启动横幅中的 ` · <which bash commands ask> · <where commands run>`，在对话有 bash 时显示；
+/// 否则为空。
 fn commands_part(about: &About) -> String {
     if !about.tools.iter().any(|tool| tool == BASH) {
         return String::new();
@@ -180,7 +179,7 @@ mod tests {
             commands_part(&about(&["read_file", "bash"], None, true)),
             " · bash runs without asking · commands run isolated from this machine"
         );
-        // Without bash, no command runs.
+        // 没有 bash 时不运行任何命令。
         assert_eq!(commands_part(&about(&["read_file"], Some(Vec::new()), false)), "");
     }
 }

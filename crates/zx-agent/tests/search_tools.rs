@@ -1,5 +1,5 @@
-//! The grep, find and ls tools on this machine. They use ripgrep when it is installed and
-//! the system's grep and find otherwise; the assertions hold for both.
+//! 本机上的 grep、find 与 ls 工具。装了 ripgrep 时用它，否则用系统的 grep 与 find；
+//! 断言对两者都成立。
 
 #![cfg(unix)]
 
@@ -11,7 +11,7 @@ use zx_agent::builtin::tools::{FindTool, GrepTool, LsTool};
 use zx_agent::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_testing::tool_context;
 
-/// A small project: sources at two depths, a dotfile, and a version control directory.
+/// 一个小项目：两层深度的源文件、一个点文件，以及一个版本控制目录。
 fn project() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -37,7 +37,7 @@ async fn ls(dir: &Path, args: Value) -> Result<ToolOutput, String> {
     LsTool::default().execute(args, &tool_context(dir)).await
 }
 
-/// The result lines without the notes in brackets.
+/// 去掉方括号里的说明后的结果行。
 fn lines(output: &ToolOutput) -> Vec<&str> {
     output.content.lines().filter(|line| !line.starts_with('[')).collect()
 }
@@ -158,7 +158,7 @@ async fn hostile_patterns_and_paths_are_searched_for_not_run() {
         "'; touch pwned; '",
         "-e x; touch pwned",
     ] {
-        // Whether these searches succeed does not matter, only that nothing ran.
+        // 这些搜索是否成功无关紧要，重要的是什么都没有运行。
         let _ = grep(dir.path(), json!({"pattern": value, "path": value})).await;
         let _ = find(dir.path(), json!({"pattern": value, "path": value})).await;
         let _ = ls(dir.path(), json!({"path": value})).await;
@@ -245,7 +245,7 @@ async fn ls_lists_entries_with_directories_marked() {
 #[tokio::test]
 async fn ls_says_how_many_entries_it_shows_when_the_output_is_cut() {
     let dir = tempfile::tempdir().unwrap();
-    // More than a result holds, in fewer entries than the limit.
+    // 内容超过一个结果能容纳的量，而条目数少于上限。
     for n in 0..1000 {
         std::fs::write(dir.path().join(format!("{n:04}-{}", "x".repeat(60))), "").unwrap();
     }

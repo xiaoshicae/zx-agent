@@ -1,4 +1,4 @@
-//! The messages of a conversation and their parts (pi: packages/ai/src/types.ts).
+//! 对话中的消息及其组成部分（pi: packages/ai/src/types.ts）。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,28 +9,28 @@ use crate::error::ProviderError;
 use crate::system_prompt::SystemMessage;
 use crate::usage::Usage;
 
-/// The most of an invalid argument text that its error keeps: enough for the model to see
-/// what it sent, bounded so the session and the next request do not grow with it.
+/// 无效参数文本在其错误里最多保留多少：足以让模型看到自己发了什么，又有上限，
+/// 使会话与下一次请求不随之增长。
 const MAX_RECEIVED_ARGUMENT_BYTES: usize = 2048;
 
-/// Why a response ended.
+/// 响应结束的原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StopReason {
-    /// The model finished its answer.
+    /// 模型完成了回答。
     Stop,
-    /// Output hit the token limit; tool-call arguments may be truncated.
+    /// 输出达到 token 上限；工具调用的参数可能被截断。
     Length,
-    /// The model asked for tool calls.
+    /// 模型请求了工具调用。
     ToolUse,
-    /// The request failed. `error_message` says why.
+    /// 请求失败。原因见 `error_message`。
     Error,
-    /// The request was cancelled. Content generated so far is kept.
+    /// 请求被取消。已生成的内容保留。
     Aborted,
 }
 
 impl StopReason {
-    /// The reason as JSON names it, such as `toolUse`.
+    /// 原因在 JSON 中的名字，例如 `toolUse`。
     pub fn name(self) -> &'static str {
         match self {
             Self::Stop => "stop",
@@ -42,7 +42,7 @@ impl StopReason {
     }
 }
 
-/// One block of assistant output, in the order the model produced it.
+/// assistant 输出的一个块，按模型生成的顺序排列。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ContentBlock {
@@ -51,37 +51,35 @@ pub enum ContentBlock {
     },
     Thinking {
         thinking: String,
-        /// What the provider needs to send the block back. For OpenAI-compatible servers, the
-        /// response field the text arrived in, such as `reasoning_content`; for the Anthropic
-        /// Messages API, the block's signature, or `redacted:` and the encrypted data of a
-        /// block the API redacted (pi: `ThinkingContent.thinkingSignature`).
+        /// provider 把这个块发回时需要的信息。对于 OpenAI 兼容的服务端，是文字所在的响应字段，例如
+        /// `reasoning_content`；对于 Anthropic Messages API，是块的签名，或者对 API 脱敏过的块，是
+        /// `redacted:` 加上加密的数据（pi: `ThinkingContent.thinkingSignature`）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<String>,
     },
     ToolCall(ToolCall),
 }
 
-/// A tool call the model asked for: the `toolCall` block of an assistant message, whose JSON
-/// holds these fields beside the block's `type`.
+/// 模型请求的一个工具调用：assistant 消息中的 `toolCall` 块，其 JSON 在块的 `type`
+/// 旁边存放这些字段。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCall {
-    /// The call's ID, which its result names.
+    /// 调用的 ID，结果用它指明所对应的调用。
     pub id: String,
-    /// The tool's name, as the request declared it.
+    /// 工具名，与请求里声明的一致。
     pub name: String,
-    /// The arguments as the model wrote them, a JSON object for a well-formed call; an empty
-    /// object when `arguments_error` is set.
+    /// 模型写出的参数，格式正确的调用是一个 JSON 对象；设置了 `arguments_error` 时为空对象。
     pub arguments: Value,
-    /// Set when the streamed arguments were not valid JSON (pi: `ToolCall.argumentsError`).
+    /// 流式发来的参数不是有效 JSON 时设置（pi: `ToolCall.argumentsError`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arguments_error: Option<String>,
 }
 
 impl ToolCall {
-    /// The call `id` to the tool `name` whose arguments streamed as the JSON text `raw`, for
-    /// providers: no text is an empty object, and text that does not parse is an empty object
-    /// with an `arguments_error` the model reads, quoting what it sent.
+    /// 供 provider 使用：对工具 `name` 的调用 `id`，其参数以 JSON 文本 `raw` 流式发来。
+    /// 没有文本时为空对象；文本无法解析时为空对象，并带上供模型阅读的 `arguments_error`，
+    /// 其中引用模型发送的内容。
     pub fn streamed(id: String, name: String, raw: &str) -> Self {
         let (arguments, arguments_error) = if raw.trim().is_empty() {
             (json!({}), None)
@@ -104,68 +102,63 @@ impl ToolCall {
     }
 }
 
-/// A model response, complete or failed.
+/// 一次模型响应，完整的或失败的。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessage {
     pub content: Vec<ContentBlock>,
-    /// The provider that answered, by its [`Provider::name`](crate::Provider::name).
+    /// 作答的 provider，以它的 [`Provider::name`](crate::Provider::name) 表示。
     pub provider: String,
-    /// The model the request asked for; the one the server reports is `response_model`.
-    /// Providers send back the reasoning of an answer only to its provider and model.
+    /// 请求所要的模型；服务端报告的模型是 `response_model`。provider 只把回答的推理发回给原来的
+    /// provider 与模型。
     pub model: String,
     pub usage: Usage,
     pub stop_reason: StopReason,
-    /// Why the response failed or was cancelled, for people; absent for an answer that
-    /// finished.
+    /// 响应失败或被取消的原因，给人看；完成的回答没有这一项。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
-    /// What kind of failure ended the request, as its provider reports it. Absent for a
-    /// response that did not fail, for a cancelled one, and for a failure its provider did
-    /// not classify, which the kernel does not try again.
+    /// 结束请求的失败属于哪一种，由它的 provider 报告。没有失败的响应、被取消的响应以及 provider
+    /// 没有归类的失败都没有这一项；没有归类的失败内核不重试。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<ProviderError>,
-    /// When the request started, in milliseconds since the Unix epoch, as are the timestamps
-    /// of every message.
+    /// 请求开始的时间，自 Unix 纪元以来的毫秒数，所有消息的时间戳都是如此。
     pub timestamp: u64,
-    /// How long the request took, from its start, the API key included, to the end of the
-    /// response.
+    /// 请求用了多久：从开始（包括取 API key）到响应结束。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    /// The ID the server gave the response (pi: `responseId`), when it sent one.
+    /// 服务端给响应的 ID（pi: `responseId`），服务端发来时才有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_id: Option<String>,
-    /// The model the server reports having used, when it names one other than `model` (pi:
-    /// `responseModel`), such as a dated version of an alias.
+    /// 服务端报告实际使用的模型，名字与 `model` 不同时才有（pi: `responseModel`），
+    /// 例如某个别名带日期的版本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_model: Option<String>,
-    /// What the API changed in the request before the model read it, as the API reports it
-    /// (pi: the `anthropic_input_transformations` diagnostic), such as earlier thinking it
-    /// dropped. Empty when it reported nothing.
+    /// API 在模型读到请求之前对请求做了哪些改动，由 API 报告（pi: `anthropic_input_transformations`
+    /// 诊断），例如丢弃了之前的 thinking。API 什么也没报告时为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_transformations: Vec<InputTransformation>,
 }
 
-/// One change an API made to a request before the model read it, in the API's words, such as
-/// `{"type": "thinking_dropped", "path": "messages.1.content.0", "reason":
-/// "prefix_binding_mismatch"}` from the Anthropic Messages API. Values this crate does not
-/// know are kept as sent: an API adds new ones.
+/// API 在模型读到请求之前对请求做的一处改动，用 API 自己的说法表示，例如 Anthropic Messages API
+/// 返回的
+/// `{"type": "thinking_dropped", "path": "messages.1.content.0", "reason": "prefix_binding_mismatch"}`。
+/// 本 crate 不认识的值按原样保留：API 会新增取值。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputTransformation {
-    /// What the API did, such as `thinking_dropped`.
+    /// API 做了什么，例如 `thinking_dropped`。
     #[serde(rename = "type")]
     pub kind: String,
-    /// Where in the request as the API received it, such as `messages.1.content.0`.
+    /// 改动在 API 收到的请求中的位置，例如 `messages.1.content.0`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Why, such as `prefix_binding_mismatch`.
+    /// 原因，例如 `prefix_binding_mismatch`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
 impl AssistantMessage {
-    /// An answer of `model`, through `provider`, that stopped for `stop_reason` with
-    /// `content`: no error, and no usage or timing yet.
+    /// `model` 经 `provider` 给出的回答，因 `stop_reason` 停止，内容为 `content`：没有错误，
+    /// 也还没有用量与耗时。
     pub fn new(provider: &str, model: &str, stop_reason: StopReason, content: Vec<ContentBlock>) -> Self {
         Self {
             content,
@@ -183,7 +176,7 @@ impl AssistantMessage {
         }
     }
 
-    /// A message for a request that failed before or during generation.
+    /// 请求在生成前或生成中失败时的消息。
     pub fn failure(provider: &str, model: &str, stop_reason: StopReason, error_message: impl Into<String>) -> Self {
         Self {
             error_message: Some(error_message.into()),
@@ -191,21 +184,20 @@ impl AssistantMessage {
         }
     }
 
-    /// Whether the answer finished and reported the tokens of its request, which then measure
-    /// the context it was sent.
+    /// 回答是否已完成并报告了请求的 token 数；报告了的话，这些 token 数就是发给它的上下文的大小。
     pub fn reports_usage(&self) -> bool {
         self.usage.total_tokens > 0 && !matches!(self.stop_reason, StopReason::Error | StopReason::Aborted)
     }
 
-    /// Why a failed response failed: its `error_message`, or one default text for a failed
-    /// response that carries none, so that every report of a failure names a reason.
+    /// 失败的响应为什么失败：它的 `error_message`；没有带的话用一段默认文字，
+    /// 使每份失败报告都写明原因。
     pub fn failure_reason(&self) -> &str {
         self.error_message
             .as_deref()
             .unwrap_or("the request failed without an error message")
     }
 
-    /// Concatenated text blocks.
+    /// 拼接起来的文本块。
     pub fn text(&self) -> String {
         self.content
             .iter()
@@ -216,7 +208,7 @@ impl AssistantMessage {
             .collect()
     }
 
-    /// Tool calls in the order the model issued them.
+    /// 按模型发出顺序排列的工具调用。
     pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
         self.content.iter().filter_map(|block| match block {
             ContentBlock::ToolCall(call) => Some(call),
@@ -225,86 +217,79 @@ impl AssistantMessage {
     }
 }
 
-/// An image given to the model (pi: `ImageContent`): the bytes of a PNG, JPEG, GIF or WebP
-/// file, in standard base64, and their media type. Whoever takes an image in fits it to the
-/// limits of the model APIs first (`zx_agent::builtin::images`).
+/// 交给模型的一张图片（pi: `ImageContent`）：PNG、JPEG、GIF 或 WebP 文件的字节，以标准 base64
+/// 编码，以及其媒体类型。接收图片的一方先让它符合各模型 API 的限制（`zx_agent::builtin::images`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
-    /// The media type, such as `image/png`.
+    /// 媒体类型，例如 `image/png`。
     pub mime_type: String,
-    /// The bytes, in standard base64 with padding.
+    /// 字节，以带填充的标准 base64 编码。
     pub data: String,
 }
 
-/// The result of one tool call, sent back to the model.
+/// 一个工具调用的结果，发回给模型。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolResultMessage {
-    /// The ID of the call this answers.
+    /// 所回应的调用的 ID。
     pub tool_call_id: String,
     pub tool_name: String,
-    /// The text the model reads.
+    /// 模型读到的文字。
     pub content: String,
-    /// Images the tool returned (pi: the image blocks of a result's `content`), which the
-    /// model sees after the text.
+    /// 工具返回的图片（pi: 结果 `content` 中的图片块），模型在文字之后看到。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
-    /// Whether the call failed, so that `content` says why.
+    /// 调用是否失败；失败时 `content` 说明原因。
     pub is_error: bool,
-    /// When the result was recorded, in milliseconds since the Unix epoch.
+    /// 结果被记录的时间，自 Unix 纪元以来的毫秒数。
     pub timestamp: u64,
-    /// How long `execute()` took; absent when the tool did not run.
+    /// `execute()` 用了多久；工具没有运行时没有这一项。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    /// Structured data for frontends and logs (pi: `details`). Recorded with the result but
-    /// never sent to the model: providers send `content` only, and summary requests and
-    /// context sizes leave it out.
+    /// 给前端与日志的结构化数据（pi: `details`）。随结果记录，但从不发给模型：provider 只发送
+    /// `content`，摘要请求与上下文大小的计算也不含它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
-    /// What the tool spent on work of its own, such as a model it asked (pi: a result's
-    /// `usage`). Recorded with the result and never sent to the model, like `details`.
+    /// 工具在自身工作上的花费，例如它询问的模型（pi: 结果的 `usage`）。与 `details`
+    /// 一样随结果记录，从不发给模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
 
-/// Whether user text starts a new answer, continues the preceding answer, or is a context
-/// summary.
+/// 用户文字是开始一个新回答、接续前一个回答，还是上下文摘要。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UserMessageKind {
-    /// What the person or the host asks.
+    /// 人或宿主的请求。
     #[default]
     Prompt,
-    /// A request to continue the answer that the output limit cut off.
+    /// 请求接着写被输出上限截断的回答。
     ContinueAnswer,
-    /// Built by the session from a compaction record in place of the summarized messages.
-    /// It is not a stored message, so context edits cannot target it; editing one of its
-    /// sources invalidates the summary instead.
+    /// 由会话根据摘要记录构建，代替被摘要的消息。它不是存储的消息，所以上下文修正不能以它为目标；
+    /// 修正它的某条来源会使摘要失效。
     Summary,
-    /// Built by the session from a `custom_message` record that an extension appended (pi:
-    /// a `custom` message, which the model sees as a user message). Context edits target the
-    /// record.
+    /// 由会话根据扩展追加的 `custom_message` 记录构建（pi: `custom` 消息，模型把它当作用户消息）。
+    /// 上下文修正以该记录为目标。
     Custom,
 }
 
-/// Text for the model to answer (pi: `UserMessage`), with the images sent with it.
+/// 要模型回答的文字（pi: `UserMessage`），以及随之发送的图片。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserMessage {
     pub content: String,
-    /// Images sent with the text (pi: the image blocks of a user message's `content`), which
-    /// the model sees before the text.
+    /// 随文字发送的图片（pi: 用户消息 `content` 中的图片块），模型在文字之前看到。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Image>,
-    /// When the message was recorded, in milliseconds since the Unix epoch.
+    /// 消息被记录的时间，自 Unix 纪元以来的毫秒数。
     pub timestamp: u64,
-    /// What the text is; a prompt, the default, is written without its `kind`.
+    /// 这段文字是什么；默认的提示词写出时不带 `kind`。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub kind: UserMessageKind,
 }
 
-/// A transcript message.
+/// 会话记录中的一条消息。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "camelCase")]
 pub enum Message {
@@ -315,12 +300,12 @@ pub enum Message {
 }
 
 impl Message {
-    /// A user message stamped with the current time.
+    /// 打上当前时间的用户消息。
     pub fn user(text: impl Into<String>) -> Self {
         Self::user_with_images(text, Vec::new())
     }
 
-    /// A user message of `text` and `images`, stamped with the current time.
+    /// 由 `text` 与 `images` 组成、打上当前时间的用户消息。
     pub fn user_with_images(text: impl Into<String>, images: Vec<Image>) -> Self {
         Self::User(UserMessage {
             content: text.into(),
@@ -330,7 +315,7 @@ impl Message {
         })
     }
 
-    /// A request to continue the same answer, independent of the prompt's wording.
+    /// 请求接着写同一个回答，与提示词的措辞无关。
     pub fn continuation(text: impl Into<String>) -> Self {
         Self::User(UserMessage {
             content: text.into(),
@@ -340,7 +325,7 @@ impl Message {
         })
     }
 
-    /// Who the message is from: its `role`, as the session file writes it.
+    /// 消息来自谁：它的 `role`，与会话文件中写的一致。
     pub fn role(&self) -> Role {
         match self {
             Self::System(_) => Role::System,
@@ -350,7 +335,7 @@ impl Message {
         }
     }
 
-    /// Which kind of user message this is; `None` for a message of another role.
+    /// 这是哪一种用户消息；其他角色的消息为 `None`。
     pub fn user_kind(&self) -> Option<UserMessageKind> {
         match self {
             Self::User(user) => Some(user.kind),
@@ -359,8 +344,7 @@ impl Message {
     }
 }
 
-/// Who a [`Message`] is from, serialized as its `role`: `system`, `user`, `assistant` or
-/// `toolResult`.
+/// [`Message`] 来自谁，序列化为它的 `role`：`system`、`user`、`assistant` 或 `toolResult`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {

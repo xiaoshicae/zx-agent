@@ -1,5 +1,4 @@
-//! The scheduler: each schedule of im.toml asks the server for its conversation at a fixed
-//! interval.
+//! 调度器：im.toml 的每个定时任务按固定间隔向服务端请求开始它的对话。
 
 use std::time::Duration;
 
@@ -8,9 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Trigger, Triggers};
 
-/// Ask `triggers` for each trigger of `schedules` every time its interval passes, the first
-/// time one interval after the start, until `cancel` or until the server no longer runs. An
-/// interval that passes while the server keeps the last one waiting is skipped, not made up.
+/// 每过一个间隔，就为 `schedules` 中的每个触发向 `triggers` 发出请求，第一次在启动后一个间隔时，
+/// 直到 `cancel` 或服务端不再运行。服务端让上一个请求等待期间过去的间隔会被跳过，不补发。
 pub(super) async fn run(schedules: Vec<(Duration, Trigger)>, triggers: Triggers, cancel: CancellationToken) {
     let schedules = schedules
         .into_iter()
@@ -18,7 +16,7 @@ pub(super) async fn run(schedules: Vec<(Duration, Trigger)>, triggers: Triggers,
     futures::future::join_all(schedules).await;
 }
 
-/// One schedule: `trigger`, asked for every `every`.
+/// 一个定时任务：每隔 `every` 请求一次 `trigger`。
 async fn tick(every: Duration, trigger: Trigger, triggers: Triggers, cancel: CancellationToken) {
     let mut interval = tokio::time::interval_at(Instant::now() + every, every);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -39,7 +37,7 @@ mod tests {
     use super::*;
     use crate::ChatId;
 
-    /// Long enough for a test that does not fail, reached only when it does.
+    /// 对不失败的测试足够长，只有测试失败时才会走到。
     const WAIT: Duration = Duration::from_secs(10);
 
     fn trigger(name: &str) -> Trigger {

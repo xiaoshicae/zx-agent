@@ -1,6 +1,6 @@
 use super::*;
 
-/// A PNG of `width` by `height` pixels whose colours `pixel` gives.
+/// `width` × `height` 像素的 PNG，颜色由 `pixel` 给出。
 fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
     let picture = image::RgbImage::from_fn(width, height, |x, y| image::Rgb(pixel(x, y)));
     let mut bytes = Vec::new();
@@ -10,7 +10,7 @@ fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> 
     bytes
 }
 
-/// Colours that do not repeat, which no encoding compresses much.
+/// 不重复的颜色，任何编码都压缩不了多少。
 fn noise(x: u32, y: u32) -> [u8; 3] {
     let n = x
         .wrapping_mul(7919)

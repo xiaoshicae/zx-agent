@@ -1,17 +1,16 @@
-//! The clock that records are stamped with, and durations as they are recorded: whole
-//! milliseconds.
+//! 给记录打时间戳的时钟，以及记录里的时长：整毫秒。
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Milliseconds since the Unix epoch.
+/// 自 Unix 纪元以来的毫秒数。
 pub fn now_ms() -> u64 {
-    // The only failure is a system clock set before 1970; a zero timestamp is harmless then.
+    // 唯一的失败是系统时钟早于 1970 年；那时时间戳为零也无妨。
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, duration_ms)
 }
 
-/// Whole milliseconds of `duration`.
+/// `duration` 的整毫秒数。
 pub fn duration_ms(duration: Duration) -> u64 {
-    // u64 milliseconds cover about 584 million years; anything past them saturates.
+    // u64 毫秒可以覆盖约 5.84 亿年；超出的部分取饱和值。
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 

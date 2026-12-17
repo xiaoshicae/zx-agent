@@ -1,5 +1,4 @@
-//! Switching branches within a session: `Session::branch` moves the
-//! conversation to another point of its tree, `inspect` reads the tree while idle.
+//! 在会话内切换分支：`Session::branch` 把对话移到其树上的另一点，`inspect` 在空闲时读取这棵树。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -24,7 +23,7 @@ async fn file_session(file: &Path, provider: Arc<FauxProvider>, tools: Vec<Arc<d
     runner
 }
 
-/// The ID of the first message entry `matches` accepts.
+/// `matches` 接受的第一个消息条目的 ID。
 fn entry_id(session: &Driven, matches: impl Fn(&Message) -> bool) -> String {
     session
         .with_transcript(|transcript| {
@@ -66,7 +65,7 @@ async fn branching_to_an_earlier_answer_continues_there_and_keeps_the_branch_lef
         summarize(&provider.requests()[2].messages),
         ["user:first", "assistant:one", "user:third"]
     );
-    // The new input hangs off the answer it was branched to.
+    // 新的输入挂在切换到的那个回答之下。
     let third = entry_id(
         &session,
         |message| matches!(message, Message::User(UserMessage { content, .. }) if content == "third"),
@@ -80,7 +79,7 @@ async fn branching_to_an_earlier_answer_continues_there_and_keeps_the_branch_lef
         .unwrap();
     assert_eq!(parent.as_deref(), Some(one.as_str()));
     drop(session);
-    // Reopened, the file continues where it ends: on the new branch; the old one is kept.
+    // 重新打开后，文件从它结尾的地方继续：在新分支上；旧分支保留。
     let reopened = zx_testing::open_session_file(&file).await.unwrap();
     assert_eq!(
         summarize(&reopened.messages()),
@@ -119,7 +118,7 @@ async fn a_prompt_after_going_back_to_an_answer_tells_the_model_that_its_calls_s
     assert_eq!(echo.calls.load(Ordering::SeqCst), 1, "the call is not run again");
     let context = summarize(&provider.requests()[2].messages);
     assert_eq!(&context[..2], ["user:first", "assistant:calls[c1]"]);
-    // The call ran on the branch that was left: going back did not undo it.
+    // 调用在已离开的分支上执行过：回到之前不会撤销它。
     assert!(
         context[2].starts_with("tool:c1=Result unknown: this call started") && context[2].ends_with('!'),
         "{}",

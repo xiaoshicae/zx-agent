@@ -1,7 +1,6 @@
-//! `zx-agent run` as a separate process against the local fake server: exit codes, output
-//! modes and their escaping, the session and `--continue`, provider and reasoning settings,
-//! budgets, denied calls, trace export, the proxy of config.toml, and the wiring that only
-//! main.rs does. No network or API key needed.
+//! 以独立进程对本地假服务器执行 `zx-agent run`：退出码、输出模式及其转义、会话与 `--continue`、
+//! provider 与推理设置、预算、被拒绝的调用、追踪导出、config.toml 的代理，以及只有 main.rs
+//! 做的接线。不需要网络和 API key。
 
 mod common;
 #[cfg(unix)]
@@ -30,29 +29,29 @@ use zx_testing::{json_lines, stderr, stdout};
 
 use self::common::zx_agent_in;
 
-/// The variable the program reads the API key from, and the fake key it holds.
+/// 程序从中读取 API key 的变量，以及它保存的假 key。
 const KEY_VAR: &str = "ZX_RUN_CLI_TEST_KEY";
 const KEY: &str = "sk-run-cli-test-key";
 
-/// An answer that would set the terminal title if a terminal ran it.
+/// 若由终端执行就会设置终端标题的回答。
 const TITLE_ANSWER: &str = "before\u{1b}]0;CANARY\u{7}after";
 
-/// The model every run asks for; the fake service answers any.
+/// 每次运行请求的模型；假服务对任何模型都作答。
 const MODEL: &str = "mock-model";
 
-/// The arguments of a run without tools that asks `go`.
+/// 一次不带工具、提问 `go` 的运行的参数。
 const GO: [&str; 3] = ["--tools", "", "go"];
 
-/// A zx-agent home in `dir`: a config.toml for the fake model, with `top` before its
-/// `[provider]` table and `rest` after the test's provider keys.
+/// `dir` 中的 zx-agent 主目录：一个用于假模型的 config.toml，`[provider]` 表之前是 `top`，测试的
+/// provider 键之后是 `rest`。
 fn home(dir: &Path, top: &str, rest: &str) -> PathBuf {
     let home = dir.join(".zx-agent-home");
     write_config(&home, &fake_model_config(KEY_VAR, top, rest));
     home
 }
 
-/// `zx-agent run` with [`MODEL`] and `args`, in `dir` against `server`, with the zx-agent home
-/// `home`, the API key set and stdin closed.
+/// 以 [`MODEL`] 与 `args` 执行 `zx-agent run`：在 `dir` 中对 `server` 运行，zx-agent 主目录为
+/// `home`，设置了 API key，stdin 已关闭。
 fn run_with_home(server: &MockServer, dir: &Path, home: &Path, args: &[&str]) -> Command {
     let mut command = zx_agent_in(dir, Home::Agent(home));
     command
@@ -64,25 +63,25 @@ fn run_with_home(server: &MockServer, dir: &Path, home: &Path, args: &[&str]) ->
     command
 }
 
-/// [`run_with_home`] with a zx-agent home in `dir` whose config.toml has only the fake model.
+/// [`run_with_home`]，使用 `dir` 中的 zx-agent 主目录，其 config.toml 只有假模型。
 fn run(server: &MockServer, dir: &Path, args: &[&str]) -> Command {
     run_with_home(server, dir, &home(dir, "", ""), args)
 }
 
-/// [`run`] to completion in an empty temporary directory.
+/// 在一个空的临时目录中把 [`run`] 执行完。
 async fn run_once(server: &MockServer, args: &[&str]) -> Output {
     let dir = tempfile::tempdir().unwrap();
     run(server, dir.path(), args).output().await.unwrap()
 }
 
-/// The `messages` array of request `index`.
+/// 请求 `index` 的 `messages` 数组。
 fn sent_messages(server: &MockServer, index: usize) -> Vec<Value> {
     server.requests()[index].body["messages"].as_array().unwrap().clone()
 }
 
 #[tokio::test]
 async fn streaming_resource_limits_reach_the_provider() {
-    // One event over the provider's default limit of 1 MiB per SSE event.
+    // 一个超过 provider 默认上限（每个 SSE 事件 1 MiB）的事件。
     let server = MockServer::start(vec![Reply::text(&"x".repeat(1024 * 1024))]).await;
     let output = run_once(&server, &["--tools", "", "--output", "jsonl", "check"]).await;
 
@@ -150,7 +149,7 @@ async fn a_completed_run_prints_the_answer_and_exits_0() {
 async fn the_model_and_the_trace_export_are_reached_through_the_proxy_of_config_toml() {
     let server = MockServer::start(vec![Reply::text("All good.")]).await;
     let proxy = FakeProxy::start().await;
-    // A collector that never answers: the export gives up after half a second.
+    // 一个从不回应的收集器：导出在半秒后放弃。
     let (collector, _exports) = silent_listener().await;
     let dir = tempfile::tempdir().unwrap();
     let rest = format!("[proxy]\nhttp = \"{}\"\n", proxy.url(Some("user:p%40ss")));
@@ -167,7 +166,7 @@ async fn the_model_and_the_trace_export_are_reached_through_the_proxy_of_config_
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stdout(&output), "All good.\n");
-    // `user:p@ss`, the user and password of the proxy's URL, decoded.
+    // `user:p@ss`，即代理 URL 中解码后的用户名与密码。
     let credentials = Some("Basic dXNlcjpwQHNz".to_string());
     let asked = proxy.asked();
     let model = format!("POST {}/", server.base_url);
@@ -220,7 +219,7 @@ async fn an_answer_cut_short_by_the_time_limit_is_not_printed_as_the_answer() {
     let output = run_once(&server, &["--tools", "", "--timeout-secs", "1", "check"]).await;
 
     assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
-    // The text stays in the session and in jsonl's run_end; stdout holds answers only.
+    // 文本留在会话里和 jsonl 的 run_end 中；stdout 只输出回答。
     assert_eq!(stdout(&output), "");
 }
 
@@ -234,7 +233,7 @@ async fn sigterm_exits_5() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Once the request arrives, the run is in progress and its signal handler is installed.
+    // 请求一到达，运行就在进行中，信号处理器也已安装。
     server.wait_for_requests(1).await;
     zx_testing::signal(&child, "-TERM").await;
 
@@ -249,8 +248,7 @@ async fn a_second_signal_ends_the_process_without_waiting_for_its_shutdown() {
     use std::os::unix::process::ExitStatusExt;
 
     let server = MockServer::start(vec![Reply::Stall(vec![])]).await;
-    // The traces left at the end go to a collector that never answers: exporting them takes
-    // the whole export timeout.
+    // 最后剩下的追踪发往一个从不回应的收集器：导出它们要耗尽整个导出超时。
     let (collector, mut exports) = silent_listener().await;
     let dir = tempfile::tempdir().unwrap();
     let mut child = run(&server, dir.path(), &["--tools", "", "check"])
@@ -264,7 +262,7 @@ async fn a_second_signal_ends_the_process_without_waiting_for_its_shutdown() {
         .unwrap();
     server.wait_for_requests(1).await;
     zx_testing::signal(&child, "-INT").await;
-    // The export has begun: the first signal has ended the run.
+    // 导出已经开始：第一个信号已结束运行。
     exports.recv().await.unwrap();
 
     zx_testing::signal(&child, "-INT").await;
@@ -314,7 +312,7 @@ async fn a_dash_reads_the_prompt_from_stdin() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(b"from stdin").await.unwrap();
-    // Closing stdin ends the prompt.
+    // 关闭 stdin 即结束提示词的输入。
     drop(stdin);
 
     let output = child.wait_with_output().await.unwrap();
@@ -351,7 +349,7 @@ async fn bash_running_unasked_on_this_machine_is_said_before_the_run() {
     assert_eq!(with_bash.status.code(), Some(0), "{}", stderr(&with_bash));
     assert!(stderr(&with_bash).contains(notice), "{}", stderr(&with_bash));
 
-    // Without bash nothing runs commands; with approvals skipped, `[danger]` says it all.
+    // 没有 bash 就没有东西执行命令；跳过审批时，`[danger]` 已说明一切。
     let without_bash = run_once(&server, &GO).await;
     assert!(!stderr(&without_bash).contains("[bash]"), "{}", stderr(&without_bash));
     let skipped = run_once(&server, &["--dangerously-skip-approvals", "--tools", "bash", "go"]).await;
@@ -373,8 +371,8 @@ async fn the_system_prompt_states_the_environment() {
 
     let system = sent_messages(&server, 0)[0]["content"].as_str().unwrap().to_string();
     assert!(system.contains("<environment>\nOS: "), "{system}");
-    // The permissions are enforced, not stated: the prompt has no command policy section, and
-    // no approvals section, since nothing the agent has asks.
+    // 权限是被强制执行的，而不是写在提示词里：提示词里没有命令策略段落，也没有审批段落，因为 agent
+    // 拥有的工具都不会询问。
     assert!(!system.contains("<command_policy>"), "{system}");
     assert!(!system.contains("<approvals>"), "{system}");
 }
@@ -385,7 +383,7 @@ async fn inline_updates_are_sent_where_the_prompt_changed() {
     let dir = tempfile::tempdir().unwrap();
     let session = dir.path().join("s.jsonl");
     let args = ["--tools", "", "--session", session.to_str().unwrap(), "check"];
-    // Changing the agent's instructions changes the preamble.
+    // 修改 agent 的说明会改变系统提示词的 `preamble` 段落。
     for instructions in ["Answer briefly.", "Answer at length."] {
         let agent = agent_text("extends = \"unattended\"", instructions);
         write_agent_file(&dir.path().join(".zx-agent-home"), "unattended", &agent);
@@ -414,7 +412,7 @@ async fn inline_updates_are_sent_where_the_prompt_changed() {
     );
 }
 
-/// `first` and `second` in `dir`, created, as the system resolves them.
+/// `dir` 中的 `first` 与 `second`，已创建，以系统解析后的形式表示。
 fn two_directories(dir: &Path) -> (PathBuf, PathBuf) {
     let made = ["first", "second"].map(|name| {
         let path = dir.join(name);
@@ -431,7 +429,7 @@ async fn a_continued_session_works_in_the_directory_it_started_in() {
     let (first, second) = two_directories(dir.path());
     let session = dir.path().join("s.jsonl");
     let args = ["--tools", "", "--session", session.to_str().unwrap(), "check"];
-    // Started by a process in `first`, continued by one in `second`.
+    // 由 `first` 中的进程开始，由 `second` 中的进程继续。
     for cwd in [&first, &second] {
         let output = run(&server, cwd, &args).output().await.unwrap();
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -475,7 +473,7 @@ async fn continuing_a_session_with_another_cwd_is_refused_before_any_request() {
     assert!(error.contains("is not where the session works"), "{error}");
     assert!(error.contains(&first.display().to_string()), "{error}");
     assert_eq!(server.requests().len(), 1);
-    // The same directory, given again, continues the session.
+    // 再次给出同一个目录，会继续该会话。
     let again = run_in(&first).output().await.unwrap();
     assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
 }
@@ -523,7 +521,7 @@ async fn an_answer_written_to_a_terminal_cannot_drive_it() {
     let mut command = run(&server, dir.path(), &GO);
     command.stdout(Stdio::from(slave)).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    // The child holds the only other copy of the terminal, so reading ends when it exits.
+    // 子进程持有终端唯一的另一份副本，所以它退出时读取就结束。
     drop(command);
     let reader = tokio::spawn(async move {
         let mut seen = Vec::new();
@@ -550,8 +548,7 @@ async fn an_answer_written_to_a_terminal_cannot_drive_it() {
 #[tokio::test]
 async fn progress_and_report_lines_escape_terminal_control_characters() {
     let dir = tempfile::tempdir().unwrap();
-    // The model names a tool that does not exist, then the server fails with a body that
-    // tries to clear the screen. Both texts reach stderr.
+    // 模型调用一个不存在的工具，然后服务器以一个试图清屏的响应体失败。两段文本都到达 stderr。
     let server = MockServer::start(vec![
         Reply::tool_call("c1", "x\u{1b}[2J", &json!({})),
         Reply::Status(400, "bad\u{1b}[2J"),
@@ -585,7 +582,7 @@ async fn a_second_run_cannot_write_a_session_that_another_run_is_writing() {
         .args(["--session", session.to_str().unwrap()])
         .stdout(Stdio::piped());
     let first = first.spawn().unwrap();
-    // The first run has written its input and is waiting for the model.
+    // 第一次运行已写入它的输入，正在等待模型。
     server.wait_for_requests(1).await;
     let before = std::fs::read(&session).unwrap();
 
@@ -649,7 +646,7 @@ async fn extra_fields_reach_the_model_and_the_audit() {
         .into_iter()
         .find(|record| record["type"] == "request_config")
         .unwrap();
-    // Compared as maps: the order of a TOML table's keys is the toml crate's.
+    // 按映射比较：TOML 表中键的顺序由 toml crate 决定。
     assert_eq!(
         config["config"]["providerOptions"]["extraFields"],
         json!({"thinking": {"type": "disabled"}, "reasoning_effort": "low"}),
@@ -731,7 +728,7 @@ async fn the_output_limit_reaches_the_model_in_the_chosen_field_and_the_audit() 
     assert!(newer.contains(r#""maxTokensField":"max_completion_tokens""#), "{newer}");
 }
 
-/// `zx-agent run --continue` against `server`, without a prompt.
+/// 对 `server` 执行 `zx-agent run --continue`，不带提示词。
 fn run_continue(server: &MockServer, dir: &Path) -> Command {
     run(server, dir, &["--continue", "--tools", ""])
 }
@@ -770,7 +767,7 @@ async fn continue_answers_again_after_a_failed_run_without_repeating_the_prompt(
     assert_eq!(users.len(), 1);
     assert_eq!(users[0]["content"], "go");
 
-    // Ending with a finished answer, there is nothing more to continue.
+    // 以完成的回答结束时，没有可以继续的内容。
     let finished = run_continue(&server, dir.path())
         .args(["--session", "s.jsonl"])
         .output()
@@ -842,7 +839,7 @@ async fn jsonl_events_carry_the_envelope_of_their_run() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("ok")]).await;
 
-    // With the streaming deltas, so that every event of the run is written.
+    // 带上流式增量，让运行的每个事件都写出来。
     let output = run(&server, dir.path(), &GO)
         .args(["--output", "jsonl", "--deltas"])
         .output()
@@ -852,15 +849,14 @@ async fn jsonl_events_carry_the_envelope_of_their_run() {
     assert_eq!(output.status.code(), Some(0));
     let lines: Vec<Value> = json_lines(&stdout(&output));
     for (index, line) in lines.iter().enumerate() {
-        // 7 since a failed answer's `providerError` carries the kind of failure the provider
-        // reported.
+        // 是 7：从这一版起，失败回答的 `providerError` 带有 provider 报告的失败种类。
         assert_eq!(line["schemaVersion"], 7, "{line}");
         assert_eq!(line["seq"], index + 1, "{line}");
         assert_eq!(line["runId"], lines[0]["runId"], "{line}");
         assert!(line["sessionId"].is_string() && line["atMs"].is_u64(), "{line}");
     }
     assert_eq!(lines[0]["type"], "run_start");
-    // The run's first attempt follows it.
+    // 紧随其后的是运行的第一次尝试。
     assert_eq!(
         (lines[1]["type"].clone(), lines[1]["attempt"].clone()),
         (json!("attempt_start"), json!(1))
@@ -872,9 +868,8 @@ async fn jsonl_events_carry_the_envelope_of_their_run() {
     );
 }
 
-/// A cut-off answer, which `run` asks the model to continue (the unattended agent's
-/// `continueOnLength` is 1),
-/// then the rest. Each answer of the fake service reports 12 tokens: 10 in, 2 out.
+/// 一个被截断的回答（`run` 会请模型续写它，unattended agent 的 `continueOnLength` 为 1），
+/// 然后是其余部分。假服务的每个回答报告 12 个 token：输入 10 个，输出 2 个。
 async fn two_answers() -> MockServer {
     MockServer::start(vec![Reply::truncated("part one, "), Reply::text("part two")]).await
 }
@@ -892,7 +887,7 @@ async fn the_token_budget_ends_a_run_with_exit_code_7_before_the_next_request() 
 
     let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(7), "{stderr}");
-    // The answer was cut off, and continuing it needed a request the budget did not leave.
+    // 回答被截断，续写它需要再发一个请求，而预算已不够。
     assert!(
         stderr.contains("outcome=budget_exhausted budget=token_budget truncated=true"),
         "{stderr}"
@@ -944,8 +939,8 @@ async fn the_agent_sets_the_token_budget_and_zero_on_the_command_line_disables_i
     assert_eq!(unlimited.requests().len(), 2);
 }
 
-/// A config.toml whose model [`MODEL`] costs 0.01 per answer of the fake service (10 input
-/// tokens at 1000 per million; output free). The unit is whatever the prices use, such as CNY.
+/// 一个 config.toml，其中模型 [`MODEL`] 对假服务的每个回答收费 0.01（10 个输入 token，每百万 1000；
+/// 输出免费）。单位就是价格所用的单位，例如人民币（CNY）。
 fn priced_config() -> AgentHome {
     AgentHome::new(&format!(
         "[[models]]\nid = \"{MODEL}\"\ncost = {{ input = 1000.0, output = 0.0 }}\n"
@@ -1023,8 +1018,8 @@ async fn a_negative_cost_budget_is_rejected() {
     assert!(server.requests().is_empty());
 }
 
-/// `run` with bash asking except for `ls`, against a model that runs `echo hi` and then
-/// answers: nobody can approve the command, so it is refused.
+/// `run` 带 bash，除 `ls` 外都要询问，对接的模型先执行 `echo hi` 再作答：没有人能批准这条命令，
+/// 所以它被拒绝。
 async fn run_with_a_denied_command(extra: &[&str]) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::bash("c", "echo hi"), Reply::text("done")]).await;
@@ -1071,7 +1066,7 @@ async fn fail_on_denied_keeps_exit_code_0_when_nothing_was_denied() {
     assert!(!stderr.contains("denied_calls"), "{stderr}");
 }
 
-/// A trace collector that records each OTLP/HTTP request and answers it as accepted.
+/// 一个追踪收集器：记录每个 OTLP/HTTP 请求，并回应为已接受。
 async fn collector() -> (String, Arc<Mutex<Vec<Request>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -1098,7 +1093,7 @@ fn contains_bytes(body: &[u8], bytes: &[u8]) -> bool {
     body.windows(bytes.len()).any(|window| window == bytes)
 }
 
-/// The bytes that a hex ID is sent as.
+/// 十六进制 ID 发送时的字节。
 fn hex(id: &str) -> Vec<u8> {
     (0..id.len())
         .step_by(2)
@@ -1122,14 +1117,13 @@ async fn a_run_exports_its_trace_only_when_an_endpoint_is_configured() {
     assert!(stderr.contains("[otel] exporting traces over OTLP/HTTP"), "{stderr}");
     {
         let requests = received.lock().unwrap();
-        // The process exports the spans before it exits, and no metrics, even under the
-        // endpoint variable that would name both.
+        // 进程在退出前导出 span，且不导出指标，即使所用的端点变量本可同时指定两者。
         let paths: Vec<&str> = requests.iter().map(|request| request.path.as_str()).collect();
         assert_eq!(paths, ["/v1/traces"]);
         let request = &requests[0];
         assert_eq!(request.method, "POST");
         assert_eq!(request.header("content-type"), Some("application/x-protobuf"));
-        // Protobuf keeps strings as they are: the service name, and an attribute of the run span.
+        // Protobuf 按原样保存字符串：服务名，以及运行 span 的一个属性。
         assert!(contains(&request.body, "zx-agent"));
         assert!(contains(&request.body, "zx.run.id"));
         assert!(!contains(&request.body, "the answer"), "no content leaves the process");
@@ -1147,8 +1141,8 @@ async fn a_run_exports_its_trace_only_when_an_endpoint_is_configured() {
     assert_eq!(received.lock().unwrap().len(), 1, "nothing more was sent");
 }
 
-/// The body of the one trace export of a run in `dir`, with the variables that describe the
-/// resource set to `resource` and the other variables of a trace unset.
+/// 在 `dir` 中一次运行唯一的一次追踪导出的请求体：描述资源的变量设为 `resource`，
+/// 追踪的其他变量不设置。
 async fn exported_trace(dir: &Path, resource: &[(&str, &str)]) -> Vec<u8> {
     let (endpoint, received) = collector().await;
     let server = MockServer::start(vec![Reply::text("the answer")]).await;
@@ -1165,10 +1159,9 @@ async fn exported_trace(dir: &Path, resource: &[(&str, &str)]) -> Vec<u8> {
     requests.remove(0).body
 }
 
-/// The string value of the attribute `key` in an OTLP/protobuf export, the first one when
-/// several have that key. An attribute is a `KeyValue`: the key as field 1, then the value as
-/// field 2, an `AnyValue` whose field 1 is a string. Each field is its tag, its length (one
-/// byte for keys and values as short as these tests') and its bytes.
+/// OTLP/protobuf 导出中属性 `key` 的字符串值；有多个属性用这个键时取第一个。属性是一个 `KeyValue`：
+/// 键是字段 1，值是字段 2，值为一个 `AnyValue`，其字段 1 是字符串。每个字段依次是它的标签、
+/// 长度（对这些测试里这么短的键和值只占一个字节）与字节内容。
 fn attribute(body: &[u8], key: &str) -> Option<String> {
     let mut key_field = vec![0x0a, u8::try_from(key.len()).unwrap()];
     key_field.extend_from_slice(key.as_bytes());
@@ -1208,7 +1201,7 @@ async fn a_service_name_in_the_resource_attributes_comes_before_the_programs_nam
     let body = exported_trace(dir.path(), &[("OTEL_RESOURCE_ATTRIBUTES", resource)]).await;
 
     assert_eq!(attribute(&body, "service.name").as_deref(), Some("from-the-attributes"));
-    // The other attributes stay: the user's, and the SDK's own.
+    // 其他属性保留：用户的，以及 SDK 自己的。
     assert_eq!(
         attribute(&body, "deployment.environment.name").as_deref(),
         Some("staging")
@@ -1251,12 +1244,12 @@ async fn a_run_continues_the_trace_that_traceparent_names() {
         let requests = received.lock().unwrap();
         assert_eq!(requests.len(), 1, "only traces were configured");
         assert_eq!(requests[0].path, "/v1/traces");
-        // Protobuf keeps the IDs as bytes: the caller's trace, and its span as the run's parent.
+        // Protobuf 把 ID 存为字节：调用方的追踪，以及作为运行父级的调用方 span。
         assert!(contains_bytes(&requests[0].body, &hex(TRACE_ID)));
         assert!(contains_bytes(&requests[0].body, &hex(PARENT_SPAN_ID)));
     }
 
-    // A value that is not a traceparent is reported; the run goes on in a trace of its own.
+    // 不是 traceparent 的值会被报告；运行在自己的追踪里继续。
     let server = MockServer::start(vec![Reply::text("the answer")]).await;
     let output = run(&server, dir.path(), &GO)
         .env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", &traces)
@@ -1288,7 +1281,7 @@ async fn a_closed_stdout_leaves_the_exit_code_to_the_outcome() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        // Whoever was to read the output is gone before the run starts.
+        // 本该读取输出的一方在运行开始前就已离开。
         drop(child.stdout.take());
 
         let output = child.wait_with_output().await.unwrap();
@@ -1308,7 +1301,7 @@ async fn a_closed_stderr_leaves_the_exit_code_to_the_outcome() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Whoever was to read the progress and the report line is gone before the run starts.
+    // 本该读取进度与报告行的一方在运行开始前就已离开。
     drop(child.stderr.take());
 
     let output = child.wait_with_output().await.unwrap();
@@ -1317,11 +1310,11 @@ async fn a_closed_stderr_leaves_the_exit_code_to_the_outcome() {
     assert_eq!(stdout(&output), "the answer\n");
 }
 
-/// A PNG of one transparent pixel, in base64.
+/// 一个透明像素的 PNG，base64 编码。
 const ONE_PIXEL_PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
-/// `dir/dot.png`, a PNG of one pixel.
+/// `dir/dot.png`，一个只有一个像素的 PNG。
 fn write_dot(dir: &Path) {
     use base64::Engine;
 

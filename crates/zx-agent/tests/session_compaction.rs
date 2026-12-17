@@ -1,6 +1,5 @@
-//! Compaction records in a stored session: a session file refuses records it cannot load, and
-//! a run continues a session that a compaction left, hooks and all. The records and the
-//! projection themselves are tested in `zx-core` (`transcript/compaction/tests.rs`).
+//! 存储的会话中的摘要记录：会话文件拒绝它无法加载的记录，运行能接着摘要后的会话继续，包括钩子在内。
+//! 记录与投影本身在 `zx-core` 中测试（`transcript/compaction/tests.rs`）。
 
 use std::sync::Arc;
 
@@ -43,7 +42,7 @@ async fn duplicate_ids_and_unknown_records_are_rejected_without_modifying_the_fi
     let prefix = std::fs::read_to_string(&path).unwrap();
     for bad in [
         json!({"type":"context_edit","id":id,"parentId":id,"timestamp":0,"targetId":id,"replacement":null}),
-        // The upgrade record of formats before the current one.
+        // 早于当前格式的那些格式的升级记录。
         json!({"type":"format_upgrade","id":"upgrade","parentId":id,"timestamp":0,"version":TRANSCRIPT_VERSION}),
     ] {
         let content = format!("{prefix}{bad}\n");
@@ -53,7 +52,7 @@ async fn duplicate_ids_and_unknown_records_are_rejected_without_modifying_the_fi
     }
 }
 
-/// An answer that calls `read_file` as `id`, and that call's result.
+/// 一个以 `id` 调用 `read_file` 的回答，以及这次调用的结果。
 fn exchange(id: &str) -> [Message; 2] {
     let assistant = AssistantMessage::new(
         "faux",
@@ -75,8 +74,8 @@ fn exchange(id: &str) -> [Message; 2] {
     [Message::Assistant(assistant), Message::ToolResult(result)]
 }
 
-/// A session whose latest prompt, "the task", ran two calls, c1 and c2, after an earlier
-/// question: the IDs of the earlier question, of the task, and of the two calls.
+/// 一个会话，在较早的一个问题之后，最新的提示词 "the task" 执行了两次调用 c1 与 c2：返回较早问题、
+/// 任务与两次调用的 ID。
 async fn a_prompt_with_two_calls() -> (Seed, [String; 4]) {
     let mut seed = Seed::in_memory(header()).await;
     let earlier = seed.append_message(Message::user("an earlier question")).await.unwrap();
@@ -90,8 +89,8 @@ async fn a_prompt_with_two_calls() -> (Seed, [String; 4]) {
     (seed, [earlier, task, first_call, second_call])
 }
 
-/// Record, as a run leaves them, a compaction of `seed` that keeps from `first_kept`, with
-/// `kept_input` before its summary, and whose summary cites `cited`.
+/// 按运行留下的样子，记录对 `seed` 的一次摘要：从 `first_kept` 起保留，摘要之前有 `kept_input`，
+/// 摘要引用 `cited`。
 async fn record_compaction(seed: &mut Seed, first_kept: &str, kept_input: &str, cited: &str) {
     let source_entry_ids = seed
         .raw_projection()
@@ -125,7 +124,7 @@ async fn record_compaction(seed: &mut Seed, first_kept: &str, kept_input: &str, 
 
 #[tokio::test]
 async fn a_context_plan_that_ends_a_summary_still_edits_the_messages_it_named() {
-    /// Revises the kept input, which ends the summary that read it, and trims c2's result.
+    /// 修改保留的输入（这会终结读过它的摘要），并裁剪 c2 的结果。
     struct ReviseTheTaskAndTrimC2;
 
     #[async_trait]

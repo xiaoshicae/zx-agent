@@ -1,4 +1,4 @@
-//! Persistent tool output, redaction order, paging and filesystem boundaries.
+//! 工具输出的持久化、脱敏顺序、分页与文件系统边界。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -20,8 +20,7 @@ use zx_agent::tools::{Tool, ToolContext, ToolOutput};
 use zx_agent::{Session, SessionOptions};
 use zx_testing::{RunnerSetup, Start, config, header_in, tool_call, tool_context};
 
-/// Where the stores of these tests keep results, below the working directory as a program
-/// may put them, and the directory above it.
+/// 这些测试的存储保存结果的位置，像程序可能放置的那样位于工作目录之下，以及它的上一级目录。
 const OUTPUTS: &str = "store/outputs";
 const ABOVE_OUTPUTS: &str = "store";
 
@@ -32,7 +31,7 @@ fn settings() -> OutputStoreConfig {
     }
 }
 
-/// The tools the command line exempts from storing: each pages its own output.
+/// 命令行豁免落盘的工具：它们各自对输出分页。
 const PAGING_TOOLS: [&str; 3] = [READ_OUTPUT, "read_skill", "read_file"];
 
 fn parts(dir: &Path) -> (SpillOutputs, ReadOutputTool) {
@@ -40,7 +39,7 @@ fn parts(dir: &Path) -> (SpillOutputs, ReadOutputTool) {
     SpillOutputs::with_reader(store, PAGING_TOOLS.map(String::from).to_vec())
 }
 
-/// The output ID that the footer of a stored result's page names.
+/// 已保存结果的页脚中写明的输出 ID。
 fn output_id(page: &str) -> String {
     let (_, footer) = page
         .rsplit_once("\n[use read_output with id=\"")
@@ -48,13 +47,12 @@ fn output_id(page: &str) -> String {
     footer.split('"').next().unwrap().to_string()
 }
 
-/// The file in which the store of `parts(dir)` keeps the result `id`.
+/// `parts(dir)` 的存储保存结果 `id` 的文件。
 fn stored_file(dir: &Path, id: &str) -> PathBuf {
     dir.join(OUTPUTS).join(format!("{id}.txt"))
 }
 
-/// Pass `text` through `hook` as the result of a bash call. Returns what the hook leaves in
-/// its place, and the ID of the stored result.
+/// 把 `text` 作为 bash 调用的结果交给 `hook`。返回钩子留在原处的内容，以及已保存结果的 ID。
 async fn spill(hook: &SpillOutputs, text: &str) -> (String, String) {
     let result = hook
         .after_tool(&tool_call("bash"), ToolOutput::ok(text), &zx_testing::hook_context())
@@ -146,7 +144,7 @@ async fn unicode_and_single_long_lines_are_paged_without_loss_or_oversized_pages
     let dir = tempfile::tempdir().unwrap();
     let (hook, reader) = parts(dir.path());
     let text = format!("{}\nend", "界🙂".repeat(1000));
-    // The first page is the one the hook leaves; the tool reads the others.
+    // 第一页是钩子留下的那一页；其余页由工具读取。
     let (mut page, id) = spill(&hook, &text).await;
     let mut offset = 0;
     let mut joined = String::new();
@@ -222,8 +220,7 @@ async fn output_ids_cannot_address_arbitrary_paths_and_schema_is_strict() {
 async fn a_link_named_like_an_output_is_not_followed() {
     let dir = tempfile::tempdir().unwrap();
     let (_, reader) = parts(dir.path());
-    // What a command that can write the output directory could plant: a link, named like an
-    // output, to a file elsewhere.
+    // 能写输出目录的命令可能放进去的东西：一个命名得像输出的链接，指向别处的文件。
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("secret.txt");
     std::fs::write(&target, "kept outside the output directory").unwrap();
@@ -241,9 +238,8 @@ async fn a_link_named_like_an_output_is_not_followed() {
     assert!(!error.contains("kept outside"), "{error}");
 }
 
-/// Store one result with `hook`, which creates the output directory of `dir`, then put a
-/// link to another directory in its place, as a command that can write the working directory
-/// could. Returns the other directory and the ID of the one output it holds.
+/// 用 `hook` 保存一个结果（它会创建 `dir` 的输出目录），然后在原处放一个指向另一个目录的链接，
+/// 就像能写工作目录的命令可能做的那样。返回那个目录，以及其中唯一一份输出的 ID。
 #[cfg(unix)]
 async fn swap_outputs_for_a_link(hook: &SpillOutputs, dir: &Path) -> (tempfile::TempDir, String) {
     hook.after_tool(
@@ -296,14 +292,14 @@ async fn nothing_is_stored_through_an_output_directory_swapped_for_a_link() {
 
     assert!(kept.content.starts_with(&"y".repeat(500)), "{}", kept.content);
     assert!(kept.content.contains("[not stored: "), "{}", kept.content);
-    // Only the file the test put there.
+    // 只有测试放在那里的文件。
     assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn nothing_is_stored_through_a_link_planted_before_the_first_result() {
-    // In place of the output directory, and of the directory above it.
+    // 链接分别放在输出目录的位置与它上一级目录的位置。
     for linked in [OUTPUTS, ABOVE_OUTPUTS] {
         let dir = tempfile::tempdir().unwrap();
         let (hook, _) = parts(dir.path());
@@ -350,7 +346,7 @@ async fn an_output_is_not_read_through_a_link_planted_before_the_first_read() {
 #[tokio::test]
 async fn an_output_directory_outside_the_working_directory_may_be_reached_through_a_link() {
     let dir = tempfile::tempdir().unwrap();
-    // The user's own arrangement: commands that write the working directory cannot change it.
+    // 用户自己的安排：写工作目录的命令无法改变它。
     let elsewhere = tempfile::tempdir().unwrap();
     let real = elsewhere.path().join("real");
     std::fs::create_dir(&real).unwrap();
@@ -382,7 +378,7 @@ async fn file_caps_bound_both_writes_and_reads_and_invalid_utf8_is_refused() {
     };
     let store = OutputStore::new(dir.path(), config).unwrap();
     let (hook, reader) = SpillOutputs::with_reader(store, vec![]);
-    // Over the cap nothing is written; the bounded result stays inline with the reason.
+    // 超过上限时什么都不写入；截短后的结果连同原因留在原处。
     let kept = hook
         .after_tool(
             &tool_call("bash"),
@@ -418,10 +414,9 @@ async fn file_caps_bound_both_writes_and_reads_and_invalid_utf8_is_refused() {
 
 #[test]
 fn a_result_not_stored_in_time_stays_inline() {
-    // Storing runs on Tokio's blocking pool. A short limit alone races the write: Tokio polls
-    // the write before its timer, which fires at a millisecond tick at the earliest, and a
-    // fast disk can finish first. With the pool's only thread taken until the hook returns,
-    // storing cannot finish in time.
+    // 落盘在 Tokio 的阻塞线程池中进行。单靠很短的时限会与写入竞争：Tokio 先轮询写入、后轮询定时器，
+    // 定时器最早在一个毫秒刻度触发，快的磁盘可能先写完。让线程池唯一的线程一直被占用到钩子返回，
+    // 落盘就不可能按时完成。
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
@@ -495,8 +490,8 @@ async fn paging_tools_are_exempt_and_disabled_spilling_is_a_noop() {
     assert!(!dir.path().join(ABOVE_OUTPUTS).exists());
 }
 
-/// A bash command whose long output comes as its run is cancelled: it cancels the session it
-/// runs in, once the test gives it one, and then answers.
+/// 一条 bash 命令，其长输出在运行被取消时才到来：测试把会话交给它后，它取消自己所在的会话，
+/// 然后作答。
 struct AnswersAsItsRunIsCancelled(OnceLock<Session>);
 
 #[async_trait]
@@ -542,7 +537,7 @@ async fn cancellation_skips_writes_and_reads() {
 
     let report = runner.run("go").await;
 
-    // The hooks of a cancelled run are not called: the output is withheld, and not stored.
+    // 被取消的运行不调用钩子：输出被扣下，也不落盘。
     assert_eq!(report.outcome, RunOutcome::Cancelled, "{report:?}");
     let messages = runner.transcript().messages();
     let Some(Message::ToolResult(result)) = messages.last() else {
@@ -640,7 +635,7 @@ async fn a_created_output_directory_keeps_its_files_out_of_git() {
     assert!(ignore.lines().any(|line| line == "*"), "{ignore}");
 }
 
-/// A file named like a stored result in the output directory of `dir`, last changed `age` ago.
+/// `dir` 的输出目录里一个命名得像已保存结果的文件，最后修改于 `age` 之前。
 fn stored_result_of_age(dir: &Path, age: Duration) -> PathBuf {
     let root = dir.join(OUTPUTS);
     std::fs::create_dir_all(&root).unwrap();
@@ -669,11 +664,11 @@ async fn results_older_than_their_age_are_removed_before_a_session_first_stores_
 
     let (_, id) = spill(&hook, &"r".repeat(1000)).await;
 
-    // Kept a week by default: the older result goes, the rest stays.
+    // 默认保留一周：较旧的结果被删除，其余保留。
     assert!(!expired.exists());
     assert!(recent.exists() && other.exists());
     assert!(stored_file(dir.path(), &id).exists());
-    // A removed result cannot be read on.
+    // 已删除的结果无法继续读取。
     let gone = expired.file_stem().unwrap().to_str().unwrap();
     let error = reader
         .execute(json!({"id": gone}), &tool_context(dir.path()))
@@ -731,8 +726,8 @@ async fn a_storage_error_keeps_the_redacted_result_inline_and_the_run_continues(
     .build()
     .await;
     let report = runner.run("go").await;
-    // Storing is an optimisation: the hook runs after redaction, so a storage failure
-    // keeps the already redacted, bounded result inline instead of hiding it.
+    // 落盘只是一种优化：钩子在脱敏之后运行，所以落盘失败时保留已脱敏、已截短的结果在原处，
+    // 而不是把它藏起来。
     assert_eq!(report.outcome, RunOutcome::Completed);
     assert_eq!(provider.requests().len(), 2);
     let requests = provider.requests();
@@ -790,7 +785,7 @@ fn invalid_storage_budgets_are_rejected_at_startup() {
         assert_eq!(config.validate(), Err(expected.clone()));
         assert_eq!(OutputStore::new(Path::new("/work"), config).err(), Some(expected));
     }
-    // The errors name the fields as the settings do, with what each takes.
+    // 报错按设置里的写法称呼字段，并说明每个字段接受什么。
     assert_eq!(
         InvalidOutputStoreConfig::ThresholdBytes {
             threshold: 1,

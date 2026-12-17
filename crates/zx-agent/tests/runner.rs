@@ -1,5 +1,4 @@
-//! Run-level behavior: the kernel's neutral defaults, retries, limits and cancellation,
-//! continuation of cut-off answers, persistence, and resumed sessions.
+//! 运行层面的行为：内核的中性默认值，重试、上限与取消，被截断回答的续写，持久化，以及恢复的会话。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,13 +23,12 @@ use zx_testing::{
     request_ids, summarize, take_queued_inputs,
 };
 
-/// Stores records outside a file, like a database table that the test reads back: each
-/// record's `seq` and JSON go to `rows`.
+/// 把记录存在文件之外，像测试会读回的数据库表：每条记录的 `seq` 与 JSON 写入 `rows`。
 fn table(rows: mpsc::Sender<(u64, String)>) -> impl Fn(u64, &str) -> anyhow::Result<()> + Send + Sync + 'static {
     move |seq, json| Ok(rows.send((seq, json.to_string()))?)
 }
 
-/// The type of the record `json`.
+/// 记录 `json` 的类型。
 fn kind(json: &str) -> String {
     let record: Value = serde_json::from_str(json).unwrap();
     record["type"].as_str().unwrap().to_string()
@@ -94,8 +92,8 @@ fn provider(steps: impl IntoIterator<Item = FauxStep>) -> Arc<FauxProvider> {
     Arc::new(FauxProvider::new(steps))
 }
 
-/// A runner with test defaults around `provider` and no tools: one automatic continuation of
-/// a truncated answer, as the unattended agents register it.
+/// 一个围绕 `provider`、使用测试默认值、不带工具的 runner：被截断的回答自动续写一次，与无人值守的
+/// agent 注册的一样。
 fn setup(provider: &Arc<FauxProvider>) -> RunnerSetup {
     let mut config = config(provider.clone(), vec![]);
     config
@@ -189,7 +187,7 @@ fn token_budget(tokens: u64) -> RunLimits {
     }
 }
 
-/// A runner with the echo tool; each faux answer reports 10 input and 5 output tokens.
+/// 带 echo 工具的 runner；每个假回答报告 10 个输入 token 与 5 个输出 token。
 async fn echo_runner(provider: &Arc<FauxProvider>, limits: RunLimits) -> zx_testing::Driven {
     RunnerSetup {
         limits,
@@ -240,8 +238,8 @@ async fn the_last_request_may_take_a_run_over_its_token_budget() {
     assert_eq!(report.usage.input_and_output(), 30);
 }
 
-/// A runner with the echo tool whose model costs 0.01 per faux answer (10 input tokens at
-/// 1000 per million; the 5 output tokens are free), in whatever currency the prices use.
+/// 带 echo 工具的 runner，其模型每个假回答花费 0.01（10 个输入 token，每百万 1000；5 个输出 token
+/// 免费），币种与价格所用的相同。
 async fn priced_runner(provider: &Arc<FauxProvider>, cost_budget: f64) -> zx_testing::Driven {
     let mut config = config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]);
     let price = ModelCost {
@@ -315,7 +313,7 @@ async fn the_last_request_may_take_a_run_over_its_cost_budget() {
     );
 }
 
-/// Denies `c1`, asks about `c2` (which nobody approves without a host), allows the rest.
+/// 拒绝 `c1`，对 `c2` 询问（没有宿主时没有人批准），其余放行。
 struct DenyFirstAskSecond;
 
 #[async_trait]
@@ -391,12 +389,12 @@ async fn retries_transient_errors_without_repeating_the_prompt() {
         (report.retries, report.model_requests, report.final_text.as_str()),
         (1, 2, "ok")
     );
-    // The retry request has the prompt once and not the failed attempt.
+    // 重试请求里提示词只出现一次，也不含失败的那次尝试。
     assert_eq!(summarize(&provider.requests()[1].messages), ["user:diagnose"]);
     assert!(sink.kinds().contains(&"retry_scheduled"));
 }
 
-/// Keeps nothing and refuses context edits, like a table whose constraint rejects them.
+/// 什么都不保存并拒绝上下文修正，像一张由约束拒绝这类修改的表。
 fn refuse_context_edits(_seq: u64, json: &str) -> anyhow::Result<()> {
     anyhow::ensure!(kind(json) != "context_edit", "context edits are refused");
     Ok(())
@@ -469,7 +467,7 @@ async fn tool_usage_is_reported_by_tool_recorded_in_the_file_and_left_out_of_the
     ]);
     let (runner, _) = RunnerSetup {
         session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        // Two faux answers of 15 tokens fit; the tool's 150 would not, if they counted.
+        // 两个 15 token 的假回答放得下；工具的 150 如果计入就放不下了。
         limits: token_budget(16),
         ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
     }
@@ -522,7 +520,7 @@ async fn a_retried_failure_stays_in_the_file_but_leaves_the_context() {
 
     let lines = read_lines(&path);
     let types: Vec<&str> = lines.iter().map(|line| line["type"].as_str().unwrap()).collect();
-    // Each dispatch is checkpointed first; the unchanged configuration is recorded once.
+    // 每次发出请求之前先写检查点；没有变化的配置只记录一次。
     assert_eq!(
         types,
         [
@@ -604,8 +602,7 @@ async fn a_retry_needs_request_budget_and_keeps_the_provider_error() {
 
 #[tokio::test]
 async fn the_budget_and_the_step_numbers_span_the_attempts_of_a_run() {
-    // The first request fails and is retried; the retry's answer is cut off, and continuing
-    // it would take a third request, which the run's limit of two does not leave.
+    // 第一个请求失败并重试；重试的回答被截断，续写它需要第三个请求，而运行的上限为两个，不够了。
     let provider = provider([
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: service unavailable"),
         FauxStep::truncated("part one"),
@@ -696,15 +693,14 @@ async fn a_retried_failure_is_reported_as_a_context_edit() {
         })
         .collect();
     assert_eq!(reported, [edit]);
-    // The edit is recorded before the retry is announced, so a retry that cannot be recorded
-    // is never announced.
+    // 修正在宣布重试之前记录，所以无法记录的重试永远不会被宣布。
     let scheduled = kinds.iter().position(|kind| *kind == "retry_scheduled").unwrap();
     let edited = kinds.iter().position(|kind| *kind == "context_edited").unwrap();
     let second_attempt = kinds.iter().rposition(|kind| *kind == "attempt_start").unwrap();
     assert!(edited < scheduled && scheduled < second_attempt, "{kinds:?}");
 }
 
-/// Holds the first `message_end` of the user input `text` until the run is dropped.
+/// 扣住用户输入 `text` 的第一个 `message_end`，直到运行被丢弃。
 struct HoldMessageEnd {
     text: &'static str,
     held: std::sync::atomic::AtomicBool,
@@ -749,7 +745,7 @@ async fn queued_input_is_recorded_once_when_a_run_is_dropped_while_observers_run
     let (runner, _) = setup.build().await;
     runner.queues().steer("queued");
 
-    // The first run records the queued input, then is dropped while an observer holds it.
+    // 第一次运行记录排队的输入，然后在观察者扣住它时被丢弃。
     tokio::select! {
         _ = runner.run("first") => panic!("the observer holds the first run"),
         () = reached.notified() => {}
@@ -813,7 +809,7 @@ async fn the_caller_can_cancel_a_waiting_run() {
     }
     .build()
     .await;
-    // Cancelled once the request has started.
+    // 请求开始后即取消。
     let (report, ()) = tokio::join!(runner.run("go"), async {
         provider.started.notified().await;
         runner.cancel();
@@ -904,7 +900,7 @@ async fn continuations_count_against_the_step_limit() {
 
     let report = runner.run("go").await;
 
-    // Out of requests, with the answer cut off: the continuation needed one more.
+    // 请求次数用完，回答被截断：续写还需要一次。
     assert_eq!(
         report.outcome,
         RunOutcome::BudgetExhausted {
@@ -918,7 +914,7 @@ async fn continuations_count_against_the_step_limit() {
 
 #[tokio::test]
 async fn a_cut_off_answer_that_the_token_budget_leaves_no_continuation_for_says_both() {
-    // Each faux answer reports 15 tokens, all the budget leaves.
+    // 每个假回答报告 15 个 token，正是预算剩下的全部。
     let provider = provider([FauxStep::truncated("part one"), FauxStep::text("never sent")]);
     let (runner, _) = RunnerSetup {
         limits: token_budget(15),
@@ -964,7 +960,7 @@ async fn events_are_forwarded_after_persistence() {
         .into_iter()
         .filter(|event| matches!(event, EventKind::MessageEnd { .. }))
         .count();
-    // One message line per finished message; request checkpoints are separate entries.
+    // 每条完成的消息一行；请求检查点是单独的条目。
     let messages = read_lines(&path)
         .iter()
         .filter(|line| line["type"] == "message")
@@ -978,7 +974,7 @@ async fn final_text_ignores_answers_from_earlier_runs() {
     let (runner, _) = setup(&provider).build().await;
     runner.run("first").await;
 
-    // Cancelled before it is read, so before it asks anything.
+    // 在被读取之前取消，因此在它发出任何请求之前。
     let run = runner.send("second").unwrap();
     runner.cancel();
     let report = run.wait().await;
@@ -1019,7 +1015,7 @@ async fn resumed_sessions_continue_the_conversation() {
     );
 }
 
-/// One run on `session` whose environment section says `started`.
+/// 在 `session` 上的一次运行，其环境段落写的是 `started`。
 async fn run_with_environment(session: Seed, started: &str) {
     let mut config = config(provider([FauxStep::text("ok")]), vec![]);
     config.system_prompt = SystemPrompt::default()
@@ -1041,7 +1037,7 @@ async fn resumed_sessions_record_prompt_changes_in_the_file() {
     run_with_environment(zx_testing::create_session_file(&path, header()).await.unwrap(), "t1").await;
     run_with_environment(zx_testing::open_session_file(&path).await.unwrap(), "t2").await;
 
-    // Request checkpoints sit between messages; only message lines carry roles.
+    // 请求检查点位于消息之间；只有消息行带有角色。
     let messages: Vec<Value> = read_lines(&path)
         .into_iter()
         .filter(|line| line["type"] == "message")
@@ -1057,7 +1053,7 @@ async fn resumed_sessions_record_prompt_changes_in_the_file() {
     );
 }
 
-/// A run that fails once with a retryable error, then answers.
+/// 一次运行，先因可重试的错误失败一次，然后作答。
 async fn retried_run() -> (zx_testing::Driven, Arc<zx_testing::Collect>) {
     let provider = Arc::new(FauxProvider::new([
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: retry"),

@@ -1,6 +1,6 @@
-//! How a host's process ends: SIGINT and SIGTERM cancel what runs, which is still read to its
-//! end for its report, a second signal ends the process at once, and the trace export sends
-//! what remains before the host exits. Nothing here prints: what a host may show is returned.
+//! 宿主的进程怎样结束：SIGINT 与 SIGTERM 取消正在运行的东西，它仍被读到结束以得到报告；
+//! 第二个信号立即结束进程；追踪导出在宿主退出前发送剩下的内容。这里不打印任何东西：
+//! 宿主可以显示的内容作为返回值给出。
 
 use std::io;
 
@@ -14,17 +14,17 @@ use zx_agent::{Run, Session};
 
 use crate::otel::Telemetry;
 
-/// Which signal arrived.
+/// 收到的是哪个信号。
 #[derive(Clone, Copy)]
 pub enum Interrupt {
-    /// SIGINT, or Ctrl+C.
+    /// SIGINT，即 Ctrl+C。
     Cancel,
-    /// SIGTERM.
+    /// SIGTERM。
     Terminate,
 }
 
-/// SIGINT and SIGTERM listeners, registered for as long as this lives: a host that cancels one
-/// prompt on a signal keeps listening for the next.
+/// SIGINT 与 SIGTERM 的监听器，在本值存活期间一直注册：
+/// 收到信号时取消一个提示词的宿主会继续监听下一个信号。
 pub struct Signals {
     #[cfg(unix)]
     interrupt: Signal,
@@ -35,8 +35,7 @@ pub struct Signals {
 }
 
 impl Signals {
-    /// Listen for SIGINT and SIGTERM. Needs a Tokio runtime; fails when a listener cannot be
-    /// registered.
+    /// 监听 SIGINT 与 SIGTERM。需要 Tokio 运行时；无法注册监听器时失败。
     pub fn new() -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -53,8 +52,7 @@ impl Signals {
         }
     }
 
-    /// The next signal. `recv` yields `None` only when the runtime shuts down, which ends the
-    /// process anyway.
+    /// 下一个信号。只有运行时关闭时 `recv` 才返回 `None`，而那时进程反正也要结束了。
     pub async fn next(&mut self) -> Interrupt {
         #[cfg(unix)]
         {
@@ -73,16 +71,13 @@ impl Signals {
     }
 }
 
-/// SIGINT and SIGTERM cancel `cancel`; what it cancels still reports how it ended. On Unix a
-/// second signal ends the process at once, for a stop that takes too long, such as an export
-/// to a collector that does not answer.
+/// SIGINT 与 SIGTERM 取消 `cancel`；被它取消的东西仍会报告自己是怎样结束的。在 Unix 上，
+/// 第二个信号立即结束进程，用于停止耗时太长的情况，例如向不响应的收集器导出。
 ///
-/// The listeners are registered before this returns, so a signal that arrives once the work
-/// has started always cancels it instead of killing the process. The waiting task is detached
-/// on purpose: it lives until a signal ends the process, or the process exits.
+/// 监听器在本函数返回前注册，所以工作开始后到达的信号总是取消它，而不是杀死进程。
+/// 等待的任务有意脱离：它一直存活，直到某个信号结束进程或进程退出。
 ///
-/// Fails when the listeners cannot be registered: no signal then cancels `cancel`, and the
-/// host decides whether to go on without.
+/// 无法注册监听器时失败：此时没有信号能取消 `cancel`，由宿主决定是否在没有监听器的情况下继续。
 pub fn spawn_signal_handler(cancel: CancellationToken) -> io::Result<()> {
     let mut signals = Signals::new()?;
     tokio::spawn(async move {
@@ -94,26 +89,25 @@ pub fn spawn_signal_handler(cancel: CancellationToken) -> io::Result<()> {
     Ok(())
 }
 
-/// End the process at once by the signal of `interrupt`, as it ends without a listener:
-/// shells and supervisors see a death by that signal. Tokio goes on catching a signal it has
-/// listened for, also once no listener is left, so the default action is restored first.
+/// 以 `interrupt` 对应的信号立即结束进程，与没有监听器时的结束方式相同：shell
+/// 与进程管理器看到的是因该信号而终止。Tokio 会继续捕获它监听过的信号，即使已经没有监听器，
+/// 所以先恢复默认动作。
 #[cfg(unix)]
 fn end_by(interrupt: Interrupt) {
     let number = match interrupt {
         Interrupt::Cancel => libc::SIGINT,
         Interrupt::Terminate => libc::SIGTERM,
     };
-    // SAFETY: `signal` and `raise` take plain integers and touch no memory of this program;
-    // with the default action back, the raised signal ends the process.
+    // SAFETY: `signal` 与 `raise` 只接受普通整数，不访问本程序的任何内存；恢复默认动作之后，
+    // 发出的信号会结束进程。
     unsafe {
         libc::signal(number, libc::SIG_DFL);
         libc::raise(number);
     }
 }
 
-/// The next event of `run`, a run of `session`. Once `stop` is cancelled, as a signal
-/// cancels it, so is the run, which is still read to its end for its report; cancelling a
-/// cancelled run again changes nothing.
+/// `run`（`session` 的一次运行）的下一个事件。`stop` 被取消后（例如被信号取消），运行也被取消，
+/// 但仍被读到结束以得到报告；再次取消已取消的运行不会有任何变化。
 pub async fn next_event<T>(run: &mut Run<T>, session: &Session, stop: &CancellationToken) -> Option<Event> {
     tokio::select! {
         biased;
@@ -125,24 +119,21 @@ pub async fn next_event<T>(run: &mut Run<T>, session: &Session, stop: &Cancellat
     }
 }
 
-/// What a host says as its work starts with the trace export on: [`with_telemetry`] gave the
-/// work an export.
+/// 开启追踪导出时宿主在工作开始时说的话：[`with_telemetry`] 为这项工作提供了导出。
 pub const EXPORT_NOTICE: &str = "[otel] exporting traces over OTLP/HTTP";
 
-/// How the trace export ended, for the host to report: nothing when nothing was exported, or
-/// all of it was.
+/// 追踪导出怎样结束，供宿主报告：没有导出任何东西或全部导出时为空。
 #[derive(Debug, Default)]
 pub struct ExportEnd {
-    /// Events that were not exported: the queue was full, or the export had stopped.
+    /// 没有导出的事件数：队列已满，或导出已停止。
     pub dropped: u64,
-    /// Why the spans that remained could not all be sent, when they could not.
+    /// 剩下的 span 未能全部发送时，未能发送的原因。
     pub error: Option<anyhow::Error>,
 }
 
 impl ExportEnd {
-    /// What a host says of how the export ended, a line each: the events that were not
-    /// exported, and why the rest could not all be sent, which may quote the collector.
-    /// Nothing when all of it was.
+    /// 宿主关于导出怎样结束要说的话，每项一行：没有导出的事件，以及其余未能全部发送的原因，
+    /// 后者可能引用收集器的话。全部导出时为空。
     pub fn notices(&self) -> Vec<String> {
         let mut notices = Vec::new();
         if self.dropped > 0 {
@@ -158,15 +149,14 @@ impl ExportEnd {
     }
 }
 
-/// Run `body` with the trace export started, when the environment names an OTLP endpoint, as
-/// the service `service_name`, the host's name, sending through `proxy`, config.toml's
-/// ([`Telemetry::from_env`]); once `body` returns,
-/// whatever it returns, what remains to export is sent before this returns. `body` gets the
-/// export, `None` when nothing is exported, to observe the agents' runs with its hook
-/// ([`Application::set_traces`](crate::Application::set_traces)).
+/// 在启动了追踪导出的情况下运行 `body`：环境变量指定了 OTLP 端点时，以服务名
+/// `service_name`（宿主的名字）导出，经 config.toml 的 `proxy` 发送（[`Telemetry::from_env`]）；
+/// `body` 返回后，不论返回什么，本函数都在返回前把剩下要导出的内容发送出去。`body` 得到这个导出，
+/// 没有导出时为 `None`，用它的钩子观察各 agent
+/// 的运行（[`Application::set_traces`](crate::Application::set_traces)）。
 ///
-/// Fails before `body` starts when the exporter refuses its configuration, such as an invalid
-/// endpoint. The export never changes what `body` returns: how it ended comes beside it.
+/// 导出器拒绝其配置（例如端点无效）时，在 `body` 开始之前失败。导出从不改变 `body` 的返回值：
+/// 导出怎样结束与它一并给出。
 pub async fn with_telemetry<B, T>(service_name: &str, proxy: &Proxy, body: B) -> Result<(T, ExportEnd)>
 where
     B: AsyncFnOnce(Option<&Telemetry>) -> T,

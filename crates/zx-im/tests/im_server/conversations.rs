@@ -1,6 +1,5 @@
-//! Which conversation a message belongs to and when it is answered: threads, the direct chat,
-//! following a conversation without a mention, talk between people, and what was said in a
-//! thread before the bot's first session there.
+//! 消息属于哪个对话、何时得到回答：线程、私聊、不 @ 也接着对话、人与人之间的闲谈，
+//! 以及机器人在线程里的第一个会话之前那里说过的话。
 
 use super::*;
 
@@ -79,8 +78,8 @@ async fn the_operator_hears_where_a_refused_message_came_from_and_who_wrote_it()
     };
     h.say_in("C2", "m1", None, "hello").await;
     h.posted(&refused("m1"), text(&h.replies.unauthorized)).await;
-    // Talk between people there is not refused, so the operator hears nothing of it; the
-    // router takes messages in order, so the refusal after it shows that it was passed over.
+    // 那里人与人之间的闲谈不会被拒绝，所以运维人员不会得知；路由按顺序接收消息，
+    // 所以之后那条消息被拒绝，说明这条闲谈已被略过。
     let talk = group_message("C2", "m2", Some("m1"), "U-other", Addressee::Nobody, "lunch?");
     h.inject.send(talk).await.unwrap();
     h.say_in("C2", "m3", None, "again").await;
@@ -110,7 +109,7 @@ async fn a_direct_chat_is_one_conversation_answered_in_the_chat() {
     h.say_directly("d2", "second").await;
     let status = h.posted(&direct(), working).await;
     h.updated(&status, text("two")).await;
-    // One person: no names before their words.
+    // 只有一个人：话语前不加名字。
     assert_eq!(h.requests()[1], ["user:first", "assistant:one", "user:second"]);
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 1);
     h.stop().await.unwrap();
@@ -153,8 +152,7 @@ async fn talk_in_a_thread_the_bot_never_joined_reaches_neither_a_worker_nor_the_
     for id in ["m2", "m3", "m4"] {
         h.say_as(OTHER, id, "m1", Addressee::Nobody, "talk among people").await;
     }
-    // A mention in the direct chat, answered once the router has passed the talk by: it
-    // routes what arrives in order.
+    // 私聊中的 @，在路由略过闲谈之后得到回答：路由按到达顺序分派。
     h.say_directly("d1", "hello").await;
     let status = h.posted(&direct(), text(&h.replies.working)).await;
     h.updated(&status, text("hi")).await;
@@ -177,7 +175,7 @@ async fn a_conversation_of_an_earlier_process_is_followed_without_a_mention() {
     let store = Arc::clone(&h.sessions.store);
     h.stop().await.unwrap();
 
-    // A new server over the same store, as after a restart.
+    // 基于同一存储的新服务器，如同重启之后。
     let mut h = start(Setup {
         steps: vec![FauxStep::text("second")],
         store: Some(store),
@@ -214,9 +212,8 @@ async fn a_thread_the_bot_joins_after_talk_it_passed_by_is_followed_from_then_on
     h.updated(&status, text("one")).await;
     while h.event().await != (ServerEvent::Released { key: key("m1") }) {}
 
-    // The bot took part now: talk there that does not mention it reaches the conversation,
-    // as context its next answer reads, whether the router still has the thread's worker or
-    // looks the thread up again.
+    // 机器人现在已参与进来：那里没有 @ 它的闲谈也会进入对话，作为它下一次回答读到的上下文，
+    // 无论路由仍持有该线程的 worker，还是重新查找该线程。
     h.say_as(OTHER, "m4", "m1", Addressee::Nobody, "the cache was flushed")
         .await;
     h.say_as(ASKER, "m5", "m1", Addressee::Bot, "second").await;
@@ -261,12 +258,12 @@ async fn talk_between_people_in_the_thread_is_recorded_but_not_answered() {
     h.say("m1", None, "why is checkout slow?").await;
     let status = h.posted(&thread("m1"), working.clone()).await;
     h.updated(&status, text("one")).await;
-    // The asker turns to someone else, who answers; then the asker speaks without a mention.
+    // 提问者转向别人，对方回答；然后提问者不 @ 机器人就说话。
     h.say_as(ASKER, "m2", "m1", Addressee::Others, "@Li any idea?").await;
     h.say_as(OTHER, "m3", "m1", Addressee::Nobody, "the cache was flushed")
         .await;
     h.say_as(ASKER, "m4", "m1", Addressee::Nobody, "makes sense").await;
-    // Only a mention brings the bot back; what it did not answer is in its context.
+    // 只有 @ 才能让机器人回来；它没回答的内容在它的上下文里。
     h.say("m5", Some("m1"), "so what now?").await;
     let status = h.posted(&thread("m1"), working).await;
     h.updated(&status, text("two")).await;
@@ -294,15 +291,14 @@ async fn talk_where_the_bot_never_took_part_is_left_alone() {
     let elsewhere = group_message("C2", "m2", Some("t2"), OTHER, Addressee::Nobody, "lunch?");
     h.inject.send(elsewhere).await.unwrap();
     h.say("m3", None, "hello").await;
-    // The first thing the server does is answer the mention: no refusal, no run before it.
+    // 服务器做的第一件事就是回答这次 @：之前没有拒绝，也没有运行。
     let status = h.posted(&thread("m3"), text(&h.replies.working)).await;
     h.updated(&status, text("one")).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 1);
     h.stop().await.unwrap();
 }
 
-/// A message that `sender` posted before the bot was mentioned, meant for nobody in
-/// particular.
+/// `sender` 在机器人被 @ 之前发的、不针对特定人的消息。
 fn earlier(id: &str, sender: &str, text: &str) -> Said {
     Said {
         id: MessageId(id.into()),
@@ -312,7 +308,7 @@ fn earlier(id: &str, sender: &str, text: &str) -> Said {
     }
 }
 
-/// [`earlier`], meant for `addressee`.
+/// [`earlier`]，发给 `addressee`。
 fn earlier_to(addressee: Addressee, id: &str, sender: &str, text: &str) -> Said {
     Said {
         addressee,
@@ -331,7 +327,7 @@ async fn the_first_mention_in_a_thread_reads_what_was_said_there() {
     h.say("m2", Some("t1"), "why?").await;
     let status = h.posted(&thread("t1"), text(&h.replies.working)).await;
     h.updated(&status, text("one")).await;
-    // The mention itself is the prompt, not part of what came before.
+    // @ 机器人的消息本身就是提问，不属于之前的内容。
     assert_eq!(h.requests()[0], ["user:Li: the deploy failed", "user:U-asker: why?"]);
     h.stop().await.unwrap();
 }
@@ -340,7 +336,7 @@ async fn the_first_mention_in_a_thread_reads_what_was_said_there() {
 async fn the_first_mention_in_a_thread_reads_only_what_was_said_before_it() {
     let mut h = start(Setup {
         steps: vec![FauxStep::text("one")],
-        // Read once a run slot was free: by then the thread went on after the mention.
+        // 等有空闲运行名额时才读取：到那时线程在 @ 之后已经有了新消息。
         history: vec![
             earlier("t1", OTHER, "the deploy failed"),
             earlier("m2", ASKER, "why?"),
@@ -372,7 +368,7 @@ async fn a_mention_in_the_chat_reads_what_was_said_there_since_the_bot_was_last_
     h.say("m5", None, "why?").await;
     let status = h.posted(&thread("m5"), text(&h.replies.working)).await;
     h.updated(&status, text("one")).await;
-    // The earlier mention, and what its conversation read, are left out.
+    // 先前的 @ 以及它的对话读过的内容都被略去。
     assert_eq!(
         h.requests()[0],
         [
@@ -432,7 +428,7 @@ async fn a_session_started_by_new_does_not_read_what_was_said_in_the_thread() {
     });
     h.say("m2", Some("t1"), "/new").await;
     h.posted(&thread("t1"), text(&h.replies.new_session)).await;
-    // Released, the conversation opens the session as it would any other of its own.
+    // 释放之后，对话像打开它自己的其他会话一样打开这个会话。
     assert_eq!(h.event().await, ServerEvent::Released { key: key("t1") });
     h.say("m3", Some("t1"), "why?").await;
     let status = h.posted(&thread("t1"), text(&h.replies.working)).await;
@@ -482,8 +478,7 @@ async fn talk_in_a_thread_whose_session_closed_is_recorded_in_the_session_opened
     h.say("m1", None, "first").await;
     let status = h.posted(&thread("m1"), working.clone()).await;
     h.updated(&status, text("one")).await;
-    // Closed under the conversation, as a session closes itself when it can no longer write
-    // its records.
+    // 会话在对话不知情时被关闭，就像会话无法再写入记录时自行关闭那样。
     let session = h.sessions.of(&key("m1")).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
     h.say_as(OTHER, "m2", "m1", Addressee::Nobody, "fixed it").await;
@@ -506,7 +501,7 @@ async fn talk_in_a_thread_whose_session_closed_is_recorded_in_the_session_opened
 async fn talk_heard_before_a_thread_has_a_session_is_read_with_the_thread_at_the_next_mention() {
     let mut h = start(Setup {
         steps: vec![FauxStep::text("one")],
-        // The thread as the platform gives it at the question: the talk heard is in it.
+        // 提问时平台给出的线程：其中有听到的闲谈。
         history: vec![
             earlier("t1", OTHER, "the deploy failed"),
             earlier("m3", OTHER, "any news?"),
@@ -514,7 +509,7 @@ async fn talk_heard_before_a_thread_has_a_session_is_read_with_the_thread_at_the
         names: HashMap::from([(OTHER.to_string(), "Li".to_string())]),
         ..Setup::default()
     });
-    // A mention that makes no session.
+    // 一次不建会话的 @。
     h.say("m2", Some("t1"), "/cancel").await;
     h.posted(&thread("t1"), text(&h.replies.nothing_to_cancel)).await;
     h.say_as(OTHER, "m3", "t1", Addressee::Nobody, "any news?").await;

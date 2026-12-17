@@ -1,5 +1,4 @@
-//! What arrives over the long connection, people's messages and card clicks, and the text
-//! and cards the channel posts.
+//! 经长连接到达的内容（人们的消息与卡片点击），以及通道发出的文本与卡片。
 
 use serde_json::{Value, json};
 use zx_agent::events::ApprovalResult;
@@ -14,8 +13,8 @@ use crate::{
 };
 
 impl FeishuChannel {
-    /// The messages and clicks in one event. A message is named by its `message_id`, which
-    /// the documentation says to deduplicate by (im.message.receive_v1).
+    /// 一个事件中的消息与点击。消息以其 `message_id` 称呼，
+    /// 文档要求按它去重（im.message.receive_v1）。
     pub(super) fn events(&self, payload: &[u8]) -> Vec<Inbound> {
         let value: Value = match serde_json::from_slice(payload) {
             Ok(value) => value,
@@ -40,20 +39,19 @@ impl FeishuChannel {
                     }
                     vec![said]
                 }
-                // Not for the bot.
+                // 不是发给机器人的。
                 None => Vec::new(),
             },
             Some("card.action.trigger") => decision(&value["event"]).into_iter().collect(),
-            // Events this app does not subscribe to.
+            // 本应用没有订阅的事件。
             _ => Vec::new(),
         }
     }
 }
 
-/// A message from a person, of text, an image, or rich text (`post`) with text and images:
-/// in a direct chat, in a group with a bot mentioned, or a reply in a group's thread. Replies
-/// that do not mention the bot arrive only with the permission to read every group message
-/// (`im:message.group_msg`).
+/// 某人发的消息，内容为文本、图片或带文本与图片的富文本（`post`）：在私聊里、在群里 @ 了机器人，
+/// 或是群里线程中的回复。没有 @
+/// 机器人的回复只有在有读取群里全部消息的权限（`im:message.group_msg`）时才会送来。
 fn message(event: &Value) -> Option<Inbound> {
     if event["sender"]["sender_type"] != "user" {
         return None;
@@ -65,22 +63,21 @@ fn message(event: &Value) -> Option<Inbound> {
         "group" => ChatKind::Group,
         _ => return None,
     };
-    // No mentions at all is an empty list.
+    // 完全没有 @ 时是空列表。
     let mentions = message["mentions"].as_array().map(Vec::as_slice).unwrap_or_default();
-    // A reply names the root of its thread.
+    // 回复会指明其线程的根消息。
     let thread = message["root_id"]
         .as_str()
         .filter(|root| !root.is_empty())
         .map(|root| ThreadId(root.into()));
-    // A mention of any bot counts as one of this bot: the event does not say which bot is
-    // this app's.
+    // @ 任何机器人都算作 @ 本机器人：事件没有说明哪个机器人属于本应用。
     let addressee = match chat_kind {
         ChatKind::Direct => Addressee::Bot,
         ChatKind::Group if mentions.iter().any(|mention| mention["mentioned_type"] == "bot") => Addressee::Bot,
         ChatKind::Group if mentions.is_empty() => Addressee::Nobody,
         ChatKind::Group => Addressee::Others,
     };
-    // Talk in the group itself is none of the bot's business unless it is mentioned.
+    // 群里直接说的话与机器人无关，除非 @ 了它。
     if chat_kind == ChatKind::Group && thread.is_none() && addressee != Addressee::Bot {
         return None;
     }
@@ -99,10 +96,9 @@ fn message(event: &Value) -> Option<Inbound> {
     })
 }
 
-/// The text and images of a message of type `kind`, text, image or rich text (`post`), whose
-/// content is `content`, a JSON object as a string: `text` of a text message, `image_key` of
-/// an image, `title` and `content` of rich text. `None` for another type, or content without
-/// what its type has.
+/// 类型为 `kind`（文本、图片或富文本 `post`）、内容为 `content` 的消息中的文本与图片；`content`
+/// 是字符串形式的 JSON 对象：文本消息的 `text`、图片的 `image_key`、富文本的 `title` 与 `content`。
+/// 其他类型，或内容缺少该类型应有的字段时为 `None`。
 pub(super) fn text_and_images(kind: &str, content: &str, mentions: &[Value]) -> Option<(String, Vec<ImageRef>)> {
     let content: Value = serde_json::from_str(content).ok()?;
     match kind {
@@ -113,7 +109,7 @@ pub(super) fn text_and_images(kind: &str, content: &str, mentions: &[Value]) -> 
     }
 }
 
-/// An image of a message, by its key; Feishu gives it no other name.
+/// 消息中的一张图片，以其 key 表示；飞书没有给它别的名字。
 fn image(key: &str) -> ImageRef {
     ImageRef {
         key: key.into(),
@@ -121,8 +117,8 @@ fn image(key: &str) -> ImageRef {
     }
 }
 
-/// The text and images of rich text: its title and paragraphs, a line each, with text,
-/// links, code and mentions as a text message has them, and its images by their keys.
+/// 富文本中的文本与图片：标题与各段落各占一行，其中的文本、链接、代码与 @ 按文本消息的形式表示；
+/// 图片以其 key 表示。
 fn rich_text(content: &Value, mentions: &[Value]) -> Option<(String, Vec<ImageRef>)> {
     let mut lines = Vec::new();
     let title = content["title"].as_str().unwrap_or_default().trim();
@@ -135,7 +131,7 @@ fn rich_text(content: &Value, mentions: &[Value]) -> Option<(String, Vec<ImageRe
         for element in paragraph.as_array().map(Vec::as_slice).unwrap_or_default() {
             match element["tag"].as_str() {
                 Some("text" | "a" | "code_block") => line.push_str(element["text"].as_str().unwrap_or_default()),
-                // A mention names its key, as in the text of a text message.
+                // @ 写成它的 key，与文本消息中的写法相同。
                 Some("at") => line.push_str(element["user_id"].as_str().unwrap_or_default()),
                 Some("img") => images.extend(element["image_key"].as_str().map(image)),
                 _ => {}
@@ -148,9 +144,8 @@ fn rich_text(content: &Value, mentions: &[Value]) -> Option<(String, Vec<ImageRe
     Some((readable(&lines.join("\n"), mentions), images))
 }
 
-/// The text with mentions of bots removed and mentions of people written as `@name`. A
-/// mention appears in the text as a key such as `@_user_1`; longer keys are replaced first,
-/// so that `@_user_1` does not cut into `@_user_10`.
+/// 去掉了 @ 机器人、把 @ 人写成 `@name` 的文本。@ 在文本中以 `@_user_1` 这样的 key 出现；
+/// 先替换较长的 key，这样 `@_user_1` 不会切进 `@_user_10`。
 fn readable(text: &str, mentions: &[Value]) -> String {
     let mut keyed: Vec<(&str, String)> = mentions
         .iter()
@@ -159,7 +154,7 @@ fn readable(text: &str, mentions: &[Value]) -> String {
             let shown = if mention["mentioned_type"] == "bot" {
                 String::new()
             } else {
-                // A mention without a name shows as a bare `@`.
+                // 没有名字的 @ 显示为单独的 `@`。
                 format!("@{}", mention["name"].as_str().unwrap_or_default())
             };
             Some((key, shown))
@@ -173,7 +168,7 @@ fn readable(text: &str, mentions: &[Value]) -> String {
     text.trim().to_string()
 }
 
-/// A click on a card button posted by this channel.
+/// 对本通道发出的卡片上按钮的点击。
 fn decision(event: &Value) -> Option<Inbound> {
     let value = &event["action"]["value"];
     let choice = match value["zx"].as_str()? {
@@ -195,17 +190,17 @@ fn decision(event: &Value) -> Option<Inbound> {
     })
 }
 
-/// The content of a text message: a JSON object as a string. Mentions in the text, which
-/// can come from the model and from what a tool returned to it, notify nobody.
+/// 文本消息的内容：字符串形式的 JSON 对象。文本中的 @ 可能来自模型，
+/// 也可能来自工具返回给模型的内容，不通知任何人。
 pub(super) fn text_content(text: &str) -> String {
     json!({ "text": without_mentions(text) }).to_string()
 }
 
-/// Put between characters that Feishu would read as markup, so that they are shown as text.
+/// 插在飞书会当作标记解析的字符之间，使它们显示为文本。
 const ZERO_WIDTH_SPACE: char = '\u{200B}';
 
-/// `text` with every mention tag (`<at …>`, which notifies people, everyone with
-/// `user_id="all"`) broken by a zero-width space after its `<`.
+/// 把每个 @ 标签（`<at …>`，会通知人；`user_id="all"` 时通知所有人）在 `<` 后插入零宽空格打断后的
+/// `text`。
 fn without_mentions(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
@@ -220,14 +215,13 @@ fn without_mentions(text: &str) -> String {
     shown
 }
 
-/// `text` with no run of three backticks, which would end the code block of a card that
-/// shows it: a zero-width space goes between every two.
+/// 不含连续三个反引号的 `text`（三个反引号会结束显示它的卡片中的代码块）：
+/// 每两个反引号之间插入一个零宽空格。
 fn without_fences(text: &str) -> String {
     text.replace("``", &format!("`{ZERO_WIDTH_SPACE}`"))
 }
 
-/// What a card shows of the request `card`, open and once closed. What the request says
-/// mentions nobody, and its summary stays in the code block.
+/// 卡片在打开时与关闭后显示的请求 `card` 的内容。请求的内容不 @ 任何人，其摘要留在代码块里。
 pub(super) fn card_request(labels: &CardLabels, card: &ApprovalCard) -> String {
     format!(
         "**{}**: `{}`\n```\n{}\n```\n{}: {}",
@@ -239,7 +233,7 @@ pub(super) fn card_request(labels: &CardLabels, card: &ApprovalCard) -> String {
     )
 }
 
-/// A card in JSON 2.0 that can be updated, as a string.
+/// 可以更新的 JSON 2.0 卡片，字符串形式。
 pub(super) fn card(elements: &[Value]) -> String {
     json!({
         "schema": "2.0",
@@ -262,7 +256,7 @@ pub(super) fn button(label: &str, kind: &str, value: &Value) -> Value {
     })
 }
 
-/// The result of a closed card: what happened, and who decided.
+/// 已关闭卡片的结果：发生了什么，以及由谁决定。
 pub(super) fn resolution(labels: &CardLabels, user: Option<&UserId>, result: ApprovalResult) -> String {
     let what = labels.outcome(result);
     match user {

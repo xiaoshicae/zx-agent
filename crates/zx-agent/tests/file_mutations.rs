@@ -1,4 +1,4 @@
-//! File coordination across cancellation and independently built sessions.
+//! 跨越取消、在各自独立构建的会话之间协调文件修改。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use zx_agent::builtin::tools::{FileMutationQueue, WriteFileTool, executor_tools}
 use zx_agent::tools::Tool;
 use zx_testing::{WAIT, tool_context};
 
-/// Holds the first operation after it has started; cancellation cannot interrupt its write.
+/// 第一个操作开始后把它扣住；取消无法打断它的写入。
 #[derive(Default)]
 struct HeldFile {
     started: Arc<Notify>,
@@ -99,8 +99,7 @@ async fn independent_toolsets_coordinate_edits_of_the_same_file() {
     std::fs::write(dir.path().join("f"), "a=0\nb=0\n").unwrap();
     let held = Arc::new(HeldFile::default());
     let executor: Arc<dyn Executor> = held.clone();
-    // Two sessions' tools, which share the queue of changes to each file as their host has
-    // them share it.
+    // 两个会话的工具，按宿主的安排共用每个文件的修改队列。
     let queue = Arc::new(FileMutationQueue::default());
     let tools = || {
         executor_tools(&["edit_file".into()], WAIT, &executor, &queue)

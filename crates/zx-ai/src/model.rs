@@ -1,63 +1,60 @@
-//! What the host knows about a model: how much its context holds, its prices and whether it
-//! takes images (pi: `Model`, `ModelCost`).
+//! 宿主对一个模型的了解：上下文能容纳多少、价格、是否接受图片（pi: `Model`、`ModelCost`）。
 
 use serde::{Deserialize, Serialize};
 
 use crate::usage::Usage;
 
-/// What the host knows about a model, from its configuration (pi: `Model`). There is no
-/// built-in table of models: a service's models and prices are the host's to configure.
+/// 宿主从配置中得知的模型信息（pi: `Model`）。没有内置的模型表：一个服务有哪些模型、价格多少，
+/// 由宿主配置。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMeta {
-    /// Tokens the model's context holds, input and output together; `None` when unknown.
+    /// 模型上下文能容纳的 token 数，输入与输出合计；未知时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
-    /// Prices, for the cost of each response; `None` leaves costs unknown.
+    /// 价格，用来计算每次响应的成本；`None` 表示成本未知。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<ModelCost>,
-    /// Whether the model takes images (pi: `input` includes `image`). A request to a model
-    /// that does not carries a note in place of the images
-    /// ([`Request::takes_images`](crate::Request::takes_images)).
+    /// 模型是否接受图片（pi: `input` 包含 `image`）。发给不接受图片的模型的请求，
+    /// 用一段说明代替图片（[`Request::takes_images`](crate::Request::takes_images)）。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub takes_images: bool,
 }
 
-/// Prices per million tokens (pi: `ModelCost`), in one currency of the host's choosing:
-/// costs come out in that unit, and a cost budget is read in it.
+/// 每百万 token 的价格（pi: `ModelCost`），币种由宿主选定一种：成本以这个单位得出，
+/// 成本预算也按它读取。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ModelCost {
-    /// Prompt tokens neither served from nor written to the cache.
+    /// 既不是从缓存读出、也没有写入缓存的提示词 token。
     pub input: f64,
-    /// Output tokens, reasoning included.
+    /// 输出 token，含推理。
     pub output: f64,
-    /// Prompt tokens served from the cache.
+    /// 从缓存读出的提示词 token。
     #[serde(default)]
     pub cache_read: f64,
-    /// Prompt tokens written to the cache.
+    /// 写入缓存的提示词 token。
     #[serde(default)]
     pub cache_write: f64,
 }
 
 impl ModelCost {
-    /// Whether every price is an amount: a number, zero or more. Costs are computed only from
-    /// such prices: one that is negative or not finite gives totals that a cost budget
-    /// cannot be measured against, so an agent refuses it.
+    /// 是否每个价格都是一个金额：零或正数。只用这样的价格计算成本：
+    /// 负数或非有限值算出的总额无法与成本预算比较，所以 agent 拒绝这样的价格。
     pub fn is_valid(&self) -> bool {
         [self.input, self.output, self.cache_read, self.cache_write]
             .iter()
             .all(|price| price.is_finite() && *price >= 0.0)
     }
 
-    /// The cost of `usage` in the prices' unit: the prompt tokens outside the cache at the input price,
-    /// the cached ones at theirs, the output at its price.
+    /// `usage` 以价格单位计的成本：缓存之外的提示词 token 按输入价格，读自缓存的按缓存价格，
+    /// 输出按输出价格。
     pub fn of(&self, usage: &Usage) -> f64 {
         let fresh = usage
             .input
             .saturating_sub(usage.cache_read)
             .saturating_sub(usage.cache_write);
-        // Token counts are far below 2^53, so the conversions are exact.
+        // token 数远小于 2^53，所以转换是精确的。
         let cost = |count: u64, price: f64| count as f64 * price;
         (cost(fresh, self.input)
             + cost(usage.cache_read, self.cache_read)
@@ -88,9 +85,9 @@ mod tests {
             total_tokens: 1_500_000,
             total_cost: None,
         };
-        // 700k fresh at 1 + 200k cached at 0.1 + 100k written at 2 + 500k out at 4, per million.
+        // 每百万计：70 万新输入按 1 + 20 万缓存读取按 0.1 + 10 万缓存写入按 2 + 50 万输出按 4。
         assert!((cost.of(&usage) - (0.7 + 0.02 + 0.2 + 2.0)).abs() < 1e-9);
-        // A cache count above the input never underflows.
+        // 缓存计数大于输入时也不会下溢。
         let odd = Usage {
             input: 10,
             cache_read: 20,

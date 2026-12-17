@@ -1,5 +1,5 @@
-//! `send_file`: the tool of each IM session that posts a file in its conversation, as people
-//! post an attachment. Each session gets its own, for the conversation its labels name.
+//! `send_file`：每个 IM 会话里把文件发到其对话中的工具，就像人发附件一样。每个会话有自己的一个，
+//! 对应其标签指定的对话。
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,12 +18,12 @@ use zx_app::SessionTools;
 use crate::{Attachment, Destination, ImChannel, SessionKey};
 
 const SEND_FILE: &str = "send_file";
-/// The largest file posted: within what both platforms take (Feishu: 30 MB a file).
+/// 发出的文件的最大大小：在两个平台都接受的范围内（飞书：每个文件 30 MB）。
 const MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
-/// How long a post may take, the upload included: a large file over a slow link.
+/// 一次发送最多用多久，包括上传：大文件走慢速链路的情况。
 const POST_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Makes `send_file` for each session of a conversation on one of the channels, by platform.
+/// 为某个通道上对话的每个会话制作 `send_file`，按平台区分。
 pub(super) struct SendFiles {
     channels: HashMap<String, Arc<dyn ImChannel>>,
 }
@@ -43,7 +43,7 @@ impl SessionTools for SendFiles {
         vec![SEND_FILE.into()]
     }
 
-    /// `send_file` for the session of a conversation on a channel; none for another session.
+    /// 某个通道上对话的会话所用的 `send_file`；其他会话没有。
     fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
         let Some(key) = SessionKey::of_labels(&header.labels) else {
             return Vec::new();
@@ -58,7 +58,7 @@ impl SessionTools for SendFiles {
     }
 }
 
-/// Posts a file in the conversation `to` on `channel`.
+/// 把文件发到 `channel` 上的对话 `to` 中。
 struct SendFile {
     channel: Arc<dyn ImChannel>,
     to: Destination,
@@ -129,7 +129,7 @@ impl Tool for SendFile {
     }
 }
 
-/// The file of the text `content`, named `name`.
+/// 内容为文本 `content`、名为 `name` 的文件。
 fn written(name: Option<String>, content: String) -> Result<Attachment, String> {
     let name = name.ok_or("name is required with content")?;
     checked_name(&name)?;
@@ -140,7 +140,7 @@ fn written(name: Option<String>, content: String) -> Result<Attachment, String> 
     })
 }
 
-/// The file at `path`, under the working directory `cwd`, named `name` or its own name.
+/// 工作目录 `cwd` 下 `path` 处的文件，名为 `name` 或它自己的名字。
 async fn from_disk(name: Option<String>, path: &str, cwd: &Path) -> Result<Attachment, String> {
     let wanted = cwd.join(path);
     let real = tokio::fs::canonicalize(&wanted)
@@ -161,7 +161,7 @@ async fn from_disk(name: Option<String>, path: &str, cwd: &Path) -> Result<Attac
     if !metadata.is_file() {
         return Err(format!("{path} is not a file"));
     }
-    // A size beyond this platform's addresses is too large anyway.
+    // 超出这个平台地址范围的大小反正也太大了。
     within_size(usize::try_from(metadata.len()).unwrap_or(usize::MAX))?;
     let name = match name {
         Some(name) => name,
@@ -175,12 +175,12 @@ async fn from_disk(name: Option<String>, path: &str, cwd: &Path) -> Result<Attac
     let bytes = tokio::fs::read(&real)
         .await
         .map_err(|error| format!("cannot read {path}: {error}"))?;
-    // Checked again: the file may have grown meanwhile.
+    // 再检查一次：文件可能在此期间变大了。
     within_size(bytes.len())?;
     Ok(Attachment { name, bytes })
 }
 
-/// Refuse a name that is empty, names a directory too, or holds a control character.
+/// 拒绝空的、还指定了目录的，或含有控制字符的名字。
 fn checked_name(name: &str) -> Result<(), String> {
     let bad = name.trim().is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_control);
     if bad {
@@ -191,7 +191,7 @@ fn checked_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse a file of more than [`MAX_FILE_BYTES`] bytes.
+/// 拒绝超过 [`MAX_FILE_BYTES`] 字节的文件。
 fn within_size(bytes: usize) -> Result<(), String> {
     if bytes > MAX_FILE_BYTES {
         return Err(format!(
@@ -210,7 +210,7 @@ mod tests {
     use super::*;
     use crate::{ChatId, ImError, Inlet, MessageRef, Post, Replacement, ThreadId};
 
-    /// A channel that keeps what is posted as files, or refuses them for `refusal`.
+    /// 一个把发来的文件保存下来，或以 `refusal` 拒绝它们的通道。
     #[derive(Default)]
     struct Files {
         posted: Mutex<Vec<(Destination, Attachment)>>,
@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    /// The thread t1 of slack:C1.
+    /// slack:C1 的线程 t1。
     fn thread() -> Destination {
         Destination {
             chat: ChatId("C1".into()),
@@ -252,7 +252,7 @@ mod tests {
         }
     }
 
-    /// `send_file` of a session in the thread t1 of slack:C1 on `channel`.
+    /// `channel` 上 slack:C1 线程 t1 中会话的 `send_file`。
     fn tool(channel: &Arc<Files>) -> SendFile {
         let channel: Arc<dyn ImChannel> = channel.clone();
         SendFile { channel, to: thread() }

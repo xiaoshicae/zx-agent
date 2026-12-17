@@ -1,17 +1,14 @@
-//! Postgres, where the program keeps what its replicas share (D44): the sessions, the backlog,
-//! the statuses of runs and what the work of each day used, in tables it makes as it starts.
-//! Every store shares one connection, opened again when it was lost; its statements are
-//! pipelined on it. One replica leads at a time, and only its writes go through: each checks
-//! the term it leads in.
+//! Postgres，程序在这里保存各副本共用的数据（D44）：会话、backlog、运行的状态，以及每天的工作用量，
+//! 表在启动时创建。所有存储共用一个连接，断开后重新打开；语句在连接上以流水线方式发送。
+//! 同一时间只有一个副本为主，只有它的写入能生效：每次写入都检查它为主的任期。
 //!
-//! - `schema`: the tables, made at the version this program knows
-//! - `leader`: who leads, and until when
-//! - `sessions`: the sessions of the conversations ([`TranscriptStore`])
-//! - `backlog`: each message until it is handled ([`Backlog`])
-//! - `statuses`: the statuses of runs in progress ([`StatusStore`])
-//! - `usage`: what the work of each day used ([`UsageStore`])
-//! - `test_support`, compiled for tests only: a database for each test, in a schema of its
-//!   own
+//! - `schema`：表，按本程序知道的版本创建
+//! - `leader`：谁为主，到何时为止
+//! - `sessions`：各对话的会话（[`TranscriptStore`]）
+//! - `backlog`：每条消息直到处理完（[`Backlog`]）
+//! - `statuses`：进行中运行的状态（[`StatusStore`]）
+//! - `usage`：每天的工作用量（[`UsageStore`]）
+//! - `test_support`（只在测试时编译）：每个测试一个数据库，各在自己的 schema 里
 //!
 //! [`TranscriptStore`]: zx_agent::transcript::TranscriptStore
 //! [`Backlog`]: crate::Backlog
@@ -46,31 +43,29 @@ pub(crate) use self::sessions::PostgresSessions;
 pub(crate) use self::statuses::PostgresStatuses;
 pub(crate) use self::usage::PostgresUsage;
 
-/// How long connecting may take.
+/// 连接最多可用的时长。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long one statement may take, connecting included: a database that answers slower is
-/// taken to have failed, rather than holding up the conversation.
+/// 一条语句最多可用的时长，包括连接：回应更慢的数据库视为失败，而不是让对话一直等着。
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The database, with the one connection every store shares.
+/// 数据库，以及所有存储共用的那个连接。
 pub(crate) struct Database {
     config: Config,
     tls: MakeRustlsConnect,
-    /// The connection's client, until the connection is lost: the next statement then
-    /// connects again.
+    /// 连接的客户端，直到连接断开：之后下一条语句会重新连接。
     client: Mutex<Option<Arc<Client>>>,
-    /// The term this process leads in, once it leads: what each write checks.
+    /// 本进程当选为主后所在的任期：每次写入都检查它。
     term: OnceLock<i64>,
 }
 
-/// Why a statement failed.
+/// 语句失败的原因。
 #[derive(Debug)]
 pub(crate) enum Failure {
-    /// A row with the same key exists: the statement would have overwritten it.
+    /// 已有键相同的行：这条语句本会覆盖它。
     Duplicate,
-    /// Another replica leads now: the term of this one is over, and its writes are refused.
+    /// 现在由另一个副本为主：本副本的任期已结束，其写入被拒绝。
     Fenced,
-    /// Anything else, as the operator reads it.
+    /// 其他错误，以运维人员读到的形式表示。
     Other(String),
 }
 
@@ -93,20 +88,18 @@ impl From<tokio_postgres::Error> for Failure {
             return Self::Fenced;
         }
         match error.as_db_error() {
-            // The server's own words; the client's error says only that it was the server's.
+            // 服务端自己的原话；客户端的错误只说明它来自服务端。
             Some(db) => Self::Other(format!("{} ({})", db.message(), db.code().code())),
-            // What the client was doing, and its sources: why that failed.
+            // 客户端当时在做什么，以及错误来源：失败的原因。
             None => Self::Other(format!("{:#}", anyhow::Error::new(error))),
         }
     }
 }
 
 impl Database {
-    /// Connect as `config` says and make the tables that are missing. TLS follows its
-    /// `sslmode`, with the system's trust store.
+    /// 按 `config` 连接，并创建缺少的表。TLS 按其 `sslmode`，使用系统的信任库。
     ///
-    /// Fails when the database cannot be reached or refuses the credentials, and when its
-    /// tables are of a version this program does not know.
+    /// 数据库连不上或拒绝凭据，以及表的版本是本程序不认识的时失败。
     pub(crate) async fn open(mut config: Config) -> Result<Arc<Self>, String> {
         config.connect_timeout(CONNECT_TIMEOUT);
         let database = Arc::new(Self {
@@ -124,10 +117,9 @@ impl Database {
         Ok(database)
     }
 
-    /// Run `statement`, a write of a store, with `params` and then the term this process leads
-    /// in, which the statement checks with `zx_im_fence($n)`, `n` the number of `params` plus
-    /// one: the number of rows it changed. [`Failure::Fenced`] when another replica leads now,
-    /// and an error before this process leads.
+    /// 执行 `statement`（某个存储的写入），参数为 `params`，最后加上本进程为主的任期，语句用
+    /// `zx_im_fence($n)` 检查它，`n` 为 `params` 的个数加一；返回它改动的行数。
+    /// 现在由另一个副本为主时返回 [`Failure::Fenced`]，本进程成为主之前调用则报错。
     pub(crate) async fn write(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
         let term = self
             .term
@@ -138,14 +130,14 @@ impl Database {
         self.execute(statement, &all).await
     }
 
-    /// Lead in `term` from now on: what the writes check. Fails when the process led already.
+    /// 从现在起在任期 `term` 中为主：写入检查的就是它。进程已经为主过时失败。
     fn lead_in(&self, term: i64) -> Result<(), Failure> {
         self.term
             .set(term)
             .map_err(|_| Failure::Other("this replica leads already".into()))
     }
 
-    /// Run `statement` with `params`: the number of rows it changed.
+    /// 以 `params` 执行 `statement`：返回它改动的行数。
     pub(crate) async fn execute(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
         timed(async {
             let client = self.client().await?;
@@ -154,7 +146,7 @@ impl Database {
         .await
     }
 
-    /// Run `statement` with `params`: the rows it returns.
+    /// 以 `params` 执行 `statement`：返回它返回的行。
     pub(crate) async fn query(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Failure> {
         timed(async {
             let client = self.client().await?;
@@ -163,17 +155,15 @@ impl Database {
         .await
     }
 
-    /// The client of an open connection: the one there is, or a new one when the last was
-    /// lost.
+    /// 已打开连接的客户端：现有的那个；上一个已断开时新建一个。
     async fn client(&self) -> Result<Arc<Client>, Failure> {
         let mut held = self.client.lock().await;
         if let Some(client) = held.as_ref().filter(|client| !client.is_closed()) {
             return Ok(Arc::clone(client));
         }
         let (client, connection) = self.config.connect(self.tls.clone()).await?;
-        // It carries the client's statements until the client is dropped or the server goes;
-        // then the client is closed, and the next statement connects again. What ended it is
-        // what that statement reports.
+        // 它承载客户端的语句，直到客户端被丢弃或服务端断开；之后关闭客户端，下一条语句重新连接。
+        // 结束它的原因由那条语句报告。
         tokio::spawn(connection);
         let client = Arc::new(client);
         *held = Some(Arc::clone(&client));
@@ -181,8 +171,8 @@ impl Database {
     }
 }
 
-/// TLS with the system's trust store, as the program's HTTPS has, on aws-lc-rs: the one
-/// crypto provider of the build (rule 07), named rather than left to the process's default.
+/// 使用系统信任库的 TLS，与程序的 HTTPS 一样，基于 aws-lc-rs：构建中唯一的加密 provider（规则
+/// 07），显式指定，而不是交给进程的默认值。
 fn tls() -> Result<MakeRustlsConnect, String> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
@@ -193,7 +183,7 @@ fn tls() -> Result<MakeRustlsConnect, String> {
     Ok(MakeRustlsConnect::new(config))
 }
 
-/// `statement`, within [`STATEMENT_TIMEOUT`].
+/// 在 [`STATEMENT_TIMEOUT`] 内执行 `statement`。
 async fn timed<T>(statement: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
     match tokio::time::timeout(STATEMENT_TIMEOUT, statement).await {
         Ok(result) => result,
@@ -204,13 +194,13 @@ async fn timed<T>(statement: impl Future<Output = Result<T, Failure>>) -> Result
     }
 }
 
-/// Now, in milliseconds since the Unix epoch, as the tables keep it.
+/// 当前时间，以自 Unix 纪元以来的毫秒数表示，与表中保存的形式一致。
 fn now_ms() -> i64 {
-    // Beyond i64 milliseconds, in some 290 million years, it stays at the most.
+    // 超出 i64 毫秒（约 2.9 亿年后）时停在最大值。
     i64::try_from(zx_util::time::now_ms()).unwrap_or(i64::MAX)
 }
 
-/// `value` as a column of `BIGINT`, which stores no more than `i64`.
+/// 把 `value` 作为 `BIGINT` 列的值，该列最多存到 `i64`。
 fn bigint(value: u64, what: &str) -> Result<i64, Failure> {
     i64::try_from(value).map_err(|_| Failure::Other(format!("{what} {value} is beyond what the database keeps")))
 }

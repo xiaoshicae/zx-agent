@@ -9,7 +9,7 @@ use super::test_support::{create_file, header, open_file, texts};
 use super::*;
 use crate::ai::Message;
 
-/// A header for a session started in `cwd` at `timestamp`, with `id`.
+/// 在 `cwd` 中于 `timestamp` 开始、ID 为 `id` 的会话的头部。
 fn header_of(id: &str, cwd: &str, timestamp: u64) -> TranscriptHeader {
     TranscriptHeader {
         id: id.into(),
@@ -18,7 +18,7 @@ fn header_of(id: &str, cwd: &str, timestamp: u64) -> TranscriptHeader {
     }
 }
 
-/// The record of the prompt `prompt`, a root dated `timestamp`, as a transcript writes it.
+/// 提示词 `prompt` 的记录，是时间为 `timestamp` 的根条目，与会话记录写出的一样。
 fn prompt_record(timestamp: u64, prompt: &str) -> String {
     let entry = Entry::Message(MessageEntry {
         id: "e1".into(),
@@ -30,9 +30,8 @@ fn prompt_record(timestamp: u64, prompt: &str) -> String {
     serde_json::to_string(&entry).unwrap()
 }
 
-/// Create the session of `header` in `store` with one prompt, and let it go. The prompt is
-/// dated a millisecond after the session started instead of now: a listing orders sessions
-/// by that time, and two prompts written now can share a millisecond.
+/// 在 `store` 中创建 `header` 的会话，写入一条提示词，然后释放它。提示词的时间是会话开始后一毫秒，
+/// 而不是当前时间：列出时按这个时间给会话排序，而两条当前时间写的提示词可能落在同一毫秒。
 async fn seed(store: &JsonlStore, header: &TranscriptHeader, prompt: &str) {
     store.create(header).await.unwrap();
     let record = prompt_record(header.timestamp + 1, prompt);
@@ -129,12 +128,12 @@ async fn a_directory_that_cannot_be_read_is_reported_and_keeps_no_other_session_
     let dir = tempfile::tempdir().unwrap();
     let store = JsonlStore::in_directory(dir.path());
     seed(&store, &header_of("kept", "/w", 1), "kept").await;
-    // The directory of another working directory, which this user cannot read.
+    // 另一个工作目录的目录，本用户无法读取。
     let locked = store.location(Path::new("/locked"));
     std::fs::create_dir_all(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read_dir(&locked).is_ok() {
-        // Root reads every directory, so there is nothing to show.
+        // root 能读取所有目录，所以没有什么可演示的。
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         return;
     }
@@ -190,7 +189,7 @@ async fn a_session_is_opened_by_its_id_whatever_its_file_is_called() {
     std::fs::write(directory.join("renamed.jsonl"), format!("{}\n", line("abc"))).unwrap();
     std::fs::write(directory.join("abd.jsonl"), format!("{}\n", line("abd"))).unwrap();
     std::fs::write(directory.join("broken.jsonl"), "not json\n").unwrap();
-    // A fresh store each time: nothing is known before the session is asked for.
+    // 每次都用新的存储：在请求会话之前什么都不知道。
     for id in ["abc", "abd"] {
         let store = JsonlStore::in_directory(dir.path());
 
@@ -266,7 +265,7 @@ async fn a_listing_shows_what_a_session_recorded_since_it_was_last_listed() {
         (listed[0].message_count, listed[0].first_prompt.as_deref()),
         (1, Some("first"))
     );
-    // Listed again unchanged, it reads the same.
+    // 未改动时再列出一次，读出的内容相同。
     assert_eq!(store.list(&in_cwd("/w")).await.unwrap().transcripts, listed);
 
     session.append_message(Message::user("second")).await.unwrap();
@@ -283,7 +282,7 @@ async fn sessions_another_store_created_are_found_and_deleted_ones_are_not_liste
     seed(&store, &header_of("mine", "/w", 1), "q").await;
     assert_eq!(ids(&store, &in_cwd("/w")).await, ["mine"]);
 
-    // Another process, as far as this store knows.
+    // 在这个存储看来是另一个进程。
     seed(
         &JsonlStore::in_directory(dir.path()),
         &header_of("theirs", "/w", 2),
@@ -309,7 +308,7 @@ async fn a_store_writes_a_session_from_its_creation_or_opening_until_it_is_close
 
     let error = store.append("s", 2, &prompt_record(3, "late")).await.unwrap_err();
     assert!(error.to_string().contains("not open for writing"), "{error}");
-    // Closing let go of the file's lock, so this store opens it again at once.
+    // 关闭释放了文件的锁，所以这个存储能立即再次打开它。
     let loaded = store.open("s").await.unwrap();
     assert_eq!(loaded.records.len(), 1);
     store.append("s", 2, &prompt_record(3, "second")).await.unwrap();
@@ -326,7 +325,7 @@ async fn a_session_id_names_one_session_of_the_store() {
     let store = JsonlStore::in_directory(dir.path());
     seed(&store, &header_of("same", "/w", 1), "q").await;
 
-    // Another working directory and another time, so another file name.
+    // 另一个工作目录、另一个时间，所以是另一个文件名。
     let error = store.create(&header_of("same", "/x", 2)).await.err().unwrap();
 
     assert!(error.to_string().contains("session same exists already"), "{error}");
@@ -391,8 +390,7 @@ async fn a_damaged_file_is_an_error_when_it_is_the_only_candidate() {
 
 #[tokio::test]
 async fn a_file_write_that_blocks_times_out_without_stalling_the_runtime() {
-    /// Answers every write late, like a session volume that stopped answering; bounded,
-    /// so that a transcript that waits for it still ends.
+    /// 每次写入都很晚才应答，就像不再响应的会话卷；但有上限，这样等待它的会话记录最终仍会结束。
     struct Stuck;
     impl Write for Stuck {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -422,7 +420,7 @@ async fn a_file_write_that_blocks_times_out_without_stalling_the_runtime() {
 
 #[tokio::test]
 async fn a_failed_write_names_the_session_file() {
-    /// Refuses every write, like a full disk.
+    /// 拒绝每次写入，就像磁盘满了。
     struct Full;
     impl Write for Full {
         fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
@@ -439,8 +437,7 @@ async fn a_failed_write_names_the_session_file() {
     assert_eq!(format!("{error:#}"), "cannot write session file s.jsonl: disk full");
 }
 
-/// Keeps `keep` bytes of the first write and then fails once, like a disk that fills up
-/// in the middle of a record and is freed again.
+/// 第一次写入只保留 `keep` 字节，然后失败一次，就像磁盘在写一条记录的中途满了、之后又腾出了空间。
 struct PartialWriteOnce {
     file: std::fs::File,
     keep: usize,
@@ -482,7 +479,7 @@ async fn a_partial_write_stops_later_writes_and_leaves_a_repairable_tail() {
     let mut file = JsonlFile::with_writer(&path, Box::new(writer));
 
     assert!(file.append(1, &prompt_record(2, "cut short")).await.is_err());
-    // Retried once the disk has room again, the record would be glued to the part written.
+    // 如果在磁盘重新有空间后重试，这条记录会粘在已写入的那部分后面。
     let retried = file.append(1, &prompt_record(2, "cut short")).await;
     assert!(retried.is_err(), "a record was written after a failed write");
     drop(file);
@@ -497,7 +494,7 @@ async fn files_of_an_older_or_newer_version_are_refused_and_left_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     for version in [1, TRANSCRIPT_VERSION - 1, TRANSCRIPT_VERSION + 1] {
         let path = dir.path().join(format!("v{version}.jsonl"));
-        // With a model, as the versions before 16 wrote a header.
+        // 带 model 字段，16 之前的版本就是这样写头部的。
         let header =
             serde_json::json!({"type":"session","version":version,"id":"h","timestamp":1,"cwd":"/","model":"m"});
         let message =

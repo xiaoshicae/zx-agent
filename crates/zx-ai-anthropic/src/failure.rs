@@ -1,8 +1,7 @@
-//! How a request fails at the Messages API: the failures its error statuses, bodies and stream
-//! events report, and what kind each is ([`ProviderErrorKind`]) by the statuses, error types
-//! and wording of the API. The kernel acts on the kind alone, so the API's error types are
-//! known here and nowhere else; what every HTTP provider shares, such as the transport's
-//! failures and the Retry-After hint, is in `zx_ai_http::failure`.
+//! 请求在 Messages API 如何失败：错误状态、响应体与流事件所报告的失败，以及按 API 的状态码、
+//! 错误类型与措辞判断每种失败属于哪一种（[`ProviderErrorKind`]）。内核只依据种类行事，所以 API
+//! 的错误类型只在这里出现，别处都不知道；每个 HTTP provider 共用的部分，例如传输层的失败与
+//! Retry-After 提示，在 `zx_ai_http::failure` 中。
 
 use std::time::SystemTime;
 
@@ -15,8 +14,7 @@ use zx_ai_http::failure::{
 
 use crate::config::AnthropicConfig;
 
-/// Wording of a request that does not fit the model's context window, for an invalid request
-/// whose error type does not say so.
+/// 请求超出模型上下文窗口的措辞，用于错误类型没有说明这一点的无效请求。
 const OVERFLOW_TEXT: &[&str] = &[
     "prompt is too long",
     "context limit",
@@ -24,13 +22,12 @@ const OVERFLOW_TEXT: &[&str] = &[
     "too many tokens",
 ];
 
-/// The `error.details.error_code` of a 429 that the organization's monthly spend cap caused:
-/// unlike rate limiting, asking again fails until access resumes.
+/// 因组织的月度支出上限导致的 429 的 `error.details.error_code`：与限频不同，
+/// 在恢复访问之前再请求也会失败。
 const SPEND_CAP: &str = "enforced_spend_limit_reached";
 
-/// The failure of a response with an error status, of the kind its status and error type say
-/// ([`of_status`]), or access denied when the spend cap was reached, with the server's
-/// Retry-After hint. A body that cannot be read only loses its text; the status still decides.
+/// 带错误状态的响应的失败，种类由状态码与错误类型决定（[`of_status`]），达到支出上限时为拒绝访问，
+/// 并带上服务端的 Retry-After 提示。无法读取的响应体只是少了文字；种类仍由状态码决定。
 pub(crate) async fn http_failure(response: reqwest::Response, config: &AnthropicConfig) -> Failure {
     let status = response.status().as_u16();
     let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
@@ -57,8 +54,7 @@ pub(crate) async fn http_failure(response: reqwest::Response, config: &Anthropic
     Failure::error(provider_error, status_message(status, &text))
 }
 
-/// What a JSON body under a success status says: its error, or else that the server did not
-/// stream.
+/// 成功状态下的 JSON 响应体说明了什么：它的错误，没有时说明服务端没有以流式回应。
 pub(crate) async fn json_body_failure(response: reqwest::Response, config: &AnthropicConfig) -> Failure {
     let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
@@ -68,13 +64,12 @@ pub(crate) async fn json_body_failure(response: reqwest::Response, config: &Anth
     unstreamed_failure(&bytes)
 }
 
-/// The error object of a body, when it has one.
+/// 响应体中的错误对象，如果有的话。
 fn error_object(body: &Value) -> Option<&Value> {
     body.get("error").filter(|error| error.is_object())
 }
 
-/// The failure that an error, of an `error` event of the stream or of a JSON body, reports,
-/// of the kind its type says ([`of_error`]).
+/// 错误（来自流中的 `error` 事件或 JSON 响应体）报告的失败，种类由其类型决定（[`of_error`]）。
 pub(crate) fn provider_failure(error: &Value) -> Failure {
     let code = error_type(error);
     let text = error
@@ -90,7 +85,7 @@ fn error_type(error: &Value) -> Option<String> {
     error.get("type").and_then(Value::as_str).map(str::to_string)
 }
 
-/// Whether the error object `error` says that the spend cap was reached ([`SPEND_CAP`]).
+/// 错误对象 `error` 是否说明达到了支出上限（[`SPEND_CAP`]）。
 fn reached_spend_cap(error: Option<&Value>) -> bool {
     error
         .and_then(|error| error.pointer("/details/error_code"))
@@ -98,8 +93,8 @@ fn reached_spend_cap(error: Option<&Value>) -> bool {
         == Some(SPEND_CAP)
 }
 
-/// The kind of failure a response's status says, with its error type and wording where the
-/// status alone does not: 529, the API's overload, is one of the 5xx statuses.
+/// 响应的状态码所说明的失败种类，状态码本身说明不了时再看错误类型与措辞：529 即 API 过载，属于 5xx
+/// 状态。
 fn of_status(status: u16, code: Option<&str>, text: &str) -> ProviderErrorKind {
     match status {
         429 => ProviderErrorKind::RateLimited,
@@ -111,8 +106,7 @@ fn of_status(status: u16, code: Option<&str>, text: &str) -> ProviderErrorKind {
     }
 }
 
-/// The kind an error type of the API says, and the wording of an invalid request that is too
-/// long for the model.
+/// API 的错误类型所说明的种类，以及对模型过长的无效请求的措辞所说明的种类。
 fn of_error(code: Option<&str>, text: &str) -> ProviderErrorKind {
     match code {
         Some("rate_limit_error") => ProviderErrorKind::RateLimited,

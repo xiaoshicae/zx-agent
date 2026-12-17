@@ -1,23 +1,21 @@
-//! The client of a provider ([`provider_client`]), the redirects a client that sends
-//! credentials follows ([`same_origin_redirects`]), and the proxies an HTTP client sends
-//! through ([`Proxy`]), for the providers and for the other clients of a program: its MCP
-//! servers, its chat platforms and its trace export.
+//! provider 的客户端（[`provider_client`]）、
+//! 发送凭据的客户端跟随哪些重定向（[`same_origin_redirects`]），以及 HTTP
+//! 客户端经过的代理（[`Proxy`]），供各 provider 以及程序的其他客户端使用：它的 MCP 服务器、
+//! 聊天平台与追踪导出。
 
 use std::time::Duration;
 
 use zx_ai::{Proxies, Proxy};
 
-/// Longest wait for a connection to the server to be established. Fixed, unlike a provider's
-/// idle timeout: how long a server takes to answer varies with the model and the request, how
-/// long connecting takes does not.
+/// 与服务端建立连接的最长等待。是固定值，不像 provider 的空闲超时那样可配置：
+/// 服务端回应的快慢随模型与请求而变，建立连接的快慢则不会。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Redirects one request may follow (rmcp: `MAX_REDIRECTS`).
+/// 一个请求最多跟随的重定向次数（rmcp: `MAX_REDIRECTS`）。
 const MAX_REDIRECTS: usize = 10;
 
-/// The HTTP client of a provider: it sends through `proxy` ([`with_proxy`]), connects within
-/// a fixed timeout and follows redirects by [`same_origin_redirects`]. Fails for a given
-/// proxy that [`check_proxy`] refuses and for a client that cannot be built.
+/// provider 的 HTTP 客户端：经 `proxy` 发送（[`with_proxy`]），在固定的超时内建立连接，并按
+/// [`same_origin_redirects`] 跟随重定向。给出的代理被 [`check_proxy`] 拒绝或客户端无法构建时失败。
 pub fn provider_client(proxy: &Proxy) -> anyhow::Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -25,10 +23,9 @@ pub fn provider_client(proxy: &Proxy) -> anyhow::Result<reqwest::Client> {
     Ok(with_proxy(builder, proxy).map_err(anyhow::Error::msg)?.build()?)
 }
 
-/// Follow 307 and 308 to the same origin, at most `MAX_REDIRECTS` of them, and answer any
-/// other redirect with itself: a 301, 302 or 303 would turn the request into a `GET` without
-/// its body, and another origin would get the request's credentials, its configured headers
-/// and its body, which reqwest strips only some of (rmcp: `same_origin_redirect_policy`).
+/// 跟随指向同源的 307 与 308，最多 `MAX_REDIRECTS` 次，其他重定向原样作为回应返回：301、302 或 303
+/// 会把请求变成不带请求体的 `GET`，而另一个源会拿到请求的凭据、配置的头部与请求体，reqwest
+/// 只去掉其中一部分（rmcp: `same_origin_redirect_policy`）。
 pub fn same_origin_redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         let keeps_body = matches!(
@@ -49,10 +46,9 @@ pub fn same_origin_redirects() -> reqwest::redirect::Policy {
     })
 }
 
-/// `builder` sending through `proxy`. The environment's proxies are the client's default;
-/// given proxies replace them (a client with a proxy of its own reads no environment), and
-/// [`Proxies::route`] decides each request, as it decides a tunnel of the program's own.
-/// Fails for a given proxy that [`check_proxy`] refuses.
+/// 经 `proxy` 发送的 `builder`。客户端默认使用环境中的代理；
+/// 给出的代理会替换它们（有自己代理的客户端不读环境），并由 [`Proxies::route`] 决定每个请求的走向，
+/// 与它决定程序自己建立的隧道一样。给出的代理被 [`check_proxy`] 拒绝时失败。
 pub fn with_proxy(builder: reqwest::ClientBuilder, proxy: &Proxy) -> Result<reqwest::ClientBuilder, String> {
     Ok(match proxy {
         Proxy::FromEnvironment => builder,
@@ -61,10 +57,9 @@ pub fn with_proxy(builder: reqwest::ClientBuilder, proxy: &Proxy) -> Result<reqw
     })
 }
 
-/// The proxy of a client that sends through `proxies`, deciding each request by
-/// [`Proxies::route`], for a client that [`with_proxy`] does not build, such as a blocking
-/// one. Fails for a proxy that [`check_proxy`] refuses, which the client would otherwise
-/// pass over, going directly.
+/// 经 `proxies` 发送的客户端所用的代理，由 [`Proxies::route`] 决定每个请求的走向，用于不由
+/// [`with_proxy`] 构建的客户端，例如阻塞式的客户端。代理被 [`check_proxy`] 拒绝时失败；
+/// 否则客户端会跳过这个代理而直连。
 pub fn routed(proxies: &Proxies) -> Result<reqwest::Proxy, String> {
     for (scheme, url) in [("http", &proxies.http), ("https", &proxies.https)] {
         if let Some(url) = url {
@@ -73,19 +68,17 @@ pub fn routed(proxies: &Proxies) -> Result<reqwest::Proxy, String> {
     }
     let proxies = proxies.clone();
     Ok(reqwest::Proxy::custom(move |url| {
-        // Every URL a client sends to has a host; an empty one is covered by no entry of
-        // `no_proxy` but `*`.
+        // 客户端发往的每个 URL 都有主机；空主机除了 `*` 不被 `no_proxy` 的任何条目覆盖。
         let host = url.host_str().unwrap_or_default();
         proxies.route(url.scheme(), host).map(str::to_string)
     }))
 }
 
-/// Check `url`, the address of a proxy: `http://[user:password@]host[:port]`, with nothing
-/// after it but `/`. The program speaks plain HTTP to its proxy, which tunnels `https://`
-/// and `wss://` destinations. The error, which goes after the proxy's name, does not quote
-/// the URL: it may hold a password.
+/// 检查代理的地址 `url`：`http://[user:password@]host[:port]`，后面除了 `/` 不能有别的。
+/// 程序与代理之间用明文 HTTP，由代理为 `https://` 与 `wss://` 目标建立隧道。
+/// 错误接在代理的名字之后，不引用 URL：其中可能有密码。
 pub fn check_proxy(url: &str) -> Result<(), String> {
-    // Without a scheme, `host:port` would parse as one named after the host.
+    // 没有 scheme 时，`host:port` 会被解析为以主机名为 scheme 的地址。
     if !url.contains("://") {
         return Err("must be the http:// URL of the proxy, as http://host:port".to_string());
     }

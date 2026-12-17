@@ -1,4 +1,4 @@
-//! `bash` tool: run a shell command with a timeout and bounded output.
+//! `bash` 工具：带超时、输出有上限地运行 shell 命令。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,20 +13,19 @@ use super::truncate::{MAX_BYTES, MAX_LINES, truncate_tail};
 use crate::ai::ToolDef;
 use crate::executor::{Captured, CommandEnd, Executor, LocalExecutor, ShellCommand};
 
-/// The timeout of a call that sets none, unless the host configures another.
+/// 调用没有设置超时时使用的超时，除非宿主另行配置。
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-/// The most a call may ask for with `timeoutSecs`, unless the host configures more.
+/// 调用用 `timeoutSecs` 最多能要求的时间，除非宿主配置得更多。
 pub(super) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Runs a shell command in the working directory, with the shell of its executor: bash, for
-/// both built-in executors.
+/// 在工作目录中用执行环境的 shell 运行 shell 命令：两个内置执行环境用的都是 bash。
 pub struct BashTool {
-    /// Timeout when the call does not set `timeoutSecs`.
+    /// 调用没有设置 `timeoutSecs` 时的超时。
     pub default_timeout: Duration,
-    /// Upper bound for `timeoutSecs`.
+    /// `timeoutSecs` 的上限。
     pub max_timeout: Duration,
-    /// Where commands run, and so what they must not see: on this machine, the variables in
-    /// [`LocalExecutor::hidden_env`]. Defaults to this machine, hiding nothing.
+    /// 命令在哪里运行，因而命令不能看到什么：在本机上是 [`LocalExecutor::hidden_env`] 中的变量。
+    /// 默认为本机，不隐藏任何东西。
     pub executor: Arc<dyn Executor>,
 }
 
@@ -49,13 +48,13 @@ struct Args {
 }
 
 impl Args {
-    /// The arguments of a call, checked.
+    /// 检查过的调用参数。
     fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
         if args.command.trim().is_empty() {
             return Err("command is empty".to_string());
         }
-        // A zero limit would end the command before it could run.
+        // 为零的上限会让命令还没运行就结束。
         if args.timeout_secs == Some(0) {
             return Err("timeoutSecs must be at least 1; omit it to use the default timeout".to_string());
         }
@@ -64,7 +63,7 @@ impl Args {
 }
 
 impl BashTool {
-    /// The limit for one call: what it asks for, else the default, never above the maximum.
+    /// 一次调用的上限：调用要求的值，否则用默认值，但绝不超过最大值。
     fn timeout_for(&self, requested_secs: Option<u64>) -> Duration {
         requested_secs
             .map_or(self.default_timeout, Duration::from_secs)
@@ -72,18 +71,18 @@ impl BashTool {
     }
 }
 
-/// When both streams are long, stderr keeps the output budget divided by this, a quarter: the
-/// answer is usually on stdout. Room one stream leaves unused goes to the other.
+/// 两个流都很长时，stderr 占输出预算除以这个数，即四分之一：答案通常在 stdout 上。
+/// 一个流用不完的额度归另一个流。
 const STDERR_DIVISOR: usize = 4;
 
-/// Split `budget` between stdout and stderr, which need `stdout` and `stderr` of it.
+/// 在 stdout 与 stderr 之间分配 `budget`，两者分别需要其中的 `stdout` 与 `stderr`。
 fn split(budget: usize, stdout: usize, stderr: usize) -> (usize, usize) {
     let for_stderr = stderr.min((budget / STDERR_DIVISOR).max(budget.saturating_sub(stdout)));
     (budget - for_stderr, for_stderr)
 }
 
-/// stdout, then stderr after a `[stderr]` marker, each cut from its start to fit its share
-/// of the budget and noted when cut, so a long stderr never hides stdout or the marker.
+/// 先是 stdout，再在 `[stderr]` 标记之后是 stderr，各自从开头截取以符合自己那份预算，
+/// 截短时加以说明，这样很长的 stderr 永远不会遮住 stdout 或这个标记。
 fn streams(stdout: &Captured, stderr: &Captured) -> String {
     let out = String::from_utf8_lossy(&stdout.bytes);
     let err = String::from_utf8_lossy(&stderr.bytes);
@@ -115,7 +114,7 @@ fn streams(stdout: &Captured, stderr: &Captured) -> String {
     text
 }
 
-/// The closing status line, and whether the call failed.
+/// 收尾的状态行，以及调用是否失败。
 fn status(end: &CommandEnd, limit: Duration) -> (String, bool) {
     match end {
         CommandEnd::Exited(0) => ("[exit code: 0]".to_string(), false),
@@ -204,11 +203,11 @@ mod tests {
 
     #[test]
     fn stderr_keeps_a_quarter_of_the_budget_unless_stdout_leaves_it_more() {
-        // Short stdout: stderr may use whatever stdout does not need.
+        // stdout 短：stderr 可以用 stdout 用不了的全部额度。
         assert_eq!(split(100, 10, 500), (10, 90));
-        // Both long: stderr keeps a quarter.
+        // 两者都长：stderr 占四分之一。
         assert_eq!(split(100, 500, 500), (75, 25));
-        // Short stderr: stdout gets the rest.
+        // stderr 短：其余都给 stdout。
         assert_eq!(split(100, 500, 5), (95, 5));
     }
 
@@ -273,8 +272,8 @@ mod tests {
             ..BashTool::default()
         };
         let context = ctx();
-        // Exercise concurrent pipeline exits: killing children must not wake a live shell
-        // long enough to execute the next command. Bound concurrency to avoid FD exhaustion.
+        // 测试并发的管道退出：杀死子进程不能让仍存活的 shell 醒来足够久，以至执行下一条命令。
+        // 限制并发数，避免耗尽文件描述符。
         for _ in 0..12 {
             let outputs = futures::future::join_all((0..8).map(|_| {
                 tool.execute(
@@ -338,7 +337,7 @@ mod tests {
         let command = format!("sleep 30 & echo $! > {}; wait", quote(&pid_path.to_string_lossy()));
         let running =
             tokio::spawn(async move { BashTool::default().execute(json!({"command": command}), &ctx()).await });
-        // Wait for the child's published PID rather than assuming that spawn has finished.
+        // 等待子进程公布的 PID，而不是假定 spawn 已经完成。
         let pid = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Ok(text) = tokio::fs::read_to_string(&pid_path).await
@@ -371,7 +370,7 @@ mod tests {
         })
         .await;
         if stopped.is_err() {
-            // Cleanup also runs against the old implementation, before asserting failure.
+            // 在断言失败之前，清理在旧的实现下也会运行。
             Command::new("kill").arg(&pid).status().await.unwrap();
         }
         assert!(
@@ -382,7 +381,7 @@ mod tests {
 
     #[tokio::test]
     async fn hidden_variables_are_removed_from_the_environment() {
-        // Cargo sets this variable for every test process, so the shell inherits it unless hidden.
+        // Cargo 为每个测试进程设置这个变量，所以除非隐藏，shell 会继承它。
         let probe = json!({"command": "echo \"[${CARGO_MANIFEST_DIR+visible}]\""});
         let visible = BashTool::default().execute(probe.clone(), &ctx()).await.unwrap();
         assert!(visible.content.starts_with("[visible]\n"), "{}", visible.content);
@@ -429,7 +428,7 @@ mod tests {
         let tool = BashTool::default();
         assert!(tool.execute(json!({"cmd": "ls"}), &ctx()).await.is_err());
         assert!(tool.execute(json!({"command": "  "}), &ctx()).await.is_err());
-        // Arguments are camelCase, like every format the agent exchanges.
+        // 参数用 camelCase，与 agent 交换的每种格式一样。
         let snake = json!({"command": "ls", "timeout_secs": 5});
         assert!(tool.validate_arguments(&snake).unwrap_err().contains("timeout_secs"));
     }

@@ -1,5 +1,5 @@
-//! Exact-text replacement for `edit_file`, with a tolerant fallback, and the unified patch of
-//! a change (pi: coding-agent/src/core/tools/edit-diff.ts).
+//! `edit_file` 的确切文本替换（带宽松的回退），以及改动的统一格式补丁（pi:
+//! coding-agent/src/core/tools/edit-diff.ts）。
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -8,7 +8,7 @@ use zx_core::tools::MAX_DETAILS_BYTES;
 use super::PATCH_DETAIL;
 use crate::text::prefix_noted;
 
-/// One replacement the model asked for.
+/// 模型要求的一处替换。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Edit {
@@ -16,22 +16,21 @@ pub(super) struct Edit {
     pub new_text: String,
 }
 
-/// The byte order mark, which the model never writes: it is kept aside while matching.
+/// 字节顺序标记，模型从来不写它：匹配时先把它放在一边。
 const BOM: char = '\u{feff}';
 
-/// Lines of context around each change in a patch, as `diff -u` writes.
+/// 补丁中每处改动前后的上下文行数，与 `diff -u` 的输出一致。
 const CONTEXT_LINES: usize = 3;
 
-/// The most line insertions and deletions the patch search looks for. Past it, the changed
-/// region is shown as removed and added whole: the search costs time and memory that grow
-/// with the square of this number.
+/// 补丁搜索最多寻找的行插入与删除次数。超过这个数，改动区域整块显示为删除再添加：
+/// 搜索花费的时间与内存随这个数的平方增长。
 const MAX_DIFF_EDITS: usize = 500;
 
-/// The most bytes of the patch in a result's details: details over the loop's limit are
-/// dropped whole, so a long patch is cut to leave room for the other fields.
+/// 结果详情中补丁的最大字节数：超过循环上限的详情会被整个丢弃，所以长补丁要截短，
+/// 给其他字段留出空间。
 const MAX_PATCH_BYTES: usize = MAX_DETAILS_BYTES - 4 * 1024;
 
-/// `text` without a leading byte order mark, and the mark if there was one.
+/// 去掉开头字节顺序标记的 `text`，以及那个标记（如果有）。
 pub(super) fn split_bom(text: &str) -> (&str, &str) {
     match text.strip_prefix(BOM) {
         Some(rest) => (&text[..BOM.len_utf8()], rest),
@@ -39,16 +38,14 @@ pub(super) fn split_bom(text: &str) -> (&str, &str) {
     }
 }
 
-/// `text` with every `\r\n` as `\n`. A lone `\r` is no line ending and stays, so that the
-/// lines of the result are those of `text`, one for one.
+/// 把每个 `\r\n` 换成 `\n` 后的 `text`。单独的 `\r` 不是行尾，保持不变，这样结果的各行与 `text`
+/// 的各行一一对应。
 fn lf_endings(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// The form two texts are compared in when they do not match exactly: trailing whitespace
-/// removed from every line, typographic quotes, dashes and spaces replaced by their ASCII
-/// forms. Unlike pi, no Unicode NFKC normalization: the standard library has none. Keeps
-/// the number of lines.
+/// 两段文本不能精确匹配时用来比较的形式：去掉每行末尾的空白，把排版用的引号、破折号与空格换成 ASCII
+/// 形式。与 pi 不同，不做 Unicode NFKC 规范化：标准库没有这个功能。行数保持不变。
 fn tolerant(text: &str) -> String {
     let trimmed: Vec<&str> = text.split('\n').map(str::trim_end).collect();
     trimmed
@@ -64,7 +61,7 @@ fn tolerant(text: &str) -> String {
         .collect()
 }
 
-/// One matched replacement: `len` bytes at `start` of the text matched against.
+/// 一处匹配到的替换：被匹配文本中从 `start` 开始的 `len` 个字节。
 struct Replacement<'a> {
     edit: usize,
     start: usize,
@@ -72,8 +69,8 @@ struct Replacement<'a> {
     new_text: &'a str,
 }
 
-/// Where `old` is in `content`: exactly, or else as `tolerant_old`, its tolerant form,
-/// which `content` then must already be in.
+/// `old` 在 `content` 中的位置：精确匹配，否则按其宽松形式 `tolerant_old` 匹配，这时 `content`
+/// 必须已经是宽松形式。
 fn find(content: &str, old: &str, tolerant_old: &str) -> Option<(usize, usize)> {
     if let Some(start) = content.find(old) {
         return Some((start, old.len()));
@@ -81,8 +78,8 @@ fn find(content: &str, old: &str, tolerant_old: &str) -> Option<(usize, usize)> 
     content.find(tolerant_old).map(|start| (start, tolerant_old.len()))
 }
 
-/// Name an edit in an error: `single` when it is the only one, such as pi's "the text", else
-/// its place in `edits`.
+/// 在错误中称呼一个编辑：只有一个编辑时用 `single`，例如 pi 的 "the text"，否则用它在 `edits`
+/// 中的位置。
 fn which(index: usize, total: usize, single: &str) -> String {
     if total == 1 {
         single.to_string()
@@ -91,22 +88,18 @@ fn which(index: usize, total: usize, single: &str) -> String {
     }
 }
 
-/// The error of an edit_file call without edits.
+/// 不带编辑的 edit_file 调用所报的错误。
 pub(super) const NO_EDITS: &str = "edits must contain at least one replacement";
 
-/// Apply `edits` to `text`, which has no byte order mark; lines that end with `\r\n` are
-/// matched as if they ended with `\n`, and keep their ending.
-/// Every edit is matched against the original content, must match once, and must not
-/// overlap another (pi: `applyEditsToNormalizedContent`). When one only matches in the
-/// tolerant form, all are matched in that form; the lines a replacement touches are then
-/// written from the tolerant form and every other line keeps its original bytes. Errors
-/// tell the model how to fix the call.
+/// 把 `edits` 应用到不含字节顺序标记的 `text`；以 `\r\n` 结尾的行按以 `\n` 结尾来匹配，
+/// 并保留原来的行尾。每个编辑都对照原始内容匹配，必须恰好匹配一次，且不能与其他编辑重叠（pi:
+/// `applyEditsToNormalizedContent`）。只要有一个编辑只能按宽松形式匹配，所有编辑都按宽松形式匹配；
+/// 这时替换涉及的行按宽松形式写出，其他每一行保留原始字节。错误会告诉模型如何修正调用。
 pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<String, String> {
     if edits.is_empty() {
         return Err(NO_EDITS.into());
     }
-    // Matched with `\n` line endings, as the model writes them; written back with the
-    // endings each line had.
+    // 按 `\n` 行尾匹配，与模型的写法一致；写回时用每行原有的行尾。
     let content = lf_endings(text);
     let content = content.as_str();
     let edits: Vec<Edit> = edits
@@ -125,7 +118,7 @@ pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<Stri
                 which(index, total, "the edit")
             ));
         }
-        // Empty in the form texts are compared in: it would match everywhere and nowhere.
+        // 在用于比较的形式下为空：它会处处匹配，又哪里都不算匹配。
         if tolerant_old.is_empty() {
             return Err(format!(
                 "{} has an oldText of only spaces in {path}; include the text beside them, which says where to edit",
@@ -153,9 +146,8 @@ pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<Stri
     Ok(changed)
 }
 
-/// Where each of `edits` matches in `base`, in order of position; `tolerant_old` holds the
-/// tolerant form of each oldText. Errors name an edit that is not found, or that is found
-/// more than once in the tolerant form of the content.
+/// `edits` 中每一个在 `base` 中匹配的位置，按位置排序；`tolerant_old` 存放每个 oldText 的宽松形式。
+/// 错误指出没有找到的编辑，或在内容的宽松形式中找到不止一次的编辑。
 fn locate<'a>(
     edits: &'a [Edit],
     tolerant_old: &[String],
@@ -190,8 +182,8 @@ fn locate<'a>(
     Ok(replacements)
 }
 
-/// How many times `needle` occurs in `haystack`, counting occurrences that overlap one
-/// another: `str::matches` skips them, and an edit found twice that way is not unique.
+/// `needle` 在 `haystack` 中出现的次数，相互重叠的出现也计入：`str::matches` 会跳过它们，
+/// 而这样找到两次的编辑并不唯一。
 fn occurrences(haystack: &str, needle: &str) -> usize {
     let mut count = 0;
     let mut from = 0;
@@ -203,7 +195,7 @@ fn occurrences(haystack: &str, needle: &str) -> usize {
     count
 }
 
-/// Check that no two of `replacements`, sorted by position, touch the same bytes.
+/// 检查按位置排序的 `replacements` 中没有两个涉及相同的字节。
 fn check_overlaps(replacements: &[Replacement<'_>], path: &str) -> Result<(), String> {
     for pair in replacements.windows(2) {
         if pair[0].start + pair[0].len > pair[1].start {
@@ -216,10 +208,9 @@ fn check_overlaps(replacements: &[Replacement<'_>], path: &str) -> Result<(), St
     Ok(())
 }
 
-/// `original` with the lines that `replacements`, matched in `base`, touch rewritten from
-/// `base`; every other line keeps its original bytes, its line ending included. `base` is
-/// `original` with `\n` line endings, or its tolerant form, which has the same lines (pi:
-/// `applyReplacementsPreservingUnchangedLines`).
+/// 把 `original` 中 `replacements`（在 `base` 中匹配）涉及的行按 `base` 改写后的结果；
+/// 其他每一行保留原始字节，包括行尾。`base` 是行尾换成 `\n` 的 `original`，或者它的宽松形式，
+/// 两者的行相同（pi: `applyReplacementsPreservingUnchangedLines`）。
 fn replace_touched_lines(original: &str, base: &str, replacements: &[Replacement<'_>]) -> String {
     let original_lines: Vec<&str> = original.split_inclusive('\n').collect();
     let mut spans = Vec::new();
@@ -228,7 +219,7 @@ fn replace_touched_lines(original: &str, base: &str, replacements: &[Replacement
         spans.push((offset, offset + line.len()));
         offset += line.len();
     }
-    // Groups of whole base lines, each with the replacements inside it.
+    // 由完整的 base 行组成的组，每组带着落在其中的替换。
     let mut groups: Vec<(usize, usize, Vec<&Replacement<'_>>)> = Vec::new();
     for replacement in replacements {
         let end = replacement.start + replacement.len;
@@ -252,7 +243,7 @@ fn replace_touched_lines(original: &str, base: &str, replacements: &[Replacement
     }
     let mut result = String::with_capacity(original.len());
     let mut next_line = 0;
-    // A group starts at or after the line where the one before it ended.
+    // 一组从上一组结束的那一行或其后开始。
     for (first, last, group) in groups {
         for line in &original_lines[next_line..first] {
             result.push_str(line);
@@ -266,8 +257,8 @@ fn replace_touched_lines(original: &str, base: &str, replacements: &[Replacement
             cursor = replacement.start + replacement.len;
         }
         rewritten.push_str(&base[cursor..group_end]);
-        // The rewritten lines end as the first of them did, or, when that is the file's last
-        // line and has no ending, as the line before it.
+        // 改写后的行按其中第一行原来的行尾结束；若那一行是文件的最后一行且没有行尾，
+        // 则按它前一行的行尾。
         let ended = if original_lines[first].ends_with('\n') || first == 0 {
             original_lines[first]
         } else {
@@ -292,7 +283,7 @@ enum Op {
     Insert,
 }
 
-/// A line-by-line edit script from `old` to `new`, with the line each operation concerns.
+/// 从 `old` 到 `new` 的逐行编辑脚本，带有每个操作所涉及的行。
 fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(Op, &'a str)> {
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let suffix = old[prefix..]
@@ -316,26 +307,25 @@ fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(Op, &'a str)> {
         .collect()
 }
 
-/// `n` as a signed index. A slice has at most `isize::MAX` elements, so the lengths of the
-/// inputs and every index into them fit.
+/// `n` 作为有符号索引。切片最多有 `isize::MAX` 个元素，
+/// 所以输入的长度以及指向它们的每个索引都放得下。
 fn signed(n: usize) -> isize {
     isize::try_from(n).expect("a slice length fits in isize")
 }
 
-/// `n` as an index; the diagonal bounds keep it at or above zero.
+/// `n` 作为索引；对角线的范围保证它不小于零。
 fn unsigned(n: isize) -> usize {
     usize::try_from(n).expect("the diagonal bounds keep indices at or above zero")
 }
 
-/// The shortest edit script by Myers' greedy algorithm, or `None` when it needs more than
-/// [`MAX_DIFF_EDITS`] insertions and deletions.
+/// 用 Myers 的贪心算法求出的最短编辑脚本；需要的插入与删除超过 [`MAX_DIFF_EDITS`] 次时为 `None`。
 fn myers<'a>(a: &[&'a str], b: &[&'a str]) -> Option<Vec<(Op, &'a str)>> {
     let (n, m) = (a.len(), b.len());
     let limit = MAX_DIFF_EDITS.min(n + m);
-    // Diagonal k = x - y lies in [-limit - 1, limit + 1]; index it from zero.
+    // 对角线 k = x - y 落在 [-limit - 1, limit + 1] 之间；从零开始给它编号。
     let offset = limit + 1;
     let index = |k: isize| -> usize {
-        // k is never below -(limit + 1), so the sum is never negative.
+        // k 从不小于 -(limit + 1)，所以和永远不为负。
         unsigned(k + signed(offset))
     };
     let mut v = vec![0usize; 2 * limit + 3];
@@ -350,7 +340,7 @@ fn myers<'a>(a: &[&'a str], b: &[&'a str]) -> Option<Vec<(Op, &'a str)>> {
             } else {
                 v[index(k - 1)] + 1
             };
-            // On diagonal k, y = x - k, and the bounds above keep it within 0..=m.
+            // 在对角线 k 上 y = x - k，上面的范围保证它在 0..=m 之内。
             let mut y = unsigned(signed(x) - k);
             while x < n && y < m && a[x] == b[y] {
                 x += 1;
@@ -366,7 +356,7 @@ fn myers<'a>(a: &[&'a str], b: &[&'a str]) -> Option<Vec<(Op, &'a str)>> {
     None
 }
 
-/// Walk `trace` back from the end to the start, collecting the operations.
+/// 从终点沿 `trace` 回溯到起点，收集各个操作。
 fn backtrack<'a>(
     a: &[&'a str],
     b: &[&'a str],
@@ -404,9 +394,9 @@ fn backtrack<'a>(
     ops
 }
 
-/// Add the change from `old` to `new` of the file `path` to a result's `details`: the patch,
-/// with the lines as the model reads them (`\n` endings) and within [`MAX_PATCH_BYTES`], and
-/// the first changed line as `firstChangedLine`. Nothing when nothing changed.
+/// 把文件 `path` 从 `old` 到 `new` 的改动加进结果的 `details`：补丁中的行按模型读到的样子（`\n`
+/// 行尾），且不超过 [`MAX_PATCH_BYTES`]，并把第一个改动的行记为 `firstChangedLine`。
+/// 没有改动时什么也不加。
 pub(super) fn add_patch(details: &mut Map<String, Value>, path: &str, old: &str, new: &str) {
     if let Some((patch, first_changed_line)) = unified_patch(path, &lf_endings(old), &lf_endings(new)) {
         details.insert(PATCH_DETAIL.into(), json!(bounded_patch(&patch)));
@@ -414,22 +404,22 @@ pub(super) fn add_patch(details: &mut Map<String, Value>, path: &str, old: &str,
     }
 }
 
-/// `patch` within [`MAX_PATCH_BYTES`], with a note when it was cut.
+/// 不超过 [`MAX_PATCH_BYTES`] 的 `patch`，截短时附上说明。
 fn bounded_patch(patch: &str) -> String {
     prefix_noted(patch, MAX_PATCH_BYTES, |kept, total| {
         format!("\n[patch truncated at {kept} of {total} bytes]\n")
     })
 }
 
-/// A unified patch from `old` to `new` with [`CONTEXT_LINES`] lines of context, headed by
-/// `path`, and the first changed line of `new` (1-based). `None` when nothing changed.
+/// 从 `old` 到 `new`、带 [`CONTEXT_LINES`] 行上下文、以 `path` 为标题的统一格式补丁，以及 `new`
+/// 中第一个改动的行（从 1 开始）。没有改动时为 `None`。
 fn unified_patch(path: &str, old: &str, new: &str) -> Option<(String, usize)> {
     let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
     let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
     let ops = line_diff(&old_lines, &new_lines);
     let changes: Vec<usize> = (0..ops.len()).filter(|&i| ops[i].0 != Op::Equal).collect();
     let (&first_change, _) = changes.split_first()?;
-    // Lines of each side before each operation.
+    // 每个操作之前两侧各自的行数。
     let mut positions = Vec::with_capacity(ops.len() + 1);
     let (mut old_line, mut new_line) = (0, 0);
     for (op, _) in &ops {
@@ -457,7 +447,7 @@ fn unified_patch(path: &str, old: &str, new: &str) -> Option<(String, usize)> {
         let hunk = &ops[start..end];
         let old_count = hunk.iter().filter(|(op, _)| *op != Op::Insert).count();
         let new_count = hunk.iter().filter(|(op, _)| *op != Op::Delete).count();
-        // An empty side names the line before it, as `diff -u` does.
+        // 空的一侧指它之前的那一行，与 `diff -u` 的做法一样。
         let old_start = positions[start].0 + usize::from(old_count > 0);
         let new_start = positions[start].1 + usize::from(new_count > 0);
         patch.push_str(&format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"));
@@ -492,7 +482,7 @@ mod tests {
     fn exact_replacements_are_matched_against_the_original() {
         let content = "alpha\nbeta\ngamma\n";
         let changed = apply_edits(content, &[edit("gamma", "GAMMA"), edit("alpha", "beta")], "f").unwrap();
-        // The second edit's new text equals an existing line; matching stays on the original.
+        // 第二个编辑的新文本等于已有的某一行；匹配仍对照原始内容。
         assert_eq!(changed, "beta\nbeta\nGAMMA\n");
     }
 
@@ -525,8 +515,7 @@ mod tests {
 
     #[test]
     fn an_old_text_of_spaces_alone_is_refused() {
-        // In the form texts are compared in it is empty, which is everywhere and nowhere,
-        // also in a file that is empty.
+        // 在用于比较的形式下它为空，处处匹配又哪里都不算匹配，在空文件里也是如此。
         for content in ["", "  ", "one\ntwo\n"] {
             let error = apply_edits(content, &[edit(" \t", "x")], "f").unwrap_err();
             assert!(error.contains("only spaces"), "{content:?}: {error}");
@@ -535,7 +524,7 @@ mod tests {
 
     #[test]
     fn tolerant_matching_rewrites_only_the_lines_it_touches() {
-        // Trailing spaces and typographic quotes in the file, plain ones in the edit.
+        // 文件里有行尾空格和排版用的引号，编辑里是普通的。
         let content = "keep  \nsay \u{201c}hi\u{201d}   \nalso keep\u{a0}\n";
         let changed = apply_edits(content, &[edit("say \"hi\"", "say \"bye\"")], "f").unwrap();
         assert_eq!(changed, "keep  \nsay \"bye\"\nalso keep\u{a0}\n");
@@ -619,7 +608,7 @@ mod tests {
         assert_eq!(patch.matches("\n+new").count(), MAX_DIFF_EDITS);
     }
 
-    /// The length of the longest common subsequence, by the textbook table.
+    /// 最长公共子序列的长度，用教科书上的表格法求出。
     fn lcs(a: &[&str], b: &[&str]) -> usize {
         let mut table = vec![vec![0usize; b.len() + 1]; a.len() + 1];
         for i in 1..=a.len() {
@@ -636,7 +625,7 @@ mod tests {
 
     #[test]
     fn the_diff_is_minimal_and_rebuilds_both_sides_for_many_inputs() {
-        // A fixed linear congruential sequence: the same cases on every run.
+        // 固定的线性同余序列：每次运行都是相同的用例。
         let mut state: u64 = 0x2545_f491_4f6c_dd1d;
         let mut next = |bound: u64| {
             state = state
@@ -667,7 +656,7 @@ mod tests {
         let new = ["c\n", "b\n", "a\n", "b\n", "a\n", "c\n"];
         let ops = line_diff(&old, &new);
         let edits = ops.iter().filter(|(op, _)| *op != Op::Equal).count();
-        // The classic example from Myers' paper: five insertions and deletions.
+        // Myers 论文中的经典例子：五次插入与删除。
         assert_eq!(edits, 5);
         let rebuilt: Vec<&str> = ops
             .iter()
@@ -685,7 +674,7 @@ mod tests {
 
     #[test]
     fn a_long_patch_is_cut_at_a_character_boundary_with_a_note() {
-        // The limit falls inside a character; what is kept is a String, so it ends before it.
+        // 上限落在一个字符中间；保留的部分是 String，所以在这个字符之前结束。
         let text = format!("x{}", "界".repeat(MAX_PATCH_BYTES / 3 + 10));
         let cut = bounded_patch(&text);
         let (kept, note) = cut
@@ -701,7 +690,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Every place where the text starts counts, overlapping ones too.
+        /// 文本开始的每一处都计入，相互重叠的也算。
         #[test]
         fn occurrences_count_every_place_the_text_starts(haystack in "[ab界]{0,24}", needle in "[ab界]{1,3}") {
             let starts = haystack

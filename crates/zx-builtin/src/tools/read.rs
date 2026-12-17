@@ -1,4 +1,4 @@
-//! `read_file` tool: read a text file in pages, or an image whole.
+//! `read_file` 工具：分页读取文本文件，或整体读取图片。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,13 +14,12 @@ use crate::ai::ToolDef;
 use crate::executor::{Executor, LocalExecutor};
 use crate::images;
 
-/// Reads text files in pages of bounded size, and images whole, fitted to the limits of the
-/// model APIs.
+/// 按大小有限的页读取文本文件；图片整体读取，并按模型 API 的限制调整。
 pub struct ReadFileTool {
-    /// Larger files are refused; the model should use `bash` with head, tail, or grep.
-    /// [`DEFAULT_MAX_FILE_BYTES`](super::DEFAULT_MAX_FILE_BYTES) by default.
+    /// 更大的文件会被拒绝；模型应该用 `bash` 配合 head、tail 或 grep。默认为
+    /// [`DEFAULT_MAX_FILE_BYTES`](super::DEFAULT_MAX_FILE_BYTES)。
     pub max_file_bytes: u64,
-    /// Where files are read. Defaults to this machine.
+    /// 读取文件的地方。默认为本机。
     pub executor: Arc<dyn Executor>,
 }
 
@@ -37,7 +36,7 @@ impl Default for ReadFileTool {
 #[serde(deny_unknown_fields)]
 struct Args {
     path: String,
-    /// 1-based first line.
+    /// 起始行，从 1 开始。
     #[serde(default)]
     offset: Option<usize>,
     #[serde(default)]
@@ -45,7 +44,7 @@ struct Args {
 }
 
 impl Args {
-    /// The arguments of a call, checked.
+    /// 检查过的调用参数。
     fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
         path_text(&args.path)?;
@@ -131,8 +130,8 @@ impl Tool for ReadFileTool {
         let selected = lines[start - 1..end].concat();
         let truncated = truncate_head(&selected, MAX_LINES, MAX_BYTES);
         let shown_end = start - 1 + truncated.kept_lines;
-        // A first line over the byte limit is cut to a prefix but still counted as kept.
-        // Paging is by line, so the note must say that this line is incomplete.
+        // 超过字节上限的第一行会被截成前缀，但仍算作已保留。翻页按行进行，
+        // 所以说明里必须指出这一行不完整。
         let first_line = lines[start - 1].strip_suffix('\n').unwrap_or(lines[start - 1]);
         let cut_line = truncated.kept_lines == 1 && truncated.text.len() < first_line.len();
         let next = if shown_end < total {
@@ -164,8 +163,8 @@ impl Tool for ReadFileTool {
     }
 }
 
-/// The image file `bytes` read from `path`, fitted to the model APIs' limits, with a line
-/// that names its type and says how it was scaled (pi: `Read image file [<type>]`).
+/// 从 `path` 读到的图片文件 `bytes`，按模型 API 的限制调整，附一行写明其类型与缩放方式（pi:
+/// `Read image file [<type>]`）。
 async fn read_image(path: &Path, bytes: Vec<u8>, ctx: &ToolContext) -> Result<ToolOutput, String> {
     let fitted = unless_cancelled(ctx, images::fit(bytes))
         .await

@@ -1,7 +1,6 @@
-//! The session's configuration options, which clients show as selectors: the model, one of
-//! those config.toml lists or the one the session uses, and the reasoning level. They come
-//! with the response that opens a session, and `session/set_config_option` changes one while
-//! the session is idle, as chat's `/model` and `/reasoning` do.
+//! 会话的配置选项，客户端显示为选择器：模型（config.toml 列出的某个，或会话正在用的那个）
+//! 与推理级别。它们随打开会话的响应一起给出；会话空闲时 `session/set_config_option` 修改其中一项，
+//! 与 chat 的 `/model`、`/reasoning` 一样。
 
 use std::sync::Arc;
 
@@ -16,14 +15,14 @@ use zx_agent::session::SessionError;
 
 use super::models::Models;
 
-/// The option that picks the model.
+/// 选择模型的选项。
 const MODEL: &str = "model";
-/// The option that sets the reasoning level.
+/// 设置推理级别的选项。
 const REASONING: &str = "reasoning";
-/// The reasoning level that leaves the level to the server.
+/// 把级别交给服务端决定的推理级别。
 const SERVER_DEFAULT: &str = "default";
 
-/// The options of `session` as they are now; an error when it is running or closed.
+/// `session` 当前的选项；会话正在运行或已关闭时返回错误。
 pub(super) fn of(session: &Session, models: &Models) -> Result<Vec<SessionConfigOption>, SessionError> {
     Ok(vec![
         model_option(&session.model()?, models),
@@ -31,9 +30,8 @@ pub(super) fn of(session: &Session, models: &Models) -> Result<Vec<SessionConfig
     ])
 }
 
-/// Make the change `request` asks for to `session`, whose model is asked through `provider`,
-/// and return the options as they are then. A value that is not one of the option's choices,
-/// an option the agent does not have and a running session are refused, with nothing changed.
+/// 按 `request` 的要求修改 `session`（其模型经 `provider` 请求），返回修改后的选项。
+/// 不属于该选项可选值的值、agent 没有的选项以及正在运行的会话都会被拒绝，什么都不改。
 pub(super) fn set(
     session: &Session,
     provider: &Arc<dyn Provider>,
@@ -64,7 +62,7 @@ pub(super) fn set(
     of(session, models).map_err(refusal)
 }
 
-/// The model option: `current` among the models config.toml lists.
+/// 模型选项：config.toml 列出的模型中的 `current`。
 fn model_option(current: &str, models: &Models) -> SessionConfigOption {
     let mut ids: Vec<&str> = models.ids().collect();
     if !models.lists(current) {
@@ -80,7 +78,7 @@ fn model_option(current: &str, models: &Models) -> SessionConfigOption {
         .category(SessionConfigOptionCategory::Model)
 }
 
-/// The reasoning option: each level, and the server's default.
+/// 推理选项：每个级别，以及服务端的默认值。
 fn reasoning_option(current: Option<Reasoning>) -> SessionConfigOption {
     let default = SessionConfigSelectOption::new(SERVER_DEFAULT, SERVER_DEFAULT)
         .description("Send no reasoning setting; the server decides".to_string());
@@ -97,12 +95,12 @@ fn reasoning_option(current: Option<Reasoning>) -> SessionConfigOption {
         .category(SessionConfigOptionCategory::ThoughtLevel)
 }
 
-/// A request whose parameters the agent cannot use.
+/// 参数无法被 agent 使用的请求。
 fn invalid(message: String) -> Error {
     Error::new(ErrorCode::INVALID_PARAMS, message)
 }
 
-/// The error for a session that cannot change now: a turn of it is running, or it closed.
+/// 会话此刻无法修改时的错误：它有回合在运行，或已关闭。
 fn refusal(error: SessionError) -> anyhow::Error {
     match error {
         SessionError::Busy => invalid("a turn is running; change the option once it has ended".to_string()).into(),
@@ -119,7 +117,7 @@ mod tests {
 
     use super::*;
 
-    /// The current value and the choices of a select option.
+    /// 选择型选项的当前值与可选值。
     fn select(option: &SessionConfigOption) -> (String, Vec<String>) {
         let SessionConfigKind::Select(select) = &option.kind else {
             panic!("not a select: {option:?}");

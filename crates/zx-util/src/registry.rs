@@ -1,30 +1,28 @@
-//! Implementations registered under names, for a configuration to choose one by its name:
-//! the built-in ones, then those a host adds.
+//! 按名字登记的实现，供配置按名字选用：先是内置的，再是宿主添加的。
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// Implementations of `T`, each under a name, in the order they were registered.
+/// `T` 的各个实现，各有一个名字，按登记顺序排列。
 pub struct Registry<T: ?Sized> {
-    /// What the implementations are, as errors name them, such as `provider`.
+    /// 这些实现是什么，用于报错时称呼它们，例如 `provider`。
     what: &'static str,
     entries: Vec<(String, Arc<T>)>,
 }
 
 impl<T: ?Sized> Registry<T> {
-    /// A registry of `what`, holding `entries`, `(name, implementation)` pairs.
+    /// `what` 的登记表，内容为 `entries`，即若干 `(name, implementation)` 对。
     pub fn new(what: &'static str, entries: Vec<(String, Arc<T>)>) -> Self {
         Self { what, entries }
     }
 
-    /// Add `entry` under `name`. A name taken already keeps its first entry;
-    /// [`check_names`](Self::check_names) reports it.
+    /// 以 `name` 登记 `entry`。名字已被占用时保留先登记的那个；由
+    /// [`check_names`](Self::check_names) 报告。
     pub fn register(&mut self, name: &str, entry: Arc<T>) {
         self.entries.push((name.to_string(), entry));
     }
 
-    /// The implementation registered under `name`. Fails when there is none, naming those
-    /// there are.
+    /// 以 `name` 登记的实现。没有时失败，报错里列出已有的名字。
     pub fn get(&self, name: &str) -> Result<&Arc<T>, String> {
         match self.entries.iter().find(|(registered, _)| registered == name) {
             Some((_, entry)) => Ok(entry),
@@ -39,7 +37,7 @@ impl<T: ?Sized> Registry<T> {
         }
     }
 
-    /// Fails when two implementations are registered under one name.
+    /// 有两个实现登记在同一个名字下时失败。
     pub fn check_names(&self) -> Result<(), String> {
         let mut seen = HashSet::new();
         match self.entries.iter().find(|(name, _)| !seen.insert(name.as_str())) {

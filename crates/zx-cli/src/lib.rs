@@ -1,20 +1,16 @@
-//! The command line of zx-agent: the program `zx-agent` with its subcommands `run`, `chat`,
-//! `acp` and `sessions`, built on the `zx-agent` library. The program itself (`src/main.rs`)
-//! only calls [`main`].
+//! zx-agent 的命令行：程序 `zx-agent` 及其子命令 `run`、`chat`、`acp` 与 `sessions`，建立在库
+//! `zx-agent` 之上。程序本身（`src/main.rs`）只调用 [`main`]。
 //!
-//! `run`, `chat` and `acp` get their agent from `zx-app`, which reads config.toml and the
-//! agent files, runs the process's shutdown and knows neither a command line nor a terminal;
-//! `sessions` uses it only to find the session directory. The subcommands do not refer to
-//! each other:
+//! `run`、`chat` 与 `acp` 从 `zx-app` 得到 agent；`zx-app` 读取 config.toml 与 agent 文件、
+//! 负责进程收尾，既不知道命令行也不知道终端；`sessions` 只用它查找会话目录。各子命令互不引用：
 //!
-//! - `run`, `chat`, `acp`, `sessions`: the subcommands
-//! - `cli`: the arguments of the subcommands
-//! - `application`: the application a subcommand runs on, and the sessions of its agents
-//! - `session_file`: `--session`'s file, whose session run and chat continue
-//! - `process`: exit codes, JSON lines on stdout, and what every subcommand says of signals
-//!   and of the trace export
-//! - `render`: how calls, results, times and sessions are shown
-//! - `test_support`, compiled for tests only: what the unit tests of several modules share
+//! - `run`、`chat`、`acp`、`sessions`：各子命令
+//! - `cli`：子命令的参数
+//! - `application`：子命令所依托的应用，以及它的 agent 的会话
+//! - `session_file`：`--session` 的文件，run 与 chat 继续其中的会话
+//! - `process`：退出码、stdout 上的 JSON 行，以及每个子命令关于信号与追踪导出要说的话
+//! - `render`：调用、结果、时间与会话如何显示
+//! - `test_support`，只在测试时编译：多个模块的单元测试共用的部分
 
 mod acp;
 mod application;
@@ -36,16 +32,14 @@ use zx_util::stdio::eprint_line;
 use self::cli::{Cli, Command};
 use self::process::EXIT_USAGE;
 
-/// Run the command line the process was started with, and return its exit code. An error
-/// that ends a subcommand, such as a configuration problem found before it started or an
-/// ACP connection that failed, is written to stderr and exits with the code of a usage
-/// error; so do arguments that cannot go together.
+/// 运行进程启动时的命令行，返回其退出码。结束子命令的错误（例如启动前发现的配置问题，或失败的 ACP
+/// 连接）写到 stderr，并以用法错误的退出码结束；不能同时使用的参数也一样。
 pub async fn main() -> ExitCode {
     let cli = match Cli::parse().checked() {
         Ok(cli) => cli,
         Err(conflict) => {
-            // Shown as the parser shows the conflicts it finds itself, which end the process
-            // with this code. Without a stderr to write to, the code alone says it.
+            // 与解析器显示它自己发现的冲突的方式相同，这些冲突以这个退出码结束进程。没有 stderr
+            // 可写时，只靠退出码说明。
             conflict.print().ok();
             return ExitCode::from(EXIT_USAGE);
         }
@@ -59,7 +53,7 @@ pub async fn main() -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            // The causes may quote a server, a file or the environment.
+            // 原因中可能引用服务器、文件或环境的内容。
             eprint_line(&format!("zx-agent: {}", render::visible(&format!("{error:#}"))));
             ExitCode::from(EXIT_USAGE)
         }

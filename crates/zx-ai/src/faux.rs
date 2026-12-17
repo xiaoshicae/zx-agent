@@ -1,4 +1,4 @@
-//! Scripted provider for tests (pi: packages/ai/src/providers/faux.ts). No network, no keys.
+//! 测试用的脚本化 provider（pi: packages/ai/src/providers/faux.ts）。不联网，不需要 key。
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -11,29 +11,28 @@ use zx_util::time::now_ms;
 use crate::provider::{ABORTED_MESSAGE, EventReceiver, EventSender, Provider, event_channel, send_event};
 use crate::{AssistantMessage, ContentBlock, Delta, ProviderError, Request, StopReason, StreamEvent, ToolCall, Usage};
 
-/// One scripted response.
+/// 一个脚本化的响应。
 pub enum FauxStep {
-    /// Stream these blocks, then finish with `stop`.
+    /// 以流发出这些块，然后以 `stop` 结束。
     Respond {
         blocks: Vec<ContentBlock>,
         stop: StopReason,
     },
-    /// Fail before streaming, as a provider reports a failed request: `provider_error` says
-    /// what kind of failure it was, which decides whether a run retries or compacts, and
-    /// `error_message` is its text.
+    /// 在开始流式输出前失败，与 provider 报告请求失败的方式相同：`provider_error` 说明是哪种失败，
+    /// 它决定运行是重试还是做摘要；`error_message` 是失败的文字。
     Fail {
         provider_error: ProviderError,
         error_message: String,
     },
-    /// Wait until cancelled, then end with `Aborted`.
+    /// 等到被取消，然后以 `Aborted` 结束。
     Hang,
-    /// Decide the step from the request, for answers that must refer to what the request
-    /// holds, such as the entry IDs a summary request offers. It may not compute another.
+    /// 根据请求决定这一步，用于回答必须引用请求里的内容的情形，例如摘要请求提供的条目 ID。
+    /// 它不能再算出另一个计算步骤。
     Compute(Box<dyn FnOnce(&Request) -> FauxStep + Send>),
 }
 
 impl FauxStep {
-    /// Answer with text and stop.
+    /// 以文字回答并停止。
     pub fn text(text: impl Into<String>) -> Self {
         FauxStep::Respond {
             blocks: vec![ContentBlock::Text { text: text.into() }],
@@ -41,7 +40,7 @@ impl FauxStep {
         }
     }
 
-    /// Answer with text cut off at the output token limit.
+    /// 以在输出 token 上限处被截断的文字回答。
     pub fn truncated(text: impl Into<String>) -> Self {
         FauxStep::Respond {
             blocks: vec![ContentBlock::Text { text: text.into() }],
@@ -49,9 +48,9 @@ impl FauxStep {
         }
     }
 
-    /// Fail before streaming with `provider_error`, a
-    /// [`ProviderErrorKind`](crate::ProviderErrorKind) or a whole [`ProviderError`], and the
-    /// error text `error_message`.
+    /// 在开始流式输出前失败，`provider_error` 是一个
+    /// [`ProviderErrorKind`](crate::ProviderErrorKind) 或完整的 [`ProviderError`]，错误文字为
+    /// `error_message`。
     pub fn fail(provider_error: impl Into<ProviderError>, error_message: impl Into<String>) -> Self {
         FauxStep::Fail {
             provider_error: provider_error.into(),
@@ -59,17 +58,17 @@ impl FauxStep {
         }
     }
 
-    /// Request one tool call.
+    /// 请求一个工具调用。
     pub fn tool_call(id: &str, name: &str, arguments: Value) -> Self {
         Self::tool_calls(vec![(id, name, arguments)])
     }
 
-    /// Decide the step when the request arrives, from the request.
+    /// 请求到达时根据请求决定这一步。
     pub fn compute(answer: impl FnOnce(&Request) -> FauxStep + Send + 'static) -> Self {
         FauxStep::Compute(Box::new(answer))
     }
 
-    /// Request several tool calls, given as `(id, name, arguments)`.
+    /// 请求多个工具调用，每个以 `(id, name, arguments)` 给出。
     pub fn tool_calls(calls: Vec<(&str, &str, Value)>) -> Self {
         FauxStep::Respond {
             blocks: calls
@@ -88,15 +87,14 @@ impl FauxStep {
     }
 }
 
-/// Provider that replays scripted steps, one per request, and records every request.
+/// 按脚本回放步骤的 provider，每个请求一步，并记录每个请求。
 pub struct FauxProvider {
     steps: Mutex<VecDeque<FauxStep>>,
     requests: Mutex<Vec<Request>>,
 }
 
 impl FauxProvider {
-    /// Create a provider that answers requests with `steps` in order. Requests beyond the
-    /// script fail with an error message.
+    /// 创建一个按顺序以 `steps` 回答请求的 provider。超出脚本的请求以错误消息失败。
     pub fn new(steps: impl IntoIterator<Item = FauxStep>) -> Self {
         Self {
             steps: Mutex::new(steps.into_iter().collect()),
@@ -104,12 +102,12 @@ impl FauxProvider {
         }
     }
 
-    /// Requests received so far, in order.
+    /// 到目前为止收到的请求，按顺序排列。
     pub fn requests(&self) -> Vec<Request> {
         lock(&self.requests).clone()
     }
 
-    /// Scripted steps not used yet.
+    /// 尚未用到的脚本步骤。
     pub fn remaining(&self) -> usize {
         lock(&self.steps).len()
     }
@@ -122,7 +120,7 @@ impl Provider for FauxProvider {
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
         let model = request.model.clone();
-        // Taken first, so that the lock is released before a computed step runs.
+        // 先取出来，让锁在计算步骤运行前释放。
         let next = lock(&self.steps).pop_front();
         let step = match next {
             Some(FauxStep::Compute(answer)) => Some(answer(&request)),
@@ -130,12 +128,11 @@ impl Provider for FauxProvider {
         };
         lock(&self.requests).push(request);
         let (mut tx, rx) = event_channel();
-        // Not awaited: the task ends with the response, at its final event, when the
-        // receiver is dropped or when `cancel` fires (the `Provider` contract); a `Hang` step
-        // ends only when `cancel` fires.
+        // 不等待：任务随响应结束，即发出最终事件时、接收端被丢弃时或 `cancel` 触发时（`Provider`
+        // 的契约）；`Hang` 步骤只在 `cancel` 触发时结束。
         tokio::spawn(async move {
             if let Some(message) = final_message(step, &model, &cancel, &mut tx).await {
-                // A failed terminal send only means its consumer has gone away.
+                // 最后一次发送失败只说明消费方已经离开。
                 let _ = send_event(&mut tx, StreamEvent::End(Box::new(message))).await;
             }
         });
@@ -143,8 +140,7 @@ impl Provider for FauxProvider {
     }
 }
 
-/// The message that ends the response of `step` for `model`, after its deltas went through
-/// `tx`; `None` once the consumer has gone away.
+/// `model` 对 `step` 的响应在增量经 `tx` 发出后的结束消息；消费方已离开时为 `None`。
 async fn final_message(
     step: Option<FauxStep>,
     model: &str,
@@ -170,8 +166,8 @@ async fn final_message(
     })
 }
 
-/// Stream `blocks` as deltas, then the message they make up, ended by `stop` or by `Aborted`
-/// when `cancel` fired meanwhile; `None` once the consumer has gone away.
+/// 以增量发出 `blocks`，然后发出它们组成的消息，以 `stop` 结束，期间 `cancel` 触发时以 `Aborted`
+/// 结束；消费方已离开时为 `None`。
 async fn respond(
     blocks: Vec<ContentBlock>,
     stop: StopReason,

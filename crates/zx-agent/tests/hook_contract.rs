@@ -1,5 +1,4 @@
-//! The JSON contract of hook inputs and outputs: what a hook process or an approval relay
-//! reads and writes. Changing a format here breaks those programs.
+//! 钩子输入与输出的 JSON 契约：钩子进程或审批中继读写的内容。改动这里的格式会破坏这些程序。
 
 use std::path::PathBuf;
 
@@ -14,7 +13,7 @@ use zx_agent::hooks::{
 use zx_agent::policy::{ApprovalDecision, PolicyDecision};
 use zx_agent::tools::ToolOutput;
 
-/// `value` serializes to `expected` and reads back unchanged.
+/// `value` 序列化为 `expected`，读回后不变。
 fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: &T, expected: Value) {
     assert_eq!(serde_json::to_value(value).unwrap(), expected);
     assert_eq!(serde_json::from_value::<T>(expected).unwrap(), *value);

@@ -1,16 +1,16 @@
-//! What every provider sends a model API in place of what a message lacks or the API
-//! does not take, and the characters such an API takes in a name or an ID.
+//! 消息缺少某些内容或 API 不接受时，每个 provider 改向模型 API 发送什么，以及这类 API 在名字或 ID
+//! 中接受的字符。
 
-/// What a provider sends in place of the images of a user message when the model takes none
-/// (pi: `NON_VISION_USER_IMAGE_PLACEHOLDER`).
+/// 模型不接受图片时，provider 代替用户消息中的图片发送的内容（pi:
+/// `NON_VISION_USER_IMAGE_PLACEHOLDER`）。
 pub const USER_IMAGES_OMITTED: &str = "(image omitted: model does not support images)";
 
-/// What a provider sends in place of the images of a tool result when the model takes none
-/// (pi: `NON_VISION_TOOL_IMAGE_PLACEHOLDER`).
+/// 模型不接受图片时，provider 代替工具结果中的图片发送的内容（pi:
+/// `NON_VISION_TOOL_IMAGE_PLACEHOLDER`）。
 pub const TOOL_IMAGES_OMITTED: &str = "(tool image omitted: model does not support images)";
 
-/// `text` followed by `note` on a line of its own, or `note` alone when `text` is blank: how
-/// a provider says that something of a message was left out.
+/// `text` 后另起一行接 `note`，`text` 为空白时只有 `note`：provider
+/// 用这种方式说明消息的某部分被省略了。
 pub fn with_note(text: &str, note: &str) -> String {
     if text.trim().is_empty() {
         note.to_string()
@@ -19,16 +19,15 @@ pub fn with_note(text: &str, note: &str) -> String {
     }
 }
 
-/// What a provider sends the model as the result of a tool call whose result is empty.
+/// 工具调用的结果为空时，provider 作为结果发给模型的内容。
 pub const EMPTY_TOOL_RESULT: &str = "(no output)";
 
-/// What a provider sends the model as the result of a tool call that has none, such as one a
-/// cancelled run left behind: the APIs refuse a call without a result.
+/// 工具调用没有结果时（例如被取消的运行留下的调用），provider 作为结果发给模型的内容：各 API
+/// 拒绝没有结果的调用。
 pub const MISSING_TOOL_RESULT: &str = "No result provided";
 
-/// `text` in the characters model APIs take in a tool's name or a call's ID: ASCII letters,
-/// digits, `_` and `-`, with every other character replaced by `_`. How long it may be is the
-/// caller's to bound.
+/// 把 `text` 换成模型 API 在工具名或调用 ID 中接受的字符：ASCII 字母、数字、`_` 与 `-`，
+/// 其他字符都替换为 `_`。长度上限由调用方限制。
 pub fn api_identifier(text: &str) -> String {
     text.chars()
         .map(|c| {

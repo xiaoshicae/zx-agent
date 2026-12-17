@@ -1,7 +1,6 @@
-//! Run events as `session/update` notifications, and the replay of a loaded session's
-//! conversation.
+//! 把运行事件转成 `session/update` 通知，以及重放加载的会话中的对话。
 //!
-//! - `shown`: what a finished tool call shows, its output as code and its edits as diffs
+//! - `shown`：结束的工具调用显示的内容，输出显示为代码，编辑显示为 diff
 
 mod shown;
 
@@ -30,19 +29,17 @@ use self::shown::{result_content, text_content};
 use super::tool_kind;
 use crate::render::{call_label, visible};
 
-/// The session updates that an agent may send only to a client that advertised them, and
-/// whether this client did.
+/// agent 只能发给声明过的客户端的会话更新，以及这个客户端是否声明过。
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ClientSupport {
-    /// `session.notices`: notices. Without it, a notice goes to stderr, and one that answers
-    /// the person goes as an agent message.
+    /// `session.notices`：提示。没有声明时，提示写到 stderr，回答用户的提示则作为 agent 消息发送。
     notices: bool,
-    /// `session.compaction`: the state of each compaction. Without it, none is sent.
+    /// `session.compaction`：每次摘要的状态。没有声明时不发送。
     compaction: bool,
 }
 
 impl ClientSupport {
-    /// What the client of `capabilities`, from its `initialize`, advertised.
+    /// `capabilities` 所属的客户端在其 `initialize` 中声明了什么。
     pub(super) fn of(capabilities: &ClientCapabilities) -> Self {
         let session = capabilities.session.as_ref();
         Self {
@@ -52,21 +49,20 @@ impl ClientSupport {
     }
 }
 
-/// Run events as `session/update` notifications. A turn owns the updates of its run.
+/// 把运行事件转成 `session/update` 通知。每个回合拥有自己运行的更新。
 pub(super) struct Updates {
     cx: ConnectionTo<Client>,
     session_id: SessionId,
     cwd: PathBuf,
     client: ClientSupport,
-    /// The answer in progress streamed text, so its end need not repeat it.
+    /// 进行中的回答已流式发送过文本，所以回答结束时不必重复。
     wrote_text: bool,
-    /// Arguments of the tool calls in progress, by call ID, for their results.
+    /// 进行中的工具调用的参数，按调用编号存放，供其结果使用。
     calls: HashMap<String, Value>,
 }
 
 impl Updates {
-    /// The updates of session `session_id`, which works in `cwd`, to the client `cx`, which
-    /// presents what `client` says.
+    /// 会话 `session_id`（在 `cwd` 中工作）发给客户端 `cx` 的更新；`client` 说明客户端能展示什么。
     pub(super) fn new(cx: ConnectionTo<Client>, session_id: SessionId, cwd: PathBuf, client: ClientSupport) -> Self {
         Self {
             cx,
@@ -78,12 +74,12 @@ impl Updates {
         }
     }
 
-    /// The client the updates go to.
+    /// 更新发往的客户端。
     pub(super) fn cx(&self) -> &ConnectionTo<Client> {
         &self.cx
     }
 
-    /// The session the updates are about.
+    /// 更新所属的会话。
     pub(super) fn session_id(&self) -> &SessionId {
         &self.session_id
     }
@@ -96,18 +92,16 @@ impl Updates {
         ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
     }
 
-    /// `image` as the protocol carries it.
+    /// 协议所承载形式的 `image`。
     fn image_block(image: &Image) -> ContentBlock {
         ContentBlock::Image(ImageContent::new(image.data.clone(), image.mime_type.clone()))
     }
 
-    /// Replay the conversation `transcript` holds to a client that loads the session: what it
-    /// would have seen as the turns ran, without the streaming. That is every turn of the
-    /// branch, also those a summary stands in for in what the model reads.
+    /// 把 `transcript` 中的对话重放给加载会话的客户端：即回合运行时它本会看到的内容，
+    /// 只是不流式发送。这包括分支上的每个回合，也包括模型读到的内容中已由摘要代替的那些。
     ///
-    /// The person's prompts with their images, the answers with their thoughts, and the tool
-    /// calls with their results; an extension's message when it asked to be shown. Summaries
-    /// and the model's own continuations are the model's, not the person's.
+    /// 用户的提示词及其图片、回答及其思考、工具调用及其结果；扩展的消息在它要求显示时也重放。
+    /// 摘要与让模型续写的消息是给模型的，不是用户说的话。
     pub(super) fn replay(&self, transcript: &Transcript) {
         let projection = transcript.raw_projection();
         for (index, item) in projection.iter().enumerate() {
@@ -170,8 +164,8 @@ impl Updates {
         }
     }
 
-    /// A recorded call as one update: with its result when a later message holds one, else
-    /// still pending, which the next run settles.
+    /// 把记录的调用作为一条更新：之后的消息中有它的结果时带上结果，否则仍是待处理，
+    /// 由下一次运行解决。
     fn recorded_call(&self, id: &str, name: &str, args: &Value, later: &[ProjectedMessage]) -> ToolCall {
         let call = self.call(id, name, args);
         let result = later.iter().find_map(|item| match &item.message {
@@ -187,7 +181,7 @@ impl Updates {
         }
     }
 
-    /// A call as the client lists it: its title, kind, raw input and locations.
+    /// 客户端列出的调用：标题、类别、原始输入与位置。
     fn call(&self, id: &str, name: &str, args: &Value) -> ToolCall {
         ToolCall::new(ToolCallId::new(id), call_label(name, args))
             .kind(tool_kind(name))
@@ -195,8 +189,7 @@ impl Updates {
             .locations(self.locations(name, args))
     }
 
-    /// What a result reports: its status, what the client shows, its images last, and the raw
-    /// output.
+    /// 结果报告的内容：状态、客户端显示的内容（图片放在最后）以及原始输出。
     fn result_fields(
         &self,
         args: Option<&Value>,
@@ -228,10 +221,9 @@ impl Updates {
         )));
     }
 
-    /// The file a call works on, for clients that show locations: the `path` argument of the
-    /// built-in file tools, made absolute against the session's directory. Clients open a
-    /// location as a file, and the `path` of `ls`, `find`, `grep` or another tool may name a
-    /// directory, so those calls have none.
+    /// 调用操作的文件，供显示位置的客户端使用：内置文件工具的 `path` 参数，
+    /// 以会话的目录为基准转成绝对路径。客户端会把位置当作文件打开，而 `ls`、`find`、`grep`
+    /// 或其他工具的 `path` 可能是目录，所以这些调用没有位置。
     fn locations(&self, name: &str, args: &Value) -> Vec<ToolCallLocation> {
         if ![READ_FILE, EDIT_FILE, WRITE_FILE].contains(&name) {
             return Vec::new();
@@ -242,14 +234,14 @@ impl Updates {
             .collect()
     }
 
-    /// Streamed answer text, which the answer's end then need not repeat.
+    /// 流式发送的回答文本，回答结束时就不必重复。
     fn text_streamed(&mut self, text: &str) {
         self.wrote_text = true;
         self.send(SessionUpdate::AgentMessageChunk(Self::text_chunk(text)));
     }
 
-    /// The answer ended: its text, when none was streamed. Its calls are kept as each starts,
-    /// which every call of the run does before its result.
+    /// 回答结束：没有流式发送过文本时发送其文本。其中的调用在各自开始时记下，
+    /// 运行中的每个调用都在结果之前开始。
     fn answer_ended(&self, message: &AssistantMessage) {
         let text = message.text();
         if !self.wrote_text && !text.is_empty() {
@@ -257,7 +249,7 @@ impl Updates {
         }
     }
 
-    /// A call starts: the client lists it as pending.
+    /// 调用开始：客户端把它列为待处理。
     fn tool_started(&mut self, tool_call_id: &str, tool_name: &str, args: &Value) {
         self.calls.insert(tool_call_id.to_string(), args.clone());
         self.send(SessionUpdate::ToolCall(
@@ -265,7 +257,7 @@ impl Updates {
         ));
     }
 
-    /// A running call reported progress: the client shows it until the result takes its place.
+    /// 运行中的调用报告了进度：客户端一直显示它，直到结果取而代之。
     fn tool_progress(&self, tool_call_id: &str, text: &str) {
         self.tool_update(
             tool_call_id,
@@ -273,7 +265,7 @@ impl Updates {
         );
     }
 
-    /// A call ended: its status, what it shows and the raw output.
+    /// 调用结束：它的状态、显示的内容与原始输出。
     fn tool_ended(&mut self, result: &ToolResultMessage) {
         let args = self.calls.remove(&result.tool_call_id);
         let (status, content, raw_output) = self.result_fields(args.as_ref(), result);
@@ -286,8 +278,7 @@ impl Updates {
         );
     }
 
-    /// A notice to the client, described by the error or reason behind it; to stderr when the
-    /// client does not present notices.
+    /// 发给客户端的提示，由其背后的错误或原因描述；客户端不展示提示时写到 stderr。
     fn notice(&self, severity: NoticeSeverity, title: impl Into<String>, description: &str) {
         let title = title.into();
         if self.client.notices {
@@ -299,8 +290,8 @@ impl Updates {
         }
     }
 
-    /// Tell the client that a compaction it asked for found nothing to summarize: a notice,
-    /// or an agent message for a client that presents no notices, since it answers the person.
+    /// 告诉客户端它请求的摘要找不到可摘要的内容：发一条提示；客户端不展示提示时发一条 agent 消息，
+    /// 因为这是在回答用户。
     pub(super) fn nothing_to_compact(&self) {
         const TITLE: &str = "Nothing to summarize";
         const WHY: &str = "no part of the conversation is old enough yet";
@@ -313,7 +304,7 @@ impl Updates {
         }
     }
 
-    /// The state of the compaction that runs as `run_id`, for a client that presents it.
+    /// 以 `run_id` 运行的摘要的状态，发给展示它的客户端。
     fn compaction_update(&self, run_id: &str, status: CompactionStatus, error: Option<&str>) {
         if !self.client.compaction {
             return;
@@ -327,26 +318,25 @@ impl Updates {
     }
 }
 
-/// Send `update` about `session_id` to the client.
+/// 把关于 `session_id` 的 `update` 发给客户端。
 ///
-/// The SDK queues it without a bound and without waiting (`send_notification` puts it on
-/// an unbounded channel): a client that stops reading stdout lets streamed updates pile up
-/// in memory, though the run's own events are bounded. A bound needs a send that can wait,
-/// which the SDK does not offer.
+/// SDK 把它放进队列，不设上限也不等待（`send_notification` 把它放进无界通道）：客户端不再读取
+/// stdout 时，流式更新会在内存中堆积，尽管运行本身的事件是有界的。要设上限需要能等待的发送，而 SDK
+/// 没有提供。
 pub(super) fn send(cx: &ConnectionTo<Client>, session_id: &SessionId, update: SessionUpdate) {
     if let Err(error) = cx.send_notification(SessionNotification::new(session_id.clone(), update)) {
-        // The connection is going away; what was underway still ends, and its response says how.
+        // 连接正在断开；进行中的操作仍会结束，其响应会说明结果。
         eprint_line(&format!("[acp] cannot send a session update: {error}"));
     }
 }
 
-/// The file the `path` argument among a call's `args` names, absolute against `cwd`.
+/// 调用的 `args` 中 `path` 参数指明的文件，以 `cwd` 为基准的绝对路径。
 fn call_file(args: &Value, cwd: &Path) -> Option<PathBuf> {
     args.get("path").and_then(Value::as_str).map(|path| cwd.join(path))
 }
 
 impl Updates {
-    /// Send what `event` of a run means to the client.
+    /// 把运行的 `event` 所表示的内容发给客户端。
     #[expect(clippy::too_many_lines, reason = "one arm per event variant")]
     pub(super) fn emit(&mut self, event: &Event) {
         match &event.event {
@@ -366,7 +356,7 @@ impl Updates {
                 tool_name,
                 args,
             } => self.tool_started(tool_call_id, tool_name, args),
-            // A call the policy lets through, or one the client approved, is running now.
+            // 策略放行的调用，或客户端批准的调用，现在开始运行。
             EventKind::ToolDecision {
                 tool_call_id,
                 decision: PolicyDecision::Allow,

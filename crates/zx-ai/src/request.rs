@@ -1,57 +1,53 @@
-//! A model request: the conversation, the tools it declares and how hard the model
-//! reasons (pi: `Context`, `ThinkingLevel`).
+//! 一个模型请求：对话、它声明的工具，以及模型推理的强度（pi: `Context`、`ThinkingLevel`）。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::message::Message;
 
-/// Tool declaration sent to the model.
+/// 发给模型的工具声明。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDef {
-    /// The name the model calls the tool by.
+    /// 模型调用这个工具时用的名字。
     pub name: String,
-    /// What the tool does, for the model to choose it by.
+    /// 工具做什么，供模型据此选择。
     pub description: String,
-    /// JSON Schema of the arguments object.
+    /// 参数对象的 JSON Schema。
     pub parameters: Value,
 }
 
-/// One model request. The system prompt travels in `messages` as system messages.
+/// 一个模型请求。系统提示词作为 system 消息放在 `messages` 中。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
-    /// The model to ask, by the name its server knows it by.
+    /// 要询问的模型，以服务端认识的名字表示。
     pub model: String,
     pub messages: Vec<Message>,
-    /// The tools the model may call.
+    /// 模型可以调用的工具。
     pub tools: Vec<ToolDef>,
-    /// The most tokens the answer may take. `None` leaves it to the provider: the
-    /// OpenAI-compatible one sends no limit, and the Anthropic one, whose API requires a limit,
-    /// sends a default of its own.
+    /// 回答最多可用的 token 数。`None` 交给 provider 决定：OpenAI 兼容的 provider 不发送上限，
+    /// Anthropic 的 API 要求有上限，它的 provider 发送自己的默认值。
     pub max_tokens: Option<u32>,
-    /// How hard a reasoning model should think. `None` sends nothing, leaving the server's
-    /// default; each provider maps a level to its own settings.
+    /// 推理模型应当思考到什么程度。`None` 不发送，沿用服务端的默认值；每个 provider
+    /// 把级别对应到自己的设置。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Reasoning>,
-    /// A key for the server's prompt cache, such as the session ID, so that requests of one
-    /// conversation reuse the same cache (pi: `prompt_cache_key` from the session ID).
-    /// Providers send it only when configured to; the request audit records it.
+    /// 服务端提示词缓存的键，例如会话 ID，让同一对话的请求复用同一份缓存（pi: 由会话 ID 得出的
+    /// `prompt_cache_key`）。provider 只在配置要求时发送它；请求审计会记录它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_key: Option<String>,
-    /// Whether the model takes images
-    /// ([`ModelMeta::takes_images`](crate::ModelMeta::takes_images)). When it does not, a
-    /// provider sends [`USER_IMAGES_OMITTED`](crate::provider::USER_IMAGES_OMITTED) or
-    /// [`TOOL_IMAGES_OMITTED`](crate::provider::TOOL_IMAGES_OMITTED) in place of the images
-    /// of a message (pi: `downgradeUnsupportedImages`); the session keeps them.
+    /// 模型是否接受图片（[`ModelMeta::takes_images`](crate::ModelMeta::takes_images)）。不接受时，
+    /// provider 用 [`USER_IMAGES_OMITTED`](crate::provider::USER_IMAGES_OMITTED) 或
+    /// [`TOOL_IMAGES_OMITTED`](crate::provider::TOOL_IMAGES_OMITTED) 代替消息中的图片发送（pi:
+    /// `downgradeUnsupportedImages`）；会话仍保留图片。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub takes_images: bool,
 }
 
 impl Request {
-    /// A request to `model` of `messages` that declares no tools, leaves the output limit,
-    /// the reasoning and the prompt cache to the provider and the server, and sends no images.
+    /// 向 `model` 发送 `messages` 的请求：不声明工具，输出上限、推理与提示词缓存交给 provider
+    /// 与服务端，不发送图片。
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
         Self {
             model: model.into(),
@@ -65,7 +61,7 @@ impl Request {
     }
 }
 
-/// How hard a reasoning model thinks before it answers (pi: `ThinkingLevel`).
+/// 推理模型在回答前思考到什么程度（pi: `ThinkingLevel`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Reasoning {
@@ -78,7 +74,7 @@ pub enum Reasoning {
 }
 
 impl Reasoning {
-    /// Every level, from least to most reasoning.
+    /// 所有级别，按推理从少到多排列。
     pub const ALL: [Reasoning; 6] = [
         Reasoning::Off,
         Reasoning::Minimal,
@@ -88,7 +84,7 @@ impl Reasoning {
         Reasoning::Xhigh,
     ];
 
-    /// The level's name, as configuration files and commands write it.
+    /// 级别的名字，与配置文件和命令中的写法一致。
     pub fn as_str(self) -> &'static str {
         match self {
             Reasoning::Off => "off",
@@ -110,7 +106,7 @@ impl std::fmt::Display for Reasoning {
 impl std::str::FromStr for Reasoning {
     type Err = String;
 
-    /// A level by its name, ignoring case.
+    /// 按名字取级别，不区分大小写。
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let wanted = text.trim().to_ascii_lowercase();
         Reasoning::ALL

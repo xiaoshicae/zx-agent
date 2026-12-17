@@ -1,6 +1,5 @@
-//! Text about calls, events and sessions for a terminal, a log or a client, shared by run,
-//! chat, acp and the session listing. Names, arguments and errors come from models, tools and servers, so
-//! nothing printed here can drive the terminal.
+//! 供终端、日志或客户端使用的关于调用、事件与会话的文字，由 run、chat、acp 与会话列表共用。名字、
+//! 参数与错误来自模型、工具与服务器，所以这里输出的任何内容都不能操控终端。
 
 use serde_json::Value;
 use zx_agent::ai::{AssistantMessage, StopReason};
@@ -8,31 +7,27 @@ use zx_agent::builtin::tools::{EDIT_FILE, PATCH_DETAIL, WRITE_FILE};
 use zx_agent::events::{EventKind, Interruption};
 use zx_util::text::clip;
 
-/// Characters of an argument string shown inline in an approval; longer or multi-line ones
-/// become indented blocks.
+/// 审批中内联显示的参数字符串的字符数；更长或多行的字符串改为缩进的块。
 const INLINE_CHARS: usize = 80;
-/// Lines of one argument string shown in an approval. The rest is counted, so a person
-/// knows what was not shown before approving.
+/// 审批中一个参数字符串显示的行数。其余的行会计数，让用户在批准前知道哪些没显示。
 const BLOCK_LINES: usize = 60;
-/// Argument fields that say what a call does, shown instead of the whole JSON: the first
-/// one present is the call's main value, the others follow as `name=value`.
+/// 说明调用做什么的参数字段，代替整个 JSON 显示：第一个出现的是调用的主要值，其余以 `name=value`
+/// 跟在后面。
 const LABEL_FIELDS: [&str; 3] = ["command", "pattern", "path"];
-/// Characters of a call's label on a progress or result line, or as a client's title;
-/// approvals show everything.
+/// 进度行或结果行上、或作为客户端标题时，调用标签的字符数；审批则全部显示。
 const LABEL_CHARS: usize = 80;
-/// Characters of a session's name or first prompt shown in a listing or as a client's title.
+/// 列表中或作为客户端标题时，会话名字或第一个提示词显示的字符数。
 const PROMPT_PREVIEW_CHARS: usize = 60;
-/// How a time is shown to a person, in a listing or a banner: to the minute.
+/// 在列表或启动横幅中给人看的时间显示方式：精确到分钟。
 const LOCAL_TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
 
-/// [`describe_call`] cut to [`LABEL_CHARS`], for a line that lists the call.
+/// 截短到 [`LABEL_CHARS`] 的 [`describe_call`]，用于列出调用的行。
 pub(crate) fn call_label(name: &str, args: &Value) -> String {
     clip(&describe_call(name, args), LABEL_CHARS)
 }
 
-/// `name: <main argument> other=value`, or `name: <arguments as JSON>`; nothing is cut,
-/// control characters are escaped and a multi-line command stays on one line, which
-/// [`describe_arguments`] lists again line by line.
+/// `name: <main argument> other=value`，或 `name: <arguments as JSON>`；不截短，控制字符被转义，
+/// 多行命令保持在一行内，由 [`describe_arguments`] 再逐行列出。
 pub(crate) fn describe_call(name: &str, args: &Value) -> String {
     let mut labels = label_fields(args);
     let detail = match labels.next() {
@@ -48,7 +43,7 @@ pub(crate) fn describe_call(name: &str, args: &Value) -> String {
     format!("{}: {}", visible(name), visible(&detail).replace('\n', " "))
 }
 
-/// The label fields `args` carries as strings, in [`LABEL_FIELDS`] order.
+/// `args` 中以字符串形式给出的标签字段，按 [`LABEL_FIELDS`] 的顺序排列。
 fn label_fields(args: &Value) -> impl Iterator<Item = (&'static str, &str)> {
     LABEL_FIELDS.iter().filter_map(move |field| {
         args.as_object()
@@ -58,9 +53,9 @@ fn label_fields(args: &Value) -> impl Iterator<Item = (&'static str, &str)> {
     })
 }
 
-/// The arguments [`describe_call`] left out or put on one line, readable: scalars inline,
-/// long or multi-line strings as indented blocks with their line count, arrays and objects by
-/// path. Nothing is escaped as JSON, so a file to be written looks like the file.
+/// [`describe_call`] 省略或压成一行的参数，以易读的形式给出：标量内联显示，
+/// 长字符串或多行字符串显示为带行数的缩进块，数组与对象按路径显示。不做 JSON 转义，
+/// 所以要写入的文件看起来就是文件本身。
 pub(crate) fn describe_arguments(args: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     match args.as_object() {
@@ -109,9 +104,8 @@ fn describe_value(path: &str, value: &Value, lines: &mut Vec<String>) {
     }
 }
 
-/// The unified patch in the details of a result of the call `tool_name`, when the call was
-/// [`EDIT_FILE`]'s or one of [`WRITE_FILE`] that replaced a text file: what it changed, shown
-/// in place of the text the model received.
+/// 调用 `tool_name` 的结果详情中的 unified 补丁，在调用是 [`EDIT_FILE`] 的调用、
+/// 或是替换了文本文件的 [`WRITE_FILE`] 调用时：它改了什么，代替模型收到的文本显示。
 pub(crate) fn patch_of<'a>(tool_name: &str, details: Option<&'a Value>) -> Option<&'a str> {
     if ![EDIT_FILE, WRITE_FILE].contains(&tool_name) {
         return None;
@@ -119,19 +113,18 @@ pub(crate) fn patch_of<'a>(tool_name: &str, details: Option<&'a Value>) -> Optio
     details?.get(PATCH_DETAIL)?.as_str()
 }
 
-/// How serious a line is, for a terminal that colors lines.
+/// 一行的严重程度，供给行着色的终端使用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Severity {
-    /// Progress and housekeeping.
+    /// 进度与事务性信息。
     Info,
-    /// A recoverable problem.
+    /// 可恢复的问题。
     Warn,
-    /// A failure.
+    /// 失败。
     Error,
 }
 
-/// The line about an answer that ended badly, with how serious that is: its error, or the
-/// output token limit it hit.
+/// 关于异常结束的回答的一行，附其严重程度：它的错误，或它碰到的输出 token 上限。
 pub(crate) fn answer_end_line(message: &AssistantMessage) -> Option<(Severity, String)> {
     if let Some(error) = &message.error_message {
         Some((
@@ -151,9 +144,8 @@ pub(crate) fn answer_end_line(message: &AssistantMessage) -> Option<(Severity, S
     }
 }
 
-/// The stderr line for `event` in text output, with how serious it is, shared by `run` and
-/// chat. Names, arguments and errors come from the model, servers or hooks, so they are
-/// escaped. Messages are left to each caller, which shows answers in its own way.
+/// 文本输出中 `event` 对应的 stderr 行，附其严重程度，由 `run` 与 chat 共用。名字、
+/// 参数与错误来自模型、服务器或钩子，所以要转义。消息由各调用方自己处理，它们各有显示回答的方式。
 #[expect(clippy::too_many_lines, reason = "one arm per event variant")]
 pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
     let line = match event {
@@ -219,7 +211,7 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
                 describe_interruption(*state)
             ),
         ),
-        // The error names the hook and the phase: "<hook> after_tool failed: <reason>".
+        // 错误中指明钩子与阶段："<hook> after_tool failed: <reason>"。
         EventKind::HookFailed { error, .. } => (Severity::Error, format!("[hook] {}", visible(error))),
         EventKind::CustomEntry { custom_type, .. } => {
             (Severity::Info, format!("[extension] recorded {}", visible(custom_type)))
@@ -242,8 +234,7 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
     Some(line)
 }
 
-/// What is known about a call that an interrupted run left without a result, for a
-/// progress line.
+/// 被中断的运行留下的、没有结果的调用的已知情况，用于进度行。
 fn describe_interruption(state: Interruption) -> &'static str {
     match state {
         Interruption::Started => "started, result unknown",
@@ -253,17 +244,16 @@ fn describe_interruption(state: Interruption) -> &'static str {
     }
 }
 
-/// `ms` since the epoch as a time, or `None` for one the calendar cannot hold: beyond `i64`,
-/// or after `jiff::Timestamp::MAX`, late in the year 9999, which no record holds. A caller
-/// then shows no time rather than a wrong one.
+/// 把自纪元以来的 `ms` 转成时间；历法容纳不了时为 `None`：超出 `i64`，或晚于
+/// `jiff::Timestamp::MAX`（9999 年末），没有记录会有这样的时间。调用方此时不显示时间，
+/// 而不是显示错误的时间。
 pub(crate) fn utc_time(ms: u64) -> Option<jiff::Timestamp> {
     i64::try_from(ms)
         .ok()
         .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
 }
 
-/// `ms` since the epoch in local time, as a person reads it ([`utc_time`]). Where the system's
-/// time zone cannot be found, the time is shown in UTC.
+/// 自纪元以来的 `ms` 按本地时间显示，供人阅读（[`utc_time`]）。找不到系统时区时以 UTC 显示。
 pub(crate) fn local_time(ms: u64) -> Option<String> {
     utc_time(ms).map(|time| {
         time.to_zoned_datetime(jiff::tz::TimeZone::system())
@@ -272,8 +262,8 @@ pub(crate) fn local_time(ms: u64) -> Option<String> {
     })
 }
 
-/// The first non-empty line of `text`, at most [`PROMPT_PREVIEW_CHARS`] characters, with an
-/// ellipsis for what is left out and control characters made visible.
+/// `text` 的第一个非空行，最多 [`PROMPT_PREVIEW_CHARS`] 个字符，省略的部分用省略号表示，
+/// 控制字符改为可见形式。
 pub(crate) fn preview_text(text: &str) -> String {
     let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
     let mut shown: String = line.chars().take(PROMPT_PREVIEW_CHARS).collect();
@@ -283,8 +273,7 @@ pub(crate) fn preview_text(text: &str) -> String {
     visible(&shown)
 }
 
-/// Escape control characters, including bidirectional overrides, so that text from models,
-/// tools or servers cannot drive the terminal.
+/// 转义控制字符（包括双向覆盖字符），让来自模型、工具或服务器的文本无法操控终端。
 pub(crate) fn visible(text: &str) -> String {
     let mut visible = String::with_capacity(text.len());
     for c in text.chars() {
@@ -379,11 +368,10 @@ mod tests {
         assert_eq!(long, format!("bash: {}...", "x".repeat(LABEL_CHARS - "bash: ".len())));
     }
 
-    // Fields keep the order they were sent in: the root `Cargo.toml` turns on serde_json's
-    // `preserve_order`.
+    // 字段保持发送时的顺序：根目录的 `Cargo.toml` 开启了 serde_json 的 `preserve_order`。
     #[test]
     fn a_multi_line_label_field_is_listed_again_line_by_line() {
-        // The label puts it on one line, where a second command would read as arguments.
+        // 标签把它放在一行内，第二条命令在那里会被当作参数。
         assert_eq!(
             describe_arguments(&json!({"command": "cat README.md\nrm -rf ~/.ssh"})),
             ["command (2 line(s)):", "    cat README.md", "    rm -rf ~/.ssh"]

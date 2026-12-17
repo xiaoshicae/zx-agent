@@ -1,7 +1,6 @@
-//! An agent file: TOML front matter between a first line `+++` and the next line `+++`, then
-//! the instructions. One rule lays a file over the agent it extends: every key the file sets
-//! replaces the inherited value whole, lists included, and the tables `permissions`, `limits`,
-//! `context` and `compaction` go key by key.
+//! agent 文件：TOML front matter 位于第一行 `+++` 与下一行 `+++` 之间，之后是说明。
+//! 文件按同一条规则叠加在它所扩展的 agent 之上：文件设置的每个键整体替换继承的值，列表也一样；
+//! `permissions`、`limits`、`context` 与 `compaction` 这几张表则逐键叠加。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,14 +14,13 @@ use super::permissions::RawPermissions;
 use super::skills::Skill;
 use super::{AgentDefinition, Builtin};
 
-/// The line that opens and closes the front matter.
+/// 开始与结束 front matter 的行。
 const DELIMITER: &str = "+++";
 
-/// A parsed agent file, not yet laid over anything.
+/// 解析好的 agent 文件，还没有叠加到任何东西上。
 pub(super) struct AgentFile {
     front: FrontMatter,
-    /// The instructions: the text after the closing `+++`, without the empty lines that start
-    /// it.
+    /// 说明：结束的 `+++` 之后的文本，去掉开头的空行。
     body: String,
 }
 
@@ -43,28 +41,26 @@ struct FrontMatter {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct RawCompaction {
     trigger_bytes: Option<usize>,
-    /// 0 disables the token trigger; unset leaves it to the context window of the model in
-    /// use ([`settle_token_trigger`]).
+    /// 0 关闭 token 触发；不设时交给所用模型的上下文窗口决定（[`settle_token_trigger`]）。
     trigger_tokens: Option<u64>,
-    /// What a token trigger that follows the context window keeps free below it.
+    /// 跟随上下文窗口的 token 触发在窗口之下留出的余量。
     reserve_tokens: Option<u64>,
     keep_recent_bytes: Option<usize>,
     max_summary_tokens: Option<u32>,
     timeout_secs: Option<u64>,
 }
 
-/// The `[limits]` of an agent file, and the budgets a host gives over an agent's
-/// ([`Overrides`](crate::Overrides)): each one given replaces the agent's.
+/// agent 文件的 `[limits]`，以及宿主在 agent 之上给出的预算（[`Overrides`](crate::Overrides)）：
+/// 给出的每一项都替换 agent 的值。
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct RawLimits {
     pub(crate) max_model_requests: Option<ModelRequestLimit>,
-    /// 0 disables a time limit that the extended agent set.
+    /// 0 取消所扩展 agent 设置的时间上限。
     pub(crate) timeout_secs: Option<u64>,
-    /// 0 disables a budget that the extended agent set.
+    /// 0 取消所扩展 agent 设置的预算。
     pub(crate) token_budget: Option<u64>,
-    /// In the unit of the `[[models]]` prices; 0 disables a budget that the extended agent
-    /// set.
+    /// 单位与 `[[models]]` 的单价相同；0 取消所扩展 agent 设置的预算。
     pub(crate) cost_budget: Option<f64>,
 }
 
@@ -89,7 +85,7 @@ struct RawContext {
 }
 
 impl AgentFile {
-    /// Split `text` into front matter and instructions, and read the front matter.
+    /// 把 `text` 拆成 front matter 与说明，并读取 front matter。
     pub(super) fn parse(text: &str) -> Result<Self> {
         let mut lines = text.split_inclusive('\n');
         ensure!(
@@ -111,23 +107,23 @@ impl AgentFile {
         Ok(Self { front, body })
     }
 
-    /// The built-in agent the file extends.
+    /// 文件所扩展的内置 agent。
     pub(super) fn extends(&self) -> Option<Builtin> {
         self.front.extends
     }
 
-    /// Whether the file has instructions of its own.
+    /// 文件是否有自己的说明。
     pub(super) fn has_instructions(&self) -> bool {
         !self.body.trim().is_empty()
     }
 
-    /// Lay this file over `agent`. Paths are resolved against `parent`, the file's directory.
+    /// 把这个文件叠加在 `agent` 之上。路径相对于文件所在的目录 `parent` 解析。
     pub(super) fn apply(self, agent: &mut AgentDefinition, parent: &Path) -> Result<()> {
         if self.has_instructions() {
             agent.instructions = self.body;
         }
         let FrontMatter {
-            // Read before: it chose the agent this file is laid over.
+            // 之前已读过：它选定了这个文件要叠加的 agent。
             extends: _,
             tools,
             continue_on_length,
@@ -166,7 +162,7 @@ impl AgentFile {
 }
 
 impl RawLimits {
-    /// Lay these over `limits`. A cost budget that is negative or not finite is an error.
+    /// 把这些叠加在 `limits` 之上。负数或非有限的花费预算是错误。
     pub(crate) fn apply(self, limits: &mut RunLimits) -> Result<()> {
         let Self {
             max_model_requests,
@@ -193,8 +189,7 @@ impl RawLimits {
     }
 }
 
-/// A cost budget, in the unit of the prices, as an agent file or a host gives it: 0 disables
-/// it. Negative and non-finite amounts are errors.
+/// 花费预算，单位与单价相同，由 agent 文件或宿主给出：0 取消预算。负数与非有限的金额是错误。
 pub(crate) fn cost_budget(amount: f64) -> Result<Option<f64>> {
     ensure!(
         amount.is_finite() && amount >= 0.0,
@@ -219,7 +214,7 @@ impl RawCompaction {
         if let Some(tokens) = trigger_tokens {
             config.trigger_tokens = (tokens > 0).then_some(TokenTrigger::Above(tokens));
         }
-        // Only a token trigger that no file set follows the window, below its reserve.
+        // 只有没有文件设置过的 token 触发才跟随窗口，位于其余量之下。
         if let Some(tokens) = reserve
             && let Some(TokenTrigger::BelowWindow { reserve_tokens }) = &mut config.trigger_tokens
         {
@@ -237,12 +232,11 @@ impl RawCompaction {
     }
 }
 
-/// A `[compaction]` setting that the kernel refuses, said with its key in the agent file,
-/// where 0 turns a trigger off.
+/// 内核拒绝的 `[compaction]` 设置，以 agent 文件中的键来表述；在 agent 文件中 0 表示关闭触发。
 pub(super) fn compaction_error(error: &InvalidConfig) -> anyhow::Error {
     let message = match error {
         InvalidConfig::ZeroKeepRecentBytes => "compaction.keepRecentBytes must be greater than zero".to_string(),
-        // `triggerTokens = 0` turns the token trigger off, so no file comes here.
+        // `triggerTokens = 0` 关闭 token 触发，所以不会有文件走到这里。
         InvalidConfig::ZeroTriggerTokens => {
             "compaction.triggerTokens must be greater than zero (0 turns the token trigger off)".to_string()
         }
@@ -261,10 +255,9 @@ pub(super) fn compaction_error(error: &InvalidConfig) -> anyhow::Error {
     anyhow::anyhow!(message)
 }
 
-/// Settle the token trigger of `config` once every file of an agent is applied. One that no
-/// file set follows the context window of the model in use
-/// ([`TokenTrigger::BelowWindow`]) while the byte trigger is on, and is off otherwise: then
-/// nothing turns automatic compaction on.
+/// 在 agent 的所有文件都应用之后确定 `config` 的 token 触发。没有文件设置过的 token 触发，
+/// 在字节触发开启时跟随所用模型的上下文窗口（[`TokenTrigger::BelowWindow`]），否则关闭：
+/// 此时没有任何东西开启自动摘要。
 pub(super) fn settle_token_trigger(config: &mut compaction::Config) {
     if config.trigger_bytes.is_none() && matches!(config.trigger_tokens, Some(TokenTrigger::BelowWindow { .. })) {
         config.trigger_tokens = None;

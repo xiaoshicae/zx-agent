@@ -13,7 +13,7 @@ use crate::otel::test_support::{RUN, event};
 
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
-/// Spans built synchronously into an in-memory exporter; the provider must stay alive.
+/// 同步构建到内存导出器中的 span；provider 必须一直存活。
 struct Harness {
     spans: InMemorySpanExporter,
     _tracer_provider: SdkTracerProvider,
@@ -98,7 +98,7 @@ fn run_end(outcome: RunOutcome, usage: Usage) -> EventKind {
     }
 }
 
-/// A run with one request, one tool call and one answer, from 1000 ms to 1023 ms.
+/// 一次运行，含一个请求、一个工具调用与一个回答，从 1000 ms 到 1023 ms。
 fn one_run() -> Vec<Signal> {
     let command = json!({"command": "cat secret.txt"});
     let call = ContentBlock::ToolCall(ToolCall {
@@ -212,7 +212,7 @@ fn a_run_is_one_trace_of_nested_spans_that_carry_metadata_only() {
     let decision = &tool.events.events[0];
     assert_eq!(decision.name, "decision");
     assert_eq!(decision.attributes[0].value.as_str(), "ask");
-    // Nothing of the conversation leaves the process: not the command, the answer or the rule.
+    // 对话的任何内容都不离开进程：命令、回答与规则都不。
     let exported = format!("{spans:?}");
     assert!(!exported.contains("secret"), "{exported}");
 }
@@ -242,7 +242,7 @@ fn tool_usage_is_set_on_the_tool_span() {
     assert_eq!(attribute(tool, "zx.usage.input_tokens").as_deref(), Some("3"));
     assert_eq!(attribute(tool, "zx.usage.output_tokens").as_deref(), Some("2"));
     assert_eq!(attribute(tool, "zx.usage.total_cost").as_deref(), Some("0.5"));
-    // The model's own tokens stay on the request, not the tool.
+    // 模型自己的 token 留在请求上，不算到工具上。
     let request = span(&spans, "request");
     assert_eq!(attribute(request, "zx.usage.input_tokens").as_deref(), Some("10"));
 }
@@ -276,7 +276,7 @@ fn a_run_under_a_traceparent_continues_the_callers_trace() {
             .all(|span| span.span_context.trace_id() == run.span_context.trace_id()),
         "{spans:?}"
     );
-    // Spans within the run have their parents within the run.
+    // 运行中的 span，其父 span 也在运行之内。
     let step = span(&spans, "step");
     assert_eq!(step.parent_span_id, span(&spans, "attempt").span_context.span_id());
 }
@@ -362,7 +362,7 @@ fn a_manual_compaction_is_a_trace_of_its_own_and_is_forgotten_when_it_ends() {
     assert!(harness.runs.open.is_empty());
 }
 
-/// `signal`, as one of the run `run_id` of the session `session_id`.
+/// `signal`，作为会话 `session_id` 中运行 `run_id` 的信号。
 fn of(run_id: &str, session_id: &str, signal: Signal) -> Signal {
     Signal {
         run_id: run_id.into(),
@@ -387,7 +387,7 @@ fn a_run_whose_end_was_lost_ends_when_its_session_starts_the_next() {
         of("r1", "s1", at(1002, EventKind::StepStart { step: 1 })),
         of("other", "s2", at(1003, run_start())),
     ]);
-    // The end of r1 was dropped from the full queue.
+    // r1 的结束事件因队列满而被丢弃。
 
     harness.apply([of("r2", "s1", at(1100, run_start()))]);
 

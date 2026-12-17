@@ -1,4 +1,4 @@
-//! The `zx-im` program. All of it is in the library, `zx_im`.
+//! 程序 `zx-im`。代码都在库 `zx_im` 里。
 
 use std::process::ExitCode;
 

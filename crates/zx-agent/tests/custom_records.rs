@@ -1,5 +1,4 @@
-//! The records extensions append to a session: `custom` entries, which stay out
-//! of model context, and `custom_message` entries, which the model sees as user messages.
+//! 扩展追加到会话的记录：`custom` 条目不进入模型上下文，`custom_message` 条目在模型看来是用户消息。
 
 use serde_json::json;
 use zx_agent::ai::{Message, UserMessage, UserMessageKind};
@@ -26,7 +25,7 @@ async fn custom_messages_join_the_projection_as_user_messages_and_custom_entries
             ..
         })
     ));
-    // A context edit targets the record like any user message.
+    // 上下文修正像对待任何用户消息一样针对这条记录。
     transcript.append_context_edit(&id, None).await.unwrap();
     assert_eq!(summarize(&transcript.messages()), ["user:first"]);
     assert_eq!(transcript.entries().len(), 4);

@@ -1,6 +1,5 @@
-//! Messages and records a test writes or reads back: answers of the shapes a test needs, the
-//! short text of messages for compact assertions, the requests a session rebuilds from its
-//! checkpoints, and JSON lines, of a session file or of a program's output.
+//! 测试写入或读回的消息与记录：测试需要的各种形状的回答、用于简洁断言的消息短文本、
+//! 会话从检查点重建出的请求，以及会话文件或程序输出中的 JSON 行。
 
 use std::path::Path;
 
@@ -8,7 +7,7 @@ use serde_json::{Value, json};
 use zx_agent::ai::{AssistantMessage, ContentBlock, Message, Request, StopReason, ToolCall, Usage, UserMessage};
 use zx_agent::transcript::{CustomMessage, CustomType, Entry, Transcript};
 
-/// The call `id` of `tool` with `arguments`, as an answer holds it.
+/// 以 `arguments` 调用 `tool` 的调用 `id`，与回答中的写法一样。
 pub fn tool_call_block(id: &str, tool: &str, arguments: Value) -> ContentBlock {
     ContentBlock::ToolCall(ToolCall {
         id: id.into(),
@@ -18,8 +17,7 @@ pub fn tool_call_block(id: &str, tool: &str, arguments: Value) -> ContentBlock {
     })
 }
 
-/// The call `c` of `tool` without arguments, as a hook that reads only a call's output is
-/// given it.
+/// 不带参数调用 `tool` 的调用 `c`，与只读取调用输出的钩子收到的一样。
 pub fn tool_call(tool: &str) -> ToolCall {
     ToolCall {
         id: "c".into(),
@@ -29,13 +27,12 @@ pub fn tool_call(tool: &str) -> ToolCall {
     }
 }
 
-/// The custom type `name`, which is not blank, as an extension names its records.
+/// 自定义类型 `name`（非空白），与扩展给自己的记录起名的方式一样。
 pub fn custom_type(name: &str) -> CustomType {
     CustomType::new(name).unwrap()
 }
 
-/// A message of the custom type `note` with `text`, shown to the user and with the details
-/// `{"n": 1}`, as an extension sends one.
+/// 一条自定义类型为 `note`、文本为 `text` 的消息，向用户显示，详情为 `{"n": 1}`，与扩展发出的一样。
 pub fn note(text: &str) -> CustomMessage {
     CustomMessage {
         custom_type: custom_type("note"),
@@ -45,8 +42,8 @@ pub fn note(text: &str) -> CustomMessage {
     }
 }
 
-/// An answer by `provider` and `model` that asked for `tool` with `arguments`, as the call
-/// `c1`, and was cut off before the call ran: the shape a crash leaves in a session file.
+/// 由 `provider` 与 `model` 给出的回答，以调用 `c1` 请求用 `arguments` 调用 `tool`，
+/// 在调用执行前被截断：这是崩溃在会话文件里留下的形状。
 pub fn tool_call_answer(provider: &str, model: &str, tool: &str, arguments: Value) -> Message {
     Message::Assistant(AssistantMessage::new(
         provider,
@@ -56,8 +53,7 @@ pub fn tool_call_answer(provider: &str, model: &str, tool: &str, arguments: Valu
     ))
 }
 
-/// A finished answer that reported `input` prompt tokens and 10 output tokens, as the last
-/// answer of a long conversation does.
+/// 一个完成的回答，报告了 `input` 个提示词 token 与 10 个输出 token，就像长对话的最后一个回答那样。
 pub fn answer_reporting(input: u64) -> Message {
     Message::Assistant(AssistantMessage {
         usage: Usage {
@@ -75,14 +71,13 @@ pub fn answer_reporting(input: u64) -> Message {
     })
 }
 
-/// A summary citing `id`, as the JSON the model answers a summary request with.
+/// 引用 `id` 的摘要，以模型回答摘要请求时的 JSON 表示。
 pub fn summary_json(id: &str) -> String {
     json!({"facts":[{"text":"Old observation","sourceEntryIds":[id]}],"inferences":["A guess"],"plans":["Continue"]})
         .to_string()
 }
 
-/// A summary of what the summary request `request` read, citing the first record it read, as
-/// [`summary_json`].
+/// 摘要请求 `request` 所读内容的摘要，引用它读到的第一条记录，格式同 [`summary_json`]。
 pub fn summary_of_the_source(request: &Request) -> String {
     let Some(Message::User(UserMessage { content, .. })) = request.messages.last() else {
         panic!("a summary request ends with its input");
@@ -91,7 +86,7 @@ pub fn summary_of_the_source(request: &Request) -> String {
     summary_json(records[0]["entryId"].as_str().unwrap())
 }
 
-/// The IDs of the session's request checkpoints, in order.
+/// 会话中请求检查点的 ID，按顺序排列。
 pub fn request_ids(transcript: &Transcript) -> Vec<String> {
     transcript
         .entries()
@@ -103,7 +98,7 @@ pub fn request_ids(transcript: &Transcript) -> Vec<String> {
         .collect()
 }
 
-/// Every request of the session, rebuilt from its checkpoints, in order.
+/// 会话中的每个请求，从检查点重建，按顺序排列。
 pub fn replayed_requests(transcript: &Transcript) -> Vec<Request> {
     request_ids(transcript)
         .iter()
@@ -111,7 +106,7 @@ pub fn replayed_requests(transcript: &Transcript) -> Vec<Request> {
         .collect()
 }
 
-/// Short text of each message, for compact assertions.
+/// 每条消息的短文本，用于简洁的断言。
 pub fn summarize(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
@@ -141,12 +136,12 @@ pub fn summarize(messages: &[Message]) -> Vec<String> {
         .collect()
 }
 
-/// Every line of `text` parsed as JSON, as the JSON-lines outputs are read.
+/// `text` 的每一行解析为 JSON，与读取 JSON 行输出的方式一样。
 pub fn json_lines(text: &str) -> Vec<Value> {
     text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
-/// Every line of a session file, parsed.
+/// 会话文件的每一行，已解析。
 pub fn read_lines(path: &Path) -> Vec<Value> {
     json_lines(&std::fs::read_to_string(path).unwrap())
 }

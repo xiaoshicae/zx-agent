@@ -1,11 +1,11 @@
-//! What the tests of the signals and of the spans share.
+//! 信号与 span 的测试共用的部分。
 
 use zx_agent::events::{EVENT_SCHEMA_VERSION, Event, EventKind};
 
-/// The run of the tests' events.
+/// 测试事件所属的运行。
 pub(super) const RUN: &str = "6f1c2c4e-0000-4000-8000-000000000001";
 
-/// An event of the run `RUN` at `at_ms`, in session `s1`.
+/// 运行 `RUN` 在 `at_ms` 时的一个事件，位于会话 `s1` 中。
 pub(super) fn event(at_ms: u64, event: EventKind) -> Event {
     Event {
         schema_version: EVENT_SCHEMA_VERSION,

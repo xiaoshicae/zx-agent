@@ -1,11 +1,10 @@
-//! An agent's `[permissions]`: which tools ask, which calls run without asking and which are
-//! denied. Only the syntax is here; the decisions are made by the policies of
-//! [`zx_agent::builtin::policy`]: `CommandPolicy` for the commands denied, `RulePolicy` for the tools that
-//! ask or are denied, and `AutoApprove` for the commands allowed.
+//! agent 的 `[permissions]`：哪些工具要询问，哪些调用不经询问就执行，哪些被拒绝。这里只有语法；
+//! 决定由 [`zx_agent::builtin::policy`] 中的策略做出：`CommandPolicy` 负责被拒绝的命令，
+//! `RulePolicy` 负责要询问或被拒绝的工具，`AutoApprove` 负责允许的命令。
 //!
-//! An entry is a tool name, built-in or MCP (`<server>__<tool>`), or `bash(<text>)`. A
-//! `bash(...)` entry in `allow` matches a command that starts with the text, in the same
-//! case; one in `deny` matches a command that contains it anywhere, without regard to case.
+//! 条目是一个工具名（内置工具或 MCP 工具 `<server>__<tool>`），或 `bash(<text>)`。`allow` 中的
+//! `bash(...)` 条目匹配以该文本开头的命令，区分大小写；`deny` 中的匹配在任意位置含有该文本的命令，
+//! 不区分大小写。
 
 use std::collections::BTreeMap;
 
@@ -13,37 +12,36 @@ use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
 use zx_agent::builtin::policy::{AutoApprove, ProgramOptions};
 
-/// One entry of `allow` or `deny`.
+/// `allow` 或 `deny` 中的一个条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
-    /// A tool, by the name the model calls it.
+    /// 一个工具，按模型调用它时用的名字。
     Tool(String),
-    /// Bash commands, by a text: a prefix in `allow`, a substring in `deny`.
+    /// bash 命令，按一段文本：在 `allow` 中是前缀，在 `deny` 中是子串。
     Bash(String),
 }
 
-/// The checked `[permissions]` of an agent.
+/// agent 检查过的 `[permissions]`。
 #[derive(Debug, Default)]
 pub(crate) struct Permissions {
-    /// Tools whose calls need a person's approval; refused where no one can answer.
+    /// 调用需要人审批的工具；在没有人能回答的地方被拒绝。
     pub(crate) ask: Vec<String>,
-    /// Commands that run without asking, by prefix, and MCP tools that do.
+    /// 不经询问就执行的命令（按前缀），以及不经询问就执行的 MCP 工具。
     allow: Vec<Entry>,
-    /// Texts that keep an allowed command asking, compared without case, such as `secret`.
+    /// 让允许的命令仍然要询问的文本，比较时不区分大小写，例如 `secret`。
     pub(crate) allow_except: Vec<String>,
-    /// For a program, such as kubectl, the options an allowed command may pass; any other
-    /// option asks. Programs not listed may pass any option.
+    /// 对某个程序（例如 kubectl），允许的命令可以传的选项；其他选项要询问。
+    /// 未列出的程序可以传任何选项。
     pub(crate) allow_options: BTreeMap<String, ProgramOptions>,
-    /// Tools denied whatever else says, and commands containing a text.
+    /// 不论其他设置怎么说都拒绝的工具，以及含有某段文本的命令。
     deny: Vec<Entry>,
-    /// Ask nobody: calls that would wait for an approval run instead, while denials and the
-    /// command policy still apply. Only where the executor isolates commands, such as the
-    /// container, which the assembly checks, and not together with `ask`.
+    /// 不询问任何人：本该等待审批的调用直接执行，拒绝规则与命令策略仍然生效。
+    /// 只能用在执行环境隔离命令的地方（例如容器，由装配检查），且不能与 `ask` 同时使用。
     pub(crate) approve_all: bool,
 }
 
-/// `[permissions]` as a file writes it. Each key it sets replaces the inherited value whole,
-/// except `allowOptions`, which replaces the entries of the programs it lists.
+/// 文件中写的 `[permissions]`。它设置的每个键整体替换继承的值，但 `allowOptions`
+/// 只替换它列出的那些程序的条目。
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct RawPermissions {
@@ -56,7 +54,7 @@ pub(super) struct RawPermissions {
 }
 
 impl RawPermissions {
-    /// Lay these values over `permissions`, checking the syntax of every entry.
+    /// 把这些值叠加在 `permissions` 之上，并检查每个条目的语法。
     pub(super) fn apply(self, permissions: &mut Permissions) -> Result<()> {
         let Self {
             ask,
@@ -97,12 +95,12 @@ impl RawPermissions {
     }
 }
 
-/// The entries of `permissions.<key>`.
+/// `permissions.<key>` 的条目。
 fn entries(key: &str, values: Vec<String>) -> Result<Vec<Entry>> {
     values.into_iter().map(|value| entry(key, value)).collect()
 }
 
-/// A tool name or `bash(<text>)`, the text not empty.
+/// 工具名或 `bash(<text>)`，文本不能为空。
 fn entry(key: &str, value: String) -> Result<Entry> {
     let trimmed = value.trim();
     ensure!(!trimmed.is_empty(), "permissions.{key}: an entry must not be empty");
@@ -124,27 +122,27 @@ fn entry(key: &str, value: String) -> Result<Entry> {
 }
 
 impl Permissions {
-    /// The command prefixes that run without asking.
+    /// 不经询问就执行的命令前缀。
     pub(crate) fn allowed_commands(&self) -> Vec<String> {
         bash_texts(&self.allow)
     }
 
-    /// The tools that run without asking: MCP tools, which otherwise ask.
+    /// 不经询问就运行的工具：MCP 工具，否则它们要询问。
     pub(crate) fn allowed_tools(&self) -> Vec<String> {
         tool_names(&self.allow)
     }
 
-    /// The texts whose commands are denied.
+    /// 含有这些文本的命令被拒绝。
     pub(crate) fn denied_commands(&self) -> Vec<String> {
         bash_texts(&self.deny)
     }
 
-    /// The tools that are denied.
+    /// 被拒绝的工具。
     pub(crate) fn denied_tools(&self) -> Vec<String> {
         tool_names(&self.deny)
     }
 
-    /// The bash commands these permissions let run without asking, for the approval rules.
+    /// 这些权限允许不经询问就执行的 bash 命令，供审批规则使用。
     pub(crate) fn auto_approval(&self) -> AutoApprove {
         self.allow_options.iter().fold(
             AutoApprove::new(self.allowed_commands()).except(&self.allow_except),
@@ -152,9 +150,9 @@ impl Permissions {
         )
     }
 
-    /// Check that `ask` is empty where every call is approved; the tool names against what is
-    /// registered: `known` for the tools that run unless asked about, the built-in ones and the
-    /// host's own, and `mcp_tools` for the tools of the MCP servers; and the program options.
+    /// 检查：批准所有调用时 `ask` 为空；工具名对照已登记的工具检查，`known`
+    /// 是不被要求询问就直接运行的工具（内置工具与宿主自己的工具），`mcp_tools` 是 MCP
+    /// 服务器的工具；以及程序选项。
     pub(super) fn validate(&self, known: impl Fn(&str) -> bool, mcp_tools: &[String]) -> Result<()> {
         ensure!(
             !self.approve_all || self.ask.is_empty(),
@@ -181,9 +179,8 @@ impl Permissions {
         let commands = self.allowed_commands();
         for (program, options) in &self.allow_options {
             check_program_options(program, options)?;
-            // The options are looked up by a command's first word: for a program that is
-            // allowed only behind another word, such as `sudo` or its directory, they would
-            // limit nothing while seeming to.
+            // 选项按命令的第一个词查找：对于只允许跟在另一个词（例如 `sudo` 或其目录）
+            // 后面出现的程序，这些选项看似有限制，实际什么也限制不了。
             ensure!(
                 commands.iter().any(|command| begins_with_program(command, program)),
                 "permissions.allowOptions.{program}: no bash(...) entry of permissions.allow begins with {program}, so these options would limit nothing; allow the program's commands by its name"
@@ -193,8 +190,7 @@ impl Permissions {
     }
 }
 
-/// Whether the first word of `command` is `program`, without regard to case, as the options
-/// of a program are looked up.
+/// `command` 的第一个词是否为 `program`，不区分大小写，与查找程序选项的方式相同。
 fn begins_with_program(command: &str, program: &str) -> bool {
     command
         .split_whitespace()
@@ -222,9 +218,8 @@ fn tool_names(entries: &[Entry]) -> Vec<String> {
         .collect()
 }
 
-/// A program name of `permissions.allowOptions` is one word, as a command's program is, and
-/// lowercase, since it is looked up without regard to case: `Tool` and `tool` would name one
-/// program twice. Its options must be ones that can match a command.
+/// `permissions.allowOptions` 中的程序名是一个词，与命令中的程序一样；且是小写，
+/// 因为查找时不区分大小写：`Tool` 与 `tool` 会把同一个程序列两次。它的选项必须是能匹配命令的选项。
 fn check_program_options(program: &str, options: &ProgramOptions) -> Result<()> {
     ensure!(
         !program.is_empty() && !program.contains(char::is_whitespace) && program.to_lowercase() == program,

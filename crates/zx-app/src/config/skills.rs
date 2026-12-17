@@ -1,5 +1,5 @@
-//! An agent's skills: an explicit catalog whose metadata enters the prompt; the bodies are read
-//! only by the tool that the assembly registers (`read_skill`).
+//! agent 的 skills：显式给出的目录，其元数据进入提示词；正文只由装配注册的工具（`read_skill`）
+//! 读取。
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -9,32 +9,30 @@ use serde::Deserialize;
 
 use super::MAX_CONFIG_FILE_BYTES;
 
-/// Name of the tool that reads the body of a skill, which an agent enables like the built-in
-/// tools.
+/// 读取 skill 正文的工具的名字，agent 像启用内置工具一样启用它。
 pub(crate) const READ_SKILL: &str = "read_skill";
 
-/// The most skills an agent registers: each one's name and description go into every request.
+/// agent 最多登记的 skill 数：每个 skill 的名字与描述都进入每个请求。
 const MAX_SKILLS: usize = 64;
-/// The longest skill name, in bytes.
+/// skill 名字的最大长度，单位字节。
 const MAX_SKILL_NAME_BYTES: usize = 64;
-/// The longest skill description, in bytes.
+/// skill 描述的最大长度，单位字节。
 const MAX_DESCRIPTION_BYTES: usize = 1024;
 
-/// Metadata supplied by an agent. `path` is relative to the agent file until resolved.
+/// agent 提供的元数据。`path` 在解析之前相对于 agent 文件。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Skill {
-    /// Unique name accepted by read_skill, using lowercase letters, digits and hyphens.
+    /// read_skill 接受的唯一名字，由小写字母、数字与连字符组成。
     pub(crate) name: String,
-    /// Brief selection guidance included in the initial catalog.
+    /// 放进初始目录的简短选用指引。
     pub(crate) description: String,
-    /// Body file; no scripts or supporting files are executed automatically.
+    /// 正文文件；脚本与辅助文件都不会被自动执行。
     pub(crate) path: PathBuf,
 }
 
-/// Check the registrations of `skills` without reading their bodies: at most [`MAX_SKILLS`],
-/// unique names of lowercase letters, digits and hyphens, a description, and a regular file
-/// within `MAX_CONFIG_FILE_BYTES` for each.
+/// 检查 `skills` 的登记，不读取正文：最多 [`MAX_SKILLS`] 个，名字唯一且由小写字母、
+/// 数字与连字符组成，每个都有描述，且是 `MAX_CONFIG_FILE_BYTES` 以内的普通文件。
 pub(crate) fn validate_skills(skills: &[Skill]) -> Result<()> {
     ensure!(
         skills.len() <= MAX_SKILLS,
