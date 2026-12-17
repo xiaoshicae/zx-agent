@@ -1,5 +1,4 @@
-//! Shared conversation ownership, cancellation, the run a prompt returns, and model
-//! switching.
+//! 对话的共享所有权、取消、提示词返回的运行，以及切换模型。
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -226,12 +225,12 @@ async fn a_run_makes_no_request_until_it_is_read_and_holds_the_session_meanwhile
     assert!(!session.cancel(), "the session is free once its run has ended");
 }
 
-/// Read `run` until its events end.
+/// 读取 `run`，直到它的事件结束。
 async fn read_all(run: &mut Run) {
     while run.next().await.is_some() {}
 }
 
-/// A hold of the host's that says when it has ended.
+/// 宿主的一个占位，结束时发出通知。
 struct Hold(Arc<AtomicBool>);
 
 impl Drop for Hold {
@@ -250,7 +249,7 @@ async fn a_prompt_s_hold_ends_once_the_session_has_recorded_the_prompt() {
     tokio::task::yield_now().await;
     assert!(!ended.load(Ordering::SeqCst), "a run not read yet has recorded nothing");
 
-    // The prompt is recorded before the first request.
+    // 提示词在第一个请求之前记录。
     provider.wait_for_start(read_all(&mut run)).await;
     assert!(ended.load(Ordering::SeqCst));
     assert_eq!(summarize(&provider.requests()[0].messages), ["user:go"]);
@@ -358,7 +357,7 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
 
     let sent: Vec<Option<Reasoning>> = provider.requests().iter().map(|request| request.reasoning).collect();
     assert_eq!(sent, [Some(Reasoning::Low), Some(Reasoning::High), None]);
-    // Each change is a new request configuration, and every request rebuilds as sent.
+    // 每次改动都是一份新的请求配置，每个请求都能按发送时的样子重建。
     let transcript = zx_testing::read_session_file(&file).unwrap();
     let ids: Vec<String> = transcript
         .entries()
@@ -404,7 +403,7 @@ async fn a_session_is_named_while_idle_and_never_during_a_run() {
         .with_transcript(|transcript| transcript.name().map(|name| name.as_str().to_string()))
         .unwrap();
     assert_eq!(named.as_deref(), Some("triage"));
-    // The name is the session's, not the conversation's: the model never sees it.
+    // 名字属于会话，不属于对话：模型从来看不到它。
     session.prompt("second").await.unwrap();
     assert!(
         !summarize(&provider.requests()[1].messages)
@@ -428,7 +427,7 @@ async fn a_running_session_rejects_model_changes_without_changing_the_provider()
     assert!(next.requests().is_empty());
 }
 
-/// A provider without a name, whose streams end at once.
+/// 一个没有名字的 provider，它的流立即结束。
 struct Unnamed;
 
 impl Provider for Unnamed {
@@ -535,7 +534,7 @@ async fn concurrent_callers_share_one_running_prompt() {
         let barrier = barrier.clone();
         let rejected = rejected.clone();
         let all_rejected = all_rejected.clone();
-        // Separate frontend tasks must be independently scheduled on the executor.
+        // 不同的前端任务必须在执行器上各自独立调度。
         tasks.push(tokio::spawn(async move {
             barrier.wait().await;
             let result = session.prompt(format!("caller {index}")).await;
@@ -550,7 +549,7 @@ async fn concurrent_callers_share_one_running_prompt() {
     tokio::time::timeout(Duration::from_secs(2), all_rejected.notified())
         .await
         .unwrap();
-    // Busy can be observed before the winning caller starts its provider request.
+    // 在胜出的调用方发出 provider 请求之前，就能观察到忙碌状态。
     tokio::time::timeout(Duration::from_secs(2), provider.started.notified())
         .await
         .unwrap();
@@ -613,8 +612,7 @@ async fn model_switching_retains_approval_grants() {
     assert_eq!(host.0.load(Ordering::SeqCst), 1);
 }
 
-/// A session whose every call of `echo` asks for approval and waits `timeout` for the
-/// answer, and that tool.
+/// 一个会话以及 `echo` 工具，会话里每次调用 `echo` 都要求审批，并等待 `timeout` 让人回答。
 async fn asking_session(provider: Arc<FauxProvider>, timeout: Duration) -> (Driven, Arc<zx_testing::EchoTool>) {
     let tool = Arc::new(zx_testing::EchoTool::new("echo"));
     let mut config = config(provider, vec![tool.clone()]);
@@ -698,7 +696,7 @@ async fn an_answer_that_comes_after_the_request_timed_out_reaches_no_call() {
     assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
 }
 
-/// Holds the run in the `approval_requested` event until the test lets it go.
+/// 把运行扣在 `approval_requested` 事件里，直到测试放行。
 struct HoldTheRequest(Notify);
 
 #[async_trait]
@@ -729,7 +727,7 @@ async fn without_a_person_to_ask_a_request_takes_no_answer() {
     let mut answers = Vec::new();
     while let Some(event) = run.next().await {
         if let EventKind::ApprovalRequested { approval_id, .. } = event.event {
-            // The run waits in the event, before the request is decided.
+            // 运行在请求被裁决之前停在这个事件里等待。
             answers.push(session.resolve_approval(&approval_id, ApprovalDecision::AllowOnce));
             hold.0.notify_one();
         }
@@ -767,7 +765,7 @@ async fn switching_models_keeps_the_session_header_and_append_only_history() {
     assert!(std::fs::read(&file).unwrap().starts_with(&before));
     let reopened = zx_testing::read_session_file(&file).unwrap();
     assert_eq!(reopened.header(), &started);
-    // The header names no model: each request's is in the configuration recorded for it.
+    // 头部不写模型：每个请求的模型在为它记录的配置里。
     let models: Vec<&str> = reopened
         .entries()
         .iter()
@@ -832,6 +830,6 @@ async fn a_session_whose_record_cannot_be_written_says_why_and_closes() {
         provider.requests().is_empty(),
         "nothing is asked without a record of it"
     );
-    // What it holds is released, and the agent opens it again from its store.
+    // 会话持有的资源已经释放，agent 会从存储重新打开它。
     assert!(matches!(session.send("again"), Err(SessionError::Closed)));
 }

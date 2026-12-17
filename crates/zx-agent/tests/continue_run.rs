@@ -1,5 +1,4 @@
-//! Continuing a conversation without new input (pi: `Agent.continue`): what the session ends
-//! with decides what the model answers, and no user message is invented.
+//! 不带新输入继续对话（pi: `Agent.continue`）：会话以什么结尾决定模型回答什么，不会编造用户消息。
 
 use std::sync::Arc;
 
@@ -28,7 +27,7 @@ async fn runner(provider: &Arc<FauxProvider>, session: Start) -> (Driven, Arc<Co
     .await
 }
 
-/// An answer that asked for `echo` and was cut off by a crash before the call ran.
+/// 一个请求调用 `echo` 的回答，在调用执行前被崩溃打断。
 fn call_answer() -> Message {
     tool_call_answer("faux", "test-model", "echo", json!({"text": "hi"}))
 }
@@ -129,13 +128,13 @@ async fn a_failed_answer_at_the_end_is_omitted_and_answered_again() {
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "second try");
-    // The prompt is sent once, and the failed answer not at all.
+    // 提示词只发送一次，失败的回答一次也不发。
     assert_eq!(summarize(&provider.requests()[1].messages), ["user:question"]);
     assert_eq!(
         summarize(&runner.transcript().messages()),
         ["user:question", "assistant:second try"]
     );
-    // The failed answer stays in the session for the audit.
+    // 失败的回答留在会话里供审计。
     let failed_answers = runner
         .transcript()
         .entries()
@@ -171,7 +170,7 @@ async fn a_finished_answer_leaves_nothing_to_continue_unless_input_is_queued() {
     );
 }
 
-/// Refuses the input "refused" and lets every other pass.
+/// 拒绝输入 "refused"，其余一律放行。
 struct RefuseMarked;
 
 #[async_trait]
@@ -199,7 +198,7 @@ async fn a_continuation_that_stops_at_a_queued_message_leaves_the_rest_in_the_qu
 
     assert_eq!(report.outcome, RunOutcome::Failed, "{report:?}");
     assert_eq!(provider.requests().len(), 1, "the refused input is not sent");
-    // The run took the first message and stopped there: the second is still the host's.
+    // 运行取走第一条消息后就停在那里：第二条仍归宿主所有。
     assert_eq!(take_queued_inputs(&runner).unwrap(), [Input::from("kept")]);
 }
 
@@ -219,7 +218,7 @@ async fn a_continuation_takes_queued_follow_ups_one_at_a_time_when_the_queue_say
     let report = runner.continue_run().await.unwrap();
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    // Each follow-up gets a request of its own, as it does between the steps of a run.
+    // 每条后续消息各发一个请求，与运行的步骤之间一样。
     assert_eq!(
         summarize(&provider.requests()[1].messages),
         ["user:question", "assistant:done", "user:first"]

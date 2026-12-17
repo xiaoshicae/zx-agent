@@ -1,5 +1,5 @@
-//! `Hook::prepare_request` (pi: `prepareRequest`): hooks change the model or reasoning level
-//! of one task request, never its context, and the audit records what each request used.
+//! `Hook::prepare_request`（pi: `prepareRequest`）：钩子可以改变单个任务请求的模型或推理级别，
+//! 但从不改变其上下文；审计记录每个请求用了什么。
 
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +12,7 @@ use zx_agent::hooks::{Hook, HookContext, HookResult, RequestPlan, RequestSetting
 use zx_agent::tools::Tool;
 use zx_testing::{EchoTool, RunnerSetup, config, fast_retry, header, replayed_requests};
 
-/// Uses `model` with high reasoning on the first step only, and records what it saw.
+/// 只在第一个步骤使用 `model` 与高推理级别，并记录它看到的内容。
 struct FirstStepUpgrade {
     model: &'static str,
     seen: Arc<Mutex<Vec<(u32, RequestSettings, usize)>>>,
@@ -32,7 +32,7 @@ impl Hook for FirstStepUpgrade {
     }
 }
 
-/// Lowers the reasoning level that an earlier hook chose, keeping its model.
+/// 降低前一个钩子选定的推理级别，保留它选的模型。
 struct Lower;
 
 #[async_trait]
@@ -78,7 +78,7 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
         .iter()
         .map(|request| (request.model.clone(), request.reasoning))
         .collect();
-    // The change lasts one request: the second step is back to the configured settings.
+    // 改动只持续一个请求：第二个步骤恢复为配置的设置。
     assert_eq!(
         sent,
         [
@@ -86,7 +86,7 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
             ("test-model".to_string(), None)
         ]
     );
-    // The hook saw the configured settings and the context about to be sent.
+    // 钩子看到的是配置的设置，以及即将发送的上下文。
     let seen = seen.lock().unwrap();
     assert_eq!(seen[0].0, 1);
     assert_eq!(seen[0].1.model, "test-model");
@@ -100,7 +100,7 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
         })
         .collect();
     assert_eq!(started, ["big-model", "test-model"]);
-    // Every request rebuilds from the session file with the settings it used.
+    // 每个请求都能从会话文件按它所用的设置重建。
     let replayed = replayed_requests(&zx_testing::read_session_file(&path).unwrap());
     assert_eq!(replayed, provider.requests());
 }
@@ -128,7 +128,7 @@ async fn hooks_chain_their_changes_in_order() {
     );
 }
 
-/// Fails, or chooses an empty model.
+/// 失败，或选择一个空的模型名。
 enum Broken {
     Fails,
     EmptyModel,

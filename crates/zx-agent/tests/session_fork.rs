@@ -1,5 +1,5 @@
-//! Forking a session (pi: `createBranchedSession`): a new session starts with one
-//! branch of another, copied unchanged, and records where it came from.
+//! 分叉会话（pi: `createBranchedSession`）：新会话以另一个会话的一条分支开始，原样复制，
+//! 并记录它从哪里来。
 
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ async fn a_fork_copies_one_branch_unchanged_and_names_its_parent() {
     assert_eq!(ids(&fork.branch_path()), ids(&source.branch_path()));
     assert_eq!(fork.leaf_id(), Some(kept.as_str()));
     assert_eq!(fork.messages(), source.messages());
-    // Entries are written byte for byte as the source wrote them.
+    // 条目按来源写下的样子逐字节写入。
     let source_lines = read_lines(&source_path);
     let fork_lines = read_lines(&fork_path);
     let abandoned = &source_lines[3];
@@ -52,10 +52,10 @@ async fn a_fork_copies_one_branch_unchanged_and_names_its_parent() {
     assert_eq!(header["forkedFrom"], source_lines[0]["id"]);
     assert_eq!(header["cwd"], dir.path().display().to_string());
     assert_ne!(header["id"], source_lines[0]["id"]);
-    // What every header holds, and the parent: a fork's header names no model either.
+    // 每个头部都有的内容，加上父会话：分叉的头部同样不写模型。
     let fields: Vec<&str> = header.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(fields, ["type", "version", "id", "timestamp", "cwd", "forkedFrom"]);
-    // The fork is an ordinary session: it reopens and takes new entries.
+    // 分叉是普通的会话：可以重新打开，也能接收新条目。
     drop(fork);
     let mut reopened = zx_testing::open_session_file(&fork_path).await.unwrap();
     reopened.append_message(Message::user("more")).await.unwrap();
@@ -110,13 +110,12 @@ async fn a_branch_is_copied_only_into_an_empty_transcript() {
     let error = fresh.copy_branch(&source, "missing").await.unwrap_err();
     assert!(error.to_string().contains("entry missing not found"), "{error}");
     assert!(fresh.entries().is_empty());
-    // The parent is named by its ID, so a source that nothing stores has one too.
+    // 父会话以 ID 指明，所以没有被任何存储保存的来源也有父会话。
     assert_eq!(fresh.header().forked_from, Some(source.header().id.clone()));
     assert_eq!(fresh.header().version, TRANSCRIPT_VERSION);
 }
 
-/// The calls a session's branch ends with and has no results for, and what it knows of their
-/// starts.
+/// 会话分支末尾缺少结果的调用，以及会话对这些调用的开始记录所知的情况。
 fn unanswered(session: &Transcript) -> Vec<(String, StartRecord)> {
     session
         .interrupted_tool_calls()
@@ -152,8 +151,8 @@ async fn a_fork_that_ends_at_an_answer_knows_which_of_its_calls_started() {
     let mut fork = Transcript::in_memory(source.fork_header(std::path::Path::new(".")));
     let copied = fork.copy_branch(&source, &answer).await.unwrap();
 
-    // The start and the result follow the answer in the source, so neither is copied; the
-    // fork says of the call what the source says once it goes back to the answer.
+    // 在来源中，开始记录与结果都在回答之后，所以两者都不复制；分叉对这次调用的判断，
+    // 与来源回到这个回答后的判断相同。
     assert_eq!(copied, 2);
     source.branch(Some(&answer)).unwrap();
     assert_eq!(unanswered(&source), [("c1".to_string(), StartRecord::Present)]);
@@ -179,7 +178,7 @@ fn headers_without_a_parent_keep_their_format() {
     let plain = header();
     let json = serde_json::to_value(&plain).unwrap();
     assert!(json.get("forkedFrom").is_none(), "{json}");
-    // A header without forkedFrom reads back without a parent.
+    // 没有 forkedFrom 的头部读回后没有父会话。
     let old: TranscriptHeader = serde_json::from_value(json).unwrap();
     assert_eq!(old.forked_from, None);
     let forked = TranscriptHeader {

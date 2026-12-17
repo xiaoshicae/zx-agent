@@ -1,52 +1,44 @@
-//! zx-agent: a minimal, general-purpose agent kernel for interactive, unattended, and
-//! embedded use, as the library a program imports. Scenario choices such as prompts and
-//! limits belong outside the kernel; the plan is in docs/ROADMAP.md.
+//! zx-agent：一个最小的通用 agent 内核，用于交互、无人值守与嵌入的场景，是程序引入的库。提示词、
+//! 上限等场景选择不属于内核；计划见 docs/ROADMAP.md。
 //!
-//! Layering follows pi (<https://github.com/earendil-works/pi>). This crate has no code of
-//! its own: it gives the kernel and what ships with it one name.
+//! 分层沿用 pi（<https://github.com/earendil-works/pi>）。本 crate 没有自己的代码：
+//! 它给内核及随附的实现一个统一的名字。
 //!
-//! - The kernel, `zx-core`, at the root, one module per domain. An [`Agent`] is made from an
-//!   [`AgentConfig`] and creates or opens [`Session`]s; each prompt returns a [`Run`], which
-//!   its caller reads. The interfaces a host may implement are in their modules, and the
-//!   `AgentConfig` field named in brackets takes an implementation:
-//!   - [`tools`]: the tool interface, [`tools::Tool`] (`tools`)
-//!   - [`policy`]: [`policy::ToolPolicy`], which decides whether a tool call may run
-//!     (`policies`), and approval
-//!   - [`hooks`]: [`hooks::Hook`], the extension points around the loop (`hooks`)
-//!   - [`transcript`]: the append-only record tree of a session and its projection, and where
-//!     transcripts are kept, [`transcript::TranscriptStore`] (`store`) (pi:
-//!     `SessionManager`)
-//!   - [`compaction`]: the bounded summary of a conversation, and
-//!     [`compaction::Summarizer`], which makes it (`summarizer`)
-//!   - [`agent`]: [`agent::SessionSetup`], the tools, hooks and prompt sections of one
-//!     session (`session_setup`)
+//! - 内核 `zx-core` 在根上，每个领域一个模块。[`Agent`] 由 [`AgentConfig`] 构造，创建或打开
+//!   [`Session`]；每次发出提示词都返回一个 [`Run`]，由调用方读取。
+//!   宿主可以实现的接口在各自的模块里，括号里是接收实现的 `AgentConfig` 字段：
+//!   - [`tools`]：工具接口 [`tools::Tool`]（`tools`）
+//!   - [`policy`]：决定工具调用能否执行的 [`policy::ToolPolicy`]（`policies`），以及审批
+//!   - [`hooks`]：[`hooks::Hook`]，循环周围的扩展点（`hooks`）
+//!   - [`transcript`]：会话只追加的记录树及其投影，以及会话记录保存在哪里，即
+//!     [`transcript::TranscriptStore`]（`store`）（pi: `SessionManager`）
+//!   - [`compaction`]：对话的有界摘要，以及生成摘要的 [`compaction::Summarizer`]（`summarizer`）
+//!   - [`agent`]：[`agent::SessionSetup`]，单个会话的工具、钩子与提示词段落（`session_setup`）
 //!
-//!   and what a run takes and gives is in [`input`], [`events`] and [`session`], its limits in
-//!   [`agent::RunLimits`].
-//! - [`ai`]: message types, the streaming event protocol and the provider contract,
-//!   [`ai::Provider`] (`provider`), of `zx-ai` (pi: packages/ai), with the providers of
-//!   `zx-ai-openai` as `ai::openai` and of `zx-ai-anthropic` as `ai::anthropic`
-//! - [`builtin`]: the implementations of `zx-builtin`: the built-in tools (`builtin::tools`),
-//!   where they run commands (`builtin::executor`, whose [`builtin::executor::Executor`] a
-//!   host may implement), the policies (`builtin::policy`), the hooks that continue a cut-off
-//!   answer, redact known secrets and save long results (`builtin::continuation`,
-//!   `builtin::redact`, `builtin::output_store`), sessions kept as JSONL files
-//!   (`builtin::jsonl`), and the tools of external MCP servers (`builtin::mcp`)
+//!   运行接收与给出的内容在 [`input`]、[`events`] 与 [`session`] 里，
+//!   运行的上限在 [`agent::RunLimits`] 里。
+//! - [`ai`]：`zx-ai`（pi: packages/ai）的消息类型、流式事件协议与 provider 契约
+//!   [`ai::Provider`]（`provider`），以及 `zx-ai-openai` 的 provider（`ai::openai`）与
+//!   `zx-ai-anthropic` 的 provider（`ai::anthropic`）
+//! - [`builtin`]：`zx-builtin` 的实现：内置工具（`builtin::tools`）、
+//!   运行命令的执行环境（`builtin::executor`，宿主可以实现其中的
+//!   [`builtin::executor::Executor`]）、策略（`builtin::policy`）、续写被截断的回答、
+//!   对已知密钥脱敏与保存长结果的钩子（`builtin::continuation`、`builtin::redact`、
+//!   `builtin::output_store`）、保存为 JSONL 文件的会话（`builtin::jsonl`），以及外部 MCP
+//!   服务器的工具（`builtin::mcp`）
 //!
-//! What brings an agent to people is built on this library and is not part of it: the
-//! configuration the programs share with other hosts (`zx-app`), the command line (`zx-cli`,
-//! the program `zx-agent`) and the IM service with its chat platforms (`zx-im`, the program
-//! `zx-im`). A host that needs only part of the library can depend on `zx-core`,
-//! `zx-ai`, a provider crate (`zx-ai-openai`, `zx-ai-anthropic`) or `zx-builtin` directly.
+//! 把 agent 交到人手里的部分建立在本库之上，不属于本库：程序与其他宿主共用的配置（`zx-app`）、
+//! 命令行（`zx-cli`，即程序 `zx-agent`），以及 IM 服务与它的聊天平台（`zx-im`，即程序 `zx-im`）。
+//! 只需要库的一部分的宿主可以直接依赖 `zx-core`、`zx-ai`、某个 provider 的 crate（`zx-ai-openai`、
+//! `zx-ai-anthropic`）或 `zx-builtin`。
 
-/// The model layer: the types and the provider contract of `zx-ai`, the OpenAI-compatible
-/// provider of `zx-ai-openai` as `openai`, and the Messages API provider of
-/// `zx-ai-anthropic` as `anthropic`.
+/// 模型层：`zx-ai` 的类型与 provider 契约，`zx-ai-openai` 的 OpenAI 兼容 provider（即 `openai`），
+/// 以及 `zx-ai-anthropic` 的 Messages API provider（即 `anthropic`）。
 pub mod ai {
     pub use zx_ai::*;
     pub use zx_ai_anthropic as anthropic;
     pub use zx_ai_openai as openai;
 }
-/// The implementations that ship with zx-agent: the `zx-builtin` crate.
+/// 随 zx-agent 附带的实现：`zx-builtin` crate。
 pub use zx_builtin as builtin;
 pub use zx_core::*;

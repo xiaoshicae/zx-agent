@@ -1,5 +1,5 @@
-//! The executor seam: built-in tools run commands and read and write files only through
-//! their executor, so another executor can run the same tools elsewhere.
+//! 执行环境这一接缝：内置工具只经由执行环境运行命令、读写文件，
+//! 所以换一个执行环境就能在别处运行同样的工具。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use zx_agent::builtin::tools::{BashTool, EditFileTool, GrepTool, ReadFileTool, W
 use zx_agent::tools::{ExecutionMode, Tool};
 use zx_testing::tool_context;
 
-/// What a tool asked its executor to do.
+/// 工具要求执行环境做的事。
 #[derive(Debug, PartialEq)]
 enum Request {
     Run {
@@ -31,7 +31,7 @@ enum Request {
     },
 }
 
-/// Records requests and answers with a scripted command end or file content.
+/// 记录请求，并以预先编排的命令结束方式或文件内容作答。
 struct Recorder {
     requests: Mutex<Vec<Request>>,
     end: fn() -> CommandEnd,
@@ -110,7 +110,7 @@ async fn bash_hands_the_whole_command_to_its_executor() {
     );
 }
 
-/// How a command ends, the status line bash reports for it, and whether that is an error.
+/// 命令如何结束、bash 为它报告的状态行，以及这是否算错误。
 type EndCase = (fn() -> CommandEnd, &'static str, bool);
 
 #[tokio::test]
@@ -179,7 +179,7 @@ async fn read_file_reads_the_resolved_path_through_its_executor() {
     );
 }
 
-/// An executor that handles one call at a time. The test never asks it to do anything.
+/// 一次只处理一个调用的执行环境。测试从不要求它做任何事。
 struct OneAtATime;
 
 #[async_trait]
@@ -203,7 +203,7 @@ impl Executor for OneAtATime {
 
 #[test]
 fn tools_declare_the_execution_mode_of_their_executor() {
-    // On this machine, and with any executor that does not say otherwise, calls may overlap.
+    // 在本机，以及在任何没有另作声明的执行环境上，调用可以重叠。
     assert_eq!(BashTool::default().execution_mode(), ExecutionMode::Parallel);
     assert_eq!(ReadFileTool::default().execution_mode(), ExecutionMode::Parallel);
     assert_eq!(EditFileTool::default().execution_mode(), ExecutionMode::Parallel);
@@ -252,7 +252,7 @@ async fn grep_hands_its_script_to_its_executor() {
         panic!("one command: {requests:?}");
     };
     assert_eq!(cwd, Path::new("/work"));
-    // The pattern and the path reach the shell single-quoted.
+    // 模式与路径以单引号括起传给 shell。
     assert!(command.contains(r"-- 'it'\''s' 'src'"), "{command}");
 }
 
@@ -260,7 +260,7 @@ async fn grep_hands_its_script_to_its_executor() {
 #[tokio::test]
 async fn commands_on_this_machine_run_with_bash() {
     let dir = tempfile::tempdir().unwrap();
-    // Only bash sets BASH_VERSION; sh, which some systems link to dash, does not.
+    // 只有 bash 会设置 BASH_VERSION；sh 不会，有些系统把 sh 链接到 dash。
     let command = ShellCommand {
         command: "echo \"shell[${BASH_VERSION:+bash}]\"",
         cwd: dir.path(),
@@ -278,7 +278,7 @@ async fn commands_on_this_machine_run_with_bash() {
 #[test]
 fn executors_describe_where_commands_run_for_the_prompt() {
     let cwd = Path::new("/work");
-    // An executor that says nothing more names the working directory.
+    // 不提供更多信息的执行环境只写出工作目录。
     let recorder = Recorder::new(|| CommandEnd::Exited(0));
     assert_eq!(recorder.environment_section(cwd), "Working directory: /work");
     let section = LocalExecutor::default().environment_section(cwd);
@@ -288,12 +288,12 @@ fn executors_describe_where_commands_run_for_the_prompt() {
     assert_eq!(lines[2..], ["Working directory: /work"]);
 }
 
-/// Cargo sets this variable for every test process, so commands inherit it unless hidden.
+/// Cargo 为每个测试进程设置这个变量，所以除非隐藏，命令会继承它。
 #[cfg(unix)]
 const INHERITED: &str = "CARGO_MANIFEST_DIR";
 
-/// Runs each command on this machine and then prints whether the command's environment held
-/// [`INHERITED`], as `probe[visible]` or `probe[]`.
+/// 在本机运行每条命令，然后打印命令的环境里是否有 [`INHERITED`]，形如 `probe[visible]` 或
+/// `probe[]`。
 #[cfg(unix)]
 struct Probe(LocalExecutor);
 

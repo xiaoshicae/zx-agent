@@ -1,6 +1,5 @@
-//! A summarizer of the host's own: it makes the summary of a compaction in place of the
-//! kernel's request to the model, and the kernel still decides when, records the start and
-//! the result, checks the summary and bounds the wait.
+//! 宿主自己的摘要器：由它代替内核向模型发请求来生成摘要，而内核仍然决定何时摘要、记录开始与结果、
+//! 检查摘要并限制等待时间。
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,18 +14,18 @@ use zx_agent::events::RunOutcome;
 use zx_agent::transcript::{CompactionSummary, Entry, SummarizedBy, SummaryFact, Transcript};
 use zx_testing::{Collect, Driven, RunnerSetup, config, refusal, seeded_session};
 
-/// What a scripted summarizer answers a call with.
+/// 编排好的摘要器对一次调用的回答。
 type Answer = dyn Fn(&SummarySource<'_>) -> Result<Summarized, String> + Send + Sync;
 
-/// A summarizer that answers as scripted and remembers what it was asked.
+/// 按编排作答并记住被问了什么的摘要器。
 struct Scripted {
     name: &'static str,
     answer: Box<Answer>,
-    /// Waits for ever instead of answering.
+    /// 永远等待而不回答。
     hangs: bool,
-    /// The entry IDs of the records of each call, with the token budget it was given.
+    /// 每次调用收到的记录的条目 ID，以及给它的 token 预算。
     asked: Mutex<Vec<(Vec<String>, u32)>>,
-    /// Notified when a call has begun.
+    /// 调用开始时收到通知。
     began: Notify,
 }
 
@@ -41,7 +40,7 @@ impl Scripted {
         }
     }
 
-    /// One that never answers.
+    /// 一个从不回答的摘要器。
     fn hanging() -> Self {
         Self {
             hangs: true,
@@ -67,7 +66,7 @@ impl Summarizer for Scripted {
     }
 }
 
-/// A summary with one fact that cites `id`, which used 7 input and 3 output tokens.
+/// 只有一个事实、引用 `id` 的摘要，用了 7 个输入 token 与 3 个输出 token。
 fn citing(id: &str) -> Summarized {
     Summarized {
         summary: CompactionSummary {
@@ -87,7 +86,7 @@ fn citing(id: &str) -> Summarized {
     }
 }
 
-/// A summary that cites the first record it was given.
+/// 引用收到的第一条记录的摘要。
 fn citing_first(source: &SummarySource<'_>) -> Result<Summarized, String> {
     Ok(citing(&source.records[0].entry_id))
 }
@@ -100,9 +99,8 @@ fn budget() -> Config {
     }
 }
 
-/// A session with an old record worth summarizing, whose summaries `summarizer` makes with
-/// the budgets of `compaction` and whose model answers with `steps`. Returns the session,
-/// the events of its runs, the model, and the old record's ID.
+/// 一个有一条值得摘要的旧记录的会话：摘要由 `summarizer` 按 `compaction` 的预算生成，模型以 `steps`
+/// 作答。返回会话、其运行的事件、模型，以及旧记录的 ID。
 async fn summarized_by(
     summarizer: Arc<Scripted>,
     compaction: Config,
@@ -126,8 +124,7 @@ async fn summarized_by(
     (session, events, provider, old)
 }
 
-/// Who the starts of the session's compactions say makes their summaries, and how many
-/// requests the session records.
+/// 会话各次摘要的开始记录说由谁生成摘要，以及会话记录了多少个请求。
 fn recorded(transcript: &Transcript) -> (Vec<SummarizedBy>, usize) {
     let mut starts = Vec::new();
     let mut requests = 0;
@@ -158,11 +155,11 @@ async fn a_summarizer_makes_the_summary_and_the_model_is_not_asked() {
         *summarizer.asked.lock().unwrap(),
         [(vec![old], DEFAULT_MAX_SUMMARY_TOKENS)]
     );
-    // The start names the summarizer, and the session holds no request for the summary.
+    // 开始记录指明了摘要器，会话里没有摘要的请求。
     let (starts, requests) = session.with_transcript(recorded).unwrap();
     assert_eq!(starts, [SummarizedBy::Summarizer("notes".into())]);
     assert_eq!(requests, 0);
-    // The model then sees the summary in place of what it summarizes.
+    // 之后模型看到的是摘要，而不是被摘要的内容。
     let report = session.prompt("continue now").await.unwrap();
     assert_eq!(report.final_text, "finished");
     let seen = &provider.requests()[0].messages;
@@ -187,7 +184,7 @@ async fn an_automatic_summary_by_a_summarizer_counts_as_a_request_and_its_usage_
     let report = session.prompt("continue").await.unwrap();
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    // The summary and the task request: the limit of two is reached, not passed.
+    // 摘要与任务请求：达到两个的上限，但没有超过。
     assert_eq!(report.model_requests, 2);
     assert_eq!(report.usage.total_tokens, 10 + 15);
     assert_eq!(provider.requests().len(), 1);
@@ -231,7 +228,7 @@ async fn a_summary_that_cites_a_record_the_compaction_did_not_read_is_refused() 
     assert_eq!(compact.outcome, Outcome::Failed);
     let error = compact.error.unwrap();
     assert!(error.contains("\"invented\" is not in the source messages"), "{error}");
-    // What the summarizer spent is counted even so.
+    // 即便如此，摘要器的花费仍然计入。
     assert_eq!(compact.usage.total_tokens, 10);
 }
 

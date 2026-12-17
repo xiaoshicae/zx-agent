@@ -1,5 +1,4 @@
-//! Who a run answers: the session's labels and the actor of each input reach the policies
-//! and the hooks, and the actor is recorded with the input.
+//! 运行在回答谁：会话的标签与每条输入的 actor 传给策略与钩子，actor 随输入一起记录。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -16,10 +15,10 @@ use zx_agent::tools::ToolOutput;
 use zx_agent::transcript::{CustomMessage, Entry, Transcript, TranscriptHeader};
 use zx_testing::{Driven, EchoTool, RunnerSetup, Seed, Start, config, custom_type, header};
 
-/// What a policy or a hook was told about the run: the labels and the actor.
+/// 策略或钩子得知的关于运行的信息：标签与 actor。
 type Told = (BTreeMap<String, String>, Option<String>);
 
-/// Remembers what it was told at each call it was asked about.
+/// 在每次被询问时记下得知的信息。
 #[derive(Default)]
 struct ContextRecordingPolicy(Mutex<Vec<Told>>);
 
@@ -31,10 +30,10 @@ impl ToolPolicy for ContextRecordingPolicy {
     }
 }
 
-/// A callback of a hook, and the actor it was told there.
+/// 钩子的一个回调，以及它在那里得知的 actor。
 type Heard = (&'static str, Option<String>);
 
-/// Remembers the actor it was told at each input and after each tool call.
+/// 在每条输入时与每次工具调用之后记下得知的 actor。
 #[derive(Clone, Default)]
 struct RecordingHook(Arc<Mutex<Vec<Heard>>>);
 
@@ -59,7 +58,7 @@ fn sent_by(actor: &str, text: &str) -> Input {
     }
 }
 
-/// The model's part of one run: it calls `echo`, then answers.
+/// 一次运行中模型的部分：先调用 `echo`，再回答。
 fn one_call() -> [FauxStep; 2] {
     [
         FauxStep::tool_call("c1", "echo", json!({"text": "hi"})),
@@ -67,8 +66,7 @@ fn one_call() -> [FauxStep; 2] {
     ]
 }
 
-/// The session `session` whose model calls `echo` once in each of `runs` runs, with a policy
-/// and a hook that remember what they were told.
+/// 会话 `session`，其模型在 `runs` 次运行中各调用一次 `echo`，并带有记下所得信息的策略与钩子。
 async fn observed(session: Start, runs: usize) -> (Driven, Arc<ContextRecordingPolicy>, RecordingHook) {
     let provider = Arc::new(FauxProvider::new((0..runs).flat_map(|_| one_call())));
     let policy = Arc::new(ContextRecordingPolicy::default());
@@ -85,7 +83,7 @@ async fn observed(session: Start, runs: usize) -> (Driven, Arc<ContextRecordingP
     (runner, policy, hook)
 }
 
-/// The actor recorded with each message of `transcript` that a person or a hook sent.
+/// `transcript` 中由人或钩子发出的每条消息所记录的 actor。
 fn recorded_actors(transcript: &Transcript) -> Vec<Option<String>> {
     transcript
         .entries()
@@ -118,7 +116,7 @@ async fn a_policy_is_told_the_labels_of_the_session_and_who_sent_the_input() {
 #[tokio::test]
 async fn hooks_and_policies_are_told_the_sender_of_the_latest_input_a_person_sent() {
     let (session, policy, hook) = observed(Start::default(), 1).await;
-    // Taken before the first request: Bob's words, then a note from an extension.
+    // 在第一次请求之前取出：先是 Bob 的话，再是扩展的一条备注。
     session.queues().steer(sent_by("bob", "and this"));
     session.queues().steer(Input::Custom(CustomMessage {
         custom_type: custom_type("note"),
@@ -135,7 +133,7 @@ async fn hooks_and_policies_are_told_the_sender_of_the_latest_input_a_person_sen
         [
             ("on_input", Some("alice".to_string())),
             ("on_input", bob.clone()),
-            // The extension's note is nobody's input: the run still answers Bob.
+            // 扩展的备注不是任何人的输入：运行仍然在回答 Bob。
             ("after_tool", bob.clone()),
         ]
     );

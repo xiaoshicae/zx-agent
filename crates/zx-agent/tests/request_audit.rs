@@ -1,4 +1,4 @@
-//! Request audit: every model request can be rebuilt from the session file.
+//! 请求审计：每个模型请求都能从会话文件重建。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,8 +13,8 @@ use zx_agent::tools::Tool;
 use zx_agent::transcript::{Entry, RequestSource, Transcript};
 use zx_testing::{EchoTool, RunnerSetup, config, header, read_lines, replayed_requests, request_ids};
 
-/// Every recorded request of `transcript`, rebuilt: the provider-neutral request and its
-/// OpenAI-compatible body in both system update modes.
+/// 重建出的 `transcript` 中每个已记录的请求：与 provider 无关的请求，以及它在两种 system
+/// 更新模式下的 OpenAI 兼容请求体。
 fn replays(transcript: &Transcript) -> serde_json::Value {
     let mut out = Vec::new();
     for id in request_ids(transcript) {
@@ -31,20 +31,18 @@ fn replays(transcript: &Transcript) -> serde_json::Value {
     serde_json::Value::Array(out)
 }
 
-/// A recorded session must keep rebuilding to the requests it sent. The fixture holds a tool
-/// call, a retried failure hidden by a context edit, a full summary and a request after it.
-/// If a change to the projection, to summaries or to the OpenAI conversion alters this
-/// output, sessions written before it would no longer show what they sent. Only the current
-/// format is read, so raise `TRANSCRIPT_VERSION`, or the request conversion version for a
-/// change to the OpenAI conversion, so that such sessions are refused instead; then update
-/// the fixture's header or options and regenerate the expected file.
+/// 记录下来的会话必须始终能重建出它发出的请求。这份测试数据包含一次工具调用、
+/// 一次被上下文修正隐藏的重试失败、一次完整的摘要以及摘要之后的一个请求。如果对投影、摘要或 OpenAI
+/// 转换的改动改变了这里的输出，此前写下的会话就无法再显示它发出过什么。由于只读取当前格式，
+/// 这时要提高 `TRANSCRIPT_VERSION`（改的是 OpenAI 转换时则提高请求转换的版本号），
+/// 让这样的会话被拒绝；然后更新测试数据的头部或选项，并重新生成期望文件。
 #[test]
 fn a_recorded_session_rebuilds_to_the_requests_it_sent() {
     assert_fixture_rebuilds("replay-full");
 }
 
-/// `crates/zx-agent/tests/fixtures/<name>.jsonl` rebuilds to `<name>.expected.json` beside it,
-/// byte for byte as pretty-printed JSON, so that the order of fields counts too.
+/// `crates/zx-agent/tests/fixtures/<name>.jsonl` 重建出的结果与旁边的 `<name>.expected.json`
+/// 逐字节相同（按美化打印的 JSON 比较），因此字段顺序也算数。
 fn assert_fixture_rebuilds(name: &str) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let transcript = zx_testing::read_session_file(&fixtures.join(format!("{name}.jsonl"))).unwrap();
@@ -55,7 +53,7 @@ fn assert_fixture_rebuilds(name: &str) {
     assert!(rebuilt == expected, "rebuilt requests changed:\n{rebuilt}");
 }
 
-/// Every request rebuilt from a fresh snapshot of the file.
+/// 从文件的新快照重建出的每个请求。
 fn replayed(path: &Path) -> Vec<Request> {
     replayed_requests(&zx_testing::read_session_file(path).unwrap())
 }
@@ -91,7 +89,7 @@ async fn every_dispatched_request_is_rebuilt_exactly_from_the_session_file() {
     assert_eq!(report.outcome, RunOutcome::Completed);
     let sent = provider.requests();
     assert_eq!(sent.len(), 2);
-    // The second request carries the tool result, so it differs from the first.
+    // 第二个请求带着工具结果，所以与第一个不同。
     assert_ne!(sent[0].messages, sent[1].messages);
     assert_eq!(replayed(&path), sent);
 }
@@ -158,8 +156,7 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_its_com
     let (config, request) = reopened.replay_request(&ids[0]).unwrap();
     assert!(config.tools.is_empty());
     assert_eq!(vec![request], provider.requests());
-    // The provider, the model and the output limit are recorded once, in the request's
-    // configuration; the start of the compaction adds the instructions and no copy of them.
+    // provider、模型与输出上限只在请求的配置里记录一次；摘要的开始记录只加上指令，不再重复这几项。
     assert_eq!(
         (config.provider.as_str(), config.model.as_str(), config.max_tokens),
         ("faux", "test-model", Some(Config::default().max_summary_tokens))
@@ -215,7 +212,7 @@ async fn requests_around_a_recovery_from_context_overflow_are_rebuilt_from_the_s
     let report = runner.run("continue").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    // The failed task request, the summary and the task request after it.
+    // 失败的任务请求、摘要，以及之后的任务请求。
     let sent = provider.requests();
     assert_eq!(sent.len(), 3);
     assert_eq!(replayed(&path), sent);

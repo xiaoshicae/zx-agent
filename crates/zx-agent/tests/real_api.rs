@@ -1,9 +1,9 @@
-//! End-to-end tests against a real model API. They cost money, so they are opt-in twice:
+//! 对接真实模型 API 的端到端测试。它们会产生费用，所以要两次明确开启：
 //!
-//! 1. every test is `#[ignore]`d, so `cargo test` never runs them;
-//! 2. each test refuses to start, before any request, unless `ZX_E2E_AUTHORIZED=1` is set.
+//! 1. 每个测试都标了 `#[ignore]`，`cargo test` 从不运行它们；
+//! 2. 除非设置了 `ZX_E2E_AUTHORIZED=1`，每个测试都在发出任何请求之前拒绝启动。
 //!
-//! Run them only with the API owner's consent:
+//! 只有在 API 所有者同意时才运行：
 //!
 //! ```text
 //! ZX_E2E_AUTHORIZED=1 \
@@ -11,19 +11,15 @@
 //!     cargo test --test real_api -- --ignored --test-threads=1 --nocapture
 //! ```
 //!
-//! Optional: `ZX_E2E_SYSTEM_UPDATES=inline` for a server known to accept system messages
-//! mid-conversation (default `collapse`). Every test caps output tokens and steps, and prints
-//! its token usage; with a small model the tests other than the summary evaluation use a few
-//! thousand tokens together. The tests use only synthetic prompts and files in temporary
-//! directories.
+//! 可选：已知服务器接受对话中途的 system 消息时设 `ZX_E2E_SYSTEM_UPDATES=inline`（默认
+//! `collapse`）。每个测试都限制输出 token 与步骤数，并打印 token 用量；使用小模型时，
+//! 摘要评估以外的测试合计用几千个 token。测试只使用合成的提示词与临时目录里的文件。
 //!
-//! The summary evaluation, `summaries_over_eight_rounds_of_a_scripted_session`, costs far more:
-//! 8 summaries that read about 0.5 MiB of records in all. It also needs `ZX_E2E_EVAL=1`, and
-//! otherwise only prints that it was skipped. It fails when a summary is not made.
-//! `ZX_E2E_SUMMARY_TOKENS` sets each summary's output budget (by default `DEFAULT_MAX_SUMMARY_TOKENS`, at most 16384),
-//! which a model whose reasoning counts as output needs raised. It keeps its session file,
-//! with every round's summary, in a temporary directory and prints the path. Run it on its
-//! own:
+//! 摘要评估 `summaries_over_eight_rounds_of_a_scripted_session` 的花费要高得多：8 次摘要，共读取约
+//! 0.5 MiB 的记录。它还需要 `ZX_E2E_EVAL=1`，否则只打印已跳过。没有生成摘要时它失败。
+//! `ZX_E2E_SUMMARY_TOKENS` 设置每次摘要的输出预算（默认 `DEFAULT_MAX_SUMMARY_TOKENS`，最多
+//! 16384），推理计入输出的模型需要调高它。它把会话文件连同每一轮的摘要保留在临时目录里，
+//! 并打印路径。单独运行它：
 //!
 //! ```text
 //! ZX_E2E_AUTHORIZED=1 ZX_E2E_EVAL=1 \
@@ -50,7 +46,7 @@ use zx_testing::{RunnerSetup, Start, config, fast_retry};
 
 const PAID: &str = "calls a paid model API; needs ZX_E2E_AUTHORIZED=1 and the API owner's consent";
 
-/// The API under test, from the environment.
+/// 被测的 API，取自环境变量。
 struct Endpoint {
     base_url: String,
     model: String,
@@ -59,7 +55,7 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    /// Panics, before any request is made, unless the run is authorized and configured.
+    /// 除非运行已获授权并完成配置，否则在发出任何请求之前 panic。
     fn from_env() -> Self {
         assert_eq!(
             std::env::var("ZX_E2E_AUTHORIZED").as_deref(),
@@ -84,7 +80,7 @@ impl Endpoint {
         std::env::var(&self.api_key_env).unwrap_or_else(|_| panic!("{} is not set", self.api_key_env))
     }
 
-    /// The provider for this endpoint, authenticating with `api_key`.
+    /// 这个端点的 provider，用 `api_key` 认证。
     fn provider(&self, api_key: String) -> OpenAiCompatible {
         OpenAiCompatible::new(OpenAiConfig {
             base_url: self.base_url.clone(),
@@ -98,9 +94,8 @@ impl Endpoint {
         .unwrap()
     }
 
-    /// A runner against this endpoint, in a session in memory that works in `cwd`, with
-    /// small budgets, so a misbehaving model cannot run up costs: 256 output tokens per
-    /// response, 4 steps, 2 minutes, no retries.
+    /// 对接这个端点的 runner，使用工作目录为 `cwd` 的内存会话，预算很小，
+    /// 免得行为异常的模型推高费用：每个响应 256 个输出 token、4 个步骤、2 分钟、不重试。
     fn setup(&self, api_key: String, cwd: &Path) -> RunnerSetup {
         let mut config = config(Arc::new(self.provider(api_key)), vec![]);
         config.model = self.model.clone();
@@ -120,9 +115,8 @@ impl Endpoint {
         }
     }
 
-    /// `setup` with a bash tool that runs only commands starting with one of `allowed`; the
-    /// others ask, and with nobody to approve them are refused. The key variable is hidden
-    /// from commands.
+    /// 带 bash 工具的 `setup`，只运行以 `allowed` 中某一项开头的命令；其他命令要询问，
+    /// 因为没有人批准而被拒绝。key 所在的变量对命令隐藏。
     fn setup_with_bash(&self, cwd: &Path, allowed: &[&str]) -> RunnerSetup {
         let mut setup = self.setup(self.api_key(), cwd);
         let bash = BashTool {
@@ -142,7 +136,7 @@ impl Endpoint {
     }
 }
 
-/// Print the cost of one test, visible with `--nocapture`.
+/// 打印一个测试的花费，加 `--nocapture` 才能看到。
 fn print_usage(test: &str, report: &RunReport) {
     let usage = &report.usage;
     eprintln!(
@@ -229,7 +223,7 @@ async fn a_resumed_session_gives_the_model_the_new_environment() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
 
-    // First run in "first-dir"; the resumed run moves to "second-dir".
+    // 第一次运行在 "first-dir"；恢复后的运行切换到 "second-dir"。
     let first_dir = dir.path().join("first-dir");
     std::fs::create_dir(&first_dir).unwrap();
     let (runner, _) = RunnerSetup {
@@ -281,12 +275,10 @@ async fn an_invalid_key_fails_without_retrying() {
     assert!(error.starts_with("HTTP 4"), "{error}");
 }
 
-/// The scripted session of `zx_testing::summary_eval` summarized after each of its rounds.
-/// Prints each round's score and the final facts. Fails when a summary is not made, since the
-/// scores then mean nothing; otherwise asserts only what holds whatever the model answers.
-/// Each summary has the default budgets, `DEFAULT_MAX_SUMMARY_TOKENS` output tokens and 2 minutes, unless
-/// `ZX_E2E_SUMMARY_TOKENS` sets the output budget. The session file stays in a temporary
-/// directory, whose path is printed first.
+/// `zx_testing::summary_eval` 的编排会话，每一轮之后都做摘要。打印每一轮的得分与最终的事实。
+/// 没有生成摘要时失败，因为此时得分没有意义；除此之外只断言无论模型怎么回答都成立的内容。
+/// 每次摘要使用默认预算，即 `DEFAULT_MAX_SUMMARY_TOKENS` 个输出 token 与 2 分钟，除非
+/// `ZX_E2E_SUMMARY_TOKENS` 设置了输出预算。会话文件保留在临时目录里，最先打印该目录的路径。
 #[tokio::test]
 #[ignore = "calls a paid model API; needs ZX_E2E_AUTHORIZED=1 and the API owner's consent"]
 async fn summaries_over_eight_rounds_of_a_scripted_session() {
@@ -297,7 +289,7 @@ async fn summaries_over_eight_rounds_of_a_scripted_session() {
         return;
     }
     let endpoint = Endpoint::from_env();
-    // A model whose reasoning counts as output can use up the default before it answers.
+    // 推理计入输出的模型可能在回答之前就用完默认预算。
     let max_summary_tokens = match std::env::var("ZX_E2E_SUMMARY_TOKENS") {
         Ok(value) => value
             .parse()
@@ -308,10 +300,9 @@ async fn summaries_over_eight_rounds_of_a_scripted_session() {
         max_summary_tokens,
         ..Config::default()
     };
-    // Rejected here, before any request.
+    // 在这里、在任何请求之前拒绝。
     budget.validate().unwrap();
-    // Kept after the run, also when it fails, so that every round's summary can be read in
-    // the session files.
+    // 运行之后保留，失败时也保留，以便在会话文件里读到每一轮的摘要。
     let dir = tempfile::Builder::new()
         .prefix("zx-summary-eval-")
         .tempdir()
@@ -326,7 +317,7 @@ async fn summaries_over_eight_rounds_of_a_scripted_session() {
     let evaluation = evaluate(provider, &endpoint.model, budget, &dir).await;
     evaluation.print(&endpoint.model);
 
-    // A summary that was not made has no score.
+    // 没有生成的摘要没有得分。
     let not_made: Vec<String> = evaluation
         .rounds
         .iter()

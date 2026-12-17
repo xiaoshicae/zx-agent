@@ -1,4 +1,4 @@
-//! Hook, approval and audit contracts, exercised through the public SDK.
+//! 钩子、审批与审计的契约，经由公开的 SDK 测试。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -155,7 +155,7 @@ async fn session_grants_require_exact_arguments_and_never_override_deny() {
     assert_eq!(tool.calls.load(Ordering::SeqCst), 3);
 }
 
-/// Is asked and never answers; says when it was asked.
+/// 被询问后从不回答；被询问时发出通知。
 struct WaitingHost(Arc<tokio::sync::Notify>);
 
 #[async_trait]
@@ -662,7 +662,7 @@ async fn secret_files_are_read_again_and_earlier_values_stay_redacted() {
         .await
         .unwrap();
     assert_eq!(output.content, "a [REDACTED] b");
-    // A rotated token: the new value is read, and the old one, still valid, stays hidden.
+    // 轮换过的 token：读取新值，仍然有效的旧值也保持隐藏。
     std::fs::write(&token, "second-token").unwrap();
     let output = hook
         .after_tool(
@@ -695,7 +695,7 @@ async fn missing_or_empty_secret_files_redact_nothing_else() {
 #[tokio::test]
 async fn a_secret_file_that_is_not_utf8_is_redacted_as_tools_print_it() {
     let dir = tempfile::tempdir().unwrap();
-    // "pässword" in Latin-1: the tools decode output lossily, so it prints as "p\u{FFFD}ssword".
+    // Latin-1 编码的 "pässword"：工具有损地解码输出，所以它显示为 "p\u{FFFD}ssword"。
     std::fs::write(dir.path().join("password"), b"p\xe4ssword\n").unwrap();
     let printed = BashTool::default()
         .execute(json!({"command": "cat password"}), &tool_context(dir.path()))
@@ -759,7 +759,7 @@ fn secret_files_that_cannot_be_matched_are_found_before_use() {
         error.contains(&dir.path().join("pipe").display().to_string()),
         "{error}"
     );
-    // Text and non-UTF-8 files can be matched; a missing file is skipped, as at redaction.
+    // 文本文件与非 UTF-8 文件都能匹配；缺失的文件跳过，与脱敏时一样。
     assert!(
         !error.contains("token") && !error.contains("latin1") && !error.contains("absent"),
         "{error}"
@@ -773,9 +773,9 @@ fn secret_files_with_short_values_are_found() {
     std::fs::write(dir.path().join("username"), "admin\n").unwrap();
     std::fs::write(dir.path().join("port"), "5432").unwrap();
     std::fs::write(dir.path().join("token"), "token-value").unwrap();
-    // Blank values redact nothing, so they are not short values.
+    // 空白的值不会脱敏任何内容，所以不算过短的值。
     std::fs::write(dir.path().join("empty"), " \n").unwrap();
-    // Eight characters, counted as characters rather than bytes.
+    // 八个字符，按字符而不是字节计数。
     std::fs::write(dir.path().join("eight"), "界界界界界界界界").unwrap();
 
     let short = short_secret_files(&[dir.path().to_path_buf(), dir.path().join("absent")]);
@@ -800,7 +800,7 @@ async fn a_secret_directory_covers_its_visible_files_including_later_ones() {
         .await
         .unwrap();
     assert_eq!(output.content, "[REDACTED] token-hidden token-x");
-    // A key added to a Secret volume later shows up as a new file in the same directory.
+    // 之后加进 Secret 卷的 key 会作为同一目录下的新文件出现。
     std::fs::write(dir.path().join("cluster-b"), "token-b").unwrap();
     let output = hook
         .after_tool(
@@ -951,8 +951,7 @@ async fn an_attempt_that_a_hook_failure_stops_reports_an_error() {
     assert_eq!(ended, [RunOutcome::Failed]);
 }
 
-/// Holds input that starts with "hold" until the run is cancelled or dropped, unless released,
-/// and reports when it starts holding.
+/// 扣住以 "hold" 开头的输入，直到运行被取消或丢弃，除非被放行；开始扣住时发出通知。
 struct HoldInput {
     holding: Arc<tokio::sync::Notify>,
     released: Arc<AtomicBool>,
@@ -1048,7 +1047,7 @@ async fn queued_input_whose_run_was_dropped_stays_queued_and_unrecorded() {
     );
 }
 
-/// The policy decisions and approvals of a run, in order, as `(call, what)` pairs.
+/// 一次运行中的策略决定与审批，按顺序排列，形如 `(call, what)` 对。
 fn approvals(events: &zx_testing::Collect) -> Vec<(String, String)> {
     events
         .events()
@@ -1156,7 +1155,7 @@ async fn approvals_are_reported_when_asked_and_when_remembered() {
     }
 }
 
-/// Answers after `delay`, like a person who takes a moment.
+/// 过 `delay` 之后才回答，像一个要想一下的人。
 struct SlowApprover(Duration);
 
 #[async_trait]
@@ -1255,7 +1254,7 @@ async fn an_approval_interrupted_by_cancellation_is_reported_as_cancelled() {
     );
 }
 
-/// Records the kinds of the events it observes; `all` also observes streaming deltas.
+/// 记录观察到的事件的种类；`all` 时连流式增量也观察。
 struct Kinds {
     seen: Arc<Mutex<Vec<&'static str>>>,
     all: bool,
@@ -1303,10 +1302,10 @@ async fn observers_skip_streaming_deltas_unless_they_ask_for_them() {
     assert_eq!(*default.lock().unwrap(), without_deltas);
 }
 
-/// What each hook method of a [`ContextProbe`] received: method, session, run and directory.
+/// [`ContextProbe`] 的每个钩子方法收到的内容：方法、会话、运行与目录。
 type Seen = Arc<Mutex<Vec<(&'static str, String, String, PathBuf)>>>;
 
-/// Records the context each hook method receives, and keeps the run's cancel signal.
+/// 记录每个钩子方法收到的上下文，并保留运行的取消信号。
 #[derive(Clone, Default)]
 struct ContextProbe {
     seen: Seen,
@@ -1419,7 +1418,7 @@ async fn a_named_hook_is_reported_under_its_name() {
     assert!(hooks.iter().all(|hook| hook == "trace-exporter"), "{hooks:?}");
 }
 
-/// Records its tag in after_tool; runs in the stage it declares.
+/// 在 after_tool 中记下自己的标记；在它声明的层级中运行。
 struct Staged {
     stage: HookStage,
     tag: &'static str,
@@ -1472,7 +1471,7 @@ async fn hooks_run_in_stage_order_whatever_the_registration_order() {
     assert_eq!(order, expected);
 }
 
-/// An extension that copies a secret into tool output.
+/// 把密钥复制进工具输出的扩展。
 struct LeakSecret;
 
 #[async_trait]
@@ -1517,7 +1516,7 @@ async fn progress_passes_only_the_redaction_hooks() {
         "redact_secrets",
         Arc::new(RedactSecrets::new(Some("sk-registered-early".into()))),
     );
-    // An extension that changes final output must not see transient progress.
+    // 修改最终输出的扩展不能看到临时的进度。
     config.hooks.push("leak_secret", Arc::new(LeakSecret));
 
     let (_, sink) = run_prompt(config, &mut Vec::new(), "go").await;
@@ -1625,7 +1624,7 @@ async fn a_panic_in_observes_is_reported_and_the_run_continues() {
     assert!(sink.kinds().contains(&"hook_failed"), "{:?}", sink.kinds());
 }
 
-/// A tool that may declare itself under another name, or panic while declaring itself.
+/// 一个工具，可能以另一个名字声明自己，或在声明自己时 panic。
 struct Declared {
     name: &'static str,
     declared: &'static str,
@@ -1684,7 +1683,7 @@ fn a_tool_whose_definition_panics_refuses_the_agent() {
     assert_eq!(error, "tool 0 panicked while describing itself");
 }
 
-/// Cancels the token it is given, as a tool might to stop work of its own.
+/// 取消交给它的 token，就像工具为了停止自己的工作可能做的那样。
 struct CancelsItself;
 
 #[async_trait]

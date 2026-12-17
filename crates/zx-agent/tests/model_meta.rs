@@ -1,5 +1,4 @@
-//! Model metadata and metering: prices give responses a cost, a context window
-//! adds a token trigger to automatic summaries, and the cache key is audited.
+//! 模型元数据与计量：价格让响应有了成本，上下文窗口给自动摘要加上 token 触发值，缓存键被审计。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +22,7 @@ use zx_testing::{
     EchoTool, RunnerSetup, Seed, answer_reporting, config, header, read_lines, seeded_session, summary_json,
 };
 
-/// 1 per input token and 2 per output token, in any currency: the faux provider reports 10 in, 5 out.
+/// 每个输入 token 计 1、每个输出 token 计 2，不限币种：假 provider 报告输入 10、输出 5。
 fn priced() -> ModelMeta {
     ModelMeta {
         context_window: None,
@@ -91,8 +90,8 @@ async fn a_model_without_prices_has_no_cost() {
     );
 }
 
-/// Answers like the faux provider, but names the model `served` in every response, as a
-/// server that resolves an alias to a dated version does.
+/// 像假 provider 那样作答，但每个响应都把模型名报成 `served`，
+/// 就像把别名解析成带日期版本的服务器那样。
 struct RenamingProvider {
     faux: FauxProvider,
     served: &'static str,
@@ -160,7 +159,7 @@ async fn costs_follow_the_requested_model_when_the_server_names_another() {
     assert_eq!(recorded, Some(20.0), "the compaction record carries the cost");
 }
 
-/// Compaction by a token trigger of `tokens` alone, keeping 1 byte of recent messages.
+/// 只按 token 触发值 `tokens` 摘要，保留 1 字节的近期消息。
 fn only_token_trigger(tokens: u64) -> Config {
     Config {
         trigger_bytes: None,
@@ -190,7 +189,7 @@ async fn run_with_token_trigger(trigger_tokens: u64) -> (RunOutcome, Vec<&'stati
 
 #[tokio::test]
 async fn the_token_trigger_runs_a_summary_when_the_estimate_passes_it() {
-    // Some 5 KiB of context estimate to over a thousand tokens.
+    // 约 5 KiB 的上下文估算下来超过一千个 token。
     let (outcome, kinds, requests) = run_with_token_trigger(100).await;
     assert_eq!(outcome, RunOutcome::Completed);
     assert!(kinds.contains(&"compaction_start"), "{kinds:?}");
@@ -205,7 +204,7 @@ async fn the_token_trigger_runs_a_summary_when_the_estimate_passes_it() {
 #[tokio::test]
 async fn no_summary_is_paid_for_when_the_latest_input_alone_passes_the_token_trigger() {
     let mut seed = Seed::in_memory(header()).await;
-    // Something old enough to summarize, though no summary would be enough.
+    // 足够旧、可以摘要的内容，尽管任何摘要都不够。
     seed.append_old_observation().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
     let (runner, _) = RunnerSetup {
@@ -216,9 +215,8 @@ async fn no_summary_is_paid_for_when_the_latest_input_alone_passes_the_token_tri
     .build()
     .await;
 
-    // Some 1.4 KiB, which estimate to about 350 tokens: a summary keeps the latest input
-    // whole, so none can bring the context under the trigger. The context goes to the model
-    // as it is, which alone can say whether it is too long.
+    // 约 1.4 KiB，估算约 350 个 token：摘要会完整保留最新的输入，
+    // 所以没有哪个摘要能让上下文降到触发值以下。上下文原样发给模型，只有模型能判断它是否太长。
     let report = runner.run("latest ".repeat(200)).await;
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
@@ -229,7 +227,7 @@ async fn no_summary_is_paid_for_when_the_latest_input_alone_passes_the_token_tri
 #[tokio::test]
 async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept() {
     let (seed, old) = seeded_session().await;
-    // About 600 bytes of summary, which alone estimate to some 150 tokens.
+    // 约 600 字节的摘要，单是它就估算约 150 个 token。
     let long_summary =
         json!({"facts":[{"text":"observed ".repeat(66),"sourceEntryIds":[old]}],"inferences":[],"plans":[]});
     let provider = Arc::new(FauxProvider::new([
@@ -246,7 +244,7 @@ async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept()
 
     let report = runner.run("continue").await;
 
-    // The summary would not help, so the context stays as it was and the run goes on.
+    // 摘要不会有帮助，所以上下文保持原样，运行继续。
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "answer");
     assert_eq!(
@@ -268,7 +266,7 @@ async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept()
     );
 }
 
-/// A token trigger of 1000 that keeps about 1 KiB of recent messages.
+/// token 触发值为 1000，保留约 1 KiB 的近期消息。
 fn token_trigger() -> Config {
     Config {
         trigger_tokens: Some(TokenTrigger::Above(1_000)),
@@ -280,8 +278,7 @@ fn token_trigger() -> Config {
 
 #[tokio::test]
 async fn a_summary_is_not_repeated_for_the_usage_an_answer_reported_before_it() {
-    // An old message worth summarizing, then an answer that reported a context above the
-    // trigger and is recent enough for the summary to keep.
+    // 一条值得摘要的旧消息，然后是一个回答：它报告的上下文超过触发值，而且足够新，会被摘要保留。
     let mut seed = Seed::in_memory(header()).await;
     let old = seed.append_old_observation().await;
     seed.append_message(answer_reporting(5_000)).await.unwrap();
@@ -309,7 +306,7 @@ async fn a_summary_is_not_repeated_for_the_usage_an_answer_reported_before_it() 
     );
 }
 
-/// Replaces the first long input with a short text, as a hook that trims old output does.
+/// 把第一个长输入替换成短文本，就像裁剪旧输出的钩子那样。
 struct TrimLongInput;
 
 #[async_trait]
@@ -330,8 +327,8 @@ impl Hook for TrimLongInput {
 
 #[tokio::test]
 async fn the_token_trigger_follows_an_edit_made_after_the_last_reported_usage() {
-    // The last answer reported a context above the trigger. A hook then trims the message
-    // that made it large, and what is left is too recent to compact.
+    // 最后一个回答报告的上下文超过触发值。随后钩子裁剪了让上下文变大的那条消息，剩下的内容太新，
+    // 无法摘要。
     let mut seed = Seed::in_memory(header()).await;
     seed.append_old_observation().await;
     seed.append_message(answer_reporting(5_000)).await.unwrap();
@@ -353,7 +350,7 @@ async fn the_token_trigger_follows_an_edit_made_after_the_last_reported_usage() 
     assert_eq!(provider.requests().len(), 1);
 }
 
-/// An in-memory session that holds `messages`.
+/// 存有 `messages` 的内存会话。
 async fn session_of(messages: &[Message]) -> Transcript {
     let mut transcript = Transcript::in_memory(header());
     for message in messages {
@@ -383,7 +380,7 @@ async fn the_context_estimate_starts_from_the_last_reported_usage() {
         compaction::context_tokens(&session_of(&messages).await).unwrap(),
         120 + after.div_ceil(4) as u64
     );
-    // A failed answer reports nothing usable: every byte is estimated.
+    // 失败的回答报告不出可用的数据：每个字节都靠估算。
     let mut failed = counted;
     failed.stop_reason = StopReason::Error;
     let messages = vec![Message::user("a".repeat(400)), Message::Assistant(failed)];
@@ -395,7 +392,7 @@ async fn the_context_estimate_starts_from_the_last_reported_usage() {
     assert_eq!(compaction::context_tokens(&session_of(&[]).await).unwrap(), 1);
 }
 
-/// What is known about a model whose context holds `tokens`, without prices.
+/// 关于上下文容量为 `tokens` 的模型的已知信息，不含价格。
 fn window(tokens: u64) -> ModelMeta {
     ModelMeta {
         context_window: Some(tokens),
@@ -404,9 +401,8 @@ fn window(tokens: u64) -> ModelMeta {
     }
 }
 
-/// Run "continue" in a session with some 1400 tokens of context, whose token trigger lies 1000
-/// tokens below the window of the model it asks, after switching from the agent's model to
-/// `model` when one is given. Returns the kinds of the run's events and the requests made.
+/// 在上下文约 1400 个 token 的会话里运行 "continue"，其 token 触发值比所问模型的窗口低 1000 个
+/// token；给出 `model` 时，先从 agent 的模型切换到它。返回运行的事件种类与发出的请求。
 async fn run_after_switching_to(model: Option<&str>) -> (Vec<&'static str>, usize) {
     let (seed, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([
@@ -414,8 +410,7 @@ async fn run_after_switching_to(model: Option<&str>) -> (Vec<&'static str>, usiz
         FauxStep::text("answer"),
     ]));
     let mut config = config(provider.clone(), vec![]);
-    // The context lies far below what the window of the agent's model leaves under the
-    // reserve, and above what the window of small-model leaves.
+    // 上下文远小于 agent 的模型窗口扣除预留后剩下的量，又大于 small-model 的窗口剩下的量。
     config.models.insert("test-model".into(), window(1_000_000));
     config.models.insert("small-model".into(), window(2_000));
     let (runner, events) = RunnerSetup {

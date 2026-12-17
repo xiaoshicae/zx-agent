@@ -1,6 +1,5 @@
-//! Loop semantics, mirroring pi's agent-loop behavior: steps and tool execution, provider
-//! failures and cancellation, the system prompt, and the preparation of arguments, progress
-//! and details.
+//! 循环语义，对照 pi 的 agent-loop 行为：步骤与工具执行、provider 失败与取消、系统提示词，
+//! 以及参数、进度与详情的准备。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -40,8 +39,8 @@ fn with_policy(mut config: AgentConfig, policy: Arc<dyn ToolPolicy>) -> AgentCon
     config
 }
 
-/// A session of `provider`, limited to `max_model_requests` requests, whose `echo` tool
-/// feeds the session's own queues when a call asks it to.
+/// 使用 `provider`、最多发 `max_model_requests` 个请求的会话；调用要求时，它的 `echo`
+/// 工具会往会话自己的队列里放入消息。
 async fn fed(provider: Arc<FauxProvider>, max_model_requests: u32) -> (Driven, Arc<Collect>) {
     let echo = echo();
     let limits = RunLimits {
@@ -58,7 +57,7 @@ async fn fed(provider: Arc<FauxProvider>, max_model_requests: u32) -> (Driven, A
     (runner, events)
 }
 
-/// Counts how often it is asked how it runs and what it changes.
+/// 统计它被问到如何运行、改变什么的次数。
 struct Described(std::sync::atomic::AtomicUsize);
 
 #[async_trait]
@@ -129,7 +128,7 @@ async fn a_call_that_repeats_the_id_of_an_earlier_call_of_the_answer_is_answered
 
     let (result, _) = run_prompt(config, &mut context, "go").await;
 
-    // The model decides what to do about it: the run goes on.
+    // 由模型决定怎么处理：运行继续。
     assert_eq!(result.outcome, RunOutcome::Completed, "{result:?}");
     assert_eq!(tool.calls.load(Ordering::SeqCst), 1, "only the first call runs");
     let results: Vec<&Message> = context
@@ -166,7 +165,7 @@ async fn runs_tools_until_the_model_answers() {
         summarize(&context),
         ["user:go", "assistant:calls[c1]", "tool:c1=hi", "assistant:done"]
     );
-    // The second request carries the tool result back to the model.
+    // 第二个请求把工具结果带回给模型。
     assert_eq!(
         summarize(&provider.requests()[1].messages),
         ["user:go", "assistant:calls[c1]", "tool:c1=hi"]
@@ -217,8 +216,7 @@ async fn appends_to_the_existing_context_without_changing_it() {
     );
 }
 
-/// A tool whose call "waits" does not return before its call "arrives" has run: both
-/// return only when they run at the same time.
+/// 一个工具，它的调用 "waits" 在调用 "arrives" 执行之前不会返回：两者只有同时运行才会返回。
 #[derive(Default)]
 struct Rendezvous {
     arrived: tokio::sync::Notify,
@@ -261,7 +259,7 @@ async fn parallel_calls_run_at_the_same_time_and_their_results_keep_call_order()
     let config = config(provider, vec![Arc::new(Rendezvous::default())]);
     let mut context = Vec::new();
 
-    // Run one after the other, the first call would wait for the second forever.
+    // 如果依次运行，第一个调用会永远等待第二个。
     let (result, _) = tokio::time::timeout(Duration::from_secs(10), run_prompt(config, &mut context, "go"))
         .await
         .expect("the calls run at the same time");
@@ -285,7 +283,7 @@ async fn one_sequential_tool_makes_the_batch_sequential() {
 
     let (_, sink) = run_prompt(config, &mut Vec::new(), "go").await;
 
-    // Each call ends before the next one starts.
+    // 每个调用在下一个开始之前结束。
     let order: Vec<&str> = sink
         .kinds()
         .into_iter()
@@ -400,7 +398,7 @@ async fn failures_become_error_results_and_the_loop_continues() {
     let (result, _) = run_prompt(config, &mut context, "go").await;
 
     assert_eq!(result.outcome, RunOutcome::Completed);
-    // One case per kind of failure: not found, invalid arguments, denied, error, panic.
+    // 每种失败一个用例：找不到、参数无效、被拒绝、出错、panic。
     assert_eq!(
         summarize(&context)[2..7],
         [
@@ -576,7 +574,7 @@ async fn a_provider_error_ends_the_loop_after_a_start_end_pair() {
     let (result, sink) = run_prompt(config, &mut Vec::new(), "go").await;
 
     assert_eq!(result.outcome, RunOutcome::Failed);
-    // A failure before streaming still produces a start/end pair for the assistant message.
+    // 流开始之前的失败仍会为助手消息产生一对 start/end。
     let kinds = sink.kinds();
     assert_eq!(
         kinds[kinds.len() - 5..],
@@ -584,7 +582,7 @@ async fn a_provider_error_ends_the_loop_after_a_start_end_pair() {
     );
 }
 
-/// Breaks the provider contract: its stream ends without an `End` event.
+/// 违反 provider 契约：它的流结束时没有 `End` 事件。
 struct SilentProvider;
 
 impl Provider for SilentProvider {
@@ -593,7 +591,7 @@ impl Provider for SilentProvider {
     }
 
     fn stream(&self, _request: Request, _cancel: CancellationToken) -> EventReceiver {
-        // Dropping the sender ends the stream at once.
+        // 丢弃发送端会立即结束流。
         let (_sender, receiver) = zx_agent::ai::provider::event_channel();
         receiver
     }
@@ -616,7 +614,7 @@ async fn a_stream_without_a_final_event_is_an_error() {
     );
 }
 
-/// Sends every task request to `0` instead of the configured model.
+/// 把每个任务请求发给 `0`，而不是配置的模型。
 struct UseModel(&'static str);
 
 #[async_trait]
@@ -653,7 +651,7 @@ fn prompt(started: &str) -> SystemPrompt {
         .with_section("environment", started)
 }
 
-/// Run `text` on `context` with `system_prompt`; the model answers `answer`.
+/// 用 `system_prompt` 在 `context` 上运行 `text`；模型回答 `answer`。
 async fn run_with_prompt(context: &mut Vec<Message>, system_prompt: SystemPrompt, text: &str, answer: &str) {
     let mut config = config(provider([FauxStep::text(answer)]), vec![]);
     config.system_prompt = system_prompt;
@@ -689,7 +687,7 @@ async fn an_unchanged_prompt_adds_no_system_message() {
     assert_eq!(summarize(&context)[3..], ["user:b", "assistant:two"]);
 }
 
-/// Takes `text` and accepts the older name `cmd` for it. `boom` makes the preparation panic.
+/// 接收 `text`，也接受它的旧名字 `cmd`。`boom` 让参数准备时 panic。
 #[derive(Default)]
 struct Renaming {
     ran_with: Mutex<Vec<Value>>,
@@ -724,7 +722,7 @@ impl Tool for Renaming {
     }
 }
 
-/// Allows every call and records the arguments it was asked about.
+/// 放行每个调用，并记录被询问时的参数。
 #[derive(Default)]
 struct ArgumentRecordingPolicy(Mutex<Vec<Value>>);
 
@@ -840,7 +838,7 @@ async fn progress_reaches_observers_in_order_before_the_call_ends_but_not_the_mo
     assert_eq!(tool_result(&provider.requests()[1].messages, 2).content, "hi");
 }
 
-/// Keeps a copy of its context, to report progress after the call has finished.
+/// 保留一份上下文的副本，以便在调用结束后报告进度。
 #[derive(Default)]
 struct KeepsContext(Mutex<Option<ToolContext>>);
 
@@ -908,8 +906,8 @@ async fn details_reach_the_end_event_and_the_result_message() {
     );
 }
 
-/// The usage each `ToolExecutionEnd` event reports, read as [`end_details`] reads their
-/// details; one function for both would take the field as a callback.
+/// 每个 `ToolExecutionEnd` 事件报告的用量，读法与 [`end_details`] 读取详情相同；
+/// 两者合成一个函数就得把字段作为回调传入。
 fn end_usages(sink: &Collect) -> Vec<Option<Usage>> {
     sink.events()
         .into_iter()
@@ -937,7 +935,7 @@ async fn tool_usage_reaches_the_end_event_the_result_message_and_the_loop_result
     let mut both = reported.clone();
     both.add(&reported);
     assert_eq!(result.tool_usage, BTreeMap::from([("echo".to_string(), both)]));
-    // The model's own usage: three faux answers of 15 tokens, without the tool's.
+    // 模型自己的用量：三个 15 token 的假回答，不含工具的用量。
     assert_eq!(result.usage.input_and_output(), 45);
     assert_eq!(end_usages(&sink), [Some(reported.clone()), Some(reported.clone())]);
     assert_eq!(tool_result(&context, 2).usage.as_ref(), Some(&reported));
@@ -962,7 +960,7 @@ async fn a_tool_without_usage_reports_none_and_the_loop_result_lists_no_tool() {
 
 #[tokio::test]
 async fn details_over_the_limit_are_dropped_from_the_event_and_the_result() {
-    // As JSON a string also takes its two quotes: `fits` is exactly the limit, `over` one byte more.
+    // 作为 JSON，字符串还要加上两个引号：`fits` 恰好等于上限，`over` 多一个字节。
     let fits = "x".repeat(MAX_DETAILS_BYTES - 2);
     let over = "x".repeat(MAX_DETAILS_BYTES - 1);
     let provider = provider([

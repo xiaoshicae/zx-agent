@@ -1,6 +1,5 @@
-//! The file tools on this machine: write_file creates and replaces files, edit_file replaces
-//! exact text, both report what they changed, and changes to one file in one batch are applied
-//! one after another.
+//! 本机上的文件工具：write_file 创建并替换文件，edit_file 替换精确匹配的文本，两者都报告改了什么；
+//! 同一批调用里对同一文件的修改依次执行。
 
 use std::future::Future;
 use std::path::Path;
@@ -88,14 +87,14 @@ async fn write_file_reports_the_patch_of_the_file_it_replaces() {
         .await
         .unwrap();
 
-    // The lines as the model reads them: no mark, `\n` endings.
+    // 模型读到的行：没有标记，以 `\n` 结尾。
     let details = replaced.details.unwrap();
     assert_eq!(
         details["patch"],
         "--- plan.md\n+++ plan.md\n@@ -1,2 +1,2 @@\n # Plan\n-- ship on monday\n+- ship on friday\n"
     );
     assert_eq!(details["firstChangedLine"], 2);
-    // A new file has no earlier text to compare with.
+    // 新文件没有可供比较的旧文本。
     assert!(created.details.unwrap().get("patch").is_none());
 }
 
@@ -264,13 +263,11 @@ async fn cancelled_file_changes_change_nothing() {
     assert!(!dir.path().join("g.txt").exists());
 }
 
-/// More than a file write hands to a blocking thread in one piece (tokio: 2 MiB), so that a
-/// write driven by the calling future would take several steps.
+/// 超过文件写入一次交给阻塞线程的量（tokio：2 MiB），这样由调用方 future 驱动的写入要分几步完成。
 const LARGE_BYTES: usize = 5 * 1024 * 1024;
 
-/// Poll `call`, which changes `file`, until the file is no longer `untouched_bytes` long, the
-/// sign that its write has begun; then drop the call, as the loop drops the calls of a
-/// cancelled run.
+/// 轮询修改 `file` 的 `call`，直到文件长度不再是 `untouched_bytes`，这说明写入已经开始；
+/// 然后丢弃这次调用，就像循环丢弃被取消运行的调用那样。
 async fn drop_once_the_write_has_begun(
     call: impl Future<Output = Result<ToolOutput, String>>,
     file: &Path,
@@ -279,7 +276,7 @@ async fn drop_once_the_write_has_begun(
     let mut call = std::pin::pin!(call);
     loop {
         if let Poll::Ready(result) = futures::poll!(call.as_mut()) {
-            // The call ended before it could be dropped; what it wrote is checked all the same.
+            // 调用在被丢弃之前就结束了；照样检查它写入的内容。
             result.unwrap();
             return;
         }
@@ -290,14 +287,14 @@ async fn drop_once_the_write_has_begun(
     }
 }
 
-/// The length of `file`, when it can be told.
+/// `file` 的长度（能得知时）。
 fn file_len(file: &Path) -> Option<usize> {
     let meta = std::fs::metadata(file).ok()?;
     usize::try_from(meta.len()).ok()
 }
 
-/// Whether `file` comes to hold `expected` within ten seconds. Nothing announces the end of a
-/// write whose call was dropped, so the file is looked at until it is complete.
+/// `file` 是否在十秒内变为包含 `expected`。调用被丢弃后，写入结束时没有任何通知，
+/// 所以要反复查看文件，直到它写完。
 async fn comes_to_hold(file: &Path, expected: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -355,8 +352,7 @@ async fn an_edit_whose_call_is_dropped_half_way_still_writes_the_whole_file() {
     );
 }
 
-/// This machine's file system, with each read slowed down: two calls that both read before
-/// either writes would lose one change.
+/// 本机的文件系统，每次读取都被放慢：两个调用如果都在对方写入之前读取，就会丢掉其中一处修改。
 struct SlowReads;
 
 #[async_trait]
@@ -376,8 +372,7 @@ impl Executor for SlowReads {
     }
 }
 
-/// Run the prompt "edit" in a session that works in `cwd`, with the file tools on
-/// `executor`.
+/// 在工作目录为 `cwd`、文件工具使用 `executor` 的会话里运行提示词 "edit"。
 async fn edit_in(cwd: &Path, provider: Arc<FauxProvider>, executor: &Arc<dyn Executor>) -> RunReport {
     let names = ["edit_file", "write_file"].map(String::from);
     let tools = executor_tools(&names, Duration::from_secs(5), executor, &Arc::default()).unwrap();
@@ -424,7 +419,7 @@ async fn edits_of_different_files_in_one_batch_do_not_wait_for_each_other() {
         std::fs::write(dir.path().join(name), "x\n").unwrap();
     }
     let queue = FileMutationQueue::default();
-    // Holding the turn of a.txt does not delay a change to b.txt.
+    // 占着 a.txt 的轮次不会推迟对 b.txt 的修改。
     let _held = queue.turn(&dir.path().join("a.txt")).await;
     let tool = EditFileTool {
         queue: Arc::new(queue),

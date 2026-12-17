@@ -1,6 +1,5 @@
-//! The Anthropic Messages API provider over real HTTP against a local fake server: the request
-//! it sends, thinking sent back with its signature, tool results, the retry without thinking
-//! the API asks for, and how failures are classified. No network or API key needed.
+//! Anthropic Messages API provider 经真实 HTTP 对接本地假服务器：它发出的请求、带签名回传的
+//! thinking、工具结果、API 要求的去掉 thinking 后重试，以及失败如何归类。不需要网络或 API key。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,10 +12,10 @@ use zx_agent::events::RunOutcome;
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::{RunnerSetup, config, fast_retry};
 
-/// The settings of a provider that talks to `server` with the key `test-key`.
+/// 用 key `test-key` 与 `server` 通信的 provider 的设置。
 fn settings(server: &MockServer) -> AnthropicConfig {
     AnthropicConfig {
-        // The fake serves any path; the provider adds `/v1/messages` to the address.
+        // 假服务器响应任何路径；provider 会在地址后加上 `/v1/messages`。
         base_url: server.base_url.trim_end_matches("/v1").to_string(),
         api_key: "test-key".into(),
         proxy: Proxy::Direct,
@@ -25,13 +24,12 @@ fn settings(server: &MockServer) -> AnthropicConfig {
     }
 }
 
-/// A runner whose Anthropic provider talks to `server`, with a bash tool and a one-line
-/// system prompt.
+/// 一个 runner，其 Anthropic provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
 fn setup(server: &MockServer) -> RunnerSetup {
     setup_with(settings(server))
 }
 
-/// [`setup`] with the provider's `settings`.
+/// 使用 provider 设置 `settings` 的 [`setup`]。
 fn setup_with(settings: AnthropicConfig) -> RunnerSetup {
     let provider = AnthropicMessages::new(settings).unwrap();
     let mut config = config(Arc::new(provider), vec![Arc::new(BashTool::default())]);
@@ -81,7 +79,7 @@ fn ended(reason: &str) -> Vec<Value> {
     ]
 }
 
-/// A streamed answer made of `parts`, in order.
+/// 由 `parts` 依次组成的流式回答。
 fn answer(parts: Vec<Vec<Value>>) -> Reply {
     Reply::Sse(parts.into_iter().flatten().collect())
 }
@@ -104,7 +102,7 @@ async fn the_key_goes_as_a_bearer_token_when_the_settings_say_so() {
     let report = runner.run("check").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed);
-    // The fake records the request head in lower case.
+    // 假服务器以小写记录请求头。
     let headers = &server.requests()[0].head;
     assert!(headers.contains("authorization: bearer test-key"), "{headers}");
     assert!(!headers.contains("x-api-key"), "{headers}");
@@ -156,7 +154,7 @@ async fn a_tool_round_trip_sends_thinking_back_with_its_signature() {
     );
     assert!(result["content"].as_str().unwrap().contains("hi"), "{result}");
 
-    // The cached prompt tokens count as input, as every provider reports them.
+    // 缓存的提示词 token 计入输入，与每个 provider 的报告方式一致。
     let usage = &report.usage;
     assert_eq!((usage.input, usage.cache_read, usage.cache_write), (660, 600, 20));
 }
@@ -184,8 +182,8 @@ async fn thinking_bound_to_another_conversation_fails_the_request_as_the_api_ans
 
     let report = runner.run("two").await;
 
-    // Nothing leaves the thinking out unrecorded: the API drops it only when the request's
-    // `thinking.block_binding` asks it to.
+    // 没有什么会在不记录的情况下去掉 thinking：只有请求的 `thinking.block_binding` 要求时，API
+    // 才丢弃它。
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
     let error = report.error.unwrap_or_default();
     assert!(error.contains("bound to a different conversation"), "{error}");
