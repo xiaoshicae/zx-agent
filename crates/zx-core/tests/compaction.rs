@@ -1135,24 +1135,38 @@ fn oracle(request: &Request) -> FauxStep {
         panic!("a summary request ends with its input");
     };
     let records: Vec<Value> = serde_json::from_str(content).unwrap();
-    // 每条记录的文本，不含条目 ID 与时间戳，因为其中的数字可能与预置的数字相同。
-    let texts: Vec<(&Value, String)> = records
+    let facts = oracle_facts(&records);
+    FauxStep::text(json!({"facts": facts, "inferences": ["A scripted incident"], "plans": ["Continue"]}).to_string())
+}
+
+/// [`oracle`] 读到摘要请求的输入 `records` 后陈述的事实。
+fn oracle_facts(records: &[Value]) -> Vec<Value> {
+    // 每条记录的文本，不含条目 ID 与时间戳，因为其中的数字可能与预置的数字相同；摘要的文本也去掉
+    // 每个事实所引用的 ID。
+    let texts: Vec<(&Value, String, String)> = records
         .iter()
         .map(|record| {
             let message = Message::deserialize(&record["message"]).unwrap();
-            (&record["entryId"], text_of(&message))
+            let text = text_of(&message);
+            let stated: Vec<&str> = text.lines().map(without_cited_ids).collect();
+            let stated = stated.join("\n");
+            (&record["entryId"], text, stated)
         })
         .collect();
-    let source = |fact: &Planted| texts.iter().find(|(_, text)| fact.stated_in(text));
-    let facts: Vec<Value> = PLANTED
+    let source = |fact: &Planted| {
+        texts
+            .iter()
+            .find(|(_, _, stated)| fact.stated_in(stated))
+            .map(|(id, text, _)| (*id, text))
+    };
+    PLANTED
         .iter()
         .filter_map(|fact| {
             let (id, text) = source(fact)?;
             let replaced = fact.replacement().is_some_and(|by| source(by).is_some());
             (!replaced).then(|| json!({"text": fact.text, "sourceEntryIds": cited(id, text, fact)}))
         })
-        .collect();
-    FauxStep::text(json!({"facts": facts, "inferences": ["A scripted incident"], "plans": ["Continue"]}).to_string())
+        .collect()
 }
 
 /// 文本为 `text` 的记录 `id` 所陈述的事实引用什么：引用这条记录；记录是摘要时，引用它在事实后列出的
@@ -1163,10 +1177,34 @@ fn cited(id: &Value, text: &str, fact: &Planted) -> Vec<Value> {
     }
     let line = text
         .lines()
-        .find(|line| line.starts_with("- ") && fact.stated_in(line))
+        .find(|line| line.starts_with("- ") && fact.stated_in(without_cited_ids(line)))
         .expect("a summary states a fact on a line of its own");
     let (_, ids) = line.rsplit_once(" [").expect("a summary lists the IDs a fact cites");
     ids.trim_end_matches(']').split(", ").map(Value::from).collect()
+}
+
+/// 摘要中一行事实去掉末尾所引用的 ID（`- text [id, ...]` 的 `text` 部分）；其他行原样返回。
+fn without_cited_ids(line: &str) -> &str {
+    match line.strip_prefix("- ").and_then(|fact| fact.rsplit_once(" [")) {
+        Some((fact, ids)) if ids.ends_with(']') => fact,
+        _ => line,
+    }
+}
+
+#[test]
+fn the_oracle_reads_no_fact_into_the_ids_a_summary_cites() {
+    // F5 那一行引用的 ID 恰好含有替换它的 F13 的关键词 1536：F13 并没有被陈述，F5 仍然成立，
+    // 引用的仍是摘要为 F5 列出的 ID。
+    let summary = "<context_summary>\nEnvironment facts (source entry IDs):\n\
+                   - The checkout-api memory limit is 512Mi [e1536f00]\n</context_summary>";
+    let records = [json!({"entryId": "s1", "message": Message::user(summary)})];
+
+    let facts = oracle_facts(&records);
+
+    assert_eq!(
+        facts,
+        [json!({"text": "The checkout-api memory limit is 512Mi", "sourceEntryIds": ["e1536f00"]})]
+    );
 }
 
 #[tokio::test]
