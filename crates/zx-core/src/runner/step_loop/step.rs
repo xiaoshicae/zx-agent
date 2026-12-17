@@ -31,7 +31,7 @@ impl StepLoop<'_> {
         if decision == StepDecision::Stop {
             return Err(Halt::Ended(completed(stop)));
         }
-        // 再检查一次：钩子运行期间可能有输入到达。引导消息在每一步开头取出；
+        // 再检查一次：钩子运行期间可能有输入到达。插话在每一步开头取出；
         // 后续消息只在模型无事可做时取出。
         let queues = &self.scope.config.queues;
         if queues.has(Queue::Steering) {
@@ -112,7 +112,7 @@ fn completed(stop: StopReason) -> Ending {
     }
 }
 
-/// 除排队的引导消息之外，下一步以什么开始，在上一步结束时决定。
+/// 除排队的插话之外，下一步以什么开始，在上一步结束时决定。
 #[derive(Default)]
 pub(super) enum NextInput {
     #[default]
