@@ -16,7 +16,7 @@ fn system(changes: &[(&str, Option<&str>)]) -> Message {
     })
 }
 
-/// An answer of the provider `p` with `content`.
+/// provider `p` 内容为 `content` 的回答。
 fn answer(content: Vec<ContentBlock>) -> Message {
     Message::Assistant(AssistantMessage::new("p", "m", StopReason::Stop, content))
 }
@@ -48,7 +48,7 @@ fn request(messages: Vec<Message>) -> Request {
     Request::new("m", messages)
 }
 
-/// The body of `request` to the provider `p`, written as `updates` says.
+/// 按 `updates` 写出的、发给 provider `p` 的 `request` 的请求体。
 fn body_of(request: &Request, updates: SystemUpdates) -> Value {
     let options = BodyOptions {
         system_updates: updates,
@@ -100,8 +100,8 @@ fn a_conversation_becomes_alternating_turns_with_its_end_cached() {
     );
 }
 
-/// The tool results of a body whose answer called `a` and `b`, with a result for `a` and
-/// one for a call `z` that the answer did not make.
+/// 一个请求体中的工具结果：其中的回答调用了 `a` 与 `b`，有 `a` 的结果，还有一个回答没有发出的调用
+/// `z` 的结果。
 fn results_of_unpaired_calls() -> Vec<Value> {
     let body = body_of(
         &request(vec![
@@ -153,7 +153,7 @@ fn thinking_goes_back_with_its_signature_only_to_its_provider_and_model() {
     let mine = answer(vec![
         thinking("reasoned", Some("sig-1")),
         thinking("", Some("redacted:opaque")),
-        // Cut off before its signature arrived.
+        // 签名到达前就被截断。
         thinking("half", None),
         ContentBlock::Text { text: "done".into() },
     ]);
@@ -173,7 +173,7 @@ fn thinking_goes_back_with_its_signature_only_to_its_provider_and_model() {
             Message::user("a"),
             other_source("openai", "m"),
             Message::user("b"),
-            // The same provider before a switch of model.
+            // 切换模型之前的同一个 provider。
             other_source("p", "earlier-model"),
             Message::user("c"),
             mine,
@@ -203,7 +203,7 @@ fn inline_changes_of_the_system_prompt_wait_for_the_next_answer() {
         system(&[(PREAMBLE, Some("Be brief.")), ("environment", Some("cwd /a"))]),
         Message::user("look"),
         answer(vec![call("a")]),
-        // A change between a call and its result.
+        // 调用与其结果之间的一次改动。
         system(&[("environment", Some("cwd /b"))]),
         result("a", "ok"),
         answer(vec![ContentBlock::Text { text: "seen".into() }]),
@@ -228,7 +228,7 @@ fn inline_changes_of_the_system_prompt_wait_for_the_next_answer() {
             .unwrap()
             .contains("cwd /b")
     );
-    // The last turn is the end of the conversation, cached.
+    // 最后一个回合就是对话的末尾，被缓存。
     assert_eq!(inline["messages"][6]["content"][0]["cache_control"], cache_breakpoint());
 
     let collapsed = body_of(&request(messages), SystemUpdates::Collapse);
@@ -275,13 +275,12 @@ fn a_reasoning_level_sets_adaptive_thinking_at_an_effort_or_turns_thinking_off()
     let off = with(Reasoning::Off);
     assert_eq!(off["thinking"], json!({"type": "disabled"}));
     assert!(off["output_config"].get("effort").is_none());
-    // Without a level, nothing is said: the model's default.
+    // 没有级别时什么也不说明：使用模型的默认值。
     let unset = body_of(&request(vec![Message::user("hi")]), SystemUpdates::Collapse);
     assert!(unset.get("thinking").is_none() && unset.get("output_config").is_none());
 }
 
-/// The body of a request with two tools, an output limit, and a call whose id the API
-/// does not take as it is.
+/// 一个请求的请求体：两个工具、一个输出上限，以及一个 id 不能被 API 原样接受的调用。
 fn body_with_tools() -> Value {
     let tool = |name: &str| ToolDef {
         name: name.into(),
@@ -354,15 +353,15 @@ fn a_reasoning_level_keeps_the_other_thinking_settings_of_the_extra_fields() {
         with(Reasoning::Medium)["thinking"],
         json!({"block_binding": binding, "type": "adaptive", "display": "summarized"})
     );
-    // The level says how thinking is shown too, and thinking that is off shows nothing.
+    // 级别也说明 thinking 如何显示，关闭的 thinking 什么也不显示。
     assert_eq!(
         with(Reasoning::Off)["thinking"],
         json!({"block_binding": binding, "type": "disabled"})
     );
 }
 
-/// The body of a request at `reasoning` to a provider whose extra fields fix what a level
-/// sets, `thinking.type` and `output_config.effort`, beside a setting no level sets.
+/// 以 `reasoning` 发给某个 provider 的请求的请求体，该 provider 的额外字段固定了级别所设置的
+/// `thinking.type` 与 `output_config.effort`，另有一项级别不设置的设置。
 fn with_fixed_reasoning(reasoning: Option<Reasoning>) -> Value {
     let mut extra_fields = Map::new();
     extra_fields.insert("thinking".into(), json!({"type": "enabled", "block_binding": {}}));
@@ -385,7 +384,7 @@ fn with_fixed_reasoning(reasoning: Option<Reasoning>) -> Value {
 fn a_request_set_to_off_sends_no_fixed_effort() {
     let off = with_fixed_reasoning(Some(Reasoning::Off));
     assert_eq!(off["thinking"], json!({"block_binding": {}, "type": "disabled"}));
-    // Nothing else was in it, so the object goes with the effort.
+    // 其中没有别的内容，所以对象随强度一起去掉。
     assert!(off.get("output_config").is_none(), "{off}");
 }
 
@@ -472,7 +471,7 @@ fn the_record_names_the_conversion_and_its_options() {
     );
 }
 
-/// An image with a stand-in for its data, which the conversion does not read.
+/// 数据用替身代替的图片，转换不读取数据。
 fn png() -> Image {
     Image {
         mime_type: "image/png".into(),
@@ -480,12 +479,12 @@ fn png() -> Image {
     }
 }
 
-/// The block of [`png`].
+/// [`png`] 的块。
 fn png_block() -> Value {
     json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}})
 }
 
-/// The result of the call `id`, failed or not: `content` and an image.
+/// 调用 `id` 的结果，失败或成功：`content` 与一张图片。
 fn image_result(id: &str, content: &str, is_error: bool) -> Message {
     Message::ToolResult(ToolResultMessage {
         tool_call_id: id.into(),
@@ -500,7 +499,7 @@ fn image_result(id: &str, content: &str, is_error: bool) -> Message {
     })
 }
 
-/// `request(messages)` to a model that takes images.
+/// 发给接受图片的模型的 `request(messages)`。
 fn seeing(messages: Vec<Message>) -> Request {
     Request {
         takes_images: true,

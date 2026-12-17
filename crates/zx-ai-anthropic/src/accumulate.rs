@@ -1,5 +1,4 @@
-//! The message built from the events of a streamed response, and the deltas forwarded as they
-//! arrive (pi: anthropic-messages.ts).
+//! 由流式响应的事件构建的消息，以及随到随转发的增量（pi: anthropic-messages.ts）。
 
 use std::collections::HashMap;
 
@@ -14,14 +13,14 @@ use zx_util::time::now_ms;
 use crate::failure::provider_failure;
 use crate::request::REDACTED;
 
-/// One block of the answer as it streams.
+/// 回答中正在流式到达的一个块。
 enum Block {
     Text(String),
     Thinking {
         text: String,
         signature: String,
     },
-    /// A thinking block the API redacted: its encrypted data, sent back as it came.
+    /// API 脱敏过的 thinking 块：它的加密数据，按收到时原样发回。
     Redacted(String),
     Tool {
         id: String,
@@ -30,28 +29,28 @@ enum Block {
     },
 }
 
-/// The answer as far as its events have come.
+/// 到目前为止的事件所组成的回答。
 pub(crate) struct Accumulator {
     provider: String,
     model: String,
     timestamp: u64,
     blocks: Vec<Block>,
-    /// Where each block the response opened is in `blocks`, by the index the API gave it. A
-    /// block of a kind this provider does not keep, such as a server tool's, has none.
+    /// 响应开启的每个块在 `blocks` 中的位置，按 API 给它的 index 索引。本 provider
+    /// 不保留的那类块（例如服务端工具的块）没有位置。
     positions: HashMap<u64, usize>,
     usage: Usage,
-    /// The prompt tokens outside the cache, which the API counts apart from the cached ones.
+    /// 缓存之外的提示词 token，API 把它们与读自缓存的分开计数。
     fresh_input: u64,
-    /// The `stop_reason` of the response, with its `stop_details`.
+    /// 响应的 `stop_reason` 及其 `stop_details`。
     stop: Option<(String, Value)>,
     response_id: Option<String>,
     response_model: Option<String>,
-    /// What the API changed in the request, as the last event that listed it says.
+    /// API 对请求做了哪些改动，以最后一个列出它们的事件为准。
     input_transformations: Vec<InputTransformation>,
 }
 
 impl Accumulator {
-    /// The answer of `model` through `provider` to a request that starts now.
+    /// `model` 经 `provider` 对现在开始的请求给出的回答。
     pub(crate) fn new(provider: &str, model: &str) -> Self {
         Self {
             provider: provider.to_string(),
@@ -68,8 +67,7 @@ impl Accumulator {
         }
     }
 
-    /// Apply one event of the stream, returning the deltas to forward. An `error` event fails
-    /// the response; events of types added to the API since are passed over.
+    /// 应用流中的一个事件，返回要转发的增量。`error` 事件使响应失败；API 后来新增类型的事件跳过。
     pub(crate) fn apply(&mut self, event: &Value) -> Result<Vec<Delta>, Failure> {
         let mut deltas = Vec::new();
         match event["type"].as_str() {
@@ -84,7 +82,7 @@ impl Accumulator {
                 self.apply_transformations(&event["input_transformations"]);
             }
             Some("error") => return Err(provider_failure(&event["error"])),
-            // `content_block_stop`, `message_stop` and `ping` change nothing here.
+            // `content_block_stop`、`message_stop` 与 `ping` 在这里不改变任何东西。
             _ => {}
         }
         Ok(deltas)
@@ -100,10 +98,9 @@ impl Accumulator {
         self.apply_transformations(&message["input_transformations"]);
     }
 
-    /// Read the changes to the request that `listed` reports. The API lists them at the start
-    /// and, after a fallback to another model during the response, again in the last
-    /// `message_delta`, whose list replaces the first; a value that is not a list changes
-    /// nothing. An entry without a `type` says nothing and is passed over.
+    /// 读取 `listed` 报告的对请求的改动。API 在开头列出它们；响应期间回退到另一个模型后，
+    /// 会在最后一个 `message_delta` 中再列一次，这份列表替换第一份；不是列表的值不改变任何东西。
+    /// 没有 `type` 的条目说明不了什么，跳过。
     fn apply_transformations(&mut self, listed: &Value) {
         let Some(entries) = listed.as_array() else {
             return;
@@ -194,13 +191,12 @@ impl Accumulator {
                     text: piece,
                 });
             }
-            // Citations, and deltas of kinds added since.
+            // 引用，以及后来新增种类的增量。
             _ => {}
         }
     }
 
-    /// Read the counts a usage object reports. A count it leaves out keeps its value: a
-    /// `message_delta` may report the output alone.
+    /// 读取 usage 对象报告的计数。它省略的计数保持原值：`message_delta` 可能只报告输出。
     fn apply_usage(&mut self, usage: &Value) {
         let count = |key: &str| usage[key].as_u64();
         if let Some(fresh) = count("input_tokens") {
@@ -242,18 +238,17 @@ impl Accumulator {
 }
 
 impl Answer for Accumulator {
-    /// The complete message, from the stop reason. A full context window ends it as a failure
-    /// of the kind [`ProviderErrorKind::ContextOverflow`], since the conversation no longer
-    /// fits and a continuation would not either; a refusal, and a reason this provider does
-    /// not know, as one of the kind [`ProviderErrorKind::Refused`]; both with the reason as
-    /// its code. Fails on a stream that ended without a stop reason.
+    /// 根据停止原因得出完整的消息。上下文窗口已满时以 [`ProviderErrorKind::ContextOverflow`]
+    /// 种类的失败结束，因为对话已经放不下，续写也放不下；拒绝以及本 provider 不认识的原因，以
+    /// [`ProviderErrorKind::Refused`] 种类的失败结束；两者都以该原因为错误码。
+    /// 流没有停止原因就结束时失败。
     fn finish(&self) -> Result<AssistantMessage, String> {
         let Some((reason, details)) = &self.stop else {
             return Err("stream ended without a stop_reason".to_string());
         };
         let stop_reason = match reason.as_str() {
             "tool_use" => StopReason::ToolUse,
-            // A paused turn ends only with server tools, which this provider does not declare.
+            // 暂停的回合只在使用服务端工具时出现，而本 provider 不声明服务端工具。
             "end_turn" | "stop_sequence" | "pause_turn" => StopReason::Stop,
             "max_tokens" => StopReason::Length,
             other => {
@@ -306,7 +301,7 @@ impl Answer for Accumulator {
     }
 }
 
-/// What the error of a refused request says: the category the API gave, and its explanation.
+/// 被拒绝的请求的错误说明了什么：API 给出的类别及其解释。
 fn refusal(details: &Value) -> String {
     let mut text = "the model refused the request".to_string();
     if let Some(category) = details["category"].as_str() {

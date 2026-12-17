@@ -1,5 +1,4 @@
-//! The settings of the provider and their checks: where to connect, how to authenticate, and
-//! how requests are written.
+//! provider 的设置及其检查：连接到哪里、如何认证、请求如何写。
 
 use std::fmt;
 use std::time::Duration;
@@ -12,65 +11,57 @@ use zx_ai::{ApiKey, Proxy};
 use zx_ai_http::settings::{check_base_url, check_headers, check_limits, check_provider_name};
 use zx_ai_http::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_SSE_EVENT_BYTES};
 
-/// The API version a request names unless a header of the settings names another: the newest,
-/// whose changes from the one before touch nothing this provider sends.
+/// 设置的头部没有指定其他版本时请求所用的 API 版本：最新的版本，它相对上一版的改动不涉及本 provider
+/// 发送的任何内容。
 pub const DEFAULT_API_VERSION: &str = "2026-10-21";
 
-/// The header that names the API version.
+/// 指定 API 版本的头部。
 pub(crate) const VERSION_HEADER: &str = "anthropic-version";
 
-/// The header the Anthropic API takes the API key in.
+/// Anthropic API 接收 API key 的头部。
 pub(crate) const X_API_KEY_HEADER: &str = "x-api-key";
 
-/// The header that carries the API key as a bearer token.
+/// 以 bearer token 形式携带 API key 的头部。
 const AUTHORIZATION_HEADER: &str = "authorization";
 
-/// Request body fields that the provider sets itself, so that [`BodyOptions::extra_fields`]
-/// cannot replace them.
+/// 由 provider 自己设置的请求体字段，[`BodyOptions::extra_fields`] 不能替换它们。
 const RESERVED_FIELDS: [&str; 6] = ["model", "messages", "system", "tools", "max_tokens", "stream"];
 
-/// What a request's reasoning level decides in the body, as an object and a key in it
-/// ([`BodyOptions::extra_fields`]). The other settings of `thinking` and `output_config` go
-/// with the level's, such as `thinking.block_binding`.
+/// 请求的推理级别在请求体中决定的内容，
+/// 以一个对象及其中的一个键表示（[`BodyOptions::extra_fields`]）。`thinking` 与 `output_config`
+/// 的其他设置随级别的设置一起发送，例如 `thinking.block_binding`。
 pub(crate) const REASONING_FIELDS: [(&str, &str); 3] = [
     ("thinking", "type"),
     ("thinking", "display"),
     ("output_config", "effort"),
 ];
 
-/// Connection settings for the Anthropic Messages API, or a server that offers the same
-/// protocol. Debug output redacts the API key.
+/// Anthropic Messages API 或提供同一协议的服务端的连接设置。Debug 输出隐去 API key。
 #[derive(Clone)]
 pub struct AnthropicConfig {
-    /// Base URL without `/v1/messages`, e.g. `https://api.anthropic.com`: an http or https
-    /// address that ends with its path, without a query or a fragment.
+    /// 不含 `/v1/messages` 的基础 URL，例如 `https://api.anthropic.com`：以路径结尾的 http 或 https
+    /// 地址，不带查询或片段。
     pub base_url: String,
-    /// The key, fixed or asked for before each request, sent in the header
-    /// `api_key_header` names.
+    /// key，固定的或每次请求前索取的，放在 `api_key_header` 指定的头部中发送。
     pub api_key: ApiKey,
-    /// Which header carries the key: `x-api-key` unless a server that offers the same
-    /// protocol takes it as a bearer token.
+    /// 哪个头部携带 key：默认 `x-api-key`，除非提供同一协议的服务端要求以 bearer token 接收。
     pub api_key_header: ApiKeyHeader,
-    /// Headers added to every request, such as `anthropic-beta`. One named
-    /// `anthropic-version` replaces [`DEFAULT_API_VERSION`]; the one `api_key_header` names
-    /// is refused, since the key goes through `api_key`. Neither the names nor the values
-    /// are recorded in the session.
+    /// 加到每个请求上的头部，例如 `anthropic-beta`。名为 `anthropic-version` 的头部替换
+    /// [`DEFAULT_API_VERSION`]；拒绝 `api_key_header` 指定的那个头部，因为 key 经 `api_key` 给出。
+    /// 头部的名字与值都不记录在会话中。
     pub headers: Vec<(String, String)>,
-    /// Name recorded on assistant messages and with every request; not blank. Thinking goes
-    /// back only to answers of the same name and model, so a provider of another protocol
-    /// needs another name.
+    /// 记录在 assistant 消息上以及随每个请求记录的名字；不能为空白。thinking 只发回给同名、
+    /// 同模型的回答，所以另一种协议的 provider 需要另一个名字。
     pub provider_name: String,
-    /// Longest wait for each step of a request: the key from its source, the response
-    /// headers, each stream chunk, and the body of an error response.
+    /// 请求每一步的最长等待：从来源取 key、响应头部、每个流分块，以及错误响应的响应体。
     pub idle_timeout: Duration,
-    /// How requests reach the network: the environment's proxies by default.
+    /// 请求如何访问网络：默认经环境中的代理。
     pub proxy: Proxy,
-    /// Maximum raw streaming response bytes per request.
+    /// 每个请求的流式响应最多的原始字节数。
     pub max_response_bytes: usize,
-    /// Maximum bytes in a single SSE event, including framing.
+    /// 单个 SSE 事件最多的字节数，含分帧。
     pub max_sse_event_bytes: usize,
-    /// How request bodies are written: the one part of these settings that the session
-    /// records with every request.
+    /// 请求体如何写：这些设置中会话随每个请求记录的唯一部分。
     pub body: BodyOptions,
 }
 
@@ -92,9 +83,8 @@ impl Default for AnthropicConfig {
 }
 
 impl AnthropicConfig {
-    /// Check the settings. Errors: a blank provider name, an address requests cannot go to,
-    /// a byte budget or a timeout of zero, an extra field the provider sets itself, and a
-    /// header the client cannot send.
+    /// 检查设置。出错的情形：空白的 provider 名字、请求无法发往的地址、为零的字节预算或超时、
+    /// provider 自己设置的额外字段，以及客户端无法发送的头部。
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         check_provider_name(&self.provider_name)?;
         check_base_url(&self.base_url)?;
@@ -103,7 +93,7 @@ impl AnthropicConfig {
         check_headers(&self.headers, self.api_key_header.name())
     }
 
-    /// Whether the headers name the API version, in place of the default.
+    /// 头部是否指定了 API 版本以代替默认版本。
     pub(crate) fn names_version(&self) -> bool {
         self.headers
             .iter()
@@ -113,7 +103,7 @@ impl AnthropicConfig {
 
 impl fmt::Debug for AnthropicConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Debug output can reach logs and panic messages; the key must not.
+        // Debug 输出可能进入日志与 panic 消息；key 不能。
         f.debug_struct("AnthropicConfig")
             .field("base_url", &self.base_url)
             .field("api_key", &self.api_key)
@@ -132,28 +122,25 @@ impl fmt::Debug for AnthropicConfig {
     }
 }
 
-/// How the body of a request is written: every setting that changes it, and nothing secret.
-/// What [`Provider::provider_options`](zx_ai::Provider::provider_options) gives the session to
-/// record with each request.
+/// 请求体如何写：会改变请求体的每项设置，不含任何机密。即
+/// [`Provider::provider_options`](zx_ai::Provider::provider_options) 交给会话随每个请求记录的内容。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BodyOptions {
-    /// How system prompt changes after the first one reach the model.
+    /// 第一次之后的系统提示词改动如何传给模型。
     pub system_updates: SystemUpdates,
-    /// Fields added as they are to every request body, such as `metadata` or the settings of
-    /// an `output_config`. The fields the provider sets itself are refused when the provider
-    /// is built.
+    /// 原样加到每个请求体中的字段，例如 `metadata` 或 `output_config` 的设置。provider
+    /// 自己设置的字段在构建 provider 时被拒绝。
     ///
-    /// A level chosen for a request decides `thinking.type`, `thinking.display` and
-    /// `output_config.effort` alone, at every level, `off` included: a value fixed here for
-    /// one of them is not sent with that request. A request without a level sends these
-    /// fields as they are.
+    /// 为请求选定级别时，`thinking.type`、`thinking.display` 与 `output_config.effort`
+    /// 只由级别决定，每个级别都是如此，包括 `off`：这里为其中某个字段固定的值不随这个请求发送。
+    /// 不带级别的请求原样发送这些字段。
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra_fields: Map<String, Value>,
 }
 
 impl BodyOptions {
-    /// Refuse extra fields that would replace what the provider sets itself.
+    /// 拒绝会替换 provider 自己所设字段的额外字段。
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         if let Some(field) = self
             .extra_fields
@@ -165,10 +152,9 @@ impl BodyOptions {
         Ok(())
     }
 
-    /// The first extra field that a request's reasoning level decides, as a dotted path such
-    /// as `thinking.type`: one that only a request without a level sends
-    /// ([`extra_fields`](Self::extra_fields)). A host that sets a level refuses such a field,
-    /// so that one setting says how hard the model thinks.
+    /// 由请求的推理级别决定的第一个额外字段，以点分路径表示，例如 `thinking.type`：
+    /// 这种字段只有不带级别的请求才发送（[`extra_fields`](Self::extra_fields)）。
+    /// 设置了级别的宿主拒绝这种字段，使模型思考的强度只由一项设置决定。
     pub fn reasoning_overlap(&self) -> Option<String> {
         REASONING_FIELDS
             .iter()
@@ -182,19 +168,17 @@ impl BodyOptions {
     }
 }
 
-/// How system prompt changes after the first one are sent.
+/// 第一次之后的系统提示词改动如何发送。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SystemUpdates {
-    /// Fold every version into the top-level `system` of the request, which every model
-    /// takes. A change rewrites the beginning of the conversation: the cache reuses less, and
-    /// a model that binds thinking to the conversation refuses the earlier thinking, which
-    /// fails the request unless its `thinking.block_binding` lets the API drop that thinking.
+    /// 把每个版本合并进请求顶层的 `system`，所有模型都接受这种方式。改动会改写对话的开头：
+    /// 缓存复用得更少；把 thinking 绑定到对话的模型会拒绝之前的 thinking，使请求失败，除非请求的
+    /// `thinking.block_binding` 允许 API 丢弃那些 thinking。
     #[default]
     Collapse,
-    /// Send each change as a system message in the conversation, right before the next answer
-    /// of the model, so that earlier messages stay a prefix. Only models that accept
-    /// mid-conversation system messages take it.
+    /// 把每次改动作为对话中的 system 消息发送，紧挨在模型的下一个回答之前，使较早的消息保持为前缀。
+    /// 只有接受对话中途 system 消息的模型才接受这种方式。
     Inline,
 }
 
@@ -206,20 +190,19 @@ impl std::str::FromStr for SystemUpdates {
     }
 }
 
-/// Which header carries the API key.
+/// 哪个头部携带 API key。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApiKeyHeader {
-    /// `x-api-key: <key>`, as the Anthropic API takes it.
+    /// `x-api-key: <key>`，Anthropic API 接收的方式。
     #[default]
     XApiKey,
-    /// `Authorization: Bearer <key>`, as a gateway that offers the same protocol may take
-    /// it, such as OpenRouter's.
+    /// `Authorization: Bearer <key>`，提供同一协议的网关（例如 OpenRouter 的）可能接收的方式。
     Authorization,
 }
 
 impl ApiKeyHeader {
-    /// The header's name.
+    /// 头部的名字。
     pub fn name(self) -> &'static str {
         match self {
             Self::XApiKey => X_API_KEY_HEADER,
@@ -236,9 +219,8 @@ impl std::str::FromStr for ApiKeyHeader {
     }
 }
 
-/// A setting parsed by the names serde gives its variants, as the named settings of the
-/// OpenAI-compatible provider are: case and surrounding whitespace are ignored, and the error
-/// lists the names.
+/// 按 serde 给各变体的名字解析的设置，与 OpenAI 兼容 provider 中有名字的设置一样：
+/// 忽略大小写与两侧空白，错误会列出所有名字。
 fn by_name<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     let name = text.trim().to_ascii_lowercase();
     let name: StrDeserializer<'_, NameError> = name.as_str().into_deserializer();
