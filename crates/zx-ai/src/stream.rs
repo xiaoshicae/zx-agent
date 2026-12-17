@@ -1,40 +1,38 @@
-//! The events of a streamed response (pi: `AssistantMessageEvent`).
+//! 流式响应的事件（pi: `AssistantMessageEvent`）。
 
 use serde::Serialize;
 
 use crate::message::AssistantMessage;
 
-/// Incremental output while a response streams. Events carry it as JSON for their readers;
-/// nothing here reads one back.
+/// 响应流式发送期间的增量输出。事件以 JSON 形式把它带给读者；这里没有代码把它读回。
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Delta {
-    /// More text of the answer.
+    /// 回答的更多文字。
     Text { text: String },
-    /// More of the reasoning the model shows.
+    /// 模型展示的更多推理。
     Thinking { text: String },
-    /// A tool call begins: its ID and the tool's name.
+    /// 一个工具调用开始：它的 ID 与工具名。
     ToolCallStart { id: String, name: String },
-    /// More of a call's arguments, a piece of their JSON text.
+    /// 调用参数的更多内容，是其 JSON 文本的一片。
     ToolCallArgs {
-        /// The `id` of the `ToolCallStart` these arguments belong to.
+        /// 这些参数所属的 `ToolCallStart` 的 `id`。
         id: String,
         text: String,
     },
 }
 
-/// Event protocol of one streamed response (pi: `AssistantMessageEvent`, whose `done` and
-/// `error` are one event here).
+/// 一个流式响应的事件协议（pi: `AssistantMessageEvent`，其中的 `done` 与 `error`
+/// 在这里是同一个事件）。
 ///
-/// A stream ends with exactly one `End`.
+/// 一个流恰好以一个 `End` 结束。
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
-    /// The server accepted the request. Missing when the request fails before that.
+    /// 服务端接受了请求。请求在此之前失败时没有这个事件。
     Start,
-    /// The next piece of the answer.
+    /// 回答的下一片。
     Delta(Delta),
-    /// The response, whatever ended it: its `stop_reason` says whether the answer finished,
-    /// failed or was cancelled. Boxed, so that each delta, one per piece of output, does not
-    /// take the size of a whole message.
+    /// 响应，不论是什么结束了它：它的 `stop_reason` 说明回答是完成、失败还是被取消。装箱，
+    /// 这样每个增量（每片输出一个）不必占一整条消息的大小。
     End(Box<AssistantMessage>),
 }

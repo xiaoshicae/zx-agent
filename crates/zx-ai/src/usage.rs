@@ -1,4 +1,4 @@
-//! Token counts of responses, and their cost (pi: `Usage`).
+//! 响应的 token 数及其成本（pi: `Usage`）。
 
 use std::collections::HashMap;
 
@@ -6,48 +6,46 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::ModelMeta;
 
-/// Token counts of one response, or a sum of several. The counts a server did not report
-/// are 0, and `cacheWrite` and `reasoning` are left out of the JSON when they are 0.
+/// 一个响应的 token 数，或几个响应之和。服务端没有报告的计数为 0；`cacheWrite` 与 `reasoning` 为 0
+/// 时不写进 JSON。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
-    /// Prompt tokens, including those served from or written to the provider cache.
+    /// 提示词 token，包括从 provider 缓存读出或写入缓存的。
     pub input: u64,
-    /// Completion tokens, reasoning included.
+    /// 生成的 token，含推理。
     pub output: u64,
-    /// Prompt tokens served from the provider cache.
+    /// 从 provider 缓存读出的提示词 token。
     pub cache_read: u64,
-    /// Prompt tokens written to the provider cache (pi: `cacheWrite`).
+    /// 写入 provider 缓存的提示词 token（pi: `cacheWrite`）。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub cache_write: u64,
-    /// Reasoning tokens, counted within `output` (pi: `reasoning`).
+    /// 推理 token，计入 `output`（pi: `reasoning`）。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub reasoning: u64,
-    /// All tokens of the response: the total the server reports, or input plus output where
-    /// it reports none.
+    /// 响应的全部 token：服务端报告的总数；服务端没有报告时为输入加输出。
     pub total_tokens: u64,
-    /// What the response cost by the configured prices ([`ModelCost`](crate::ModelCost)), in
-    /// their unit; absent without prices. A sum adds the known costs (pi: `cost.total`).
+    /// 按配置的价格（[`ModelCost`](crate::ModelCost)）计算的响应成本，以价格的单位计；
+    /// 没有价格时没有这一项。求和时累加已知的成本（pi: `cost.total`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost: Option<f64>,
 }
 
 impl Usage {
-    /// Input plus output tokens, saturating: what a token budget counts.
+    /// 输入加输出 token，饱和相加：token 预算计的就是它。
     pub fn input_and_output(&self) -> u64 {
         self.input.saturating_add(self.output)
     }
 
-    /// Price these counts by the cost of `model` in `models`, the model that was requested:
-    /// that is the name the audit records, while a server may report another, such as a dated
-    /// version of an alias. Without a known cost, the usage stays unpriced.
+    /// 按 `models` 中 `model`（即请求的模型）的价格为这些计数计价：审计记录的就是这个名字，
+    /// 而服务端可能报告另一个，例如某个别名带日期的版本。价格未知时用量保持未计价。
     pub fn price(&mut self, models: &HashMap<String, ModelMeta>, model: &str) {
         if let Some(cost) = models.get(model).and_then(|meta| meta.cost) {
             self.total_cost = Some(cost.of(self));
         }
     }
 
-    /// Add `other` to these counts, saturating: servers report them, so they are untrusted.
+    /// 把 `other` 饱和地加到这些计数上：计数由服务端报告，所以不可信。
     pub fn add(&mut self, other: &Usage) {
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
@@ -141,7 +139,7 @@ mod tests {
             (total.cache_write, total.reasoning, total.total_cost),
             (4, 6, Some(0.75))
         );
-        // Counts a server did not report stay out of the JSON.
+        // 服务端没有报告的计数不写进 JSON。
         let json = serde_json::to_value(Usage {
             input: 1,
             output: 2,

@@ -1,43 +1,41 @@
-//! The API key a provider authenticates with: none, the same one for every request, or one
-//! asked for before each.
+//! provider 用于认证的 API key：没有、每个请求都用同一个，或每次请求前索取。
 
 use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 
-/// Where the API key of a request comes from, for the providers that authenticate with one.
+/// 请求的 API key 从哪里来，供需要 key 认证的 provider 使用。
 #[derive(Clone, Default)]
 pub enum ApiKey {
-    /// No key: the request carries no credentials.
+    /// 没有 key：请求不带凭据。
     #[default]
     None,
-    /// The same key for every request.
+    /// 每个请求都用同一个 key。
     Fixed(String),
-    /// A key asked for before every request, for credentials that expire (pi:
-    /// `getApiKey`). A failure fails the request as
-    /// [`ProviderErrorKind::ApiKeyUnusable`](crate::ProviderErrorKind::ApiKeyUnusable), which is not retried.
+    /// 每次请求前索取的 key，用于会过期的凭据（pi: `getApiKey`）。索取失败时请求以
+    /// [`ProviderErrorKind::ApiKeyUnusable`](crate::ProviderErrorKind::ApiKeyUnusable) 失败，
+    /// 不重试。
     Dynamic(Arc<dyn ApiKeySource>),
 }
 
-/// Supplies the key for the next request; see [`ApiKey::Dynamic`].
+/// 为下一个请求提供 key；见 [`ApiKey::Dynamic`]。
 #[async_trait]
 pub trait ApiKeySource: Send + Sync {
-    /// The key to send, asked for before every request on the request's task, so a source
-    /// may refresh an expired one over the network here. A provider bounds the wait, and
-    /// stops waiting when the request is cancelled.
+    /// 要发送的 key，每次请求前在该请求的任务上索取，所以来源可以在这里经网络刷新过期的 key。
+    /// provider 限制等待时间，请求被取消时停止等待。
     async fn api_key(&self) -> Result<String, String>;
 }
 
 impl ApiKey {
-    /// A fixed key; an empty one is no key.
+    /// 一个固定的 key；空的 key 等于没有 key。
     pub fn fixed(key: impl Into<String>) -> Self {
         let key = key.into();
         if key.is_empty() { Self::None } else { Self::Fixed(key) }
     }
 
-    /// The key for the next request, or `None` to send no credentials, as for an empty key
-    /// however it is given. Fails when a dynamic source does, with its reason.
+    /// 下一个请求的 key，或 `None` 表示不发送凭据，空 key 不论以哪种方式给出都是如此。
+    /// 动态来源失败时失败，带上它的原因。
     pub async fn resolve(&self) -> Result<Option<String>, String> {
         let key = match self {
             Self::None => return Ok(None),
@@ -50,7 +48,7 @@ impl ApiKey {
 
 impl fmt::Debug for ApiKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Debug output can reach logs and panic messages; the key must not.
+        // Debug 输出可能进入日志与 panic 消息；key 不能。
         f.write_str(match self {
             Self::None => "none",
             Self::Fixed(_) => "[REDACTED]",

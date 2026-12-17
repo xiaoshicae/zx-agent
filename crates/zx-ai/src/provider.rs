@@ -1,12 +1,12 @@
-//! The provider contract, and what implementing a provider takes (pi:
-//! packages/agent/src/types.ts): the bounded channel of a response's events, here, and
-//! - `api_key`: the API key a provider authenticates with ([`ApiKey`])
-//! - `end`: the end of a stream, with the one event that ends it whatever happened ([`end`])
-//! - `convert`: what a provider sends a model API in place of what a message lacks or the
-//!   API does not take, and the characters such an API takes in a name or an ID
-//! - `options`: the options a provider records with each request, and reading them back
+//! provider 契约，以及实现一个 provider 需要的东西（pi: packages/agent/src/types.ts）：
+//! 本模块里的响应事件的有界通道，以及
+//! - `api_key`：provider 用于认证的 API key（[`ApiKey`]）
+//! - `end`：流的结束，不论发生了什么都以唯一一个事件结束它（[`end`]）
+//! - `convert`：消息缺少某些内容或 API 不接受时，provider 改向模型 API 发送什么，以及这类 API
+//!   在名字或 ID 中接受的字符
+//! - `options`：provider 随每个请求记录的选项，以及把它们读回
 //!
-//! The contract, the API key and the receiving end of a stream are also at the crate root.
+//! 契约、API key 与流的接收端也在 crate 根上。
 
 mod api_key;
 mod convert;
@@ -26,43 +26,38 @@ pub use self::options::{record_options, recorded_options};
 use crate::request::Request;
 use crate::stream::StreamEvent;
 
-/// The error message of a response that ended because its request was cancelled
-/// (`StopReason::Aborted`), as every provider writes it; pi's words.
+/// 响应因请求被取消（`StopReason::Aborted`）而结束时的错误消息，每个 provider 都这样写；措辞取自
+/// pi。
 pub const ABORTED_MESSAGE: &str = "Request was aborted";
 
-/// Buffered events per response before the producer waits for its consumer.
+/// 每个响应在生产者等待消费者之前可缓冲的事件数。
 pub(crate) const STREAM_EVENT_BUFFER: usize = 64;
 
-/// Receiving side of one streamed response, with bounded buffering and backpressure.
+/// 一个流式响应的接收端，缓冲有界并有背压。
 pub type EventReceiver = Receiver<StreamEvent>;
 
-/// Sending side of one response. Producers await sends and stop when the receiver closes.
+/// 一个响应的发送端。生产者等待发送完成，接收端关闭后停止。
 pub type EventSender = Sender<StreamEvent>;
 
-/// Create the bounded event channel used by providers. A single sender can hold one
-/// additional in-flight event beyond the shared buffer.
+/// 创建 provider 使用的有界事件通道。单个发送端在共享缓冲之外还可以多持有一个正在发送的事件。
 pub fn event_channel() -> (EventSender, EventReceiver) {
     channel(STREAM_EVENT_BUFFER)
 }
 
-/// A model provider.
+/// 一个模型 provider。
 ///
-/// Contract (same as pi's `StreamFn`):
-/// - `stream` returns immediately; setup and I/O run in a background task, so it is called
-///   within a Tokio runtime.
-/// - It never panics and never returns an error. Every failure ends the stream with a
-///   message whose `stop_reason` is `Error` or `Aborted`, so the agent loop needs no error
-///   handling around model calls.
-/// - The stream ends with exactly one `StreamEvent::End`. Its message names this provider
-///   ([`name`](Self::name)) and the model of the request; a model the server reports instead
-///   goes in `response_model`.
-/// - Cancelling `cancel` ends the stream with `Aborted`, keeping content generated so far.
+/// 契约（与 pi 的 `StreamFn` 相同）：
+/// - `stream` 立即返回；准备工作与 I/O 在后台任务中进行，所以要在 Tokio 运行时内调用它。
+/// - 它从不 panic，也从不返回错误。每种失败都以一条 `stop_reason` 为 `Error` 或 `Aborted`
+///   的消息结束流，所以 agent 循环在模型调用周围不需要错误处理。
+/// - 流恰好以一个 `StreamEvent::End` 结束。其中的消息写明本 provider（[`name`](Self::name)）
+///   与请求的模型；服务端报告的另一个模型写在 `response_model`。
+/// - 取消 `cancel` 会以 `Aborted` 结束流，保留已生成的内容。
 ///
-/// # Example
+/// # 示例
 ///
-/// A provider that answers every request with the same text. One for a model API sends
-/// each piece of the answer as a [`StreamEvent::Delta`] and ends with [`end`](fn@end),
-/// which also turns a failure or a cancellation into the final event.
+/// 一个对每个请求都回答同样文字的 provider。面向模型 API 的 provider 把回答的每一片作为
+/// [`StreamEvent::Delta`] 发出，并以 [`end`](fn@end) 结束，它也把失败或取消转成最终事件。
 ///
 /// ```
 /// use tokio_util::sync::CancellationToken;
@@ -80,16 +75,16 @@ pub fn event_channel() -> (EventSender, EventReceiver) {
 ///         let (mut tx, rx) = event_channel();
 ///         let content = vec![ContentBlock::Text { text: self.0.clone() }];
 ///         let answer = AssistantMessage::new(self.name(), &request.model, StopReason::Stop, content);
-///         // Return at once; the events are sent from a task of their own.
+///         // 立即返回；事件由单独的任务发出。
 ///         tokio::spawn(async move {
-///             // A consumer that went away needs no answer.
+///             // 消费方已离开就不需要回答。
 ///             let _ = send_event(&mut tx, StreamEvent::End(Box::new(answer))).await;
 ///         });
 ///         rx
 ///     }
 /// }
 ///
-/// // An agent asks it: `AgentConfig::new(Arc::new(Canned("hello".into())), "model-id")`.
+/// // agent 这样使用它：`AgentConfig::new(Arc::new(Canned("hello".into())), "model-id")`。
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
 /// #     use futures::StreamExt;
@@ -99,22 +94,21 @@ pub fn event_channel() -> (EventSender, EventReceiver) {
 /// # }
 /// ```
 pub trait Provider: Send + Sync {
-    /// Name recorded on assistant messages and with every request. Not blank: a session
-    /// records no request under a blank name, so the kernel refuses a provider without one.
+    /// 记录在 assistant 消息上以及随每个请求记录的名字。不能为空白：会话不会以空白的名字记录请求，
+    /// 所以内核拒绝没有名字的 provider。
     fn name(&self) -> &str;
-    /// The options this provider converts requests to its wire format by, recorded with every
-    /// request (`providerOptions`) so that the request audit can rebuild the body. Never
-    /// authentication, headers or credentials. Null leaves custom wire conversion opaque;
-    /// the session still records the complete provider-neutral Request.
+    /// 本 provider 把请求转换为线上格式时依据的选项，随每个请求记录（`providerOptions`），
+    /// 以便请求审计重建请求体。从不包含认证、头部或凭据。为 null 时自定义的线上转换无法还原；
+    /// 会话仍然记录完整的、与 provider 无关的 Request。
     fn provider_options(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
-    /// Start one request and return its event stream.
+    /// 开始一个请求并返回它的事件流。
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver;
 }
 
-/// Send with backpressure, for providers. Fails with [`Failure::Closed`] once the consumer
-/// has closed, all that a failed send says; the producer must stop.
+/// 供 provider 带背压地发送。消费方关闭后以 [`Failure::Closed`] 失败，发送失败只说明这一点；
+/// 生产者必须停止。
 pub async fn send_event(tx: &mut EventSender, event: StreamEvent) -> Result<(), Failure> {
     tx.send(event).await.map_err(|_| Failure::Closed)
 }

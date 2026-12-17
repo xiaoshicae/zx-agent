@@ -1,34 +1,31 @@
-//! The system prompt as named sections, recorded in the conversation (pi: `SystemMessage` in
-//! packages/ai, `buildSystemPromptSections` and `diffSystemPromptSections` in coding-agent).
+//! 分成具名段落的系统提示词，记录在对话中（pi: packages/ai 中的 `SystemMessage`，coding-agent 中的
+//! `buildSystemPromptSections` 与 `diffSystemPromptSections`）。
 //!
-//! The first system message of a conversation sets the prompt; later ones carry only the
-//! sections that changed. Because every version stays in the transcript, the session file
-//! shows which prompt each request used, and with inline updates the earlier requests stay a
-//! prefix of later ones, so the model sees when the prompt changed and the provider's prompt
-//! cache keeps working.
+//! 对话的第一条 system 消息设定提示词；之后的只带有变化的段落。由于每个版本都留在会话记录中，
+//! 会话文件能显示每个请求用的是哪个提示词；而以内联方式更新时，较早的请求始终是较晚请求的前缀，
+//! 所以模型能看到提示词何时变化，provider 的提示词缓存也继续有效。
 
 use serde::{Deserialize, Serialize};
 
 use crate::message::Message;
 
-/// Name of the section rendered first and without a tag (pi: `preamble`).
+/// 最先渲染且不带标签的段落的名字（pi: `preamble`）。
 pub const PREAMBLE: &str = "preamble";
 
-/// A system prompt: the preamble, then other sections, each wrapped in a tag of its name.
+/// 一个系统提示词：先是开头段落，然后是其他段落，每段包在以其名字命名的标签中。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemPrompt {
-    /// `(name, content)` in render order; names are unique.
+    /// 按渲染顺序排列的 `(name, content)`；名字唯一。
     sections: Vec<(String, String)>,
 }
 
 impl SystemPrompt {
-    /// A prompt of `instructions`, its preamble, before any section.
+    /// 以 `instructions` 为开头段落、没有其他段落的提示词。
     pub fn new(instructions: &str) -> Self {
         Self::default().with_section(PREAMBLE, instructions)
     }
 
-    /// Set section `name`, replacing one with the same name in place. Blank content is
-    /// left out, so optional sections can be passed unconditionally.
+    /// 设置段落 `name`，同名的段落原地替换。空白内容不写入，所以可选段落可以无条件传入。
     pub fn with_section(mut self, name: &str, content: &str) -> Self {
         let content = content.trim();
         if !content.is_empty() {
@@ -37,12 +34,12 @@ impl SystemPrompt {
         self
     }
 
-    /// Whether the prompt has no sections.
+    /// 提示词是否没有任何段落。
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()
     }
 
-    /// The full prompt text.
+    /// 完整的提示词文本。
     pub fn render(&self) -> String {
         let parts: Vec<String> = self
             .sections
@@ -52,7 +49,7 @@ impl SystemPrompt {
         parts.join("\n\n")
     }
 
-    /// The prompt that the system messages in `messages` set, applied in order.
+    /// 按顺序应用 `messages` 中的 system 消息后得到的提示词。
     pub fn from_transcript(messages: &[Message]) -> Self {
         let mut prompt = Self::default();
         for message in messages {
@@ -63,8 +60,8 @@ impl SystemPrompt {
         prompt
     }
 
-    /// The changes that turn `self` into `next`: new or changed sections in `next`'s order,
-    /// then removed ones (pi: `diffSystemPromptSections`).
+    /// 把 `self` 变成 `next` 的改动：先是新增或改动的段落，按 `next` 中的顺序，
+    /// 然后是删除的段落（pi: `diffSystemPromptSections`）。
     pub fn diff(&self, next: &SystemPrompt) -> Vec<SectionChange> {
         let changed = next
             .sections
@@ -85,7 +82,7 @@ impl SystemPrompt {
         changed.chain(removed).collect()
     }
 
-    /// Apply `changes` in order. A changed section keeps its place; a new one goes last.
+    /// 按顺序应用 `changes`。改动的段落保留原位；新段落放在最后。
     pub fn apply(&mut self, changes: &[SectionChange]) {
         for change in changes {
             match &change.content {
@@ -110,29 +107,28 @@ impl SystemPrompt {
     }
 }
 
-/// A change to one section (pi: one entry of `SystemMessage.sections`).
+/// 对一个段落的改动（pi: `SystemMessage.sections` 中的一项）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SectionChange {
-    /// The section's name, such as [`PREAMBLE`].
+    /// 段落的名字，例如 [`PREAMBLE`]。
     pub name: String,
-    /// The new content; `None` removes the section.
+    /// 新内容；`None` 表示删除该段落。
     pub content: Option<String>,
 }
 
-/// A system prompt change recorded in the conversation (pi: `SystemMessage`).
+/// 记录在对话中的一次系统提示词改动（pi: `SystemMessage`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMessage {
-    /// The sections this message sets or removes; the first system message sets them all.
+    /// 这条消息设置或删除的段落；第一条 system 消息设置全部段落。
     pub sections: Vec<SectionChange>,
-    /// When the change was recorded, in milliseconds since the Unix epoch.
+    /// 改动被记录的时间，自 Unix 纪元以来的毫秒数。
     pub timestamp: u64,
 }
 
 impl SystemMessage {
-    /// The text that tells a model holding an earlier prompt what changed
-    /// (pi: `renderSystemMessageUpdate`).
+    /// 告诉持有较早提示词的模型发生了什么变化的文字（pi: `renderSystemMessageUpdate`）。
     pub fn render_update(&self) -> String {
         let parts: Vec<String> = self
             .sections
