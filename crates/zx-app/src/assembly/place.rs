@@ -1,7 +1,7 @@
-//! Where a host keeps the sessions of an agent.
+//! 宿主把一个 agent 的会话存放在哪里。
 //!
-//! As in pi (`getDefaultSessionDirPath`), each working directory has its own directory of
-//! session files under the zx-agent home directory, which `ZX_AGENT_HOME` moves.
+//! 与 pi（`getDefaultSessionDirPath`）一样，每个工作目录在 zx-agent 主目录下有自己的会话文件目录；
+//! `ZX_AGENT_HOME` 可以改变主目录的位置。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,64 +12,59 @@ use zx_agent::transcript::{MemoryStore, TranscriptList, TranscriptQuery, Transcr
 
 use crate::config::{self, HOME_ENV};
 
-/// Under the zx-agent home directory: the sessions of every working directory.
+/// 在 zx-agent 主目录下：所有工作目录的会话。
 const SESSIONS_DIR: &str = "sessions";
 
-/// Where a configured agent keeps its sessions. Clones share the same store; constructors
-/// keep its layout private so a single-file store cannot be confused with a directory.
+/// 已配置的 agent 存放会话的地方。克隆共用同一个存储；构造函数不公开其布局，
+/// 这样单文件存储不会与目录混淆。
 #[derive(Clone)]
 pub struct SessionPlace(Place);
 
 #[derive(Clone)]
 enum Place {
-    /// In memory. A session is kept while it is open and forgotten once it is closed, so
-    /// that a process that runs for long keeps nothing of the conversations it has had.
+    /// 在内存中。会话打开时保留，关闭后即遗忘，这样长时间运行的进程不会留下它进行过的对话。
     Memory(Arc<MemoryStore>),
-    /// Session files: one file that holds one session, or a directory of them, as the
-    /// store was made.
+    /// 会话文件：按存储的建法，是存放一个会话的单个文件，或存放多个会话文件的目录。
     Files(Arc<JsonlStore>),
-    /// The host's own store, such as a database.
+    /// 宿主自己的存储，例如数据库。
     Store(Arc<dyn TranscriptStore>),
 }
 
 impl SessionPlace {
-    /// Keep open sessions in memory and forget them when closed.
+    /// 把打开的会话存在内存中，关闭时遗忘。
     pub fn memory() -> Self {
         Self(Place::Memory(Arc::new(MemoryStore::forgetting())))
     }
 
-    /// Keep at most one session in this JSONL file: the store holds none while the file
-    /// does not exist, and creating a second session fails.
+    /// 在这个 JSONL 文件中最多存放一个会话：文件不存在时存储中没有会话，创建第二个会话会失败。
     pub fn file(path: &Path) -> Self {
         Self(Place::Files(Arc::new(JsonlStore::file(path))))
     }
 
-    /// Keep session files under this explicit root, grouped by working directory.
+    /// 把会话文件存放在这个显式给出的根目录下，按工作目录分组。
     pub fn directory(root: &Path) -> Self {
         Self(Place::Files(Arc::new(JsonlStore::in_directory(root))))
     }
 
-    /// Keep the sessions in `store`, the host's own, such as a database: closed sessions
-    /// stay there to be opened again, and none has a file.
+    /// 把会话存放在宿主自己的存储 `store` 中，例如数据库：关闭的会话留在其中，可以再次打开，
+    /// 且都没有文件。
     pub fn from_store(store: Arc<dyn TranscriptStore>) -> Self {
         Self(Place::Store(store))
     }
 
-    /// Whether closed sessions remain and can be opened later: everywhere but in memory.
+    /// 关闭的会话是否保留、以后能否打开：除内存外都可以。
     pub fn is_persistent(&self) -> bool {
         !matches!(self.0, Place::Memory(_))
     }
 
-    /// `sessions` in the zx-agent home directory (`ZX_AGENT_HOME`, else `~/.zx-agent`).
-    /// Fails when no home directory is known.
+    /// zx-agent 主目录（`ZX_AGENT_HOME`，否则 `~/.zx-agent`）中的 `sessions`。不知道主目录时失败。
     pub fn home() -> Result<Self> {
         let home = config::home()?
             .with_context(|| format!("cannot find the home directory for session files; set {HOME_ENV}"))?;
         Ok(Self::directory(&home.join(SESSIONS_DIR)))
     }
 
-    /// The store of this place, for the agent whose sessions are kept here, and for a host
-    /// that lists them.
+    /// 这个地方的存储，供会话存放在这里的 agent 以及列出会话的宿主使用。
     pub fn store(&self) -> Arc<dyn TranscriptStore> {
         match &self.0 {
             Place::Memory(store) => store.clone(),
@@ -85,13 +80,13 @@ impl SessionPlace {
         }
     }
 
-    /// Where the sessions started in `cwd` are kept: the session file, or the directory of
-    /// that working directory's files; `None` without files.
+    /// 在 `cwd` 中开始的会话存放在哪里：会话文件，或该工作目录的会话文件所在的目录；没有文件时为
+    /// `None`。
     pub fn location(&self, cwd: &Path) -> Option<PathBuf> {
         self.files().map(|files| files.location(cwd))
     }
 
-    /// The file of session `id`; `None` without files.
+    /// 会话 `id` 的文件；没有文件时为 `None`。
     pub async fn path_of(&self, id: &str) -> Result<Option<PathBuf>> {
         match self.files() {
             Some(files) => files.path_of(id).await,
@@ -99,8 +94,7 @@ impl SessionPlace {
         }
     }
 
-    /// The sessions kept here that were started in `cwd`, most recently active first, and
-    /// what was found among them and could not be read.
+    /// 存放在这里、在 `cwd` 中开始的会话，最近活动的在前，以及其中发现了却无法读取的。
     pub async fn started_in(&self, cwd: &Path) -> Result<TranscriptList> {
         let query = TranscriptQuery {
             cwd: Some(cwd.to_path_buf()),
@@ -109,9 +103,9 @@ impl SessionPlace {
         self.store().list(&query).await
     }
 
-    /// `error`, which opening session `id` gave, naming the session's file when it has one.
+    /// 打开会话 `id` 时得到的 `error`，会话有文件时写明它的文件。
     pub(crate) async fn naming_file(&self, id: &str, error: anyhow::Error) -> anyhow::Error {
-        // A path that cannot be found now adds nothing to the error at hand.
+        // 现在找不到的路径对眼前的错误没有帮助。
         match self.path_of(id).await.ok().flatten() {
             Some(path) => error.context(format!("cannot open the session in {}", path.display())),
             None => error,
@@ -126,7 +120,7 @@ mod tests {
 
     use super::*;
 
-    /// A new session with `header` in `place`, open for appending.
+    /// 在 `place` 中以 `header` 新建的会话，已打开、可以追加。
     async fn create(place: &SessionPlace, header: &TranscriptHeader) -> Transcript {
         Transcript::create(place.store(), header.clone()).await.unwrap()
     }
@@ -194,7 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn memory_keeps_nothing_of_a_session_that_was_closed() {
-        // What a host that runs for long relies on when its clients close their sessions.
+        // 长时间运行的宿主在客户端关闭会话时所依赖的行为。
         let place = SessionPlace::memory();
         let header = TranscriptHeader::new(Path::new("/w"));
         let mut open = create(&place, &header).await;

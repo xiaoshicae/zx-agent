@@ -1,4 +1,4 @@
-//! The spans of each run, built from signals by one task.
+//! 每次运行的 span，由一个任务根据信号构建。
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use zx_agent::events::{ApprovalResult, Interruption, RequestKind, RunOutcome};
 
 use super::signal::{Signal, What};
 
-/// Builds spans from signals, one task owning every open span.
+/// 根据信号构建 span，由一个任务持有所有打开的 span。
 pub(super) async fn export(mut receiver: mpsc::Receiver<Signal>, mut runs: Runs, stop: CancellationToken) {
     loop {
         tokio::select! {
@@ -26,31 +26,30 @@ pub(super) async fn export(mut receiver: mpsc::Receiver<Signal>, mut runs: Runs,
             },
         }
     }
-    // What was emitted before the stop still counts.
+    // 停止之前发出的仍然算数。
     while let Ok(signal) = receiver.try_recv() {
         runs.apply(signal);
     }
     runs.end_all(SystemTime::now());
 }
 
-/// The open spans of each run, by run ID. A run whose end was dropped from the full queue
-/// stays open until its session starts the next run, or a manual compaction: a session does
-/// one at a time, so its earlier runs have ended by then. What is still open when the export
-/// stops ends with it.
+/// 每次运行打开的 span，按运行 ID。结束事件因队列满而被丢弃的运行保持打开，
+/// 直到它的会话开始下一次运行或手动摘要：会话一次只做一件事，所以到那时它之前的运行都已结束。
+/// 导出停止时仍然打开的 span 随之结束。
 pub(super) struct Runs {
     tracer: SdkTracer,
     open: HashMap<String, Open>,
 }
 
 struct Open {
-    /// The session the run belongs to.
+    /// 运行所属的会话。
     session_id: String,
     run: Option<Context>,
     attempt: Option<Context>,
     step: Option<Context>,
     request: Option<Context>,
     compaction: Option<Context>,
-    /// By call ID.
+    /// 按调用 ID。
     tools: HashMap<String, Context>,
 }
 
@@ -67,17 +66,17 @@ impl Open {
         }
     }
 
-    /// The innermost span that a new span or event belongs to.
+    /// 新 span 或事件所属的最内层 span。
     fn current(&self) -> Option<&Context> {
         self.step.as_ref().or(self.attempt.as_ref()).or(self.run.as_ref())
     }
 
-    /// The span of a tool call, or the innermost open one when the call has none.
+    /// 工具调用的 span；调用没有 span 时为最内层的打开 span。
     fn for_call(&self, call_id: &str) -> Option<&Context> {
         self.tools.get(call_id).or(self.current())
     }
 
-    /// End what an attempt holds open: tools, the request, a compaction and the step.
+    /// 结束尝试中打开的东西：工具、请求、摘要与步骤。
     fn end_attempt_parts(&mut self, at: SystemTime) {
         for (_, tool) in self.tools.drain() {
             end(Some(tool), at);
@@ -87,13 +86,13 @@ impl Open {
         end(self.step.take(), at);
     }
 
-    /// End the attempt, after what it holds open, without what only its end tells.
+    /// 在结束尝试中打开的东西之后结束尝试本身，不带只有其结束事件才能给出的信息。
     fn end_attempt(&mut self, at: SystemTime) {
         self.end_attempt_parts(at);
         end(self.attempt.take(), at);
     }
 
-    /// End every span still open, without what only a run's end tells.
+    /// 结束所有仍然打开的 span，不带只有运行的结束事件才能给出的信息。
     fn end_all(&mut self, at: SystemTime) {
         self.end_attempt(at);
         end(self.run.take(), at);
@@ -117,7 +116,7 @@ impl Runs {
         }
     }
 
-    /// Apply `signal` to the spans of its run.
+    /// 把 `signal` 应用到其运行的 span 上。
     pub(super) fn apply(&mut self, signal: Signal) {
         let Signal {
             run_id,
@@ -180,13 +179,13 @@ impl Runs {
             What::HookFailed { hook, phase } => run.hook_failed(hook, phase),
             What::Recovered { call_id, tool, state } => run.recovered(call_id, tool, state),
         }
-        // A manual compaction leaves nothing open once it ends; neither does a run's end.
+        // 手动摘要结束后不留下任何打开的 span；运行结束时也一样。
         if open.get(&run_id).is_some_and(Open::is_empty) {
             open.remove(&run_id);
         }
     }
 
-    /// End what the runs of `session_id` still hold open, as another of its runs starts.
+    /// 在 `session_id` 的另一次运行开始时，结束其之前的运行仍然打开的东西。
     fn end_lost_runs(&mut self, session_id: &str, at: SystemTime) {
         self.open.retain(|_, spans| {
             let lost = spans.session_id == session_id;
@@ -197,7 +196,7 @@ impl Runs {
         });
     }
 
-    /// End every span still open, as the export stops.
+    /// 在导出停止时结束所有仍然打开的 span。
     pub(super) fn end_all(&mut self, at: SystemTime) {
         for (_, mut spans) in self.open.drain() {
             spans.end_all(at);
@@ -205,8 +204,7 @@ impl Runs {
     }
 }
 
-/// The open spans of one run while a signal is applied to them, with the tracer that starts
-/// spans and the signal's time.
+/// 在应用信号期间，一次运行的打开的 span，连同开始 span 的 tracer 与信号的时间。
 struct OpenRun<'a> {
     tracer: &'a SdkTracer,
     spans: &'a mut Open,
@@ -270,7 +268,7 @@ impl OpenRun<'_> {
 
     fn request_start(&mut self, kind: RequestKind, model: String, attempt: u32) {
         end(self.spans.request.take(), self.at);
-        // A summary request belongs to its compaction.
+        // 摘要请求属于它的摘要。
         let parent = self.spans.compaction.as_ref().or(self.spans.current()).cloned();
         let attributes = vec![
             KeyValue::new("zx.request.kind", kind.name()),
@@ -315,8 +313,8 @@ impl OpenRun<'_> {
         event(self.spans.for_call(call_id), "approval_resolved", self.at, attributes);
     }
 
-    /// End the call's span; `usage` is what the tool spent on work of its own, set on its
-    /// span as a model's tokens are on the request.
+    /// 结束调用的 span；`usage` 是工具在自己的工作上的消耗，设在它的 span 上，就像模型的 token
+    /// 设在请求上一样。
     fn tool_end(&mut self, call_id: &str, is_error: bool, usage: Option<&Usage>) {
         if let Some(tool) = self.spans.tools.remove(call_id) {
             let mut attributes = vec![KeyValue::new("zx.tool.is_error", is_error)];
@@ -333,14 +331,12 @@ impl OpenRun<'_> {
             KeyValue::new("zx.compaction.automatic", automatic),
             KeyValue::new("zx.compaction.input_bytes", saturate(input_bytes)),
         ];
-        // A manual compaction belongs to no run, so it starts a trace of its own,
-        // under the caller's span if there is one.
+        // 手动摘要不属于任何运行，所以开始自己的一条追踪，有调用方 span 时位于其下。
         let parent = self.spans.current().cloned().or_else(|| parent.map(remote));
         self.spans.compaction = Some(start(self.tracer, "compaction", self.at, attributes, parent));
     }
 
-    /// End the summary and its request; the summary's answer is reported here, not as a
-    /// message of the run.
+    /// 结束摘要及其请求；摘要的回答在这里报告，而不是作为运行中的消息。
     fn compaction_end(&mut self, usage: &Usage, output_bytes: usize) {
         end(self.spans.request.take(), self.at);
         if let Some(compaction) = self.spans.compaction.take() {
@@ -395,26 +391,25 @@ fn start(
         .span_builder(name)
         .with_start_time(at)
         .with_attributes(attributes);
-    // An empty context makes a new trace; the current one is not looked at.
+    // 空的上下文会产生新的追踪；不查看当前的追踪。
     let parent = parent.unwrap_or_default();
     let span = tracer.build_with_context(builder, &parent);
     parent.with_span(span)
 }
 
-/// The context to start a trace under a span of another process.
+/// 在另一个进程的 span 之下开始追踪所用的上下文。
 fn remote(parent: SpanContext) -> Context {
     Context::new().with_remote_span_context(parent)
 }
 
-/// End `span` at `at`, if there is one.
+/// 有 `span` 时在 `at` 结束它。
 fn end(span: Option<Context>, at: SystemTime) {
     if let Some(span) = span {
         finish(&span, at, Vec::new(), false);
     }
 }
 
-/// End `span` at `at` with what it reports, and as an error when it `failed`. Every span
-/// ends here.
+/// 在 `at` 结束 `span`，带上它要报告的内容，`failed` 时标记为错误。每个 span 都在这里结束。
 fn finish(span: &Context, at: SystemTime, attributes: Vec<KeyValue>, failed: bool) {
     let span = span.span();
     span.set_attributes(attributes);
@@ -451,8 +446,7 @@ fn usage_attributes(usage: &Usage) -> Vec<KeyValue> {
     attributes
 }
 
-/// How a run or an attempt ended: its outcome, and for a budget that ran out, which one and
-/// whether the last answer was cut off.
+/// 运行或尝试怎样结束：它的结果；预算用完时，是哪项预算，以及最后的回答是否被截断。
 fn outcome_attributes(outcome: RunOutcome) -> Vec<KeyValue> {
     let mut attributes = vec![KeyValue::new("zx.outcome", outcome.name())];
     if let RunOutcome::BudgetExhausted { budget, truncated } = outcome {
@@ -462,7 +456,7 @@ fn outcome_attributes(outcome: RunOutcome) -> Vec<KeyValue> {
     attributes
 }
 
-/// Attribute integers are signed; counts beyond them show as the largest one.
+/// 属性中的整数是有符号的；超出范围的计数显示为最大值。
 fn saturate(value: impl TryInto<i64>) -> i64 {
     value.try_into().unwrap_or(i64::MAX)
 }

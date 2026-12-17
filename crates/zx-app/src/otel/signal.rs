@@ -1,5 +1,5 @@
-//! Events as signals: what the exporter task needs from each event, metadata only, handed
-//! over by a hook through a bounded queue that a run never waits for.
+//! 作为信号的事件：导出任务从每个事件中需要的内容，只有元数据，由钩子经有界队列交出，
+//! 运行从不等待这个队列。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,15 +12,14 @@ use zx_agent::ai::{Message, StopReason, Usage};
 use zx_agent::events::{ApprovalResult, Event, EventKind, Interruption, RequestKind, RunOutcome};
 use zx_agent::hooks::{Hook, HookContext, HookResult};
 
-/// Observes the runs of the agent it is registered with, and passes the events that spans
-/// need to the exporter task. It never waits and never fails, so it sees every event in
-/// order, also those of a cancelled run. Made by [`Telemetry::hook`](super::Telemetry::hook);
-/// its copies export to the same place.
+/// 观察它所注册到的 agent 的运行，把 span 需要的事件传给导出任务。它从不等待、从不失败，
+/// 所以按顺序看到每个事件，包括被取消的运行的事件。由 [`Telemetry::hook`](super::Telemetry::hook)
+/// 做出；它的副本导出到同一个地方。
 #[derive(Clone)]
 pub struct TraceHook {
     pub(super) sender: mpsc::Sender<Signal>,
     pub(super) dropped: Arc<AtomicU64>,
-    /// The caller's span, which the runs continue.
+    /// 调用方的 span，运行接续它。
     pub(super) parent: Option<SpanContext>,
 }
 
@@ -30,7 +29,7 @@ impl TraceHook {
             return;
         };
         if self.sender.try_send(signal).is_err() {
-            // Full, or the export has stopped: a run never waits for telemetry.
+            // 队列已满，或导出已停止：运行从不等待遥测。
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -44,7 +43,7 @@ impl Hook for TraceHook {
     }
 }
 
-/// What a span needs from one event: metadata only.
+/// span 从一个事件中需要的内容：只有元数据。
 pub(super) struct Signal {
     pub(super) run_id: String,
     pub(super) session_id: String,
@@ -56,8 +55,7 @@ pub(super) enum What {
     RunStart {
         model: String,
         provider: String,
-        /// The caller's span to start the trace under: only a trace's first span has a
-        /// parent outside the trace.
+        /// 在其下开始追踪的调用方 span：只有追踪的第一个 span 的父 span 在追踪之外。
         parent: Option<SpanContext>,
     },
     RunEnd {
@@ -91,7 +89,7 @@ pub(super) enum What {
     },
     Decision {
         call_id: String,
-        /// The policies' decision, without its reason, which may quote the call.
+        /// 策略的结论，不含理由，因为理由可能引用调用内容。
         decision: &'static str,
     },
     ApprovalRequested {
@@ -105,14 +103,13 @@ pub(super) enum What {
     ToolEnd {
         call_id: String,
         is_error: bool,
-        /// What the tool spent on work of its own, when it reported some.
+        /// 工具在自己的工作上的消耗（如果它报告了）。
         usage: Option<Usage>,
     },
     CompactionStart {
         automatic: bool,
         input_bytes: usize,
-        /// The caller's span, for a manual compaction, which belongs to no run and so starts
-        /// a trace of its own.
+        /// 调用方的 span，用于手动摘要：手动摘要不属于任何运行，所以开始自己的一条追踪。
         parent: Option<SpanContext>,
     },
     CompactionEnd {
@@ -222,7 +219,7 @@ impl Signal {
                 retry: *retry,
                 delay_ms: *delay_ms,
             },
-            // The error text may quote the request, so only the fact is exported.
+            // 错误文本可能引用请求，所以只导出出错这一事实。
             EventKind::ContextOverflow { .. } => What::Overflow,
             EventKind::HookFailed { hook, phase, .. } => What::HookFailed {
                 hook: hook.clone(),
@@ -237,8 +234,7 @@ impl Signal {
                 tool: tool_name.clone(),
                 state: *state,
             },
-            // Streaming, the other messages, context edits and extension records are
-            // content, not spans.
+            // 流式片段、其他消息、上下文修正与扩展记录都是内容，不是 span。
             EventKind::MessageStart { .. }
             | EventKind::MessageUpdate { .. }
             | EventKind::MessageEnd { .. }
@@ -272,7 +268,7 @@ mod tests {
         };
         hook.observe(&event(1, EventKind::StepStart { step: 1 }));
         hook.observe(&event(2, EventKind::StepStart { step: 2 }));
-        // Not for spans: neither queued nor counted.
+        // 与 span 无关：既不入队也不计数。
         hook.observe(&event(3, EventKind::MessageStart { role: Role::Assistant }));
         assert_eq!(hook.dropped.load(Ordering::Relaxed), 1);
     }

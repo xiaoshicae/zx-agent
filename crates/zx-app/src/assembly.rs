@@ -1,20 +1,17 @@
-//! Agents made from their configuration: config.toml, the agent file and what a host says over
-//! them when it starts ([`Overrides`]), with the parts the host adds of its own. Every host
-//! builds its agents here, through [`Application`], and none of this knows a command line, a
-//! terminal or a protocol.
+//! 由配置做出的 agent：config.toml、agent 文件、宿主启动时在它们之上的设定（[`Overrides`]），
+//! 加上宿主自己添加的部件。每个宿主都在这里经 [`Application`] 构建 agent；这里的代码不知道命令行、
+//! 终端与协议。
 //!
-//! - `settings`: config.toml with the host's model and the variables over it, the credentials
-//!   it holds, and the secret files to redact
-//! - `mcp`: the MCP servers of config.toml, connected once for every session of a process
-//! - `provider`: the provider of an agent, which the factory registered under the name
-//!   config.toml gives builds
-//! - `agent`: the agent a host builds, and the sessions it creates or resumes with it
-//! - `skills`: read_skill, which the agent registers for its skills
-//! - `setup`: what each session gets for itself: its executor, the tools on it, its store of
-//!   long tool results and the prompt sections about its directory
-//! - `execution`: where a session's commands run: the executor factory registered under the
-//!   name config.toml gives, this machine or a Docker container unless a host registers another
-//! - `place`: where a host keeps the sessions: memory, one file, or the home directory
+//! - `settings`：叠加了宿主所给模型与环境变量的 config.toml、其中的凭据，以及要脱敏的密钥文件
+//! - `mcp`：config.toml 中的 MCP 服务器，每个进程只连接一次，供所有会话使用
+//! - `provider`：agent 的 provider，由按 config.toml 所给名字登记的工厂构建
+//! - `agent`：宿主构建的 agent，以及用它创建或恢复的会话
+//! - `skills`：read_skill，agent 为自己的 skills 注册它
+//! - `setup`：每个会话自己得到的东西：执行环境、在其上工作的工具、长工具结果的存储，
+//!   以及描述其目录的提示词段落
+//! - `execution`：会话的命令在哪里执行：按 config.toml 所给名字登记的执行环境工厂；
+//!   宿主不另外注册时，为本机或 Docker 容器
+//! - `place`：宿主把会话存在哪里：内存、单个文件或主目录
 
 mod agent;
 mod execution;
@@ -49,94 +46,83 @@ use self::settings::{Settings, all_secret_files, checked_secret_files};
 use crate::config::{Config, Credentials, cost_budget};
 use crate::otel::TraceHook;
 
-/// What the agents of a process share, read and connected once: the settings with what the
-/// host says over them, the MCP servers, the secret files to redact, the variables commands
-/// must not see and the trace export. It builds a [`ConfiguredAgent`] for each place sessions
-/// are kept in, the host's own store among them ([`SessionPlace::from_store`]); no
-/// session is opened at startup.
+/// 一个进程里各 agent 共用、只读取和连接一次的东西：叠加了宿主设定的配置、MCP 服务器、
+/// 要脱敏的密钥文件、命令不能看到的变量与追踪导出。它为每个存放会话的地方构建一个
+/// [`ConfiguredAgent`]，宿主自己的存储也算一处（[`SessionPlace::from_store`]）；
+/// 启动时不打开任何会话。
 ///
-/// A host gives its own parts with three verbs: `add_*` adds one beside the assembly's
-/// (tools, each session's own tools, hooks, policies, prompt sections, credentials),
-/// `set_*` replaces the one there is (the summarizer, the trace export), and `register_*`
-/// names one that config.toml chooses by its name (providers, executors). They are treated as
-/// the built-in ones are, and a name that another part goes by already fails
-/// [`build`](Self::build).
+/// 宿主用三种动词给出自己的部件：`add_*` 在装配自带的部件旁再加一个（工具、每个会话自己的工具、
+/// 钩子、策略、提示词段落、凭据），`set_*` 替换已有的那一个（摘要器、追踪导出），`register_*`
+/// 登记一个由 config.toml 按名字选用的部件（provider、执行环境）。它们与内置部件同等对待；
+/// 名字已被其他部件占用时，[`build`](Self::build) 失败。
 pub struct Application {
     settings: Settings,
-    /// What the host says over the agent: the working directory, the tools, the budgets and
-    /// which calls ask.
+    /// 宿主在 agent 之上的设定：工作目录、工具、预算与哪些调用要询问。
     overrides: Overrides,
-    /// The tools of the MCP servers of config.toml, connected once for every session of the
-    /// process and offered to every agent, in the order of `[[mcp]]`; none without `[[mcp]]`.
-    /// Which of them ask depends on the agent, so each agent decides when it is built: by
-    /// their names, and by which of them a server trusted with `trustReadOnly` says only read
-    /// ([`Effects::ReadOnly`](zx_agent::tools::Effects::ReadOnly)).
+    /// config.toml 中各 MCP 服务器的工具，每个进程只连接一次，供所有会话使用，提供给每个 agent，按
+    /// `[[mcp]]` 的顺序排列；没有 `[[mcp]]` 时为空。哪些要询问取决于 agent，所以由每个 agent
+    /// 在构建时决定：依据工具名，以及以 `trustReadOnly`
+    /// 受信任的服务器声明了哪些只读（[`Effects::ReadOnly`](zx_agent::tools::Effects::ReadOnly)）。
     mcp_tools: Vec<Arc<dyn Tool>>,
-    /// The files whose contents are redacted from tool output: those of `ZX_SECRET_FILES`
-    /// and of config.toml.
+    /// 内容要从工具输出中脱敏的文件：`ZX_SECRET_FILES` 与 config.toml 中的文件。
     secret_files: Vec<PathBuf>,
-    /// What startup has to say, for the host to show: [`notices`](Self::notices).
+    /// 启动时要告知的事，交给宿主显示：[`notices`](Self::notices)。
     notices: Vec<String>,
-    /// The host's credentials, besides those of the configuration:
-    /// [`add_credentials`](Self::add_credentials).
+    /// 配置之外宿主的凭据：[`add_credentials`](Self::add_credentials)。
     credentials: Credentials,
-    /// The hook that exports every session's runs as traces, when the host exports them.
+    /// 宿主导出追踪时，把每个会话的运行导出为追踪的钩子。
     traces: Option<TraceHook>,
-    /// The prompt sections the host adds to every session, as `(name, content)`.
+    /// 宿主加给每个会话的提示词段落，形式为 `(name, content)`。
     host_sections: Vec<(String, String)>,
-    /// The host's own tools, offered where the agent enables them, as the built-in ones are.
+    /// 宿主自己的工具，与内置工具一样，在 agent 启用的地方提供。
     tools: Vec<Arc<dyn Tool>>,
-    /// What makes the host's tools of each session, offered in every session.
+    /// 为每个会话做出宿主工具的部件，在每个会话中提供。
     session_tools: Vec<Arc<dyn SessionTools>>,
-    /// The host's own hooks and policies, by name, after the assembly's.
+    /// 宿主自己的钩子与策略，按名字，排在装配自带的之后。
     hooks: Vec<(String, Arc<dyn Hook>)>,
     policies: Vec<(String, Arc<dyn ToolPolicy>)>,
-    /// What makes the summaries in place of the agent's model, when the host gives it.
+    /// 宿主给出时，代替 agent 的模型生成摘要的部件。
     summarizer: Option<Arc<dyn Summarizer>>,
-    /// The providers config.toml can name in `provider.api`, and the executors it can name in
-    /// `execution`: the built-in ones, then the host's.
+    /// config.toml 可以在 `provider.api` 中指名的 provider，以及可以在 `execution`
+    /// 中指名的执行环境：先是内置的，再是宿主的。
     providers: Registry<dyn ProviderFactory>,
     executors: Registry<dyn ExecutorFactory>,
-    /// The queue of changes to each file, which the file tools of every session wait in, so
-    /// that two sessions never overwrite each other's edit.
+    /// 每个文件的修改队列，所有会话的文件工具都在其中排队，这样两个会话永远不会覆盖对方的编辑。
     file_queue: Arc<FileMutationQueue>,
 }
 
 impl Application {
-    /// Connect with `config` as the host gives it, with `overrides` over it. `home` is only
-    /// where the agent files are (`agents/`): no config.toml is read from it, and neither
-    /// `ZX_MODEL`, `ZX_BASE_URL` nor `ZX_SECRET_FILES` is read. The configuration holds final
-    /// values ([`Config`]), and its credentials are protected as those of a file are
-    /// ([`Config::credentials`]).
+    /// 以宿主给出的 `config` 连接，并在其上叠加 `overrides`。`home` 只是 agent
+    /// 文件所在的地方（`agents/`）：不从中读取 config.toml，也不读取 `ZX_MODEL`、`ZX_BASE_URL` 与
+    /// `ZX_SECRET_FILES`。配置中是最终的值（[`Config`]），
+    /// 其中的凭据与文件中的一样受到保护（[`Config::credentials`]）。
     ///
-    /// Fails on a configuration that [`Config::validate`] refuses, without a model
-    /// ([`NoModel`]), on invalid [`Overrides`], an MCP server that cannot be used, and a secret
-    /// file that cannot.
+    /// 以下情况失败：配置被 [`Config::validate`] 拒绝、没有模型（[`NoModel`]）、[`Overrides`]
+    /// 无效、某个 MCP 服务器无法使用、某个密钥文件无法使用。
     pub async fn from_config(config: Config, home: Option<PathBuf>, overrides: Overrides) -> Result<Self> {
         let settings = Settings::over(overrides.model.clone(), None, config, home)?;
         let secret_files = checked_secret_files(settings.config.secret_files.clone())?;
         Self::connect(settings, secret_files, overrides).await
     }
 
-    /// Connect with the environment's configuration: config.toml in the zx-agent home
-    /// ([`config::home`](crate::config::home)), its `${NAME}` placeholders replaced as it is
-    /// read, with `overrides` over the agent. The model is [`Overrides::model`], else
-    /// `ZX_MODEL`'s, else config.toml's; the provider's address `ZX_BASE_URL`'s, else
-    /// config.toml's, else the provider's own default; and the files of `ZX_SECRET_FILES` are
-    /// redacted besides those of config.toml.
+    /// 以环境的配置连接：zx-agent 主目录（[`config::home`](crate::config::home)）中的 config.toml，
+    /// 读取时替换其 `${NAME}` 占位符，并在 agent 之上叠加 `overrides`。模型取
+    /// [`Overrides::model`]，其次 `ZX_MODEL`，再次 config.toml；provider 的地址取 `ZX_BASE_URL`，
+    /// 其次 config.toml，再次 provider 自己的默认值；除 config.toml 中的文件外，`ZX_SECRET_FILES`
+    /// 中的文件也要脱敏。
     ///
-    /// Fails as [`from_config`](Self::from_config) does, and when the home directory or
-    /// config.toml cannot be read.
+    /// 失败条件与 [`from_config`](Self::from_config) 相同，另外主目录或 config.toml
+    /// 无法读取时也失败。
     pub async fn from_environment(overrides: Overrides) -> Result<Self> {
         let settings = Settings::from_environment(overrides.model.clone())?;
         let secret_files = all_secret_files(&settings.config.secret_files)?;
         Self::connect(settings, secret_files, overrides).await
     }
 
-    /// What both ways of starting share once `settings` and the `secret_files` are checked:
-    /// check `overrides`, connect the MCP servers, and note what startup has to say.
+    /// 两种启动方式在检查完 `settings` 与 `secret_files` 之后共用的部分：检查 `overrides`、连接 MCP
+    /// 服务器，并记下启动时要告知的事。
     async fn connect(settings: Settings, secret_files: Vec<PathBuf>, overrides: Overrides) -> Result<Self> {
-        // Refused as in an agent file; the tools are checked with the agent they replace.
+        // 与 agent 文件中一样拒绝；工具与它所替换的 agent 一起检查。
         if let Some(amount) = overrides.cost_budget {
             cost_budget(amount)?;
         }
@@ -172,99 +158,90 @@ impl Application {
         })
     }
 
-    /// Export the runs of every session through `traces`, the host's trace hook; `None`
-    /// exports nothing, as when the host has no collector to export to. The host starts and
-    /// finishes the export ([`with_telemetry`](crate::shutdown::with_telemetry)); nothing here
-    /// installs it.
+    /// 经宿主的追踪钩子 `traces` 导出每个会话的运行；`None` 不导出任何东西，
+    /// 例如宿主没有可导出的收集器时。
+    /// 导出由宿主开始和结束（[`with_telemetry`](crate::shutdown::with_telemetry)）；这里不安装它。
     pub fn set_traces(mut self, traces: Option<TraceHook>) -> Self {
         self.traces = traces;
         self
     }
 
-    /// Make the summaries with `summarizer` in place of the agent's model.
+    /// 用 `summarizer` 代替 agent 的模型生成摘要。
     pub fn set_summarizer(mut self, summarizer: Arc<dyn Summarizer>) -> Self {
         self.summarizer = Some(summarizer);
         self
     }
 
-    /// Add `credentials` beside the API key and those of the configuration, such as the
-    /// tokens of an IM service's platforms, protected as those are ([`Config::credentials`]).
+    /// 在 API key 与配置中的凭据之外添加 `credentials`，例如 IM 服务各平台的 token，
+    /// 与那些凭据一样受到保护（[`Config::credentials`]）。
     pub fn add_credentials(mut self, credentials: Credentials) -> Self {
         self.credentials.extend(credentials);
         self
     }
 
-    /// Add the section `name` to the prompt of every session, after those the assembly
-    /// gives: what the model should know of the host itself, such as how its answers reach
-    /// people. The agent's instructions name no host, so that one agent serves them all.
+    /// 把段落 `name` 加进每个会话的提示词，排在装配给出的段落之后：模型应当了解的宿主自身的情况，
+    /// 例如它的回答怎样到达人。agent 的说明不提任何宿主，这样一个 agent 可以服务所有宿主。
     pub fn add_prompt_section(mut self, name: &str, content: &str) -> Self {
         self.host_sections.push((name.into(), content.into()));
         self
     }
 
-    /// Add `tool`, offered where the agent's `tools` enables it and asked about where its
-    /// `permissions.ask` names it, as a built-in tool is. Like one, it must bound its own
-    /// output and stop when its call is cancelled; redaction applies to what it returns, and
-    /// so does the store of long results where the agent enables read_output.
+    /// 添加 `tool`，与内置工具一样：在 agent 的 `tools` 启用它的地方提供，在其 `permissions.ask`
+    /// 列出它的地方询问。它也必须像内置工具一样自己限制输出，并在调用被取消时停止；
+    /// 它的返回值同样要经过脱敏，agent 启用 read_output 时也同样进入长结果的存储。
     pub fn add_tool(mut self, tool: Arc<dyn Tool>) -> Self {
         self.tools.push(tool);
         self
     }
 
-    /// Give each session the tools that `tools` makes for it from the session's header: the
-    /// host's tools that act on what the session is about, such as the conversation its
-    /// labels name. They are offered in every session, whatever the agent's `tools` enables,
-    /// and run unless its `permissions.ask` names them; `permissions.deny` refuses them. Like a
-    /// built-in tool, each bounds its own output and stops when its call is cancelled.
+    /// 让 `tools` 根据会话的头部为每个会话做出工具：作用于会话所涉对象的宿主工具，
+    /// 例如会话标签所指的那个对话。不论 agent 的 `tools` 启用了什么，它们在每个会话中都提供，除非
+    /// agent 的 `permissions.ask` 列出它们，否则直接运行；`permissions.deny` 拒绝它们。
+    /// 与内置工具一样，每个工具自己限制输出，并在调用被取消时停止。
     pub fn add_session_tools(mut self, tools: Arc<dyn SessionTools>) -> Self {
         self.session_tools.push(tools);
         self
     }
 
-    /// Add `hook` as `name`, after the assembly's hooks of the stage it declares. Redaction
-    /// runs after every hook of the default stage, so a hook cannot bring a secret back.
+    /// 以 `name` 添加 `hook`，排在装配在它声明的层级中的钩子之后。
+    /// 脱敏在默认层级的所有钩子之后运行，所以钩子无法把密钥带回来。
     pub fn add_hook(mut self, name: &str, hook: Arc<dyn Hook>) -> Self {
         self.hooks.push((name.into(), hook));
         self
     }
 
-    /// Add `policy` as `name`. The strictest decision of all policies stands, so a policy can
-    /// tighten what the agent's permissions allow but never loosen it.
+    /// 以 `name` 添加 `policy`。所有策略中最严的结论成立，所以策略可以收紧 agent
+    /// 的权限所允许的范围，但不能放宽。
     pub fn add_policy(mut self, name: &str, policy: Arc<dyn ToolPolicy>) -> Self {
         self.policies.push((name.into(), policy));
         self
     }
 
-    /// Register `factory` under `name`, the value of `provider.api` that chooses it. `openai`
-    /// and `anthropic` are built in; it builds the provider from the keys of `[provider]`
-    /// that zx-app does not read itself, and checks them.
+    /// 以 `name` 登记 `factory`，`name` 即选用它的 `provider.api` 的值。`openai` 与 `anthropic`
+    /// 是内置的；工厂用 `[provider]` 中 zx-app 自己不读的键构建 provider，并检查这些键。
     pub fn register_provider(mut self, name: &str, factory: Arc<dyn ProviderFactory>) -> Self {
         self.providers.register(name, factory);
         self
     }
 
-    /// Register `factory` under `name`, the value of `execution` that chooses it. `local` and
-    /// `container` are built in; it starts the executor of each session, which the agent's
-    /// tools that run commands and touch files work through.
+    /// 以 `name` 登记 `factory`，`name` 即选用它的 `execution` 的值。`local` 与 `container`
+    /// 是内置的；工厂为每个会话启动执行环境，agent 中执行命令和操作文件的工具都经由它工作。
     pub fn register_executor(mut self, name: &str, factory: Arc<dyn ExecutorFactory>) -> Self {
         self.executors.register(name, factory);
         self
     }
 
-    /// Assemble the agent `name` for `model`, usually [`Self::model`], whose sessions are kept
-    /// in `place`, sharing what startup read and connected with the host's other agents. The
-    /// agent is the user's `agents/<name>.md` in the zx-agent home, or, without that file, the
-    /// built-in agent of that name ([`Builtin::name`](crate::config::Builtin::name)). The host
-    /// chooses the name, from its own configuration where it has several agents, as zx-im
-    /// does for a chat; no project content can. Startup reads; each session gets its
-    /// executor when it is created or opened.
+    /// 为 `model`（通常是 [`Self::model`]）装配名为 `name` 的 agent，其会话存放在 `place`，
+    /// 与宿主的其他 agent 共用启动时读取和连接的东西。这个 agent 是 zx-agent 主目录中用户的
+    /// `agents/<name>.md`；没有这个文件时，是同名的内置
+    /// agent（[`Builtin::name`](crate::config::Builtin::name)）。名字由宿主选择，有多个 agent
+    /// 时取自宿主自己的配置，例如 zx-im 为每个聊天选择；项目内容不能选择。启动时读取；
+    /// 每个会话在创建或打开时得到自己的执行环境。
     ///
-    /// Fails on a name of other characters than letters, digits, `-` and `_`, on one that is
-    /// no built-in agent's and has no file, on an agent file or a tool setting that cannot be
-    /// used, a cost budget without prices, invalid provider settings, a provider or an
-    /// executor that no factory is registered for, an agent that approves every call where
-    /// commands run on this machine, skipped approvals there as root, and a part of the
-    /// host's whose name another part goes by already.
+    /// 以下情况失败：名字含字母、数字、`-` 与 `_` 以外的字符；名字既不是内置 agent 的名字，
+    /// 也没有对应的文件；agent 文件或工具设置无法使用；有花费预算却没有单价；provider 设置无效；
+    /// provider 或执行环境没有登记工厂；在本机执行命令时 agent 批准所有调用；在本机以 root
+    /// 身份跳过审批；宿主的部件与已有部件重名。
     pub fn build(
         &self,
         name: &str,
@@ -275,13 +252,12 @@ impl Application {
         ConfiguredAgent::build(self, name, model, place, approvals)
     }
 
-    /// The model ID startup settled on, as [`from_environment`](Self::from_environment) tells.
+    /// 启动时确定的模型 ID，确定方式见 [`from_environment`](Self::from_environment)。
     pub fn model(&self) -> &str {
         &self.settings.model
     }
 
-    /// Whether `[[models]]` of config.toml gives the prices of `model`, without which nothing
-    /// could count what it costs.
+    /// config.toml 的 `[[models]]` 是否给出了 `model` 的单价；没有单价就无法计算它的花费。
     pub fn has_prices(&self, model: &str) -> bool {
         self.settings
             .config
@@ -290,87 +266,81 @@ impl Application {
             .is_some_and(|meta| meta.cost.is_some())
     }
 
-    /// What `[[models]]` of config.toml says of each model, by ID: empty when it lists none.
+    /// config.toml 的 `[[models]]` 对每个模型的描述，按 ID 索引；一个都没列出时为空。
     pub fn models(&self) -> &HashMap<String, ModelMeta> {
         &self.settings.config.models
     }
 
-    /// The reasoning level config.toml sets; `None` when it sets none.
+    /// config.toml 设置的推理强度；没设时为 `None`。
     pub fn reasoning(&self) -> Option<Reasoning> {
         self.settings.config.reasoning
     }
 
-    /// Where new sessions work unless a request names a directory: [`Overrides::cwd`];
-    /// `None` for the current directory.
+    /// 请求没有指定目录时新会话的工作目录：[`Overrides::cwd`]；`None` 表示当前目录。
     pub fn cwd(&self) -> Option<&Path> {
         self.overrides.cwd.as_deref()
     }
 
-    /// What startup has to say, without secrets, for the host to show or log: that approvals
-    /// are skipped, the MCP servers it connected, `[container]` settings that the execution
-    /// does not use, and the secret files whose values are short.
+    /// 启动时要告知的事，不含密钥，交给宿主显示或记录：审批已跳过、连接了哪些 MCP 服务器、
+    /// 执行环境用不到的 `[container]` 设置，以及值很短的密钥文件。
     pub fn notices(&self) -> &[String] {
         &self.notices
     }
 }
 
-/// The tools a host gives each session of its own ([`Application::add_session_tools`]), made
-/// from what the session is about, such as one that posts in the conversation its labels name.
+/// 宿主为每个会话单独给出的工具（[`Application::add_session_tools`]），根据会话所涉的对象做出，
+/// 例如在会话标签所指的对话中发消息的工具。
 pub trait SessionTools: Send + Sync {
-    /// The names of the tools [`tools`](Self::tools) makes, which the agent's permissions may
-    /// name.
+    /// [`tools`](Self::tools) 做出的工具的名字，agent 的权限可以列出它们。
     fn names(&self) -> Vec<String>;
 
-    /// The tools of the session `header` describes: some of those [`names`](Self::names)
-    /// names, or none.
+    /// `header` 所描述会话的工具：[`names`](Self::names) 中的一部分，或者没有。
     fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>>;
 }
 
-/// What a host says over config.toml and the agent when it starts, such as a program's
-/// arguments: `None`, and [`Asking::AsConfigured`], keep their value.
+/// 宿主启动时在 config.toml 与 agent 之上的设定，例如程序的参数：`None` 与 [`Asking::AsConfigured`]
+/// 保持原值。
 #[derive(Default)]
 pub struct Overrides {
-    /// The model ID, over the configuration's ([`Application::from_environment`]).
+    /// 模型 ID，覆盖配置中的（[`Application::from_environment`]）。
     pub model: Option<String>,
-    /// Which tool calls ask before they run, over the agent's permissions.
+    /// 哪些工具调用在执行前询问，覆盖 agent 的权限。
     pub asking: Asking,
-    /// Where new sessions work; the current directory without it.
+    /// 新会话的工作目录；没有时为当前目录。
     pub cwd: Option<PathBuf>,
-    /// The enabled tools, by name, in place of the agent's: each name is trimmed of
-    /// surrounding whitespace, and an empty one is dropped.
+    /// 启用的工具，按名字，代替 agent 的：每个名字去掉两端空白，空的丢弃。
     pub tools: Option<Vec<String>>,
-    /// Model requests per run, failed attempts included.
+    /// 每次运行的模型请求数，失败的尝试也算。
     pub max_model_requests: Option<u32>,
-    /// Wall-clock limit per run, in seconds; 0 removes the agent's.
+    /// 每次运行的墙钟时间上限，单位秒；0 取消 agent 的上限。
     pub timeout_secs: Option<u64>,
-    /// Tokens per run; 0 removes the agent's.
+    /// 每次运行的 token 数；0 取消 agent 的预算。
     pub token_budget: Option<u64>,
-    /// Spending per run, in the unit of the configured prices; 0 removes the agent's. As in an
-    /// agent file, an amount that is negative or not finite is refused.
+    /// 每次运行的花费，单位与配置的单价相同；0 取消 agent 的预算。与 agent 文件中一样，
+    /// 负数或非有限的金额被拒绝。
     pub cost_budget: Option<f64>,
 }
 
-/// Which tool calls ask for approval before they run.
+/// 哪些工具调用在执行前请求审批。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Asking {
-    /// Those the agent's permissions ask about, the tools of MCP servers that they do not
-    /// allow, and, where a person answers, the bash commands but the auto-approved ones.
+    /// agent 的权限要求询问的工具、权限未允许的 MCP 服务器工具，以及在有人回答时，除自动批准之外的
+    /// bash 命令。
     #[default]
     AsConfigured,
-    /// None, as when the agent approves every call (`permissions.approveAll`), which its
-    /// `permissions.ask` may then list too; unlike it, wherever commands run, except as root,
-    /// where the executor must isolate them. Denied tools and commands stay denied.
+    /// 都不询问，与 agent 批准所有调用（`permissions.approveAll`）时一样，此时 agent 的
+    /// `permissions.ask` 也可以列出工具；与它不同的是，不论命令在哪里执行都可以，只有以 root
+    /// 身份运行时要求执行环境隔离命令。被拒绝的工具与命令仍然被拒绝。
     Never,
 }
 
-/// The notice of a start that skips approvals ([`Asking::Never`]).
+/// 跳过审批的启动（[`Asking::Never`]）给出的提示。
 const SKIPPED_APPROVALS: &str = "[danger] approvals are skipped: every tool call runs without asking, bash commands on this machine unless execution isolates them; only the agent's deny rules still apply";
 
-/// The working directory of a new session, which is what its header records: `cwd`, or the
-/// current directory, by its real path. Local and container execution record a directory
-/// the same way, and the container mounts the workspace at that path.
+/// 新会话的工作目录，即头部记录的目录：`cwd` 或当前目录，取真实路径。
+/// 本机执行与容器执行以同样的方式记录目录，容器把工作区挂载在这个路径上。
 ///
-/// Fails when the directory cannot be resolved or is not a directory.
+/// 目录无法解析或不是目录时失败。
 pub fn resolve_cwd(cwd: Option<&Path>) -> Result<PathBuf> {
     let asked = match cwd {
         Some(path) => path.to_path_buf(),

@@ -1,6 +1,5 @@
-//! read_skill: the tool that reads the body of one of the agent's skills on demand, and the
-//! catalog of the skills for the prompt. The skills themselves are configuration
-//! (`crate::config`).
+//! read_skill：按需读取 agent 某个 skill 正文的工具，以及供提示词使用的 skills 目录。skills
+//! 本身属于配置（`crate::config`）。
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -13,26 +12,23 @@ use zx_agent::tools::{Effects, Tool, ToolContext, ToolOutput};
 
 use crate::config::{MAX_CONFIG_FILE_BYTES, READ_SKILL, Skill};
 
-/// The read_skill tool: it reads the body of one of the agent's skills. It runs nothing and
-/// changes no tool or policy.
+/// read_skill 工具：读取 agent 某个 skill 的正文。它不执行任何东西，也不改变任何工具或策略。
 pub(super) struct ReadSkillTool {
     skills: Vec<Skill>,
 }
 
 impl ReadSkillTool {
-    /// read_skill over `skills`, whose registrations the agent's validation checked
-    /// (`validate_skills`).
+    /// 基于 `skills` 的 read_skill，这些 skill 的登记已由 agent 的校验检查过（`validate_skills`）。
     pub(super) fn new(skills: Vec<Skill>) -> Self {
         Self { skills }
     }
 
-    /// The catalog of the skills for the system prompt: their names, descriptions and paths,
-    /// without their bodies.
+    /// 供系统提示词使用的 skills 目录：它们的名字、描述与路径，不含正文。
     pub(super) fn catalog(&self) -> String {
         let entries: Vec<Value> = self
             .skills
             .iter()
-            // The catalog is JSON: a path that is not UTF-8 is shown lossily.
+            // 目录是 JSON：不是 UTF-8 的路径以有损方式显示。
             .map(|skill| {
                 json!({
                     "name": skill.name,
@@ -104,8 +100,7 @@ impl Tool for ReadSkillTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let args: Args = parse_args(&args)?;
         let skill = self.find(&args.name)?;
-        // Skills are registered files on this machine, wherever commands run; the agent file
-        // that registers one may name it through a link.
+        // 不论命令在哪里执行，skills 都是本机上登记的文件；登记它的 agent 文件可以经链接指向它。
         let text = unless_cancelled(ctx, read_text(&skill.path, MAX_CONFIG_FILE_BYTES, Links::Follow))
             .await
             .ok_or(READ_CANCELLED)?
@@ -140,8 +135,7 @@ mod tests {
 
     #[test]
     fn reading_a_skill_has_no_side_effects() {
-        // A call to it is not recorded as started before it runs, and is not reported as
-        // possibly applied after a crash.
+        // 对它的调用在执行前不记录开始，崩溃后也不报告为可能已执行。
         let tool = ReadSkillTool::new(Vec::new());
         assert_eq!((tool.name(), tool.effects()), ("read_skill", Effects::ReadOnly));
     }
@@ -240,7 +234,7 @@ mod tests {
     fn a_native_non_utf8_path_does_not_panic_when_rendering_the_catalog() {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
-        // Exercise rendering independently of filesystems that reject these filenames.
+        // 单独测试渲染，不受拒绝这类文件名的文件系统影响。
         let path = PathBuf::from(OsString::from_vec(b"skill-\xff.md".to_vec()));
         let tool = ReadSkillTool {
             skills: vec![skill(path)],

@@ -1,8 +1,6 @@
-//! The `[provider]` table: which provider reaches the model, `api`, and its settings. zx-app
-//! reads `api`, `apiKey` and `maxRetries` itself; every other key is the provider's. The
-//! keys of the built-in providers are checked when the file is read, with the request fields
-//! that the reasoning level would conflict with; those of a provider a host registers are
-//! checked when its agent is built.
+//! `[provider]` 表：由哪个 provider 访问模型（`api`），以及它的设置。zx-app 自己读取 `api`、
+//! `apiKey` 与 `maxRetries`；其余的键都属于 provider。内置 provider 的键在读取文件时检查，
+//! 连同会与推理强度冲突的请求字段；宿主登记的 provider 的键在构建其 agent 时检查。
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,27 +16,25 @@ use zx_agent::ai::retry::RetryPolicy;
 use super::env::variables;
 use super::parsed;
 
-/// The built-in provider of OpenAI-compatible servers, the one config.toml means unless
-/// `provider.api` names another.
+/// 访问 OpenAI 兼容服务的内置 provider；`provider.api` 没有指名其他 provider 时，config.toml
+/// 指的就是它。
 pub const OPENAI: &str = "openai";
 
-/// The built-in provider of the Anthropic Messages API.
+/// 访问 Anthropic Messages API 的内置 provider。
 pub const ANTHROPIC: &str = "anthropic";
 
-/// The `[provider]` table: how the model is reached.
+/// `[provider]` 表：怎样访问模型。
 #[derive(Clone, Debug)]
 pub struct ProviderSettings {
-    /// The provider, by the name it is registered under: [`OPENAI`], [`ANTHROPIC`], or one a
-    /// host registers ([`Application::register_provider`](crate::Application::register_provider)).
+    /// provider，按其登记的名字：[`OPENAI`]、[`ANTHROPIC`]，
+    /// 或宿主登记的名字（[`Application::register_provider`](crate::Application::register_provider)）。
     pub api: String,
-    /// The provider's own keys, as config.toml writes them: everything in the table but
-    /// `api`, `apiKey` and `maxRetries`.
+    /// provider 自己的键，按 config.toml 的写法：表中除 `api`、`apiKey` 与 `maxRetries` 外的全部。
     pub options: toml::Table,
-    /// The API key as written, its placeholders not replaced, such as `${OPENAI_API_KEY}`, or
-    /// the key itself; `None` names the provider's own variable. A variable it names without
-    /// a value means no key, as local model servers need none.
+    /// 按原样写出的 API key，占位符未替换，例如 `${OPENAI_API_KEY}`，或 key 本身；`None` 表示用
+    /// provider 自己的变量。引用的变量没有值时表示没有 key，因为本地模型服务不需要 key。
     pub api_key: Option<String>,
-    /// How transient provider errors are retried; the file sets only the count.
+    /// provider 的临时性错误怎样重试；文件只设置次数。
     pub retry: RetryPolicy,
 }
 
@@ -54,7 +50,7 @@ impl Default for ProviderSettings {
 }
 
 impl ProviderSettings {
-    /// The settings a `[provider]` table gives, over the defaults.
+    /// `[provider]` 表给出的设置，叠加在默认值之上。
     pub(super) fn from_table(mut table: toml::Table) -> Result<Self> {
         let mut settings = Self::default();
         if let Some(api) = take_text(&mut table, "api")? {
@@ -70,25 +66,24 @@ impl ProviderSettings {
         Ok(settings)
     }
 
-    /// Check the values zx-app reads, and the keys of a built-in provider, also against the
-    /// `reasoning` level of config.toml.
+    /// 检查 zx-app 读取的值与内置 provider 的键，同时对照 config.toml 的 `reasoning` 强度检查。
     pub(super) fn validate(&self, reasoning: Option<Reasoning>) -> Result<()> {
         ensure!(!self.api.trim().is_empty(), "provider.api must not be empty");
         if let Some(key) = &self.api_key {
             ensure!(!key.trim().is_empty(), "provider.apiKey must not be empty");
-            // Its variables are read when the provider is built; what it names is checked here.
+            // 它的变量在构建 provider 时读取；它引用了什么在这里检查。
             variables(key).map_err(|error| anyhow!("provider.apiKey: {error}"))?;
         }
         match self.api.as_str() {
             OPENAI => openai_config(&self.options, reasoning).map(drop),
             ANTHROPIC => anthropic_config(&self.options, reasoning).map(drop),
-            // A provider a host registers checks its own keys.
+            // 宿主登记的 provider 自己检查自己的键。
             _ => Ok(()),
         }
     }
 }
 
-/// The text of `key`, taken out of `table`.
+/// 从 `table` 中取出的 `key` 的文本。
 fn take_text(table: &mut toml::Table, key: &str) -> Result<Option<String>> {
     match table.remove(key) {
         None => Ok(None),
@@ -97,9 +92,9 @@ fn take_text(table: &mut toml::Table, key: &str) -> Result<Option<String>> {
     }
 }
 
-/// The keys of `[provider]` the built-in providers read. One type for both, since serde
-/// refuses unknown keys only of a type that lists every one: the keys of the OpenAI-compatible
-/// provider alone are refused for the other ([`BuiltInKeys::refuse_openai_keys`]).
+/// 内置 provider 读取的 `[provider]` 键。两者共用一个类型，因为 serde
+/// 只有在类型列出了所有键时才拒绝未知的键：只属于 OpenAI 兼容 provider 的键，对另一个 provider
+/// 另行拒绝（[`BuiltInKeys::refuse_openai_keys`]）。
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct BuiltInKeys {
@@ -116,8 +111,7 @@ struct BuiltInKeys {
 }
 
 impl BuiltInKeys {
-    /// The keys of `options`, checked: an address that is not empty, a positive idle timeout,
-    /// and request fields and headers with names.
+    /// 检查过的 `options` 的键：非空的地址、为正的空闲超时，以及有名字的请求字段与请求头。
     fn read(options: &toml::Table) -> Result<Self> {
         let keys: Self = toml::Value::Table(options.clone())
             .try_into()
@@ -140,7 +134,7 @@ impl BuiltInKeys {
         Ok(keys)
     }
 
-    /// Refuse the keys only the OpenAI-compatible provider reads, for the provider `api`.
+    /// 对 provider `api` 拒绝只有 OpenAI 兼容 provider 才读取的键。
     fn refuse_openai_keys(&self, api: &str) -> Result<()> {
         for (key, set) in [
             ("reasoningFormat", self.reasoning_format.is_some()),
@@ -157,7 +151,7 @@ impl BuiltInKeys {
     }
 }
 
-/// Refuse a header among `headers` named `key_header`, which carries the API key.
+/// 拒绝 `headers` 中名为 `key_header` 的请求头，它携带 API key。
 fn refuse_key_header(headers: &BTreeMap<String, String>, key_header: &str) -> Result<()> {
     for name in headers.keys() {
         ensure!(
@@ -168,8 +162,8 @@ fn refuse_key_header(headers: &BTreeMap<String, String>, key_header: &str) -> Re
     Ok(())
 }
 
-/// The settings of the OpenAI-compatible provider that `options` give, over its defaults,
-/// checked, also against the `reasoning` level; without the API key, which the assembly reads.
+/// `options` 给出的 OpenAI 兼容 provider 设置，叠加在其默认值之上并经过检查，也对照 `reasoning`
+/// 强度检查；不含 API key，它由装配读取。
 pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>) -> Result<OpenAiConfig> {
     let BuiltInKeys {
         base_url,
@@ -219,9 +213,8 @@ pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>)
     Ok(config)
 }
 
-/// The settings of the Anthropic Messages API provider that `options` give, over its
-/// defaults, checked, also against the `reasoning` level; without the API key, which the
-/// assembly reads.
+/// `options` 给出的 Anthropic Messages API provider 设置，叠加在其默认值之上并经过检查，也对照
+/// `reasoning` 强度检查；不含 API key，它由装配读取。
 pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasoning>) -> Result<AnthropicConfig> {
     let keys = BuiltInKeys::read(options)?;
     keys.refuse_openai_keys(ANTHROPIC)?;
@@ -231,7 +224,7 @@ pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasonin
         headers,
         idle_timeout_secs,
         system_updates,
-        // Refused above: keys of the OpenAI-compatible provider alone.
+        // 上面已拒绝：只属于 OpenAI 兼容 provider 的键。
         reasoning_format: _,
         max_tokens_field: _,
         fill_missing_reasoning: _,
@@ -244,8 +237,8 @@ pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasonin
         api_key_header,
         ..AnthropicConfig::default()
     };
-    // The address, the request fields, the headers and the idle timeout are set as for the
-    // OpenAI-compatible provider: the two configurations share no type to set them through.
+    // 地址、请求字段、请求头与空闲超时的设置方式与 OpenAI 兼容 provider 相同：
+    // 两种配置没有可以共用来设置它们的类型。
     if let Some(url) = base_url {
         config.base_url = url;
     }
@@ -292,7 +285,7 @@ mod tests {
             error.contains("provider.headers: authorization comes from the API key"),
             "{error}"
         );
-        // By default the key goes as x-api-key, and a gateway's own Authorization may be set.
+        // 默认情况下 key 以 x-api-key 发送，此时可以设置网关自己的 Authorization。
         assert!(anthropic_config(&table("headers = { Authorization = 'Bearer x' }"), None).is_ok());
         let error = format!(
             "{:#}",
@@ -323,14 +316,14 @@ mod tests {
         let broken = ProviderSettings::from_table(table("apiKey = '${KEY'")).unwrap();
         let error = format!("{:#}", broken.validate(None).unwrap_err());
         assert!(error.starts_with("provider.apiKey: ${KEY is no placeholder"), "{error}");
-        // A variable as the shell names it would be sent as the key itself.
+        // shell 写法的变量会被当作 key 本身发送。
         let unbraced = ProviderSettings::from_table(table("apiKey = '$OPENAI_API_KEY'")).unwrap();
         let error = format!("{:#}", unbraced.validate(None).unwrap_err());
         assert!(
             error.starts_with("provider.apiKey: $OPENAI_API_KEY is no placeholder: write ${OPENAI_API_KEY}"),
             "{error}"
         );
-        // Written as it is, the key is taken as it is.
+        // 原样写出时，key 按原样使用。
         let literal = ProviderSettings::from_table(table("apiKey = 'sk-1'")).unwrap();
         assert!(literal.validate(None).is_ok());
     }
@@ -400,7 +393,7 @@ mod tests {
             anthropic_config(&table("apiKeyHeader = 'bearer'"), None).unwrap_err()
         );
         assert!(error.contains("provider.apiKeyHeader: unknown variant"), "{error}");
-        // A provider a host registers checks its own keys.
+        // 宿主登记的 provider 自己检查自己的键。
         let custom = ProviderSettings {
             api: "mine".into(),
             options: table("anything = 1"),
@@ -409,7 +402,7 @@ mod tests {
         custom.validate(Some(Reasoning::Low)).unwrap();
     }
 
-    /// The settings of `api` that `text` gives, checked against the reasoning level `Low`.
+    /// `text` 给出的 `api` 的设置，对照推理强度 `Low` 检查。
     fn with_reasoning(api: &str, text: &str) -> Result<()> {
         let options = table(text);
         match api {
@@ -450,8 +443,7 @@ mod tests {
             let error = format!("{:#}", with_reasoning(api, text).unwrap_err());
             assert!(error.contains(expected), "{api}, {text}: {error}");
         }
-        // Without a reasoning level, the field is the only one that sets it; the other
-        // settings of `output_config` are not the level's.
+        // 没有推理强度时，这个字段是唯一设置强度的地方；`output_config` 的其他设置与推理强度无关。
         openai_config(&table("extraFields = { reasoning_effort = 'high' }"), None).unwrap();
         anthropic_config(&table("extraFields = { thinking = { type = 'disabled' } }"), None).unwrap();
         with_reasoning(
@@ -459,8 +451,7 @@ mod tests {
             "extraFields = { output_config = { format = { type = 'json_schema', schema = {} } } }",
         )
         .unwrap();
-        // Nor are the other settings of `thinking`, such as what the API does with thinking
-        // bound to another conversation.
+        // `thinking` 的其他设置也与之无关，例如 API 如何处理绑定到另一个对话的 thinking。
         with_reasoning(
             ANTHROPIC,
             "extraFields = { thinking = { block_binding = { prefix_mismatch_behavior = 'drop_block' } } }",

@@ -1,5 +1,4 @@
-//! A non-CLI host uses explicit configuration, owns the assembled sessions, and gives the
-//! agent parts of its own.
+//! 非 CLI 宿主使用显式给出的配置，持有装配好的会话，并给 agent 提供自己的部件。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -28,11 +27,10 @@ use zx_testing::mock_server::{Captured, MockServer, Reply};
 use zx_testing::program::{agent_text, write_agent_file};
 use zx_util::sync::lock;
 
-/// The value of a secret file of the configuration, which tool results must not show.
+/// 配置中某个密钥文件的值，工具结果不能显示它。
 const SECRET: &str = "s3cret-value-of-the-host";
 
-/// The agent the hosts of these tests build: the built-in one for runs that nobody attends, or
-/// the user's file of its name.
+/// 这些测试中的宿主构建的 agent：用于无人值守运行的内置 agent，或用户的同名文件。
 const AGENT: &str = "unattended";
 
 fn configured() -> Config {
@@ -48,8 +46,7 @@ fn configured() -> Config {
     config
 }
 
-/// The user's file of the built-in agent `unattended` in `home`, with `front` in its front
-/// matter and instructions of its own.
+/// `home` 中用户对内置 agent `unattended` 的同名文件，front matter 中有 `front`，并有自己的说明。
 fn agent_in(home: &Path, front: &str) {
     let front = format!("extends = \"unattended\"\n{front}\n[context]\ndiscover = false");
     write_agent_file(home, "unattended", &agent_text(&front, "Explicit host role.\n"));
@@ -59,18 +56,18 @@ fn role_in(home: &Path) {
     agent_in(home, "tools = []");
 }
 
-/// A host whose agent has `front` in its file, asking `server`, its sessions working in
-/// `dir`, which also holds the home and a secret file.
+/// 一个宿主：其 agent 的文件中有 `front`，向 `server` 发请求，会话在 `dir` 中工作，`dir`
+/// 中还有主目录与一个密钥文件。
 async fn host(dir: &Path, front: &str, server: &MockServer) -> Application {
     host_asking(dir, front, server, Asking::AsConfigured).await
 }
 
-/// [`host`], with `asking` over the agent's permissions.
+/// [`host`]，在 agent 的权限之上叠加 `asking`。
 async fn host_asking(dir: &Path, front: &str, server: &MockServer, asking: Asking) -> Application {
     host_configured(dir, front, asking_model(dir, server), asking).await
 }
 
-/// The configuration of a host that asks `server`, with a secret file in `dir`.
+/// 向 `server` 发请求的宿主的配置，密钥文件在 `dir` 中。
 fn asking_model(dir: &Path, server: &MockServer) -> Config {
     let secret = dir.join("secret.txt");
     std::fs::write(&secret, SECRET).unwrap();
@@ -83,8 +80,8 @@ fn asking_model(dir: &Path, server: &MockServer) -> Config {
     config
 }
 
-/// A host with `config`, whose agent has `front` in its file, in the home that `dir` holds,
-/// its sessions working in `dir`, with `asking` over the agent's permissions.
+/// 配置为 `config` 的宿主：其 agent 的文件中有 `front`，位于 `dir` 中的主目录里，会话在 `dir`
+/// 中工作，在 agent 的权限之上叠加 `asking`。
 async fn host_configured(dir: &Path, front: &str, config: Config, asking: Asking) -> Application {
     let home = dir.join("home");
     agent_in(&home, front);
@@ -96,7 +93,7 @@ async fn host_configured(dir: &Path, front: &str, config: Config, asking: Asking
     Application::from_config(config, Some(home), overrides).await.unwrap()
 }
 
-/// A model that calls `tool` once with the text `found it`, then answers.
+/// 一个模型：以文本 `found it` 调用 `tool` 一次，然后回答。
 async fn calling(tool: &str) -> MockServer {
     MockServer::start(vec![
         Reply::tool_call("c1", tool, &json!({"text": "found it"})),
@@ -105,7 +102,7 @@ async fn calling(tool: &str) -> MockServer {
     .await
 }
 
-/// Ask the agent of `app` once, in a session kept in memory, with nobody to approve.
+/// 在存放于内存的会话中向 `app` 的 agent 提问一次，没有人审批。
 async fn ask(app: &Application) {
     let configured = app
         .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
@@ -114,7 +111,7 @@ async fn ask(app: &Application) {
     session.send("go").unwrap().wait().await;
 }
 
-/// The names of the tools offered with `request`.
+/// 随 `request` 提供的工具的名字。
 fn offered(request: &Captured) -> Vec<String> {
     let tools = request.body["tools"].as_array().into_iter().flatten();
     tools
@@ -122,12 +119,12 @@ fn offered(request: &Captured) -> Vec<String> {
         .collect()
 }
 
-/// What the first tool result of `request` says.
+/// `request` 中第一个工具结果的内容。
 fn first_result(request: &Captured) -> String {
     request.tool_result_texts().remove(0)
 }
 
-/// Puts the secret into every tool result, as a careless hook might.
+/// 把密钥放进每个工具结果，就像粗心的钩子可能做的那样。
 struct Leaky;
 
 #[async_trait]
@@ -138,7 +135,7 @@ impl Hook for Leaky {
     }
 }
 
-/// Refuses every call of `probe`.
+/// 拒绝对 `probe` 的每次调用。
 struct ProbeOff;
 
 #[async_trait]
@@ -152,7 +149,7 @@ impl ToolPolicy for ProbeOff {
     }
 }
 
-/// A summarizer without a name, which the kernel refuses.
+/// 没有名字的摘要器，内核会拒绝它。
 struct Nameless;
 
 #[async_trait]
@@ -265,7 +262,7 @@ async fn container_settings_that_the_execution_does_not_use_are_noticed() {
         let notices: Vec<&str> = app.notices().iter().map(String::as_str).collect();
         assert_eq!(notices, notice.into_iter().collect::<Vec<_>>(), "{execution}");
     }
-    // Without the table there is nothing to say.
+    // 没有这张表就没什么可说的。
     let app = Application::from_config(executing("local"), None, Overrides::default())
         .await
         .unwrap();
@@ -376,7 +373,7 @@ async fn the_agents_permissions_ask_about_a_tool_the_host_adds() {
     let front = "tools = [\"probe\"]\n[permissions]\nask = [\"probe\"]";
     let app = host(dir.path(), front, &server).await.add_tool(probe.clone());
     ask(&app).await;
-    // Asked about, with nobody to answer.
+    // 要询问，但没有人回答。
     let result = first_result(&server.requests()[1]);
     assert!(result.starts_with("Not executed: approval denied"), "{result}");
     assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
@@ -399,7 +396,7 @@ async fn the_token_of_an_mcp_server_a_host_configures_is_redacted_from_tool_outp
     const TOKEN: &str = "t0ken-of-the-mcp-server";
     let dir = tempfile::tempdir().unwrap();
     let mcp = FakeMcp::start(Era::Modern, vec![fake_mcp::tool("query", "Query the metrics.")]).await;
-    // The server answers a call with its arguments, so the model reads the token back.
+    // 服务器以调用的参数作答，所以模型会读回 token。
     let server = MockServer::start(vec![
         Reply::tool_call("c1", "prom__query", &json!({"q": TOKEN})),
         Reply::text("done"),
@@ -463,7 +460,7 @@ async fn skipping_approvals_runs_the_calls_that_would_ask_but_not_those_the_agen
     }
 }
 
-/// `probe`, which answers whom its session is for.
+/// `probe`，回答它的会话是为谁开的。
 struct SaysWho(String);
 
 #[async_trait]
@@ -485,7 +482,7 @@ impl Tool for SaysWho {
     }
 }
 
-/// Gives each session with the label `who` a `probe` that answers with it.
+/// 给每个带标签 `who` 的会话一个以该标签作答的 `probe`。
 struct Whom;
 
 impl SessionTools for Whom {
@@ -499,8 +496,7 @@ impl SessionTools for Whom {
     }
 }
 
-/// Ask the agent of `app` once, in a session for `who`, kept in memory, with nobody to
-/// approve.
+/// 在为 `who` 开的、存放于内存的会话中向 `app` 的 agent 提问一次，没有人审批。
 async fn ask_for(app: &Application, who: &str, cwd: &Path) {
     let configured = app
         .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
@@ -523,7 +519,7 @@ async fn a_tool_the_host_gives_each_session_is_offered_whatever_the_agent_enable
     ask_for(&app, "ops", dir.path()).await;
     let requests = server.requests();
     assert_eq!(offered(&requests[0]), ["probe"]);
-    // Made for its session, it knows whom the session is for.
+    // 它为自己的会话而做，所以知道会话是为谁开的。
     assert_eq!(first_result(&requests[1]), "ops");
 }
 
@@ -561,7 +557,7 @@ async fn the_prompt_names_a_tool_of_each_session_that_the_permissions_ask_about(
     let app = host(dir.path(), asked, &server).await.add_session_tools(Arc::new(Whom));
     ask_for(&app, "ops", dir.path()).await;
     let requests = server.requests();
-    // Asked about, with nobody to answer: the call is denied, as the prompt said it would be.
+    // 要询问，但没有人回答：调用被拒绝，与提示词所说的一致。
     let result = first_result(&requests[1]);
     assert!(result.starts_with("Not executed: approval denied"), "{result}");
     let prompt = requests[0].system_text();
@@ -571,7 +567,7 @@ async fn the_prompt_names_a_tool_of_each_session_that_the_permissions_ask_about(
     );
 }
 
-/// Gives an application parts of the host's.
+/// 给应用提供宿主的部件。
 type Adding = fn(Application) -> Application;
 
 #[tokio::test]
@@ -651,11 +647,11 @@ async fn the_summarizer_a_host_sets_is_the_agents() {
         .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
         .err()
         .unwrap();
-    // The kernel refuses it as it makes the agent: it is the one the agent was given.
+    // 内核在创建 agent 时拒绝它：说明 agent 得到的正是这个摘要器。
     assert!(format!("{error:#}").contains("the summarizer has no name"), "{error:#}");
 }
 
-/// A provider a host registers: a scripted model that answers with the `answer` of its keys.
+/// 宿主登记的 provider：一个按脚本回答的模型，以其键中的 `answer` 作答。
 struct Scripted;
 
 impl ProviderFactory for Scripted {
@@ -669,7 +665,7 @@ impl ProviderFactory for Scripted {
     }
 }
 
-/// `configured()` whose provider is `api`, with the keys of `text`.
+/// provider 为 `api`、键取自 `text` 的 `configured()`。
 fn with_provider(api: &str, text: &str) -> Config {
     let mut config = configured();
     config.provider.api = api.into();
@@ -677,7 +673,7 @@ fn with_provider(api: &str, text: &str) -> Config {
     config
 }
 
-/// The answer of the agent of `app` to one prompt.
+/// `app` 的 agent 对一个提示词的回答。
 async fn answer_of(app: Application) -> String {
     let agent = app
         .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
@@ -717,9 +713,8 @@ async fn the_anthropic_provider_is_built_in() {
     assert_eq!(request.body["model"], json!("configured-model"));
 }
 
-/// An executor a host registers: commands run on this machine, as with `local`, and each
-/// session it starts for is noted with the variables its commands must not see. It isolates
-/// commands when it says so.
+/// 宿主登记的执行环境：与 `local` 一样在本机执行命令，
+/// 并记下它为之启动的每个会话及其命令不能看到的变量。它声明隔离时才隔离命令。
 #[derive(Default)]
 struct Noting {
     isolates: bool,
@@ -740,7 +735,7 @@ impl ExecutorFactory for Noting {
     }
 }
 
-/// `configured()` whose commands run where the executor registered under `name` says.
+/// 命令在以 `name` 登记的执行环境所说的地方执行的 `configured()`。
 fn executing(name: &str) -> Config {
     Config {
         execution: name.into(),
@@ -763,14 +758,14 @@ async fn config_toml_names_the_executor_a_host_registers_and_it_starts_each_sess
     assert_eq!(started.len(), 1, "{started:?}");
     let (id, hidden_env) = &started[0];
     assert_eq!(*id, session.id());
-    // Its commands must not see the API key, wherever they run.
+    // 不论在哪里执行，它的命令都不能看到 API key。
     assert!(
         hidden_env.contains(&"ZX_APPLICATION_TEST_UNUSED_KEY".to_string()),
         "{hidden_env:?}"
     );
 }
 
-/// Credentials taken from `variables`, whose values the test does not need.
+/// 取自 `variables` 的凭据，测试不需要它们的值。
 fn from_variables(variables: &[&str]) -> Credentials {
     Credentials {
         variables: variables.iter().map(ToString::to_string).collect(),
@@ -781,7 +776,7 @@ fn from_variables(variables: &[&str]) -> Credentials {
 #[tokio::test]
 async fn the_variables_of_the_credentials_a_host_names_are_hidden_beside_the_api_keys() {
     let noting = Arc::new(Noting::default());
-    // Named in the configuration the host builds, and added to the application.
+    // 在宿主构建的配置中指名，并添加到应用中。
     let config = Config {
         credentials: from_variables(&["ZX_APPLICATION_TEST_MCP_TOKEN"]),
         ..executing("noting")
@@ -812,7 +807,7 @@ async fn the_variables_of_the_credentials_a_host_names_are_hidden_beside_the_api
 async fn the_value_of_a_credential_a_host_adds_is_redacted_from_tool_output() {
     const TOKEN: &str = "t0ken-of-the-hosts-platform";
     let dir = tempfile::tempdir().unwrap();
-    // The tool answers with its argument, so the model reads the token back.
+    // 工具以它的参数作答，所以模型会读回 token。
     let server = MockServer::start(vec![
         Reply::tool_call("c1", "probe", &json!({"text": TOKEN})),
         Reply::text("done"),

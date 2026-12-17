@@ -1,5 +1,5 @@
-//! The OpenTelemetry export of real runs: one trace per run, with a span for each attempt,
-//! step, model request and tool call, and a run that continues the caller's trace.
+//! 真实运行的 OpenTelemetry 导出：每次运行一条追踪，每次尝试、步骤、模型请求与工具调用各有一个
+//! span，以及接续调用方追踪的运行。
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use zx_app::otel::{Telemetry, TraceParent};
 use zx_testing::{EchoTool, RunnerSetup, config};
 use zx_util::sync::lock;
 
-/// Keeps every exported span, also after shutdown, which the SDK's in-memory exporter clears.
+/// 保留每个导出的 span，收尾之后也保留；SDK 的内存导出器在收尾时会清空它们。
 #[derive(Clone, Debug, Default)]
 struct Kept(Arc<Mutex<Vec<SpanData>>>);
 
@@ -39,7 +39,7 @@ async fn a_run_exports_one_trace_with_a_span_per_request_and_tool_call() {
             .with_simple_exporter(exporter.clone())
             .build(),
     );
-    // Each faux answer reports 10 input and 5 output tokens.
+    // 每个模拟回答报告 10 个输入 token 与 5 个输出 token。
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c1", "echo", json!({"text": "ok"})),
         FauxStep::text("done"),

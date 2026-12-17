@@ -1,38 +1,34 @@
-//! Environment variables that count only when they hold something, and the values of
-//! configuration files that name them as `${NAME}`, with a default as the shell and Docker
-//! Compose write one, `${NAME:-default}` or `${NAME-default}` (pi: `resolveConfigValue`,
-//! without its `!command`; pi has no defaults). pi's `$NAME` is refused rather than taken as
-//! text, so that a value written for the shell fails where it is read instead of where it is
-//! used, such as an API key sent as `$OPENAI_API_KEY`.
+//! 只在有内容时才算数的环境变量，以及配置文件中以 `${NAME}` 引用它们的值，可以像 shell 与 Docker
+//! Compose 那样写默认值：`${NAME:-default}` 或 `${NAME-default}`（pi: `resolveConfigValue`，
+//! 但没有其 `!command`；pi 没有默认值）。pi 的 `$NAME` 写法被拒绝而不是当作文本，这样为 shell
+//! 写的值在读取时就失败，而不是在使用时才出问题，例如 API key 被发成 `$OPENAI_API_KEY`。
 
 use std::fmt;
 
-/// The value of the environment variable `name`, when it is set and not empty.
+/// 环境变量 `name` 已设置且非空时的值。
 ///
-/// A value that is not UTF-8 holds no usable key, token, address or path: it counts as unset.
+/// 不是 UTF-8 的值里不会有可用的 key、token、地址或路径：视为未设置。
 pub(crate) fn env_value(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// A value with its placeholders replaced, and the variables it named.
+/// 替换了占位符的值，以及其中引用的变量。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Expanded {
     pub(crate) value: String,
-    /// The variables the placeholders named, in the order written, each once, whether their
-    /// value or a default took their place.
+    /// 占位符引用的变量，按书写顺序，每个一次，不论替换它们的是变量的值还是默认值。
     pub(crate) variables: Vec<String>,
 }
 
-/// Why a value's placeholders cannot be replaced.
+/// 值中的占位符无法替换的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Unexpandable {
-    /// A `${` without its `}`, or with something else than a variable's name and a default
-    /// before it, as written.
+    /// `${` 没有对应的 `}`，或在 `}` 之前有变量名与默认值以外的内容；保存原样写法。
     Malformed(String),
-    /// A `$` followed by a variable's name, the shell's `$NAME`: `${NAME}` here, or `$$NAME`
-    /// for the text. Holds the name.
+    /// `$` 后面紧跟变量名，即 shell 的 `$NAME`：这里应写 `${NAME}`，表示文本时写 `$$NAME`。
+    /// 保存变量名。
     Unbraced(String),
-    /// A variable named without a default that is not set, or is empty.
+    /// 没有默认值、却未设置或为空的变量。
     Unset(String),
 }
 
@@ -52,20 +48,18 @@ impl fmt::Display for Unexpandable {
     }
 }
 
-/// `text` with each placeholder replaced, and each `$$` by `$`; any other `$` stays as it is,
-/// but for one followed by a variable's name, the shell's `$NAME`. `${NAME}` takes the value
-/// of the environment variable NAME, which must be set and not empty; `${NAME:-default}`
-/// takes `default` when NAME is unset or empty, `${NAME-default}` only when it is unset. A
-/// value that is not UTF-8 counts as unset. Fails for a malformed placeholder, for `$NAME`
-/// and for a variable that has neither a value nor a default.
+/// 把 `text` 中的每个占位符替换掉、每个 `$$` 换成 `$` 后的结果；其他 `$` 保持原样，
+/// 但后面紧跟变量名的（即 shell 的 `$NAME`）除外。`${NAME}` 取环境变量 NAME 的值，
+/// 它必须已设置且非空；`${NAME:-default}` 在 NAME 未设置或为空时取 `default`，`${NAME-default}`
+/// 只在未设置时取。不是 UTF-8 的值视为未设置。占位符写法不合法、出现 `$NAME`、
+/// 变量既没有值也没有默认值时失败。
 pub(crate) fn expand(text: &str) -> Result<Expanded, Unexpandable> {
-    // Unlike for `env_value`, an empty value is one: `${NAME-default}` keeps it. A value that
-    // is not UTF-8 is none, as there.
+    // 与 `env_value` 不同，空值也算有值：`${NAME-default}` 保留它。不是 UTF-8
+    // 的值与那里一样算作没有值。
     expand_with(text, |name| std::env::var(name).ok())
 }
 
-/// [`expand`], with `lookup` giving the value of a variable: `None` when it is unset, and an
-/// empty string when it is set but empty.
+/// [`expand`]，由 `lookup` 给出变量的值：未设置时为 `None`，已设置但为空时为空字符串。
 fn expand_with(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<Expanded, Unexpandable> {
     let mut expanded = Expanded {
         value: String::with_capacity(text.len()),
@@ -85,8 +79,8 @@ fn expand_with(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<Ex
     Ok(expanded)
 }
 
-/// The variables `text` names, in the order written, each once, whether or not they are set
-/// and whether or not they have a default. Fails for a malformed placeholder and for `$NAME`.
+/// `text` 引用的变量，按书写顺序，每个一次，不论是否已设置、是否有默认值。占位符写法不合法或出现
+/// `$NAME` 时失败。
 pub(crate) fn variables(text: &str) -> Result<Vec<String>, Unexpandable> {
     let mut names: Vec<String> = Vec::new();
     for part in parts(text)? {
@@ -99,24 +93,24 @@ pub(crate) fn variables(text: &str) -> Result<Vec<String>, Unexpandable> {
     Ok(names)
 }
 
-/// A piece of a value: text as it is, or a variable's place.
+/// 值的一个片段：原样的文本，或变量所占的位置。
 enum Part<'a> {
     Text(&'a str),
     Variable(&'a str, Fallback<'a>),
 }
 
-/// What takes a variable's place when it has no value.
+/// 变量没有值时用什么占它的位置。
 enum Fallback<'a> {
-    /// Nothing: `${NAME}` needs a value, and an empty one is none.
+    /// 什么都不用：`${NAME}` 需要一个值，空值不算。
     Required,
-    /// `${NAME:-default}`: the default, when the variable is unset or empty.
+    /// `${NAME:-default}`：变量未设置或为空时用默认值。
     IfUnsetOrEmpty(&'a str),
-    /// `${NAME-default}`: the default, only when the variable is unset.
+    /// `${NAME-default}`：只在变量未设置时用默认值。
     IfUnset(&'a str),
 }
 
 impl Fallback<'_> {
-    /// What takes the place of the variable `name`, whose value is `value`.
+    /// 值为 `value` 的变量 `name` 的位置上放什么。
     fn replacing(&self, name: &str, value: Option<String>) -> Result<String, Unexpandable> {
         match (value, self) {
             (Some(value), Self::IfUnset(_)) => Ok(value),
@@ -126,7 +120,7 @@ impl Fallback<'_> {
         }
     }
 
-    /// The default, empty for none.
+    /// 默认值；没有时为空。
     fn default(&self) -> &str {
         match self {
             Self::Required => "",
@@ -135,8 +129,7 @@ impl Fallback<'_> {
     }
 }
 
-/// The pieces of `text`, `$$` standing for one `$`. A `$` before a variable's name is
-/// refused.
+/// `text` 的各个片段，`$$` 表示一个 `$`。变量名前的 `$` 被拒绝。
 fn parts(text: &str) -> Result<Vec<Part<'_>>, Unexpandable> {
     let mut parts = Vec::new();
     let mut rest = text;
@@ -167,11 +160,11 @@ fn parts(text: &str) -> Result<Vec<Part<'_>>, Unexpandable> {
     Ok(parts)
 }
 
-/// The variable and the default of the placeholder `${within}`, when it is one.
+/// 占位符 `${within}` 的变量与默认值（如果它是占位符）。
 fn placeholder(within: &str) -> Option<(&str, Fallback<'_>)> {
     let name_end = within
         .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-        // Nothing but the name.
+        // 只有变量名。
         .unwrap_or(within.len());
     let (name, rest) = within.split_at(name_end);
     let fallback = if rest.is_empty() {
@@ -181,12 +174,12 @@ fn placeholder(within: &str) -> Option<(&str, Fallback<'_>)> {
     } else {
         Fallback::IfUnset(rest.strip_prefix('-')?)
     };
-    // A `$` in a default would read as a placeholder in it, which is not expanded.
+    // 默认值中的 `$` 看起来像其中的占位符，而它并不会展开。
     (is_name(name) && !fallback.default().contains('$')).then_some((name, fallback))
 }
 
-/// The variable's name that `after`, what follows a `$`, starts with, as the shell reads
-/// `$NAME`: a letter or `_`, then letters, digits and `_`.
+/// `after`（`$` 之后的内容）开头的变量名，与 shell 读取 `$NAME` 的方式相同：一个字母或 `_`，
+/// 之后是字母、数字与 `_`。
 fn unbraced_name(after: &str) -> Option<&str> {
     let first = after.chars().next()?;
     if !(first.is_ascii_alphabetic() || first == '_') {
@@ -198,8 +191,7 @@ fn unbraced_name(after: &str) -> Option<&str> {
     Some(&after[..end])
 }
 
-/// Whether `name` can name an environment variable here: letters, digits and `_`, not
-/// starting with a digit.
+/// `name` 在这里能否作为环境变量名：由字母、数字与 `_` 组成，不以数字开头。
 fn is_name(name: &str) -> bool {
     let mut characters = name.chars();
     characters
@@ -212,8 +204,7 @@ fn is_name(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The variables of the tests: `KEY` and `HOST` are set, `EMPTY` is set but empty,
-    /// nothing else is set.
+    /// 测试用的变量：`KEY` 与 `HOST` 已设置，`EMPTY` 已设置但为空，其他都未设置。
     fn lookup(name: &str) -> Option<String> {
         match name {
             "KEY" => Some("sk-1".into()),
@@ -245,11 +236,11 @@ mod tests {
         ] {
             assert_eq!(expand_with(text, lookup).unwrap().value, expected, "{text}");
         }
-        // A variable with a default is named all the same, for a credential to hide it.
+        // 有默认值的变量同样算作被引用，以便凭据隐藏它。
         let expanded = expand_with("${MISSING:-x}${KEY-y}", lookup).unwrap();
         assert_eq!(expanded.variables, ["MISSING", "KEY"]);
         assert_eq!(variables("${MISSING:-x}${KEY-y}").unwrap(), ["MISSING", "KEY"]);
-        // The environment: PATH is set, ZX_APP_TEST_UNSET is not.
+        // 环境：PATH 已设置，ZX_APP_TEST_UNSET 未设置。
         assert_eq!(expand("${ZX_APP_TEST_UNSET:-d}").unwrap().value, "d");
         assert_eq!(expand("${PATH-d}").unwrap().value, std::env::var("PATH").unwrap());
     }
@@ -289,11 +280,11 @@ mod tests {
             ("${KEY", Unexpandable::Malformed("${KEY".into())),
             ("x ${}", Unexpandable::Malformed("${}".into())),
             ("${1KEY}", Unexpandable::Malformed("${1KEY}".into())),
-            // The shell's substring and its other forms are not defaults here.
+            // shell 的子串截取及其他形式在这里都不是默认值。
             ("${KEY:1}", Unexpandable::Malformed("${KEY:1}".into())),
             ("${KEY:=d}", Unexpandable::Malformed("${KEY:=d}".into())),
             ("${:-d}", Unexpandable::Malformed("${:-d}".into())),
-            // Nor is a placeholder within a default.
+            // 默认值中的占位符也不是。
             ("${KEY:-${HOST}}", Unexpandable::Malformed("${KEY:-${HOST}".into())),
             ("${KEY-a$$b}", Unexpandable::Malformed("${KEY-a$$b}".into())),
             ("${MISSING}", Unexpandable::Unset("MISSING".into())),
@@ -305,20 +296,20 @@ mod tests {
             Unexpandable::Unset("KEY".into()).to_string(),
             "names ${KEY}, which is not set"
         );
-        // Unset does not matter to which variables are named.
+        // 是否设置不影响引用了哪些变量。
         assert_eq!(variables("${MISSING}").unwrap(), ["MISSING"]);
         assert!(variables("${MISSING").is_err());
     }
 
     proptest::proptest! {
-        /// Any text written with each `$` doubled reads back as itself and names no variable.
+        /// 任意文本只要把每个 `$` 写成两个，读回来就是它本身，且不引用任何变量。
         #[test]
         fn doubled_dollars_read_back_as_the_text(text in "[A-Za-z0-9_${}:\\- ]{0,24}") {
             let expanded = expand_with(&text.replace('$', "$$"), lookup).unwrap();
             proptest::prop_assert_eq!(expanded, Expanded { value: text, variables: Vec::new() });
         }
 
-        /// A variable's value is taken as it is: a placeholder in it is not expanded.
+        /// 变量的值按原样使用：其中的占位符不展开。
         #[test]
         fn a_value_is_taken_as_it_is(value in "[A-Za-z${}:\\- ]{1,16}") {
             let expanded = expand_with("${SET}", |_| Some(value.clone())).unwrap();

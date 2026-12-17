@@ -1,7 +1,6 @@
-//! The provider of an agent: the factory registered under the name config.toml gives in
-//! `provider.api` builds it from the `[provider]` table. `openai` and `anthropic` are
-//! built in; a host registers others with
-//! [`Application::register_provider`](super::Application::register_provider).
+//! agent 的 provider：按 config.toml 在 `provider.api` 中所给名字登记的工厂，用 `[provider]`
+//! 表构建它。`openai` 与 `anthropic` 是内置的；宿主用
+//! [`Application::register_provider`](super::Application::register_provider) 登记其他 provider。
 
 use std::sync::Arc;
 
@@ -14,38 +13,35 @@ use zx_util::registry::Registry;
 use super::settings::BASE_URL_ENV;
 use crate::config::{ANTHROPIC, OPENAI, anthropic_config, openai_config};
 
-/// Builds the provider config.toml names in `provider.api`.
+/// 构建 config.toml 在 `provider.api` 中指名的 provider。
 pub trait ProviderFactory: Send + Sync {
-    /// The variable that holds the API key when config.toml writes no `provider.apiKey`.
+    /// config.toml 没写 `provider.apiKey` 时存放 API key 的变量。
     fn api_key_env(&self) -> &str;
 
-    /// The provider `input` describes, which the agent's sessions ask. Fails on settings it
-    /// cannot use; the error names the keys as config.toml writes them.
+    /// `input` 所描述的 provider，agent 的会话向它发请求。设置无法使用时失败；错误中按 config.toml
+    /// 的写法给出键名。
     fn build(&self, input: ProviderInput<'_>) -> Result<Arc<dyn Provider>>;
 }
 
-/// What a factory builds a provider from.
+/// 工厂构建 provider 所用的材料。
 pub struct ProviderInput<'a> {
-    /// The provider's own keys of the `[provider]` table, their placeholders replaced: all but
-    /// `api`, `apiKey` and `maxRetries`.
+    /// `[provider]` 表中属于 provider 自己的键，占位符已替换：除 `api`、`apiKey` 与 `maxRetries`
+    /// 外的全部。
     pub options: &'a toml::Table,
-    /// The key the variable holds, when it holds one.
+    /// 变量中存放的 key（有的话）。
     pub api_key: Option<String>,
-    /// The reasoning level of config.toml, for a factory whose settings can conflict with it.
+    /// config.toml 的推理强度，供设置可能与之冲突的工厂使用。
     pub reasoning: Option<Reasoning>,
-    /// How the provider's requests reach the network: through the proxies of config.toml's
-    /// `[proxy]`, else as the environment says.
+    /// provider 的请求怎样到达网络：经 config.toml `[proxy]` 中的代理，否则按环境变量。
     pub proxy: &'a Proxy,
 }
 
-/// The variable that holds the API key of the OpenAI-compatible provider when config.toml
-/// writes no `provider.apiKey`.
+/// config.toml 没写 `provider.apiKey` 时，存放 OpenAI 兼容 provider 的 API key 的变量。
 const DEFAULT_OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
-/// The variable that holds the API key of the Anthropic provider when config.toml writes no
-/// `provider.apiKey`.
+/// config.toml 没写 `provider.apiKey` 时，存放 Anthropic provider 的 API key 的变量。
 const DEFAULT_ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
-/// The providers every application has, by name.
+/// 每个应用都有的 provider，按名字。
 pub(super) fn built_in() -> Registry<dyn ProviderFactory> {
     let openai: Arc<dyn ProviderFactory> = Arc::new(OpenAi);
     let anthropic: Arc<dyn ProviderFactory> = Arc::new(Anthropic);
@@ -55,12 +51,12 @@ pub(super) fn built_in() -> Registry<dyn ProviderFactory> {
     )
 }
 
-/// What a setting of the provider that `ZX_BASE_URL` may have replaced is said in.
+/// provider 的某项设置（可能已被 `ZX_BASE_URL` 替换）无效时的措辞。
 fn invalid_settings() -> String {
     format!("invalid [provider] settings in config.toml, or {BASE_URL_ENV} in place of its baseUrl")
 }
 
-/// The provider of OpenAI-compatible servers.
+/// OpenAI 兼容服务的 provider。
 struct OpenAi;
 
 impl ProviderFactory for OpenAi {
@@ -77,7 +73,7 @@ impl ProviderFactory for OpenAi {
     }
 }
 
-/// The provider of the Anthropic Messages API.
+/// Anthropic Messages API 的 provider。
 struct Anthropic;
 
 impl ProviderFactory for Anthropic {
@@ -136,7 +132,7 @@ mod tests {
 
     #[test]
     fn the_built_in_factories_send_through_the_proxy_they_are_given() {
-        // A proxy that the client refuses shows that it reached the provider.
+        // 客户端拒绝了这个代理，说明代理确实传到了 provider。
         let proxy = Proxy::Through(Proxies {
             https: Some("socks5://proxy.internal:1080".into()),
             ..Proxies::default()

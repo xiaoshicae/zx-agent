@@ -28,7 +28,7 @@ fn a_missing_file_is_an_empty_one() {
     assert_eq!(config.provider.retry.max_retries, 3);
     assert_eq!(config.execution, LOCAL);
     assert_eq!(config.tool_output.threshold_bytes, Some(8 * 1024));
-    // In each session's working directory, kept for a week.
+    // 位于每个会话的工作目录中，保留一周。
     assert_eq!(config.tool_output.directory, Path::new(".zx-agent/outputs"));
     assert_eq!(
         config.tool_output.max_age,
@@ -58,7 +58,7 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     let provider = &config.provider;
     let openai = openai_config(&provider.options, config.reasoning).unwrap();
     assert_eq!(openai.base_url, "http://localhost:8000/v1");
-    // Kept as written: the assembly expands it, and its variable may have no value.
+    // 按原样保留：装配会展开它，而它的变量可能没有值。
     assert_eq!(provider.api_key.as_deref(), Some("${LOCAL_KEY}"));
     assert_eq!(openai.body.system_updates, SystemUpdates::Inline);
     assert_eq!(openai.body.reasoning_format, ReasoningFormat::Thinking);
@@ -123,7 +123,7 @@ fn an_invalid_value_is_an_error_that_names_its_key() {
 fn unknown_keys_and_invalid_values_are_errors_that_name_the_file() {
     for (text, expected) in [
         ("typo = true", "unknown field `typo`"),
-        // The key is written in `apiKey`, as it is or as a placeholder.
+        // key 写在 `apiKey` 中，原样或写成占位符。
         ("[provider]\napiKeyEnv = 'KEY'", "unknown field `apiKeyEnv`"),
         ("model = ' '", "model must not be empty"),
         ("reasoning = 'hard'", "unknown reasoning level"),
@@ -166,7 +166,7 @@ fn container_execution_reads_its_settings_and_defaults_to_local() {
             rootfs: Some(Access::ReadOnly),
         }
     );
-    // Unset, the sandbox settings are left to the executor, whose defaults are open.
+    // 不设置时，隔离设置交给执行环境，其默认值是开放的。
     let open = load_text("execution = 'container'\n[container]\nimage = 'x'").unwrap();
     assert_eq!(
         (open.container.network, open.container.workspace, open.container.rootfs),
@@ -228,7 +228,7 @@ fn an_output_directory_is_relative_to_the_file_and_settings_validate() {
     let config = Config::load(&path).unwrap();
     assert_eq!(config.tool_output.directory, dir.path().join("results"));
     assert_eq!(config.tool_output.threshold_bytes, None);
-    // Results are kept for whole days, or for good with 0.
+    // 结果按整天保留，为 0 时永久保留。
     let days = |text: &str| load_text(text).unwrap().tool_output.max_age;
     assert_eq!(
         days("[toolOutput]\nmaxAgeDays = 2"),
@@ -341,13 +341,13 @@ fn mcp_servers_are_read_from_the_file() {
         }]
     );
     assert_eq!(config.mcp_tool_names().unwrap(), ["prom__query", "prom__range"]);
-    // A token written as it is, is a credential all the same.
+    // 原样写出的 token 同样是凭据。
     assert_eq!(config.credentials.values, ["prom-token"]);
 }
 
 #[test]
 fn an_mcp_server_sends_its_headers_and_trusts_its_read_only_tools_when_told() {
-    // A variable every environment has, so that no test sets one.
+    // 每个环境都有的变量，这样测试无须设置变量。
     let path = std::env::var("PATH").unwrap();
     let text = format!(
         "{PROM}headers = {{ X-Scope-OrgID = 'tenant-a', X-Api-Key = 'Key ${{PATH}}' }}\ntrustReadOnly = true\n"
@@ -356,18 +356,18 @@ fn an_mcp_server_sends_its_headers_and_trusts_its_read_only_tools_when_told() {
     let server = &config.mcp[0];
     assert!(server.trust_read_only);
     assert_eq!(server.headers["X-Api-Key"], format!("Key {path}"));
-    // The header that names a variable is a credential; the one written as it is, is not.
+    // 引用变量的请求头是凭据；原样写出的不是。
     assert_eq!(config.credentials.variables, ["PATH"]);
     assert_eq!(
         config.credentials.values,
-        // In the order of the keys: `headers` before `token`.
+        // 按键的顺序：`headers` 在 `token` 之前。
         [format!("Key {path}"), "prom-token".to_string()]
     );
 }
 
 #[test]
 fn a_server_url_that_names_a_variable_is_a_credential() {
-    // A variable every environment has, so that no test sets one.
+    // 每个环境都有的变量，这样测试无须设置变量。
     let path = std::env::var("PATH").unwrap();
     for (text, url) in [
         (
@@ -397,7 +397,7 @@ fn every_string_of_the_file_may_name_a_variable_but_the_api_key_waits_for_the_as
         unset.contains("model: names ${ZX_APP_TEST_UNSET_MODEL}, which is not set"),
         "{unset}"
     );
-    // A placeholder only stands for text: a number is written as a number.
+    // 占位符只代表文本：数字要写成数字。
     assert!(error("maxTokens = '${PATH}'").contains("invalid type"));
 }
 
@@ -481,16 +481,16 @@ fn proxy_gives_the_proxies_in_place_of_the_environments() {
             no_proxy: vec!["localhost".into(), ".svc.cluster.local".into()],
         })
     );
-    // The proxy that carries a password is a credential; the other is not.
+    // 带密码的代理是凭据；另一个不是。
     assert_eq!(config.credentials.values, ["http://user:secret@proxy.internal:3128"]);
-    // A table without proxies sends everything directly, whatever the environment says.
+    // 没有代理的表让所有连接直连，不论环境变量怎么说。
     assert_eq!(
         load_text("[proxy]\n").unwrap().proxy,
         Proxy::Through(Proxies::default())
     );
 }
 
-/// An MCP server a host configures itself, with `token`.
+/// 宿主自己配置的 MCP 服务器，带 `token`。
 fn built_server(name: &str, token: Option<&str>) -> McpServerSettings {
     McpServerSettings {
         name: name.into(),
@@ -518,7 +518,7 @@ fn the_tokens_and_the_proxies_with_a_user_of_a_built_configuration_are_credentia
         }),
         ..Config::default()
     };
-    // Neither the proxy without a user nor a header, which is one only when the host says so.
+    // 不带用户名的代理不是凭据，请求头也不是：请求头只有宿主说明时才算。
     assert_eq!(
         config.credential_values(),
         ["prom-token", "logs-token", "http://user:secret@proxy.internal:3128"]
@@ -532,7 +532,7 @@ fn the_values_tell_the_same_tokens_and_proxies_as_the_reading_of_the_file() {
         "{PROM}[proxy]\nhttp = 'http://user:secret@proxy.internal:3128'\nhttps = 'http://proxy.internal:3128'\n"
     ))
     .unwrap();
-    // The file's keys are read in their order, `mcp` before `proxy`, as the values are.
+    // 文件的键按顺序读取，`mcp` 在 `proxy` 之前，值也一样。
     assert_eq!(config.credential_values(), config.credentials.values);
 }
 
@@ -548,7 +548,7 @@ fn a_proxy_that_is_not_the_http_url_of_one_is_refused_by_its_key() {
         refused.contains("proxy.http must be the http:// URL of the proxy, as http://host:port"),
         "{refused}"
     );
-    // The check does not quote the URL, which may hold a password.
+    // 检查不引用 URL，因为其中可能有密码。
     let refused = error("[proxy]\nhttps = 'http://user:secret@proxy.internal:3128/path'\n");
     assert!(
         refused.contains("proxy.https must end with the host and port") && !refused.contains("secret"),

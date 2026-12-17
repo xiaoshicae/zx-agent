@@ -1,41 +1,39 @@
-//! The placeholders of the configuration files: every string a file holds may name
-//! environment variables as `${NAME}`, replaced as the file is read (`env::expand`).
-//! The credentials among the strings are told apart by their keys, so that the variables they
-//! name are hidden from commands and their values redacted from tool output.
+//! 配置文件中的占位符：文件中的每个字符串都可以用 `${NAME}` 引用环境变量，
+//! 在读取文件时替换（`env::expand`）。字符串中的凭据按其键区分出来，以便对命令隐藏它们引用的变量，
+//! 并从工具输出中脱敏它们的值。
 
 use anyhow::{Result, anyhow};
 
 use super::env::expand;
 
-/// What a string of a configuration file holds, by its key.
+/// 配置文件中的一个字符串存放的是什么，按其键判断。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holds {
-    /// Text, whatever it names.
+    /// 文本，不论它引用了什么。
     Text,
-    /// A credential, named by variables or written as it is.
+    /// 凭据，经变量引用或原样写出。
     Credential,
-    /// A credential when it names a variable, as a token in a request header or in a server's
-    /// URL would; text when written as it is, as most headers and URLs are.
+    /// 引用了变量时是凭据，例如请求头或服务器 URL 中的 token；原样写出时是文本，大多数请求头与 URL
+    /// 都是这样。
     Named,
-    /// The URL of a server that may carry a user and password (`http://user:password@host`),
-    /// as a proxy's does: a credential when it carries either.
+    /// 可能带用户名和密码的服务器 URL（`http://user:password@host`），例如代理的 URL：
+    /// 带了其中任何一个时是凭据。
     Address,
-    /// Left as written, for its key's owner to expand: the API key, which goes without when
-    /// its variable has no value.
+    /// 按原样保留，交给该键的所有者展开：即 API key，其变量没有值时就不带 key。
     Kept,
 }
 
-/// The credentials a configuration holds.
+/// 配置中的凭据。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Credentials {
-    /// The variables they name, which commands must not see.
+    /// 它们引用的变量，命令不能看到。
     pub variables: Vec<String>,
-    /// Their values, from variables or written as they are, to redact from tool output.
+    /// 它们的值，来自变量或原样写出，要从工具输出中脱敏。
     pub values: Vec<String>,
 }
 
 impl Credentials {
-    /// Add `others`, leaving out what is here already.
+    /// 加入 `others`，已有的不重复加。
     pub fn extend(&mut self, others: Credentials) {
         for variable in others.variables {
             if !self.variables.contains(&variable) {
@@ -43,7 +41,7 @@ impl Credentials {
             }
         }
         for value in others.values {
-            // An empty value holds nothing to redact.
+            // 空值里没有要脱敏的内容。
             if !value.is_empty() && !self.values.contains(&value) {
                 self.values.push(value);
             }
@@ -51,24 +49,22 @@ impl Credentials {
     }
 }
 
-/// Replace the placeholders of every string in `table`, a file or a section of one, telling
-/// what each holds by `holds`, which is given the keys from `table` down to the string,
-/// without the indexes of arrays: the credentials found. Fails for a malformed placeholder,
-/// and for a variable without a value; the error names the key, with the indexes.
+/// 替换 `table`（一个文件或其中一节）中每个字符串的占位符，由 `holds` 判断每个字符串存放的是什么，
+/// 传给它的是从 `table` 到该字符串的各级键，不含数组下标；返回找到的凭据。占位符写法不合法、
+/// 变量没有值时失败；错误写明键，含数组下标。
 pub fn expand_table(table: &mut toml::Table, holds: &dyn Fn(&[&str]) -> Holds) -> Result<Credentials> {
     let mut found = Credentials::default();
     expand_entries(table, &mut Vec::new(), holds, &mut found)?;
     Ok(found)
 }
 
-/// A step from a table down to one of its values.
+/// 从表到其中一个值的一步。
 enum Step {
     Key(String),
     Index(usize),
 }
 
-/// The placeholders of the values of `table`, at `path`, replaced, and their credentials added
-/// to `found`.
+/// 替换 `path` 处 `table` 中各个值的占位符，并把其中的凭据加入 `found`。
 fn expand_entries(
     table: &mut toml::Table,
     path: &mut Vec<Step>,
@@ -83,7 +79,7 @@ fn expand_entries(
     Ok(())
 }
 
-/// The placeholders of `value`, at `path`, replaced, and its credentials added to `found`.
+/// 替换 `path` 处 `value` 的占位符，并把其中的凭据加入 `found`。
 fn expand_value(
     value: &mut toml::Value,
     path: &mut Vec<Step>,
@@ -101,12 +97,12 @@ fn expand_value(
             Ok(())
         }
         toml::Value::Table(table) => expand_entries(table, path, holds, found),
-        // They name no variable.
+        // 它们不引用变量。
         toml::Value::Integer(_) | toml::Value::Float(_) | toml::Value::Boolean(_) | toml::Value::Datetime(_) => Ok(()),
     }
 }
 
-/// The placeholders of `text`, at `path`, replaced, and the credential it is added to `found`.
+/// 替换 `path` 处 `text` 的占位符，它是凭据时，把这个凭据加入 `found`。
 fn expand_text(
     text: &mut String,
     path: &[Step],
@@ -141,7 +137,7 @@ fn expand_text(
     Ok(())
 }
 
-/// Whether `url` carries a user or password: an `@` before the end of its host and port.
+/// `url` 是否带用户名或密码：在主机与端口结束之前有 `@`。
 pub(super) fn carries_user(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split(['/', '?', '#'])
@@ -149,7 +145,7 @@ pub(super) fn carries_user(url: &str) -> bool {
         .is_some_and(|authority| authority.contains('@'))
 }
 
-/// `path` as a key of the file: `mcp[1].headers.X-Api-Key`.
+/// 以文件中键的形式表示的 `path`：`mcp[1].headers.X-Api-Key`。
 fn shown(path: &[Step]) -> String {
     let mut shown = String::new();
     for step in path {
@@ -170,8 +166,8 @@ fn shown(path: &[Step]) -> String {
 mod tests {
     use super::*;
 
-    /// What the strings of the test file hold: `secret` is a credential, the values of
-    /// `headers` are headers, a `proxy` is an address, `kept` is kept.
+    /// 测试文件中的字符串存放的是什么：`secret` 是凭据，`headers` 的值是请求头，`proxy` 是地址，
+    /// `kept` 按原样保留。
     fn holds(keys: &[&str]) -> Holds {
         match keys {
             [.., "secret"] => Holds::Credential,
@@ -184,7 +180,7 @@ mod tests {
 
     #[test]
     fn every_string_is_expanded_and_only_credentials_are_kept_apart() {
-        // A variable every environment has, so that no test sets one.
+        // 每个环境都有的变量，这样测试无须设置变量。
         let path = std::env::var("PATH").unwrap();
         let mut table: toml::Table = toml::from_str(
             "plain = \"${PATH}\"\nkept = \"${PATH}\"\nsecret = \"literal-secret\"\n\
@@ -202,7 +198,7 @@ mod tests {
         assert_eq!(
             found.values,
             [
-                // In the order of the keys, which a table keeps sorted.
+                // 按键的顺序，表会保持键有序。
                 "literal-secret".to_string(),
                 format!("Bearer {path}"),
                 format!("x{path}")
@@ -218,7 +214,7 @@ mod tests {
         )
         .unwrap();
         let found = expand_table(&mut table, &holds).unwrap();
-        // An `@` after the host is not a user's.
+        // 主机之后的 `@` 不属于用户名。
         assert_eq!(found.values, ["http://user:secret@proxy:3128", "http://token@proxy"]);
         assert!(found.variables.is_empty());
     }

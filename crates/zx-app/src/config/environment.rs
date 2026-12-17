@@ -1,6 +1,5 @@
-//! `config.toml`: where and with what an agent runs. The file is optional, and every key in
-//! it is: what it leaves out keeps the built-in default. What a host and the environment
-//! variables say over it is laid on by the assembly (`crate::assembly`).
+//! `config.toml`：agent 在哪里、用什么运行。这个文件可以没有，其中的每个键也都可以不写：
+//! 没写的保持内置默认值。宿主与环境变量在其上的设定由装配（`crate::assembly`）叠加。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,84 +19,76 @@ use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
 use super::{parsed, read_text};
 
-/// Where long tool results are stored unless `toolOutput.directory` says otherwise: relative
-/// to the working directory of each session.
+/// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：相对于每个会话的工作目录。
 const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = ".zx-agent/outputs";
 
-/// Seconds a bash command may run, and an MCP call wait, unless `toolTimeoutSecs` says
-/// otherwise.
+/// `toolTimeoutSecs` 没有另行指定时，bash 命令可以运行、MCP 调用可以等待的秒数。
 const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
 
-/// How long a person has to answer an approval unless `approvalTimeoutSecs` says otherwise, in
-/// seconds: long enough to notice a card in an IM thread, short enough that a forgotten one
-/// does not hold a task.
+/// `approvalTimeoutSecs` 没有另行指定时，人回答审批的时限，单位秒：足够长，让人能注意到 IM
+/// 线程中的卡片；又足够短，让被遗忘的审批不会一直拖住任务。
 const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 600;
 
-/// A day, the unit of `toolOutput.maxAgeDays`.
+/// 一天，`toolOutput.maxAgeDays` 的单位。
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
-/// The built-in executor that runs commands on this machine, as the agent's user: the one
-/// config.toml means unless `execution` names another.
+/// 在本机以 agent 的用户身份执行命令的内置执行环境：`execution` 没有指名其他执行环境时，config.toml
+/// 指的就是它。
 pub const LOCAL: &str = "local";
 
-/// The built-in executor that runs commands in a Docker container started for each session,
-/// with the settings of [`ContainerSettings`].
+/// 在为每个会话启动的 Docker 容器中执行命令的内置执行环境，使用 [`ContainerSettings`] 的设置。
 pub const CONTAINER: &str = "container";
 
-/// Container settings for `execution = "container"`, the `[container]` table; unset values use
-/// the executor defaults.
+/// `execution = "container"` 的容器设置，即 `[container]` 表；未设置的值使用执行环境的默认值。
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct ContainerSettings {
-    /// Required in container mode; the image must already be present locally.
+    /// 容器模式下必填；镜像必须已经在本地。
     pub image: Option<String>,
-    /// `uid:gid` that commands run as.
+    /// 执行命令所用的 `uid:gid`。
     pub user: Option<String>,
-    /// Memory limit in Docker's syntax, such as `1g`.
+    /// 内存上限，Docker 的写法，例如 `1g`。
     pub memory: Option<String>,
-    /// Maximum number of processes in the container.
+    /// 容器中的最大进程数。
     pub pids_limit: Option<u32>,
-    /// Docker network, such as `bridge` (the executor's default) or `none`.
+    /// Docker 网络，例如 `bridge`（执行环境的默认值）或 `none`。
     pub network: Option<String>,
-    /// Whether commands may change the workspace; writable by default.
+    /// 命令能否修改工作区；默认可写。
     pub workspace: Option<Access>,
-    /// Whether commands may change the container's root filesystem; writable by default.
+    /// 命令能否修改容器的根文件系统；默认可写。
     pub rootfs: Option<Access>,
 }
 
-/// An external MCP server whose listed tools the model may call, connected when the host
-/// starts. Its tools ask a person, and are refused where no one can answer, unless the
-/// agent's `permissions.allow` lists them, or the server is trusted to say which only read.
+/// 外部 MCP 服务器，模型可以调用其中列出的工具，在宿主启动时连接。它的工具要询问人，
+/// 在没有人能回答的地方被拒绝，除非 agent 的 `permissions.allow` 列出它们，或者该服务器受信任、
+/// 可以声明哪些工具只读。
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct McpServerSettings {
-    /// ASCII lowercase letters, digits and `-`. Its tools reach the model as `<name>__<tool>`.
+    /// ASCII 小写字母、数字与 `-`。它的工具以 `<name>__<tool>` 的名字提供给模型。
     pub name: String,
-    /// The server's MCP endpoint (Streamable HTTP).
+    /// 服务器的 MCP 端点（Streamable HTTP）。
     pub url: String,
-    /// The token sent as `Authorization: Bearer`, as it is; unset sends none. A credential
-    /// ([`Config::credentials`]).
+    /// 作为 `Authorization: Bearer` 原样发送的 token；不设时不发送。
+    /// 是凭据（[`Config::credentials`]）。
     pub token: Option<String>,
-    /// Headers sent with every request, by name, as they are. Which values are credentials,
-    /// [`Config::credentials`] says.
+    /// 每个请求都原样发送的请求头，按名字。哪些值是凭据由 [`Config::credentials`] 说明。
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    /// The server's tools to offer the model, by the names the server gives them.
+    /// 要提供给模型的服务器工具，按服务器给它们的名字。
     pub tools: Vec<String>,
-    /// Whether the server's `readOnlyHint` is trusted: a tool it annotates as read-only runs
-    /// without asking, unless the agent's `permissions.ask` lists it, and is treated as having
-    /// no side effects.
+    /// 是否信任服务器的 `readOnlyHint`：它注解为只读的工具不经询问就运行（除非 agent 的
+    /// `permissions.ask` 列出它），并视为没有副作用。
     #[serde(default)]
     pub trust_read_only: bool,
-    /// Longest a call may go without an answer or a progress notification, in seconds;
-    /// unset uses `toolTimeoutSecs`. A call that keeps reporting progress is bounded by the
-    /// run's timeout and cancellation.
+    /// 一次调用在没有回答也没有进度通知的情况下最多可以等多久，单位秒；不设时用 `toolTimeoutSecs`。
+    /// 一直报告进度的调用受运行的超时与取消约束。
     pub timeout_secs: Option<u64>,
 }
 
 impl McpServerSettings {
-    /// The settings the server is connected with: every key of its entry, its calls bounded
-    /// by `timeoutSecs` or else by `tool_timeout`, and its requests sent through `proxy`.
+    /// 连接服务器所用的设置：其条目中的每个键，调用以 `timeoutSecs` 为时限，否则以 `tool_timeout`
+    /// 为时限，请求经 `proxy` 发送。
     fn server_config(&self, tool_timeout: Duration, proxy: &Proxy) -> ServerConfig {
         let Self {
             name,
@@ -119,63 +110,56 @@ impl McpServerSettings {
     }
 }
 
-/// `config.toml`, checked: the environment every agent of this user runs in. One a host
-/// builds itself holds final values: only the reading of the file replaces `${NAME}`
-/// placeholders, but for [`ProviderSettings::api_key`], which is expanded wherever it comes
-/// from.
+/// 检查过的 `config.toml`：这个用户的每个 agent 运行所在的环境。宿主自己构建的配置中是最终的值：
+/// 只有读取文件时才替换 `${NAME}` 占位符，但 [`ProviderSettings::api_key`] 例外，
+/// 不论来自哪里都要展开。
 #[derive(Debug)]
 pub struct Config {
-    /// Where the file is, or would be; `None` without a home directory.
+    /// 文件所在或应在的位置；没有主目录时为 `None`。
     pub path: Option<PathBuf>,
-    /// The model ID, unless the host or `ZX_MODEL` names one
-    /// ([`Application::from_environment`](crate::Application::from_environment)).
+    /// 模型 ID，除非宿主或 `ZX_MODEL`
+    /// 指定了一个（[`Application::from_environment`](crate::Application::from_environment)）。
     pub model: Option<String>,
-    /// How hard a reasoning model thinks.
+    /// 推理模型思考的强度。
     pub reasoning: Option<Reasoning>,
-    /// Output token limit per response.
+    /// 每次回复的输出 token 上限。
     pub max_tokens: Option<u32>,
-    /// Default bash command timeout, and that of MCP calls, in seconds.
+    /// bash 命令与 MCP 调用的默认超时，单位秒。
     pub tool_timeout_secs: Option<u64>,
-    /// How long a tool call waits for a person's approval, in seconds; an unanswered request
-    /// is denied.
+    /// 工具调用等待人审批的时长，单位秒；无人回答的请求被拒绝。
     pub approval_timeout_secs: Option<u64>,
-    /// Files holding secrets to redact from tool output, or directories of such files;
-    /// absolute after load.
+    /// 存放要从工具输出中脱敏的密钥的文件，或存放这类文件的目录；加载后是绝对路径。
     pub secret_files: Vec<PathBuf>,
-    /// How the model is reached.
+    /// 怎样访问模型。
     pub provider: ProviderSettings,
-    /// Where the tools that run commands and touch files run: the executor, by the name it is
-    /// registered under: [`LOCAL`], [`CONTAINER`], or one a host registers
-    /// ([`Application::register_executor`](crate::Application::register_executor)).
+    /// 执行命令和操作文件的工具在哪里运行：执行环境，按其登记的名字：[`LOCAL`]、[`CONTAINER`]，
+    /// 或宿主登记的名字（[`Application::register_executor`](crate::Application::register_executor)）。
     pub execution: String,
-    /// Used when `execution` is [`CONTAINER`].
+    /// `execution` 为 [`CONTAINER`] 时使用。
     pub container: ContainerSettings,
-    /// Where long tool results are saved when read_output is enabled.
+    /// 启用 read_output 时长工具结果保存在哪里。
     pub tool_output: OutputStoreConfig,
-    /// What is known about models, by ID (`[[models]]`): the context window and prices.
+    /// 关于模型的已知信息，按 ID（`[[models]]`）：上下文窗口与单价。
     pub models: HashMap<String, ModelMeta>,
-    /// External MCP servers.
+    /// 外部 MCP 服务器。
     pub mcp: Vec<McpServerSettings>,
-    /// How the program's own connections reach the network: those to the model, the MCP
-    /// servers, the chat platforms and the trace collector. `[proxy]` gives the proxies,
-    /// which replace the environment's; without it, the environment's apply as the HTTP
-    /// client reads them. The commands an agent runs see the environment as it is.
+    /// 程序自己的连接怎样到达网络：到模型、MCP 服务器、聊天平台与追踪收集器的连接。`[proxy]`
+    /// 给出代理，替换环境变量中的代理；没有它时，环境变量中的代理按 HTTP 客户端的读取方式生效。
+    /// agent 执行的命令看到的是原样的环境。
     pub proxy: Proxy,
-    /// The credentials the configuration holds: commands do not inherit their variables, and
-    /// their values, with those the variables hold, are redacted from tool output. The
-    /// reading of config.toml lists them: the MCP servers' tokens, the header values that name
-    /// a variable (one written as it is, is no credential) and the proxies that carry a user
-    /// or password, with the variables they name. A host that builds the configuration lists
-    /// what its values do not tell: the variables it took a credential from, and a header that
-    /// carries one; the tokens and such proxies are redacted whether listed or not. The API
-    /// key is not among them: the assembly expands it, and protects it and the variables it
-    /// names the same way. A host adds credentials of its own, such as an IM service's tokens,
-    /// with [`Application::add_credentials`](crate::Application::add_credentials).
+    /// 配置中的凭据：命令不继承它们的变量，它们的值以及这些变量的值都要从工具输出中脱敏。读取
+    /// config.toml 时会列出它们：MCP 服务器的 token、引用变量的请求头值（原样写出的不算凭据），
+    /// 以及带用户名或密码的代理，连同它们引用的变量。
+    /// 自己构建配置的宿主要列出从值本身看不出来的部分：它取凭据所用的变量，以及携带凭据的请求头；
+    /// token 与上述代理不论是否列出都会脱敏。API key 不在其中：装配会展开它，
+    /// 并以同样的方式保护它及其引用的变量。宿主用
+    /// [`Application::add_credentials`](crate::Application::add_credentials) 添加自己的凭据，例如
+    /// IM 服务的 token。
     pub credentials: Credentials,
 }
 
 impl Default for Config {
-    /// What a missing file means: the built-in defaults, and no file.
+    /// 文件不存在意味着什么：内置默认值，且没有文件。
     fn default() -> Self {
         Self {
             path: None,
@@ -206,18 +190,18 @@ struct RawConfig {
     tool_timeout_secs: Option<u64>,
     approval_timeout_secs: Option<u64>,
     secret_files: Vec<PathBuf>,
-    /// The provider's table, which the provider reads but for the keys zx-app takes out.
+    /// provider 的表，除 zx-app 取走的键外都由 provider 读取。
     provider: toml::Table,
     execution: Option<String>,
     container: ContainerSettings,
     tool_output: RawToolOutput,
     models: Vec<RawModel>,
     mcp: Vec<McpServerSettings>,
-    /// `None` without a `[proxy]` table, which leaves the proxies to the environment.
+    /// 没有 `[proxy]` 表时为 `None`，代理交给环境变量决定。
     proxy: Option<RawProxy>,
 }
 
-/// `[proxy]`: the proxies of the program's own connections, in place of the environment's.
+/// `[proxy]`：程序自己的连接所用的代理，代替环境变量中的代理。
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct RawProxy {
@@ -235,18 +219,18 @@ struct RawToolOutput {
     max_age_days: Option<u32>,
 }
 
-/// One `[[models]]` entry.
+/// 一个 `[[models]]` 条目。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct RawModel {
     id: String,
     context_window: Option<u64>,
     cost: Option<ModelCost>,
-    /// What the model takes in; text alone when absent (pi: `input`, `["text"]` by default).
+    /// 模型接受的输入；没写时只有文本（pi: `input`，默认 `["text"]`）。
     input: Option<Vec<ModelInput>>,
 }
 
-/// One kind of input a `[[models]]` entry says the model takes.
+/// `[[models]]` 条目声明模型接受的一种输入。
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ModelInput {
@@ -255,11 +239,10 @@ enum ModelInput {
 }
 
 impl Config {
-    /// Read and check config.toml in the zx-agent home ([`home`](super::home)); without a
-    /// home, the built-in defaults. The file
-    /// [`Application::from_environment`](crate::Application::from_environment) reads, for
-    /// what a host starts before it: its chat platforms and the trace export, which send
-    /// through [`proxy`](Self::proxy).
+    /// 读取并检查 zx-agent 主目录（[`home`](super::home)）中的 config.toml；
+    /// 没有主目录时为内置默认值。这正是
+    /// [`Application::from_environment`](crate::Application::from_environment) 读取的文件，
+    /// 供宿主在此之前启动的部件使用：它的聊天平台与追踪导出，它们经 [`proxy`](Self::proxy) 发送。
     pub fn from_environment() -> Result<Self> {
         match super::home()? {
             Some(home) => Self::load(&home.join(super::CONFIG_FILE)),
@@ -267,8 +250,7 @@ impl Config {
         }
     }
 
-    /// Read and check the file at `path`; a file that does not exist is an empty one. Paths in
-    /// the file are relative to its directory.
+    /// 读取并检查 `path` 处的文件；不存在的文件视为空文件。文件中的路径相对于它所在的目录。
     pub fn load(path: &Path) -> Result<Self> {
         let text = match std::fs::symlink_metadata(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -277,12 +259,11 @@ impl Config {
         Self::parse(text.as_deref(), path).with_context(|| format!("invalid {}", path.display()))
     }
 
-    /// The configuration in `text`, the file at `path`; `None` is an empty file. Its
-    /// placeholders are replaced.
+    /// `text` 中的配置，即 `path` 处的文件；`None` 表示空文件。其中的占位符会被替换。
     fn parse(text: Option<&str>, path: &Path) -> Result<Self> {
         let (raw, credentials) = match text {
             Some(text) => {
-                // Read as written first, so that an error points at its line.
+                // 先按原样读取，这样错误能指出所在行。
                 toml::from_str::<RawConfig>(text)?;
                 let mut table: toml::Table = toml::from_str(text)?;
                 let credentials = expand_table(&mut table, &holds)?;
@@ -290,7 +271,7 @@ impl Config {
             }
             None => (RawConfig::default(), Credentials::default()),
         };
-        // A file path always has a parent; the root stands in for one that has none.
+        // 文件路径总有上级目录；没有时用根目录代替。
         let parent = path.parent().unwrap_or_else(|| Path::new("/"));
         let mut config = raw.into_config(path, parent)?;
         config.credentials = credentials;
@@ -298,21 +279,19 @@ impl Config {
         Ok(config)
     }
 
-    /// How long a bash command may run, and a call of an MCP server without `timeoutSecs`
-    /// wait: `toolTimeoutSecs`, or its default.
+    /// bash 命令可以运行、没有 `timeoutSecs` 的 MCP 服务器调用可以等待多久：`toolTimeoutSecs`，
+    /// 或其默认值。
     pub(crate) fn tool_timeout(&self) -> Duration {
         Duration::from_secs(self.tool_timeout_secs.unwrap_or(DEFAULT_TOOL_TIMEOUT_SECS))
     }
 
-    /// How long a tool call waits for a person's approval: `approvalTimeoutSecs`, or its
-    /// default.
+    /// 工具调用等待人审批的时长：`approvalTimeoutSecs`，或其默认值。
     pub(crate) fn approval_timeout(&self) -> Duration {
         Duration::from_secs(self.approval_timeout_secs.unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS))
     }
 
-    /// The settings each `[[mcp]]` server is connected with, in the order of the entries:
-    /// what its entry says, its calls bounded by [`tool_timeout`](Self::tool_timeout) where
-    /// it gives no `timeoutSecs`, and its requests sent through `[proxy]`.
+    /// 连接每个 `[[mcp]]` 服务器所用的设置，按条目顺序：其条目中写的内容，没写 `timeoutSecs`
+    /// 时调用以 [`tool_timeout`](Self::tool_timeout) 为时限，请求经 `[proxy]` 发送。
     pub(crate) fn mcp_servers(&self) -> impl Iterator<Item = ServerConfig> + '_ {
         let tool_timeout = self.tool_timeout();
         self.mcp
@@ -320,16 +299,15 @@ impl Config {
             .map(move |server| server.server_config(tool_timeout, &self.proxy))
     }
 
-    /// The names the model calls the configured MCP tools by, checking the `[[mcp]]` entries:
-    /// the settings they are connected with as [`ServerConfig::validate`] does, whose errors
-    /// name the server and its fields, and what only config.toml can say: a `timeoutSecs` of
-    /// zero by its key, and two entries of one name.
+    /// 模型调用所配置 MCP 工具时用的名字，同时检查 `[[mcp]]` 条目：像 [`ServerConfig::validate`]
+    /// 那样检查连接所用的设置（其错误写明服务器及其字段），以及只有 config.toml 才能表达的问题：
+    /// 按键名报告为零的 `timeoutSecs`，以及两个同名的条目。
     pub(crate) fn mcp_tool_names(&self) -> Result<Vec<String>> {
         let mut servers = HashSet::new();
         let mut names = Vec::new();
         for (settings, server_config) in self.mcp.iter().zip(self.mcp_servers()) {
             let name = settings.name.as_str();
-            // Before the settings are checked, which would name the field they have for it.
+            // 放在检查设置之前，否则错误写出的会是设置中对应的字段名，而不是这个键。
             ensure!(
                 settings.timeout_secs != Some(0),
                 "MCP server {name}: timeoutSecs must be greater than zero"
@@ -340,8 +318,8 @@ impl Config {
         Ok(names)
     }
 
-    /// The values that are credentials by what they are, whether a file gave them or a host:
-    /// the token of each MCP server, and each proxy that carries a user or password.
+    /// 因其本身性质而属于凭据的值，不论来自文件还是宿主：每个 MCP 服务器的 token，
+    /// 以及每个带用户名或密码的代理。
     pub(crate) fn credential_values(&self) -> Vec<String> {
         let tokens = self.mcp.iter().filter_map(|server| server.token.clone());
         let proxies = match &self.proxy {
@@ -357,9 +335,8 @@ impl Config {
             .collect()
     }
 
-    /// Check every value: what [`load`](Self::load) checks once it has read the file, and what
-    /// a configuration a host builds itself must pass as well before anything runs with it.
-    /// Errors name the key of config.toml that holds the value.
+    /// 检查每个值：[`load`](Self::load) 读完文件后检查的内容，
+    /// 也是宿主自己构建的配置在投入使用之前必须通过的检查。错误写明存放该值的 config.toml 键。
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.model.as_deref().is_none_or(|model| !model.trim().is_empty()),
@@ -378,7 +355,7 @@ impl Config {
             check_model(id, meta)?;
         }
         self.tool_output.validate().map_err(|error| tool_output_error(&error))?;
-        // Without an image no container starts, and the rest of [container] is not used.
+        // 没有镜像就不会启动容器，[container] 的其余设置也用不到。
         if self.execution == CONTAINER || self.container.image.is_some() {
             self.container.container_config()?;
         }
@@ -395,8 +372,8 @@ impl Config {
 }
 
 impl ContainerSettings {
-    /// The settings of the containers commands run in: these over the executor's defaults,
-    /// checked. Errors name the keys of config.toml, as for a missing `container.image`.
+    /// 执行命令的容器的设置：这些设置叠加在执行环境的默认值之上，并经过检查。错误写明 config.toml
+    /// 的键，例如缺少 `container.image` 时。
     pub(crate) fn container_config(&self) -> Result<ContainerConfig> {
         let Self {
             image,
@@ -434,7 +411,7 @@ impl ContainerSettings {
     }
 }
 
-/// A container setting the executor refuses, said with its key in config.toml.
+/// 执行环境拒绝的容器设置，以 config.toml 中的键来表述。
 fn container_error(error: InvalidContainerConfig) -> anyhow::Error {
     let message = match error {
         InvalidContainerConfig::EmptyImage => "container.image must not be empty".to_string(),
@@ -452,8 +429,8 @@ fn container_error(error: InvalidContainerConfig) -> anyhow::Error {
     anyhow::anyhow!(message)
 }
 
-/// A setting of the store of long tool results that it refuses, said with its key in
-/// config.toml, where 0 is the threshold that stores nothing.
+/// 长工具结果的存储拒绝的设置，以 config.toml 中的键来表述；在 config.toml 中阈值为 0
+/// 表示什么都不存。
 fn tool_output_error(error: &InvalidOutputStoreConfig) -> anyhow::Error {
     let message = match error {
         InvalidOutputStoreConfig::EmptyDirectory => "toolOutput.directory must not be empty".to_string(),
@@ -463,7 +440,7 @@ fn tool_output_error(error: &InvalidOutputStoreConfig) -> anyhow::Error {
         InvalidOutputStoreConfig::ThresholdBytes { max_file_bytes, .. } => format!(
             "toolOutput.thresholdBytes must be 0, which keeps results inline, or {MIN_THRESHOLD_BYTES}..={max_file_bytes} (toolOutput.maxFileBytes)"
         ),
-        // Whole days from config.toml are never too few; a host that sets the age itself is told.
+        // config.toml 给出的整天数永远不会太少；自己设置时长的宿主会收到这条报错。
         InvalidOutputStoreConfig::MaxAge(_) => {
             "toolOutput.maxAgeDays must be 0, which keeps the results, or at least 1".to_string()
         }
@@ -472,7 +449,7 @@ fn tool_output_error(error: &InvalidOutputStoreConfig) -> anyhow::Error {
 }
 
 impl RawConfig {
-    /// The configuration this file describes; `parent` is its directory.
+    /// 这个文件描述的配置；`parent` 是它所在的目录。
     fn into_config(self, path: &Path, parent: &Path) -> Result<Config> {
         let Self {
             model,
@@ -506,7 +483,7 @@ impl RawConfig {
             proxy: proxy.map_or(Proxy::FromEnvironment, |RawProxy { http, https, no_proxy }| {
                 Proxy::Through(Proxies { http, https, no_proxy })
             }),
-            // Set by the caller, which expanded the file.
+            // 由展开了文件的调用方设置。
             credentials: Credentials::default(),
         };
         for model in models {
@@ -534,10 +511,9 @@ impl RawConfig {
     }
 }
 
-/// What each string of config.toml holds: the API key is kept for the assembly, which expands
-/// it with the provider's own variable as the default; the MCP servers' tokens are credentials,
-/// and so are the headers and the servers' URLs that name variables and the proxies that carry
-/// a user or password.
+/// config.toml 中每个字符串存放的是什么：API key 留给装配，装配以 provider
+/// 自己的变量为默认值展开它；MCP 服务器的 token 是凭据，引用了变量的请求头与服务器 URL、
+/// 带用户名或密码的代理也是。
 fn holds(keys: &[&str]) -> Holds {
     match keys {
         ["provider", "apiKey"] => Holds::Kept,
@@ -548,9 +524,8 @@ fn holds(keys: &[&str]) -> Holds {
     }
 }
 
-/// Check what is known about the model `id`: an ID, and what the agent refuses too
-/// (`Agent::new`), said here with the keys of config.toml: a context window of zero, and
-/// prices that are not amounts ([`ModelCost::is_valid`]).
+/// 检查关于模型 `id` 的已知信息：有 ID，以及 agent 也会拒绝的情况（`Agent::new`），这里以
+/// config.toml 的键来表述：为零的上下文窗口，以及不是合法金额的单价（[`ModelCost::is_valid`]）。
 fn check_model(id: &str, meta: &ModelMeta) -> Result<()> {
     ensure!(!id.trim().is_empty(), "models: an entry has no id");
     ensure!(
@@ -564,7 +539,7 @@ fn check_model(id: &str, meta: &ModelMeta) -> Result<()> {
     Ok(())
 }
 
-/// The secret files, relative to `parent`, the directory of config.toml.
+/// 密钥文件，相对于 config.toml 所在的目录 `parent`。
 fn resolved_secret_files(paths: Vec<PathBuf>, parent: &Path) -> Result<Vec<PathBuf>> {
     ensure!(
         paths.iter().all(|path| !path.as_os_str().is_empty()),
@@ -574,9 +549,8 @@ fn resolved_secret_files(paths: Vec<PathBuf>, parent: &Path) -> Result<Vec<PathB
 }
 
 impl RawToolOutput {
-    /// The settings over the defaults: [`DEFAULT_TOOL_OUTPUT_DIRECTORY`] in each session's
-    /// working directory, or an explicit directory, relative to `parent`; a zero threshold
-    /// stores nothing, and a zero age keeps the results.
+    /// 叠加在默认值之上的设置：位于每个会话工作目录中的 [`DEFAULT_TOOL_OUTPUT_DIRECTORY`]，
+    /// 或显式给出的目录（相对于 `parent`）；阈值为零时什么都不存，时长为零时结果一直保留。
     fn into_config(self, parent: &Path) -> Result<OutputStoreConfig> {
         let Self {
             directory,
@@ -586,7 +560,7 @@ impl RawToolOutput {
         } = self;
         let mut config = OutputStoreConfig::new(DEFAULT_TOOL_OUTPUT_DIRECTORY);
         if let Some(path) = directory {
-            // Checked here: joined to `parent`, an empty path would name `parent` itself.
+            // 在这里检查：空路径与 `parent` 拼接后会指向 `parent` 本身。
             ensure!(!path.as_os_str().is_empty(), "toolOutput.directory must not be empty");
             config.directory = parent.join(path);
         }

@@ -1,7 +1,5 @@
-//! What the assembly sets up for each session: where its commands run, the tools that work
-//! there, the store of long tool results in its working directory, and the prompt sections
-//! that describe the machine, the project and the skills, with the host's own tools and
-//! sections after them.
+//! 装配为每个会话准备的东西：命令在哪里执行、在那里工作的工具、工作目录中长工具结果的存储，
+//! 以及描述机器、项目与 skills 的提示词段落，后面是宿主自己的工具与段落。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,56 +18,50 @@ use super::execution::{ExecutorFactory, ExecutorSession};
 use super::{SessionPlace, SessionTools};
 use crate::config::{ProjectContext, READ_SKILL};
 
-/// What each session of an agent gets for itself, made when the session is created or opened
-/// and kept until it is closed: a container, when commands run in one, is the session's.
+/// agent 的每个会话自己得到的东西，在会话创建或打开时做出，保留到会话关闭：命令在容器中执行时，
+/// 容器属于这个会话。
 pub(super) struct PerSession {
-    /// The tools the agent enables, by name: those of the executor are made for each
-    /// session's working directory, and read_skill and read_output read files of this
-    /// machine, wherever commands run.
+    /// agent 启用的工具，按名字：执行环境的工具为每个会话的工作目录做出；不论命令在哪里执行，
+    /// read_skill 与 read_output 都读取本机的文件。
     pub(super) enabled_tools: Vec<String>,
-    /// Which project instructions the agent reads from a session's working directory.
+    /// agent 从会话的工作目录读取哪些项目说明。
     pub(super) context: ProjectContext,
-    /// read_skill and the catalog of its skills for the prompt, when the agent enables it.
-    /// The sessions share the tool; it is listed with each session's own, which keeps its
-    /// place among them.
+    /// agent 启用 read_skill 时，read_skill 及供提示词使用的 skills 目录。各会话共用这个工具；
+    /// 它与每个会话自己的工具列在一起，并保持它在其中的位置。
     pub(super) skills: Option<(Arc<dyn Tool>, String)>,
-    /// What starts each session's executor: the one config.toml names in `execution`.
+    /// 启动每个会话执行环境的部件：config.toml 在 `execution` 中指名的那个。
     pub(super) executor_factory: Arc<dyn ExecutorFactory>,
-    /// Variables that commands must not see.
+    /// 命令不能看到的变量。
     pub(super) hidden_env: Vec<String>,
     pub(super) tool_timeout: Duration,
-    /// Where long tool results go when the agent enables read_output.
+    /// agent 启用 read_output 时长工具结果的去处。
     pub(super) tool_output: OutputStoreConfig,
-    /// Where the sessions are kept, which a sandbox must not be able to read.
+    /// 会话存放的地方，隔离环境必须读不到它。
     pub(super) place: SessionPlace,
-    /// The queue of changes to each file, shared by every session of the process.
+    /// 每个文件的修改队列，由进程中的所有会话共用。
     pub(super) file_queue: Arc<FileMutationQueue>,
-    /// The sections the host adds after the assembly's own, as `(name, content)`.
+    /// 宿主加在装配自带段落之后的段落，形式为 `(name, content)`。
     pub(super) host_sections: Vec<(String, String)>,
-    /// What makes the host's own tools of each session, after the assembly's.
+    /// 为每个会话做出宿主自己工具的部件，排在装配的工具之后。
     pub(super) session_tools: Vec<Arc<dyn SessionTools>>,
 }
 
-/// The prompt sections a session gets: where commands run, the project's instructions such
-/// as AGENTS.md, and the catalog of skills the model can read.
+/// 会话得到的提示词段落：命令在哪里执行、AGENTS.md 等项目说明，以及模型可以读取的 skills 目录。
 const ENVIRONMENT: &str = "environment";
 const PROJECT_CONTEXT: &str = "project_context";
 const AVAILABLE_SKILLS: &str = "available_skills";
-/// The names of those sections, in their order.
+/// 这些段落的名字，按顺序。
 pub(super) const SECTION_NAMES: [&str; 3] = [ENVIRONMENT, PROJECT_CONTEXT, AVAILABLE_SKILLS];
-/// The hook that stores a session's long tool results, named like the hooks every session
-/// shares (`agent::hooks`).
+/// 存储会话长工具结果的钩子，与所有会话共用的钩子（`agent::hooks`）按同一方式命名。
 pub(super) const SPILL_OUTPUTS: &str = "spill_outputs";
 
 #[async_trait]
 impl SessionSetup for PerSession {
-    /// Each time a session is made or opened: a look at its working directory and a read of
-    /// the project's instructions, synchronous but small and bounded by the instructions' size
-    /// limit; then the start of the session's executor, such as its container.
+    /// 每次创建或打开会话时：查看一次工作目录、读取项目说明，这是同步操作，但量小，
+    /// 并受说明大小上限的约束；然后启动会话的执行环境，例如容器。
     async fn setup(&self, header: &TranscriptHeader) -> Result<SessionParts> {
         let cwd = Path::new(&header.cwd);
-        // A new session's directory was just resolved; one that is opened again may have
-        // lost its own since.
+        // 新会话的目录刚刚解析过；再次打开的会话，其目录可能在此期间已经不在了。
         anyhow::ensure!(
             cwd.is_dir(),
             "the session's working directory no longer exists: {}; a session goes on in the directory it started in",
@@ -87,8 +79,7 @@ impl SessionSetup for PerSession {
         }
         if self.enabled_tools.iter().any(|name| name == READ_OUTPUT) {
             let store = OutputStore::new(cwd, self.tool_output.clone())?;
-            // The tools that page their own output are exempt: a page of theirs is not stored
-            // again.
+            // 自己分页输出的工具不受此限：它们的一页不会再次存储。
             let paging = [READ_OUTPUT, READ_SKILL, tools::READ_FILE];
             let (spill, reader) = SpillOutputs::with_reader(store, paging.map(String::from).to_vec());
             hooks.push(SPILL_OUTPUTS, Arc::new(spill));
@@ -105,8 +96,7 @@ impl SessionSetup for PerSession {
             })
             .await?;
         let environment = executor.environment_section(cwd);
-        // The agent's tools were checked when it was loaded: the others are those of
-        // `on_this_machine`.
+        // agent 的工具在加载时已检查过：执行环境工具以外的就是 `on_this_machine` 中的那些。
         let on_executor: Vec<String> = self
             .enabled_tools
             .iter()
