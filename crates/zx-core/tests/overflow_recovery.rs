@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::retry::RetryPolicy;
-use zx_ai::{Message, ProviderErrorKind, StopReason, UserMessage};
+use zx_ai::{Message, ModelMeta, ProviderErrorKind, StopReason, UserMessage};
 use zx_core::agent::RunLimits;
 use zx_core::compaction::Config;
 use zx_core::events::{EventKind, RunOutcome};
@@ -23,10 +23,10 @@ fn overflow() -> FauxStep {
     FauxStep::fail(ProviderErrorKind::ContextOverflow, OVERFLOW)
 }
 
-/// 开启了自动摘要，但上下文一直低于其字节阈值，所以只有溢出才会让 runner 做摘要。
+/// 开启了自动摘要，但上下文一直低于其阈值，所以只有溢出才会让 runner 做摘要。
 fn compaction() -> Config {
     Config {
-        trigger_bytes: Some(100_000),
+        trigger_tokens: Some(100_000),
         keep_recent_bytes: 1,
         timeout: Duration::from_secs(1),
         ..Config::default()
@@ -170,6 +170,42 @@ async fn a_recovery_starts_an_attempt_but_is_not_a_retry() {
         .collect();
     // 恢复不经重试就开始第 2 次尝试，所以第一次重试开始的是第 3 次尝试。
     assert_eq!(numbers, [("attempt", 1), ("attempt", 2), ("retry", 1), ("attempt", 3)]);
+}
+
+#[tokio::test]
+async fn a_window_too_small_for_an_early_summary_still_recovers_from_an_overflow() {
+    let (session, old) = seeded_session().await;
+    let provider = Arc::new(FauxProvider::new([
+        overflow(),
+        FauxStep::text(summary_json(&old)),
+        FauxStep::text("answer"),
+    ]));
+    let mut config = config(provider.clone(), vec![]);
+    // 它的 70% 落在摘要保留的近期消息之内，所以没有触发点，上下文超过窗口也照样发送。
+    let window = ModelMeta {
+        context_window: Some(1_000),
+        cost: None,
+        takes_images: false,
+    };
+    config.models.insert("test-model".into(), window);
+    let (runner, events) = RunnerSetup {
+        session: session.into(),
+        compaction: Config {
+            keep_recent_bytes: 4096,
+            ..compaction()
+        },
+        ..RunnerSetup::new(config)
+    }
+    .build()
+    .await;
+
+    let report = runner.run("continue").await;
+
+    assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
+    assert_eq!(report.final_text, "answer");
+    let kinds = events.kinds();
+    let position = |kind: &str| kinds.iter().position(|seen| *seen == kind).unwrap();
+    assert!(position("context_overflow") < position("compaction_start"), "{kinds:?}");
 }
 
 #[tokio::test]

@@ -63,7 +63,7 @@ input = ["text", "image"]                                  # 这个模型能看�
 | `provider.idleTimeoutSecs` | 等待响应头或下一段流的最长时间，秒，至少 1，默认 120 |
 | `provider.maxRetries` | 临时性错误的重试次数，默认 3 |
 | `execution` | 命令在哪里执行：`local`（默认，本机）、`container`（见下文“容器执行”），或宿主经 `register_executor` 注册的名字；没有注册的名字以 2 报错 |
-| `[[models]]` | 模型元数据：`id`（必填，不能重复）、`contextWindow`（大于零，用于推导 `compaction.triggerTokens`）、`cost`（每百万 token 的单价：`input`、`output` 必填，`cacheRead`、`cacheWrite` 默认 0，都不小于零，币种自定但须一致；`input` 指不读也不写缓存的提示词 token）、`input`（`["text"]`（默认）或 `["text", "image"]`；不含 `"image"` 时图片换成一句说明，见 [REFERENCE.md](REFERENCE.md#图片)）。没有内置的模型表；有单价时回复带 `usage.totalCost`，花费预算需要单价 |
+| `[[models]]` | 模型元数据：`id`（必填，不能重复）、`contextWindow`（大于零，决定自动摘要最晚何时触发，见[上下文管理](#上下文管理)）、`cost`（每百万 token 的单价：`input`、`output` 必填，`cacheRead`、`cacheWrite` 默认 0，都不小于零，币种自定但须一致；`input` 指不读也不写缓存的提示词 token）、`input`（`["text"]`（默认）或 `["text", "image"]`；不含 `"image"` 时图片换成一句说明，见 [REFERENCE.md](REFERENCE.md#图片)）。没有内置的模型表；有单价时回复带 `usage.totalCost`，花费预算需要单价 |
 | `[[mcp]]` | 外部 MCP 服务器，见下文“MCP 服务器” |
 | `[proxy]` | 程序自己的出网连接经过的代理，见下文“代理” |
 
@@ -192,7 +192,7 @@ noProxy = ["localhost", "127.0.0.1", ".svc.cluster.local", "10.0.0.0/8"]
 | 上限 | 30 次模型请求、900 秒 | 不限 |
 | 截断后续写（`continueOnLength`） | 1 次 | 不续写 |
 | 项目 `AGENTS.md`（`context.discover`） | 不加载 | 加载 |
-| 自动摘要（`compaction.triggerBytes`） | 关闭 | 上下文超过 256 KiB 时 |
+| 自动摘要（`compaction.triggerTokens`） | 关闭 | 上下文超过 40 万 token，或超过模型窗口的 70% 时 |
 
 `read_skill` 只在登记了 skill 时提供；`read_output` 见下文“工具结果落盘”。
 
@@ -305,20 +305,19 @@ skills 只来自 agent 的 `[[skills]]`，不扫描全局目录，不解析 SKIL
 
 ## 上下文管理
 
-自动摘要由 `compaction.triggerBytes` 或 `compaction.triggerTokens` 开启；手动 `/compact` 不需要阈值。一次提问之内的工具调用超过阈值时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前。
+自动摘要由 `compaction.triggerTokens` 开启；手动 `/compact` 不需要它。每次请求前估算上下文的 token 数，超过触发点就先摘要。触发点是 `triggerTokens` 与模型窗口的 70% 中较小的一个：窗口是 `[[models]]` 给会话当时所用模型的 `contextWindow`，没写按 128000 算。一次提问之内的工具调用超过触发点时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前。
 
 | 键 | 语义 |
 |---|---|
-| `compaction.triggerBytes` | 自动摘要的字节阈值，0 关闭；非零须大于 `keepRecentBytes`，且超出部分不多于 2 MiB |
+| `compaction.triggerTokens` | 上下文超过多少 token 时自动摘要，0 关闭；非零须高于 `keepRecentBytes / 4` |
 | `compaction.keepRecentBytes` | 保留的近期消息字节数，大于零，默认 65536；最新输入与全部 system 总是完整保留 |
-| `compaction.triggerTokens` | 按 token 估算的阈值，0 关闭，任一阈值超过即摘要；须高于 `keepRecentBytes / 4`。省略时，若 `triggerBytes` 开启且已知会话当时所用模型的上下文窗口，取“窗口减 `reserveTokens`” |
-| `compaction.reserveTokens` | 推导 `triggerTokens` 时留出的 token 数，默认 16384 |
 | `compaction.maxSummaryTokens` | 摘要输出 token 上限，1–16384，默认 8192；推理计入输出的模型（如 deepseek-flash）先推理再写摘要，上限太小时摘要被截断 |
-| `compaction.timeoutSecs` | 摘要的总超时，秒，至少 1，默认 120 |
+| `compaction.timeoutSecs` | 摘要的总超时，秒，至少 1，默认 300 |
 
 - 一次摘要占一次模型请求预算；配置了花费预算时，摘要前同样校验模型单价。
-- 自动摘要失败时上下文保持原样，运行照常发出请求。摘要得到了回答却不可用（如不是合法的 JSON，或用完了输出上限）时，本会话暂停自动摘要，等上下文再增长一个摘要间隔后再试；手动 `/compact` 成功或切换模型时恢复。请求出错、断流或超时不暂停。暂停期间模型以上下文过长拒绝请求时，仍摘要一次再继续。
-- 开启自动摘要时，模型以上下文过长拒绝请求后，运行先摘要一次再继续（不占 `provider.maxRetries`）；没开时运行失败。摘要读取边界之前的上下文，上一份摘要代替它替换的记录；这部分超过 2 MiB 时无法摘要，需要 `/new`。
+- 自动摘要失败时上下文保持原样，运行照常发出请求。摘要得到了回答却不可用（如不是合法的 JSON，或用完了输出上限）时，本会话暂停自动摘要，等上下文再增长一个摘要间隔后再试，最晚在它占到窗口的 75% 时；手动 `/compact` 成功或切换模型时恢复。请求出错、断流或超时不暂停。暂停期间模型以上下文过长拒绝请求时，仍摘要一次再继续。
+- 开启自动摘要时，模型以上下文过长拒绝请求后，运行先摘要一次再继续（不占 `provider.maxRetries`）；没开时运行失败。摘要读取边界之前的上下文，上一份摘要代替它替换的记录；这部分超过 8 MiB 时无法摘要，需要 `/new`。
+- 换到窗口更小的模型之前先 `/compact`：摘要由换后的模型做，原来的上下文它可能装不下。
 
 ## 工具结果落盘
 
@@ -398,4 +397,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.61 · 2026年12月
+CONFIGURATION.md · v0.62 · 2026年12月

@@ -551,7 +551,7 @@ async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
     .await;
     let (session, _) = zx_testing::seeded_session().await;
     let compaction = Config {
-        trigger_bytes: Some(100_000),
+        trigger_tokens: Some(100_000),
         keep_recent_bytes: 1,
         ..Config::default()
     };

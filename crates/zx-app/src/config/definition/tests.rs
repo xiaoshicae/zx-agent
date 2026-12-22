@@ -93,7 +93,7 @@ fn each_built_in_agent_has_the_settings_of_its_file() {
         assert_eq!(agent.limits.timeout, Some(Duration::from_secs(900)));
         assert_eq!(agent.max_continuations, 1);
         assert!(agent.permissions.allowed_commands().is_empty());
-        assert_eq!(agent.compaction.trigger_bytes, None);
+        assert_eq!(agent.compaction.trigger_tokens, None);
     }
     let assistant = load(Builtin::Assistant);
     assert_eq!(
@@ -129,7 +129,7 @@ fn each_built_in_agent_has_the_settings_of_its_file() {
         ["grep", "head", "tail", "wc", "jq"]
     );
     assert_eq!(assistant.permissions.allow_except, ["secret"]);
-    assert_eq!(assistant.compaction.trigger_bytes, Some(256 * 1024));
+    assert_eq!(assistant.compaction.trigger_tokens, Some(400_000));
     assert_eq!(assistant.compaction.keep_recent_bytes, 64 * 1024);
 }
 
@@ -283,8 +283,8 @@ fn an_agent_without_extends_starts_from_nothing_and_needs_instructions() {
     assert!(!agent.context.discover);
     assert!(agent.skills.is_empty());
     assert_eq!(
-        agent.compaction.trigger_bytes,
-        compaction::Config::default().trigger_bytes
+        agent.compaction.trigger_tokens,
+        compaction::Config::default().trigger_tokens
     );
     // 代替 unattended agent 时，文件同样从空白开始。
     let home = tempfile::tempdir().unwrap();
@@ -550,13 +550,15 @@ fn redaction_cannot_be_removed_by_an_agent() {
 
 #[test]
 fn context_management_settings_overlay_individually_and_validate() {
-    let agent = load_file("extends = 'assistant'\n[compaction]\ntriggerBytes = 0\nmaxSummaryTokens = 1024").unwrap();
-    assert_eq!(agent.compaction.trigger_bytes, None);
+    let agent = load_file("extends = 'assistant'\n[compaction]\nmaxSummaryTokens = 1024").unwrap();
+    assert_eq!(agent.compaction.trigger_tokens, Some(400_000));
     assert_eq!(agent.compaction.keep_recent_bytes, 64 * 1024);
     assert_eq!(agent.compaction.max_summary_tokens, 1024);
+    let off = load_file("extends = 'assistant'\n[compaction]\ntriggerTokens = 0").unwrap();
+    assert_eq!(off.compaction.trigger_tokens, None);
     for text in [
         "[compaction]\nkeepRecentBytes = 0",
-        "[compaction]\ntriggerBytes = 100\nkeepRecentBytes = 200",
+        "[compaction]\ntriggerTokens = 50\nkeepRecentBytes = 200",
         "[compaction]\nmaxSummaryTokens = 0",
         "[compaction]\ntimeoutSecs = 0",
         "[compaction]\nunknown = 1",
@@ -577,14 +579,6 @@ fn compaction_errors_name_the_keys_of_the_agent_file() {
             "compaction.triggerTokens must exceed compaction.keepRecentBytes /",
         ),
         (
-            "[compaction]\ntriggerBytes = 100\nkeepRecentBytes = 200",
-            "compaction.triggerBytes must exceed compaction.keepRecentBytes (0 turns the byte trigger off)",
-        ),
-        (
-            "[compaction]\ntriggerBytes = 3000000",
-            "compaction.triggerBytes may exceed compaction.keepRecentBytes by at most 2097152 bytes",
-        ),
-        (
             "[compaction]\nmaxSummaryTokens = 0",
             "compaction.maxSummaryTokens must be 1..=16384",
         ),
@@ -596,34 +590,6 @@ fn compaction_errors_name_the_keys_of_the_agent_file() {
         let error = format!("{:#}", load_file(text).unwrap_err());
         assert!(error.contains(expected), "{text}: {error}");
     }
-}
-
-#[test]
-fn a_token_trigger_no_file_sets_follows_the_window_only_while_the_byte_trigger_is_on() {
-    let trigger = |front: &str| load_file(front).unwrap().compaction.trigger_tokens;
-    let window = |reserve_tokens| Some(TokenTrigger::BelowWindow { reserve_tokens });
-
-    assert_eq!(trigger("extends = 'assistant'"), window(DEFAULT_RESERVE_TOKENS));
-    assert_eq!(
-        trigger("extends = 'assistant'\n[compaction]\nreserveTokens = 8000"),
-        window(8000)
-    );
-    assert_eq!(
-        trigger("extends = 'assistant'\n[compaction]\ntriggerBytes = 0"),
-        None,
-        "without the byte trigger nothing turns automatic compaction on"
-    );
-    assert_eq!(
-        trigger("[compaction]\ntriggerBytes = 262144"),
-        window(DEFAULT_RESERVE_TOKENS),
-        "the unattended agent with the byte trigger turned on"
-    );
-    assert_eq!(trigger("extends = 'assistant'\n[compaction]\ntriggerTokens = 0"), None);
-    assert_eq!(
-        trigger("extends = 'assistant'\n[compaction]\ntriggerTokens = 50000\nreserveTokens = 8000"),
-        Some(TokenTrigger::Above(50_000)),
-        "a number of tokens does not follow the window"
-    );
 }
 
 #[test]

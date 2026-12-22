@@ -4,21 +4,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde_json::json;
-use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::provider::{event_channel, send_event};
-use zx_ai::{
-    AssistantMessage, EventReceiver, Message, ModelCost, ModelMeta, Provider, ProviderErrorKind, Request, StopReason,
-    StreamEvent, Usage, UserMessage,
-};
+use zx_ai::{AssistantMessage, Message, ModelCost, ModelMeta, ProviderErrorKind, StopReason, Usage, UserMessage};
 use zx_core::compaction;
-use zx_core::compaction::{Config, TokenTrigger};
+use zx_core::compaction::Config;
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_core::transcript::{Entry, Transcript, TranscriptHeader};
-use zx_testing::{EchoTool, RunnerSetup, Seed, answer_reporting, config, header, seeded_session, summary_json};
+use zx_testing::{
+    EchoTool, EditingProvider, RunnerSetup, Seed, answer_reporting, config, header, seeded_session, summary_json,
+};
 
 /// 每个输入 token 计 1、每个输出 token 计 2，不限币种：假 provider 报告输入 10、输出 5。
 fn priced() -> ModelMeta {
@@ -90,46 +86,16 @@ async fn a_model_without_prices_has_no_cost() {
     );
 }
 
-/// 像假 provider 那样作答，但每个响应都把模型名报成 `served`，
-/// 就像把别名解析成带日期版本的服务器那样。
-struct RenamingProvider {
-    faux: FauxProvider,
-    served: &'static str,
-}
-
-impl Provider for RenamingProvider {
-    fn name(&self) -> &str {
-        "renaming"
-    }
-
-    fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
-        let mut events = self.faux.stream(request, cancel);
-        let served = self.served;
-        let (mut tx, rx) = event_channel();
-        tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                let event = match event {
-                    StreamEvent::End(mut message) => {
-                        message.model = served.into();
-                        StreamEvent::End(message)
-                    }
-                    passed @ (StreamEvent::Start | StreamEvent::Delta(_)) => passed,
-                };
-                if send_event(&mut tx, event).await.is_err() {
-                    break;
-                }
-            }
-        });
-        rx
-    }
-}
-
 #[tokio::test]
 async fn costs_follow_the_requested_model_when_the_server_names_another() {
     let (seed, old) = seeded_session().await;
-    let provider = Arc::new(RenamingProvider {
-        faux: FauxProvider::new([FauxStep::text(summary_json(&old)), FauxStep::text("done")]),
-        served: "test-model-2026-01-01",
+    // 就像把别名解析成带日期版本的服务器那样。
+    let provider = Arc::new(EditingProvider {
+        provider: Arc::new(FauxProvider::new([
+            FauxStep::text(summary_json(&old)),
+            FauxStep::text("done"),
+        ])),
+        edit: |answer| answer.model = "test-model-2026-01-01".into(),
     });
     let mut config = config(provider, vec![]);
     config.models.insert("test-model".into(), priced());
@@ -159,11 +125,10 @@ async fn costs_follow_the_requested_model_when_the_server_names_another() {
     assert_eq!(recorded, Some(20.0), "the compaction record carries the cost");
 }
 
-/// 只按 token 触发值 `tokens` 摘要，保留 1 字节的近期消息。
-fn only_token_trigger(tokens: u64) -> Config {
+/// 上下文超过 `tokens` 个 token 时摘要，保留 1 字节的近期消息。
+fn trigger_above(tokens: u64) -> Config {
     Config {
-        trigger_bytes: None,
-        trigger_tokens: Some(TokenTrigger::Above(tokens)),
+        trigger_tokens: Some(tokens),
         keep_recent_bytes: 1,
         timeout: Duration::from_secs(1),
         ..Config::default()
@@ -178,7 +143,7 @@ async fn run_with_token_trigger(trigger_tokens: u64) -> (RunOutcome, Vec<&'stati
     ]));
     let (runner, events) = RunnerSetup {
         session: seed.into(),
-        compaction: only_token_trigger(trigger_tokens),
+        compaction: trigger_above(trigger_tokens),
         ..RunnerSetup::new(config(provider.clone(), vec![]))
     }
     .build()
@@ -209,7 +174,7 @@ async fn no_summary_is_paid_for_when_the_latest_input_alone_passes_the_token_tri
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
     let (runner, _) = RunnerSetup {
         session: seed.into(),
-        compaction: only_token_trigger(100),
+        compaction: trigger_above(100),
         ..RunnerSetup::new(config(provider.clone(), vec![]))
     }
     .build()
@@ -236,7 +201,7 @@ async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept()
     ]));
     let (runner, _) = RunnerSetup {
         session: seed.into(),
-        compaction: only_token_trigger(100),
+        compaction: trigger_above(100),
         ..RunnerSetup::new(config(provider.clone(), vec![]))
     }
     .build()
@@ -269,7 +234,7 @@ async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept()
 /// token 触发值为 1000，保留约 1 KiB 的近期消息。
 fn token_trigger() -> Config {
     Config {
-        trigger_tokens: Some(TokenTrigger::Above(1_000)),
+        trigger_tokens: Some(1_000),
         keep_recent_bytes: 1_024,
         timeout: Duration::from_secs(1),
         ..Config::default()
@@ -401,8 +366,8 @@ fn window(tokens: u64) -> ModelMeta {
     }
 }
 
-/// 在上下文约 1400 个 token 的会话里运行 "continue"，其 token 触发值比所问模型的窗口低 1000 个
-/// token；给出 `model` 时，先从 agent 的模型切换到它。返回运行的事件种类与发出的请求。
+/// 在上下文约 1400 个 token 的会话里运行 "continue"，阈值为 10 万个 token；给出 `model` 时，
+/// 先从 agent 的模型切换到它。返回运行的事件种类与发出的请求。
 async fn run_after_switching_to(model: Option<&str>) -> (Vec<&'static str>, usize) {
     let (seed, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([
@@ -410,13 +375,13 @@ async fn run_after_switching_to(model: Option<&str>) -> (Vec<&'static str>, usiz
         FauxStep::text("answer"),
     ]));
     let mut config = config(provider.clone(), vec![]);
-    // 上下文远小于 agent 的模型窗口扣除预留后剩下的量，又大于 small-model 的窗口剩下的量。
+    // 上下文远小于阈值与 agent 的模型窗口，又大于 small-model 的窗口的 70%。
     config.models.insert("test-model".into(), window(1_000_000));
-    config.models.insert("small-model".into(), window(2_000));
+    config.models.insert("small-model".into(), window(1_500));
     let (runner, events) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_tokens: Some(TokenTrigger::BelowWindow { reserve_tokens: 1_000 }),
+            trigger_tokens: Some(100_000),
             keep_recent_bytes: 1,
             timeout: Duration::from_secs(1),
             ..Config::default()
@@ -556,7 +521,7 @@ async fn a_cost_budget_refuses_an_unpriced_automatic_summary() {
             ..zx_testing::test_limits()
         },
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             keep_recent_bytes: 1,
             ..Config::default()
         },
@@ -587,7 +552,7 @@ async fn overflow_recovery_checks_the_summary_models_prices() {
             ..zx_testing::test_limits()
         },
         compaction: Config {
-            trigger_bytes: Some(1_000_000),
+            trigger_tokens: Some(1_000_000),
             keep_recent_bytes: 1,
             ..Config::default()
         },

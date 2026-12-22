@@ -19,8 +19,9 @@ use crate::ai::{Message, ModelMeta, Usage};
 use crate::guard::CancelSignal;
 use crate::transcript::{CompactionSummary, ProjectedMessage, Transcript, as_text, image_count};
 
-/// 一次摘要最多读取的字节数，按请求发送时的形式计。
-pub const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
+/// 一次摘要最多读取的字节数，按请求发送时的形式计：装得下百万 token 窗口的整个上下文，
+/// 真实会话里一个 token 占 2.3 到 4.5 字节。
+pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 /// [`Config::max_summary_tokens`] 最多可以设置的输出 token 数，它限制了一份摘要的费用。
 pub const MAX_SUMMARY_TOKENS: u32 = 16_384;
@@ -28,11 +29,11 @@ pub const MAX_SUMMARY_TOKENS: u32 = 16_384;
 /// 自动触发与摘要请求的预算。SDK 的默认配置没有自动触发；手动摘要仍使用其余的有界设置。
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// 触发自动摘要的序列化上下文字节数；`None` 关闭字节触发。
-    pub trigger_bytes: Option<usize>,
-    /// 上下文的估算 token 数（[`context_tokens`]）达到多少时运行自动摘要；`None` 关闭 token 触发。
-    /// 任一触发条件都会运行一次摘要。
-    pub trigger_tokens: Option<TokenTrigger>,
+    /// 上下文的估算 token 数（[`context_tokens`]）超过多少时运行自动摘要，在每次任务请求之前检查；
+    /// `None` 关闭自动摘要。上下文先占到模型窗口的 [`TRIGGER_WINDOW_PERCENT`]% 时提前触发：窗口取
+    /// [`AgentConfig::models`](crate::AgentConfig::models) 为会话当时请求的模型给出的值，
+    /// 没有给出时按 [`DEFAULT_CONTEXT_WINDOW`] 算。
+    pub trigger_tokens: Option<u64>,
     /// 近期消息的预算。完整的最新输入与所有 system 消息都会保留。
     pub keep_recent_bytes: usize,
     /// 摘要请求的输出 token 预算，与任务请求无关。
@@ -41,21 +42,17 @@ pub struct Config {
     pub timeout: Duration,
 }
 
-/// 自动摘要的 token 触发条件。在每次任务请求之前，针对会话当时请求的模型检查。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenTrigger {
-    /// 估算 token 数超过这个值时触发，不论模型。
-    Above(u64),
-    /// 超过模型的上下文窗口减去 `reserve_tokens`（pi: `shouldCompact`，
-    /// `contextWindow - reserveTokens`）时触发，
-    /// 窗口取 [`AgentConfig::models`](crate::AgentConfig::models) 为该模型给出的值，
-    /// 这样换了模型的会话跟随新的窗口。窗口未知或不大于预留量，
-    /// 或者触发点不会高于摘要保留的近期消息时，这个模型没有 token 触发。
-    BelowWindow { reserve_tokens: u64 },
-}
+/// 自动摘要最晚在上下文占到模型窗口的百分之几时触发。摘要请求也要装进这个窗口：它把读的内容写成带条目 ID
+/// 的 JSON，在真实会话里比同样的内容在任务请求中多占约 30% 的 token；另外还要留出摘要的输出，
+/// 以及越过触发点的那一步带来的工具结果。
+pub const TRIGGER_WINDOW_PERCENT: u64 = 70;
 
-/// [`TokenTrigger::BelowWindow`] 的预留量（pi: 默认的 `reserveTokens`）。
-pub const DEFAULT_RESERVE_TOKENS: u64 = 16_384;
+/// 得到了回答却失败的自动摘要，最晚在上下文占到模型窗口的百分之几时再试：
+/// 再晚，摘要请求自己就装不进窗口了（见 [`TRIGGER_WINDOW_PERCENT`]）。
+const RETRY_WINDOW_PERCENT: u64 = 75;
+
+/// 没有给出上下文窗口的模型，自动摘要按多大的窗口触发（pi: 默认的 `contextWindow`）。
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
 
 /// [`Config::max_summary_tokens`] 的默认值。先推理再回答的模型把推理算作输出，
 /// 摘要要在推理之后放得下：用 2048 个 token 时，deepseek-flash 等推理模型在摘要结束前就用完了。
@@ -64,38 +61,38 @@ pub const DEFAULT_MAX_SUMMARY_TOKENS: u32 = 8192;
 impl Default for Config {
     fn default() -> Self {
         Self {
-            trigger_bytes: None,
             trigger_tokens: None,
             keep_recent_bytes: 64 * 1024,
             max_summary_tokens: DEFAULT_MAX_SUMMARY_TOKENS,
-            timeout: Duration::from_secs(120),
+            // 按真实会话的速度推算，读 50 万 token、写满输出预算要近三分钟。
+            timeout: Duration::from_secs(300),
         }
     }
 }
 
 impl Config {
-    /// 对 `model` 的请求是否开启了自动摘要：设置了字节触发，
-    /// 或有适用于该模型的 token 触发（[`Config::trigger_tokens_for`]）。
-    pub(crate) fn automatic(&self, models: &HashMap<String, ModelMeta>, model: &str) -> bool {
-        self.trigger_bytes.is_some() || self.trigger_tokens_for(models, model).is_some()
-    }
-
-    /// 对 `model` 的请求的上下文估算 token 数超过这个值时运行自动摘要；
-    /// 没有适用于该模型的 token 触发时为 `None`。`models` 给出 [`TokenTrigger::BelowWindow`]
-    /// 触发条件据以计算的窗口。
+    /// 对 `model` 的请求在上下文的估算 token 数超过这个值时先做自动摘要：`trigger_tokens`，
+    /// 或 `models` 中该模型窗口的 [`TRIGGER_WINDOW_PERCENT`]%，取较小的。自动摘要关闭时为 `None`；
+    /// 窗口小到触发点落在摘要保留的近期消息之内时也是，这样的模型只在它拒绝了过长的上下文之后摘要。
     pub(crate) fn trigger_tokens_for(&self, models: &HashMap<String, ModelMeta>, model: &str) -> Option<u64> {
-        match self.trigger_tokens? {
-            TokenTrigger::Above(tokens) => Some(tokens),
-            TokenTrigger::BelowWindow { reserve_tokens } => models
-                .get(model)?
-                .context_window?
-                .checked_sub(reserve_tokens)
-                .filter(|&trigger| Self::leaves_room(trigger, self.keep_recent_bytes)),
-        }
+        let trigger = self
+            .trigger_tokens?
+            .min(window_share(models, model, TRIGGER_WINDOW_PERCENT));
+        Self::leaves_room(trigger, self.keep_recent_bytes).then_some(trigger)
     }
 
-    /// token 触发点是否高于摘要保留的近期消息，`trigger_bytes` 也必须如此：
-    /// 否则摘要永远无法让上下文降到它以下。
+    /// 自动摘要得到了回答却失败时，上下文（现在有 `now` 个估算 token）超过多少再试：再增长两次成功摘要之间的那段，
+    /// 即触发点减去摘要保留的近期消息，这样重复的失败不会比摘要本身更频繁地花钱；
+    /// 但还没到窗口的 [`RETRY_WINDOW_PERCENT`]% 时，最晚在那里再试一次。没有触发点时为 `None`。
+    pub(crate) fn retry_tokens_for(&self, models: &HashMap<String, ModelMeta>, model: &str, now: u64) -> Option<u64> {
+        let trigger = self.trigger_tokens_for(models, model)?;
+        let interval = trigger.saturating_sub(estimated_tokens(self.keep_recent_bytes));
+        let later = now.saturating_add(interval);
+        let latest = window_share(models, model, RETRY_WINDOW_PERCENT);
+        Some(if now < latest { later.min(latest) } else { later })
+    }
+
+    /// 触发点是否高于摘要保留的近期消息：否则摘要永远无法让上下文降到它以下。
     fn leaves_room(trigger_tokens: u64, keep_recent_bytes: usize) -> bool {
         // 超出 `usize` 的 token 数所占的字节比任何预算都多。
         usize::try_from(trigger_tokens).map_or(true, |tokens| {
@@ -108,22 +105,10 @@ impl Config {
         if self.keep_recent_bytes == 0 {
             return Err(InvalidConfig::ZeroKeepRecentBytes);
         }
-        if let Some(TokenTrigger::Above(tokens)) = self.trigger_tokens {
-            if tokens == 0 {
-                return Err(InvalidConfig::ZeroTriggerTokens);
-            }
-            if !Self::leaves_room(tokens, self.keep_recent_bytes) {
-                return Err(InvalidConfig::TriggerTokensWithinKept);
-            }
-        }
-        if let Some(bytes) = self.trigger_bytes {
-            if bytes <= self.keep_recent_bytes {
-                return Err(InvalidConfig::TriggerBytesWithinKept);
-            }
-            // 摘要读取的大约是保留的近期消息之前的内容。
-            if bytes - self.keep_recent_bytes > MAX_SOURCE_BYTES {
-                return Err(InvalidConfig::TriggerBytesBeyondSource);
-            }
+        if let Some(tokens) = self.trigger_tokens
+            && !Self::leaves_room(tokens, self.keep_recent_bytes)
+        {
+            return Err(InvalidConfig::TriggerTokensWithinKept);
         }
         if !(1..=MAX_SUMMARY_TOKENS).contains(&self.max_summary_tokens) {
             return Err(InvalidConfig::MaxSummaryTokens);
@@ -135,6 +120,16 @@ impl Config {
     }
 }
 
+/// `models` 中 `model` 的上下文窗口的 `percent`%；没有给出窗口时按 [`DEFAULT_CONTEXT_WINDOW`] 算。
+fn window_share(models: &HashMap<String, ModelMeta>, model: &str, percent: u64) -> u64 {
+    let window = models
+        .get(model)
+        .and_then(|meta| meta.context_window)
+        .unwrap_or(DEFAULT_CONTEXT_WINDOW);
+    // 先除后乘，多大的窗口都不会溢出。
+    window / 100 * percent
+}
+
 /// 摘要 [`Config`] 中无法生效的设置。`Display` 按结构体中的字段名称呼它；
 /// 从自己的文件读取设置的宿主，按变体对应到自己的键名。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -142,22 +137,13 @@ pub enum InvalidConfig {
     /// `keep_recent_bytes` 为零。
     #[error("keep_recent_bytes must be greater than zero")]
     ZeroKeepRecentBytes,
-    /// `trigger_tokens` 为 `Above(0)`。
-    #[error("trigger_tokens must be greater than zero (`None` disables the token trigger)")]
-    ZeroTriggerTokens,
     /// `trigger_tokens` 落在摘要保留的近期消息之内，所以摘要永远无法让上下文降到它以下。
     #[error(
-        "trigger_tokens must exceed keep_recent_bytes / {per_token}, the tokens the kept recent messages take",
+        "trigger_tokens must exceed keep_recent_bytes / {per_token}, the tokens the kept recent messages take \
+         (`None` turns automatic compaction off)",
         per_token = BYTES_PER_TOKEN
     )]
     TriggerTokensWithinKept,
-    /// `trigger_bytes` 不大于 `keep_recent_bytes`。
-    #[error("trigger_bytes must exceed keep_recent_bytes (`None` disables the byte trigger)")]
-    TriggerBytesWithinKept,
-    /// `trigger_bytes` 比 `keep_recent_bytes` 多出的部分超过 [`MAX_SOURCE_BYTES`]，
-    /// 即摘要最多读取的量。
-    #[error("trigger_bytes may exceed keep_recent_bytes by at most {max} bytes, the most a summary reads", max = MAX_SOURCE_BYTES)]
-    TriggerBytesBeyondSource,
     /// `max_summary_tokens` 为零或超过 [`MAX_SUMMARY_TOKENS`]。
     #[error("max_summary_tokens must be 1..={max}", max = MAX_SUMMARY_TOKENS)]
     MaxSummaryTokens,
@@ -343,8 +329,8 @@ pub(crate) enum End {
 pub(crate) enum Initiative {
     /// 有人请求了它。
     Manual,
-    /// 由运行发起：上下文在请求之前越过了触发条件，或者模型以超出上下文为由拒绝了请求。
-    /// 此时结果必须低于每个已设置的触发条件，这样下一次请求不会再次越过，事件中标为 `automatic`。
+    /// 由运行发起：上下文在请求之前越过了触发点，或者模型以超出上下文为由拒绝了请求。
+    /// 此时结果必须不超过触发点，这样下一次请求不会再次越过；事件中标为 `automatic`。
     Automatic,
 }
 
@@ -419,10 +405,10 @@ mod tests {
         HashMap::from([(id.to_string(), meta)])
     }
 
-    /// token 触发点低于模型窗口 `reserve_tokens` 的设置。
-    fn below_window(reserve_tokens: u64) -> Config {
+    /// 在 `trigger_tokens` 触发、其余为默认的设置。
+    fn trigger_above(trigger_tokens: u64) -> Config {
         Config {
-            trigger_tokens: Some(TokenTrigger::BelowWindow { reserve_tokens }),
+            trigger_tokens: Some(trigger_tokens),
             ..Config::default()
         }
     }
@@ -454,81 +440,72 @@ mod tests {
     }
 
     #[test]
-    fn a_token_trigger_below_the_window_follows_the_window_of_the_model_asked() {
-        let config = below_window(DEFAULT_RESERVE_TOKENS);
-        let mut models = window("m", 100_000);
-        models.extend(window("small", 50_000));
+    fn the_trigger_is_the_threshold_or_what_the_window_of_the_model_asked_leaves() {
+        let config = trigger_above(400_000);
+        let mut models = window("large", 1_000_000);
+        models.extend(window("small", 200_000));
 
-        assert_eq!(
-            config.trigger_tokens_for(&models, "m"),
-            Some(100_000 - DEFAULT_RESERVE_TOKENS)
-        );
-        assert_eq!(
-            config.trigger_tokens_for(&models, "small"),
-            Some(50_000 - DEFAULT_RESERVE_TOKENS)
-        );
+        assert_eq!(config.trigger_tokens_for(&models, "large"), Some(400_000));
+        assert_eq!(config.trigger_tokens_for(&models, "small"), Some(140_000));
         assert_eq!(
             config.trigger_tokens_for(&models, "unknown"),
+            Some(89_600),
+            "70% of the default window"
+        );
+        assert_eq!(
+            Config::default().trigger_tokens_for(&models, "small"),
             None,
-            "no window, no trigger"
+            "a window alone turns nothing on"
         );
     }
 
     #[test]
-    fn a_token_trigger_of_a_number_of_tokens_is_kept_whatever_the_window() {
-        let config = Config {
-            trigger_tokens: Some(TokenTrigger::Above(100_000 - DEFAULT_RESERVE_TOKENS)),
-            ..Config::default()
-        };
+    fn the_summary_request_of_a_context_at_its_trigger_fits_the_window() {
+        let config = trigger_above(u64::MAX);
+        let kept = estimated_tokens(config.keep_recent_bytes);
+        for tokens in [64_000, 128_000, 200_000, 400_000, 1_000_000] {
+            let trigger = config.trigger_tokens_for(&window("m", tokens), "m").unwrap();
+            // 摘要请求比它读的内容在任务请求中多占约 30% 的 token。
+            let request = (trigger - kept) * 130 / 100 + u64::from(config.max_summary_tokens);
+            assert!(request < tokens, "{tokens}: {request} tokens at a trigger of {trigger}");
+        }
+    }
 
+    #[test]
+    fn a_failed_summary_is_tried_again_after_an_interval_or_while_its_request_still_fits() {
+        let models = window("m", 1_000_000);
+        let retry = |trigger, now| trigger_above(trigger).retry_tokens_for(&models, "m", now);
+        let kept = estimated_tokens(Config::default().keep_recent_bytes);
+
+        assert_eq!(retry(100_000, 101_000), Some(201_000 - kept));
         assert_eq!(
-            config.trigger_tokens_for(&window("m", 50_000), "m"),
-            Some(100_000 - DEFAULT_RESERVE_TOKENS),
-            "an explicit value stays"
+            retry(400_000, 401_000),
+            Some(750_000),
+            "an interval later its request would not fit the window"
+        );
+        assert_eq!(
+            retry(400_000, 750_000),
+            Some(1_150_000 - kept),
+            "the last try is not repeated before every request"
         );
     }
 
     #[test]
-    fn a_window_within_the_reserve_or_the_kept_messages_gives_no_token_trigger() {
-        let small = below_window(1000);
+    fn a_window_too_small_for_the_kept_messages_gives_no_trigger() {
+        // 20000 个 token 的 70% 落在摘要默认保留的近期消息之内：摘要永远无法让上下文降到它以下。
         assert_eq!(
-            small.trigger_tokens_for(&window("m", 1000), "m"),
-            None,
-            "a window within the reserve sets nothing"
-        );
-        assert!(
-            !small.automatic(&window("m", 1000), "m"),
-            "nothing turns automatic compaction on when the window is within the reserve"
-        );
-        // 20000 个 token 减去默认预留量，会落在摘要默认保留的近期消息之内。
-        assert_eq!(
-            below_window(DEFAULT_RESERVE_TOKENS).trigger_tokens_for(&window("m", 20_000), "m"),
-            None,
-            "no trigger a summary could never bring the context under"
+            trigger_above(400_000).trigger_tokens_for(&window("m", 20_000), "m"),
+            None
         );
     }
 
     #[test]
-    fn a_token_trigger_must_lie_above_zero_and_the_kept_messages() {
-        assert!(
-            Config {
-                trigger_tokens: Some(TokenTrigger::Above(100)),
-                ..Config::default()
-            }
-            .validate()
-            .unwrap_err()
-            .to_string()
-            .contains("keep_recent_bytes")
-        );
-        assert!(
-            Config {
-                trigger_tokens: Some(TokenTrigger::Above(0)),
-                ..Config::default()
-            }
-            .validate()
-            .is_err()
-        );
+    fn the_threshold_must_lie_above_the_kept_messages() {
+        for tokens in [0, 100] {
+            let error = trigger_above(tokens).validate().unwrap_err().to_string();
+            assert!(error.contains("keep_recent_bytes"), "{error}");
+        }
+        assert!(trigger_above(400_000).validate().is_ok());
         assert!(Config::default().validate().is_ok());
-        assert!(!Config::default().automatic(&HashMap::new(), "m"));
     }
 }

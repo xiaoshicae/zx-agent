@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use zx_core::agent::RunLimits;
 use zx_core::compaction;
-use zx_core::compaction::{BYTES_PER_TOKEN, InvalidConfig, MAX_SOURCE_BYTES, MAX_SUMMARY_TOKENS, TokenTrigger};
+use zx_core::compaction::{BYTES_PER_TOKEN, InvalidConfig, MAX_SUMMARY_TOKENS};
 
 use super::permissions::RawPermissions;
 use super::skills::Skill;
@@ -41,11 +41,8 @@ struct FrontMatter {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct RawCompaction {
-    trigger_bytes: Option<usize>,
-    /// 0 关闭 token 触发；不设时交给所用模型的上下文窗口决定（[`settle_token_trigger`]）。
+    /// 0 关闭自动摘要。
     trigger_tokens: Option<u64>,
-    /// 跟随上下文窗口的 token 触发在窗口之下留出的余量。
-    reserve_tokens: Option<u64>,
     keep_recent_bytes: Option<usize>,
     max_summary_tokens: Option<u32>,
     timeout_secs: Option<u64>,
@@ -202,24 +199,13 @@ pub(crate) fn cost_budget(amount: f64) -> Result<Option<f64>> {
 impl RawCompaction {
     fn apply(self, config: &mut compaction::Config) {
         let Self {
-            trigger_bytes,
             trigger_tokens,
-            reserve_tokens: reserve,
             keep_recent_bytes,
             max_summary_tokens,
             timeout_secs,
         } = self;
-        if let Some(bytes) = trigger_bytes {
-            config.trigger_bytes = (bytes > 0).then_some(bytes);
-        }
         if let Some(tokens) = trigger_tokens {
-            config.trigger_tokens = (tokens > 0).then_some(TokenTrigger::Above(tokens));
-        }
-        // 只有没有文件设置过的 token 触发才跟随窗口，位于其余量之下。
-        if let Some(tokens) = reserve
-            && let Some(TokenTrigger::BelowWindow { reserve_tokens }) = &mut config.trigger_tokens
-        {
-            *reserve_tokens = tokens;
+            config.trigger_tokens = (tokens > 0).then_some(tokens);
         }
         if let Some(bytes) = keep_recent_bytes {
             config.keep_recent_bytes = bytes;
@@ -233,36 +219,17 @@ impl RawCompaction {
     }
 }
 
-/// 内核拒绝的 `[compaction]` 设置，以 agent 文件中的键来表述；在 agent 文件中 0 表示关闭触发。
+/// 内核拒绝的 `[compaction]` 设置，以 agent 文件中的键来表述；在 agent 文件中 0 表示关闭自动摘要。
 pub(super) fn compaction_error(error: &InvalidConfig) -> anyhow::Error {
     let message = match error {
         InvalidConfig::ZeroKeepRecentBytes => "compaction.keepRecentBytes must be greater than zero".to_string(),
-        // `triggerTokens = 0` 关闭 token 触发，所以不会有文件走到这里。
-        InvalidConfig::ZeroTriggerTokens => {
-            "compaction.triggerTokens must be greater than zero (0 turns the token trigger off)".to_string()
-        }
         InvalidConfig::TriggerTokensWithinKept => format!(
-            "compaction.triggerTokens must exceed compaction.keepRecentBytes / {BYTES_PER_TOKEN}, the tokens the kept recent messages take"
-        ),
-        InvalidConfig::TriggerBytesWithinKept => {
-            "compaction.triggerBytes must exceed compaction.keepRecentBytes (0 turns the byte trigger off)".to_string()
-        }
-        InvalidConfig::TriggerBytesBeyondSource => format!(
-            "compaction.triggerBytes may exceed compaction.keepRecentBytes by at most {MAX_SOURCE_BYTES} bytes, the most a summary reads"
+            "compaction.triggerTokens must exceed compaction.keepRecentBytes / {BYTES_PER_TOKEN}, the tokens the kept recent messages take (0 turns automatic compaction off)"
         ),
         InvalidConfig::MaxSummaryTokens => format!("compaction.maxSummaryTokens must be 1..={MAX_SUMMARY_TOKENS}"),
         InvalidConfig::ZeroTimeout => "compaction.timeoutSecs must be greater than zero".to_string(),
     };
     anyhow::anyhow!(message)
-}
-
-/// 在 agent 的所有文件都应用之后确定 `config` 的 token 触发。没有文件设置过的 token 触发，
-/// 在字节触发开启时跟随所用模型的上下文窗口（[`TokenTrigger::BelowWindow`]），否则关闭：
-/// 此时没有任何东西开启自动摘要。
-pub(super) fn settle_token_trigger(config: &mut compaction::Config) {
-    if config.trigger_bytes.is_none() && matches!(config.trigger_tokens, Some(TokenTrigger::BelowWindow { .. })) {
-        config.trigger_tokens = None;
-    }
 }
 
 #[cfg(test)]

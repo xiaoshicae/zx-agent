@@ -44,7 +44,7 @@
 | D27 | IM 的路由只分派消息；运行、排队与空闲的会话数以及每个会话待处理消息的数量与字节都有上限。打开会话都要先取得运行名额；运行结束时没读到的插话留给下一次运行；第一次为对话建会话前先读它之前的消息（D16） |
 | D28 | 宿主自己的会话索引从会话头部建立（`TranscriptStore::headers`），JSONL 存储不缓存；IM 服务启动时这样建立对话到会话的索引。宿主的配额作为输入的凭证（`PendingInput::held`）随消息转移，内核只携带、不计量 |
 | D29 | 内核只留机制：内核定义记录格式与存储接口，自带的存储只有 `MemoryStore`；只有一个程序或一种存储用的代码不在内核；内核的文档与报错用 Rust 字段名，不提命令行参数与 agent 文件的键；只有内核写的审计记录（请求、摘要、工具调用的开始）没有公开的写入方法。`zx-app` 只放各程序都要的装配与收尾，不打印，要说的返回给宿主；只有一个程序用的行为留在那个程序里 |
-| D30 | 自动摘要只在请求得到回答、摘要却不可用时暂停（出错、断流或超时不暂停），上下文再增长两次成功摘要之间的那段后再试，同一个失败付费的频率不超过正常摘要；暂停不挡上下文溢出后的恢复（每次运行至多一次）：溢出的上下文只有摘要才放得下，挡住它会话就只能手动摘要或新建；token 阈值按会话当时的模型取窗口（同 pi 的 `shouldCompact`）。IM 的每个平台是 `zx-im` 的 `platform` 下的同层模块，互不引用，带着自己的 `im.toml` 段与 `PlatformFactory`（D34）；飞书在默认开启的 feature `feishu` 后 |
+| D30 | 自动摘要只在请求得到回答、摘要却不可用时暂停（出错、断流或超时不暂停），上下文再增长两次成功摘要之间的那段后再试，最晚在它占到窗口的 75% 时（再晚摘要请求自己就装不下），同一个失败付费的频率不超过正常摘要；暂停不挡上下文溢出后的恢复（每次运行至多一次）：溢出的上下文只有摘要才放得下，挡住它会话就只能手动摘要或新建；触发点见 D63。IM 的每个平台是 `zx-im` 的 `platform` 下的同层模块，互不引用，带着自己的 `im.toml` 段与 `PlatformFactory`（D34）；飞书在默认开启的 feature `feishu` 后 |
 | D31 | 模型请求的失败由 provider 归类：`zx-ai` 只定义中立的种类（`ProviderErrorKind`），重试与上下文溢出恢复只看种类，没有种类的失败不重试；HTTP 状态、错误码与措辞属于哪一类是协议与厂商的知识，只写在 provider 的 crate 里 |
 | D32 | `zx-app` 的 `builtin` 与内核同一规则（D29）：设置类型自己校验，文档与报错用自己的字段名，`zx-app` 把错误换成 `config.toml` 的键并给出程序的默认值；执行器自己决定 shell 并为提示词描述自己；命令策略的程序清单可以追加，续写的提示语可以替换，都不新增配置键 |
 | D33 | IM 收到的每条消息先写入 backlog（trait `Backlog`）再确认投递，写入会话、已回复或有意丢弃之后才删除，去重也只由它做。消息的凭证与配额作为输入的 hold 交给内核（D28），写入会话后才释放。停止时没写入会话的消息留到下次启动、不再回复；崩溃落在写入会话与删除记录之间时重复处理一次，先接受，不为此改会话格式 |
@@ -77,6 +77,7 @@
 | D60 | 增量摘要，会话格式版本 17：摘要读取边界之前的上下文，生效的摘要代替它替换的记录，不再每次读取全部原始记录（会话越长摘要请求越大，超过 2 MiB 后只能新建会话）。事实仍只能引用边界之前的原始记录，沿用上一份摘要的事实引用它方括号里的条目，不引用摘要本身；被纠正的记录照旧让读过它的摘要失效。由会话还原的摘要请求随之改变，按 D15 提高版本号；版本 16 的会话被拒绝，不写兼容代码（用户同意） |
 | D61 | 会话记录层只用 transcript 的词，存储只有一个接口：`TranscriptStore` 按会话 ID 创建、打开、追加（`append(id, seq, json)`）、关闭（同步的 `close`）、读取与列出，去掉每个会话一个的 `SessionLog` 与 `LogRecord`；`Transcript` 持有私有的写入守卫，丢弃时调用 `close`。契约：只有 `Transcript` 调用 `append` 与 `close`；每次成功的 `create` 或 `open` 恰好对应一次 `close`，失败或被丢弃的不调用，所以存储在最后一个 `.await` 之后才登记写入者；一次追加失败、超时或被丢弃后不再追加，JSONL 文件写入失败后也不再接受记录；格式版本由 `Transcript::create` 检查，存储不检查。会话不会分叉：已有的 `seq` 一律拒绝；内存与 JSONL（`flock` 与进程内的写入表）在打开时拒绝第二个写入者，数据库允许两个都打开，靠唯一键让后写入同一个 `seq` 的那个失败。`Session*` 改名为 `Transcript*`（如 `TranscriptHeader`、`LoadedTranscript`、`TranscriptQuery`、`TranscriptList`），存储的实现改名为 `MemoryStore` 与 `JsonlStore`，`AgentConfig::storage` 与 `SessionPlace::from_storage` 改名为 `store` 与 `from_store`；`Agent` 与 `Session` 的方法仍叫 session（`list_sessions`、`set_name`），收发记录层的类型（`TranscriptList`、`TranscriptName`）：运行中的叫 session，存下来的叫 transcript；报错仍说 session，不向用户暴露记录层的词。一并整理的记录层 API：`Transcript::branch(Option<&str>)` 代替 `branch` 与 `reset_leaf`，`SummarizedBy::Request` 直接带 `instructions`、去掉 `SummaryRequest`（JSON 不变），`session_name` 与 `append_session_name` 改名为 `name` 与 `append_name`，`measured_context` 收窄为 `pub(crate)`。会话格式版本 18：`session_info` 记录改名为 `name`，头部的 `parentSession` 改名为 `forkedFrom`，JSONL 头部行的标签仍是 `session`；版本 17 的会话被拒绝，不写兼容代码（用户同意）。理由：用户选定 Codex 的风格，一个按 ID 读写的接口比存储加写入日志两层好懂、好维护 |
 | D62 | crate 按功能合并（用户 2026-12-17 定），由 12 个减为 7 个：`zx-ai-openai`、`zx-ai-anthropic` 与 `zx-ai-http` 并进 `zx-ai`，provider 在默认开启的 feature `openai`、`anthropic` 后，二者都打开 `http`；工作区以 `default-features = false` 引用 `zx-ai`，内核不打开 provider，依赖中没有 HTTP 客户端。`zx-builtin` 并进 `zx-app` 的 `builtin` 模块，原来的 feature `mcp` 去掉（`zx-app` 一直需要 MCP 客户端）；代价是只要内核加内置工具的宿主也要依赖 `zx-app` 的配置与追踪导出。只做再导出的 `zx-agent` 删去，它的集成测试按规则 06 分开：测内核的移到 `crates/zx-core/tests/`，会话放在内存里；用到附带实现、会话文件或 HTTP provider 运行的移到 `crates/zx-app/tests/`。测试设施随之分层：工作区不默认打开 `zx-core` 的 `json-schema`（由 `zx-app` 打开），`zx-testing` 用到 `zx-app` 的会话文件辅助在 feature `jsonl` 后；否则内核的测试经 `zx-testing → zx-app` 绕回内核，`--no-default-features` 的检查会被重新打开的 feature 架空 |
+| D63 | 自动摘要只按 token 触发（用户 2026-12-22 指出约 5.8 万 token 就摘要太早，要求参照业界做法调高）：触发点取 `compaction.triggerTokens` 与会话当时模型的窗口的 70% 中较小的一个，没写 `contextWindow` 的模型按 128000 算；去掉 `triggerBytes` 与 `reserveTokens`。内置的 `assistant` 为 40 万 token，`unattended` 仍关闭。理由：① 原来先触发的是 256 KiB 的字节阈值，百万窗口用到 6% 就摘要；字节与 token 的比例随内容变化（实测每 token 2.3 到 4.5 字节），所以不再按字节；② 百万窗口也不用满：上下文越长费用越高，模型也越容易漏掉其中的内容，Claude Code 对这样的模型同样默认取 40 万；③ 不用 pi 的“窗口减 16384”：这里的摘要请求把原文写成带条目 ID 的 JSON，实测比同样内容的任务请求多占约 30% 的 token，照那样算，12.8 万到 40 万的窗口都装不下自己的摘要请求 |
 
 ## 4. 当前阶段
 
@@ -113,9 +114,10 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - HTTP 错误带服务端回应的原文，不经脱敏写入会话与事件。
 - MCP 工具的参数 schema 没有大小上限，原样交给模型。
 - JSONL 存储不缓存：`headers` 每次读取范围内每个会话文件的头部，`list` 每次回放匹配的会话；会话很多时再引入索引。
-- 每一步多次重建并复制整个投影；每开一个会话都重建所有会话共用的部分并重新编译工具参数的 JSON Schema。都没有量过耗时，会话或 IM 的会话多起来时再优化。
+- 每一步多次重建并复制整个投影；每开一个会话都重建所有会话共用的部分并重新编译工具参数的 JSON Schema。2026-12-22 用 release 构建量过：2 MiB 的上下文每步约 1.2 毫秒，开一个会话 0.15 毫秒（7 个工具）到 5.8 毫秒（157 个），远小于一次模型请求，暂不优化。
 - 两个 HTTP provider 发请求与读事件流的流程仍大体相同；再下沉到 `zx_ai::http` 要引入回调，单独设计。
 - ACP：运行中不显示扩展要求显示的消息（回放时显示）；不显示扩展记下的状态与恢复时补写的调用结果；通知队列无界（SDK 的 `send_notification` 不等待）；还没有用量中的花费、会话模式（会改变权限，按 D17 不由客户端决定）、计划、`session/fork` 与内嵌资源。
+- 摘要请求比它读的上下文大（D63），所以上下文已经占满窗口时，溢出后的那次摘要也装不下，运行失败：会出现在换到窗口更小的模型、实际窗口不到约 10 万 token 却没写 `contextWindow`、或一步增长很多时。补救是换回窗口更大的模型执行 `/compact`。根治要截短摘要读的工具结果（pi 截到 2000 字符），由会话还原的摘要请求随之改变，要提高格式版本。
 - 图片每次请求都重发，图片多时请求体可能超出服务的上限（被归为上下文过长）；每张按约 1200 token 估算，不按尺寸。音频与视频不收。
 - IM 平台的连接刚建立就被断开时立即重连，退避每次重置；是否计入退避未定。
 - 执行环境扩展前，需让执行器提供文件资源身份；当前文件锁按宿主路径协调。
@@ -171,4 +173,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.97 · 2026年12月
+ROADMAP.md · v0.98 · 2026年12月

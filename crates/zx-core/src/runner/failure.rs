@@ -24,7 +24,7 @@ impl Running<'_> {
         let error = failed.failure_reason();
         let cancelled = self.scope.is_cancelled();
         let no_further_request = self.accounting.exhausted().is_some() || cancelled;
-        if is_context_overflow(failed) && self.scope.compacts_automatically() {
+        if is_context_overflow(failed) && config.compaction.trigger_tokens.is_some() {
             // 被模型以过长为由拒绝的上下文，不论发送多少次都会再次失败：摘要一次再继续。
             // 这不是重试，所以有自己的上限：每次运行一次，直到再次有回答成功（尝试中多于一步）。
             // 自动摘要的暂停不会阻止它：只有摘要能让这样的上下文放得下，没有摘要的话，

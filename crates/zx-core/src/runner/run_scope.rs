@@ -37,25 +37,18 @@ enum LastMessage {
     Answered,
 }
 
-/// 上下文超过多大时运行自动摘要：字节数，以及估算的 token 数；某种度量不触发时为 `None`。
-#[derive(Clone, Copy, Debug)]
-struct Triggers {
-    bytes: Option<usize>,
-    tokens: Option<u64>,
-}
-
 /// 请求之前的自动摘要为什么暂停：一次付费的摘要请求失败了，每次提示都重复它，
-/// 就会为同样的失败一再付费。上下文增长了两次成功摘要之间的那段距离之后，它会再试一次，
-/// 这样重复的失败不会比摘要本身更频繁地花钱。一次成功的摘要（包括手动摘要）或换模型会恢复它；
+/// 就会为同样的失败一再付费。上下文再增长一段之后（[`compaction::Config::retry_tokens_for`]），
+/// 它会再试一次。一次成功的摘要（包括手动摘要）或换模型会恢复它；
 /// 从被模型以过长为由拒绝的上下文中恢复时不等它（`after_failure`）。运行器持有它，
 /// 所以暂停比一次提示活得久，也比 future 被丢弃的运行活得久。暂停期间，
-/// 它保存自动摘要改为等待的触发条件，以代替原本的触发条件。
+/// 它保存自动摘要改为等待的触发点（估算的 token 数），以代替原本的触发点。
 #[derive(Default)]
-pub(super) struct CompactionPause(Option<Triggers>);
+pub(super) struct CompactionPause(Option<u64>);
 
 impl CompactionPause {
-    /// 暂停期间自动摘要等待的触发条件。
-    fn resume_above(&self) -> Option<Triggers> {
+    /// 暂停期间自动摘要等待的触发点。
+    fn resume_above(&self) -> Option<u64> {
         self.0
     }
 
@@ -66,33 +59,22 @@ impl CompactionPause {
     /// 在摘要请求得到了回答的失败之后暂停（再问一次就要再付一次费），
     /// 直到上下文超过 `resume_above()`；成功之后恢复。其他结束方式不改变什么：
     /// 没得到回答的请求下次可能成功。
-    fn note(&mut self, compacted: &Compacted, resume_above: impl FnOnce() -> Triggers) {
+    fn note(&mut self, compacted: &Compacted, resume_above: impl FnOnce() -> Option<u64>) {
         let answered = compacted.reply == SummaryReply::Answered;
         match &compacted.end {
             End::Completed { .. } => self.clear(),
-            End::Failed(_) | End::Unrecorded(_) if answered => self.0 = Some(resume_above()),
+            End::Failed(_) | End::Unrecorded(_) if answered => self.0 = resume_above(),
             End::Failed(_) | End::Unrecorded(_) | End::Noop | End::Cancelled(_) => {}
         }
     }
 }
 
-/// 暂停的自动摘要等待的触发条件，按 `transcript` 现在的上下文计算：`triggers` 中的每一个，
-/// 提高到当前上下文大小加上两次成功摘要之间的增长量，
-/// 而成功的摘要会保留上下文中约 `keep_recent_bytes` 的内容。
-fn resume_above(transcript: &Transcript, compaction: &compaction::Config, triggers: Triggers) -> Triggers {
-    let kept_bytes = compaction.keep_recent_bytes;
+/// 暂停的自动摘要等待的触发点，按 `transcript` 现在的上下文与 `config` 所请求的模型计算。
+fn resume_above(transcript: &Transcript, config: &LoopConfig) -> Option<u64> {
     // 度量失败不会启动摘要：它无法度量的上下文，
-    // 会让下一次自动摘要的运行在检查触发条件之前就停止（`prepare_context`）。
-    Triggers {
-        bytes: triggers.bytes.and_then(|trigger| {
-            let now = compaction::context_bytes(&transcript.messages()).ok()?;
-            Some(now.saturating_add(trigger.saturating_sub(kept_bytes)))
-        }),
-        tokens: triggers.tokens.and_then(|trigger| {
-            let now = compaction::context_tokens(transcript).ok()?;
-            Some(now.saturating_add(trigger.saturating_sub(compaction::estimated_tokens(kept_bytes))))
-        }),
-    }
+    // 会让下一次自动摘要的运行在检查触发点之前就停止（`prepare_context`）。
+    let now = compaction::context_tokens(transcript).ok()?;
+    config.compaction.retry_tokens_for(&config.models, &config.model, now)
 }
 
 /// 一次运行用到的一切：它从运行器借来的东西（会话、带着钩子、模型、预算与摘要设置的配置，
@@ -227,10 +209,8 @@ impl<'a> RunScope<'a> {
             attempt,
         };
         let compacted = compactor.run().await;
-        let triggers = self.triggers();
-        let (transcript, compaction) = (&*self.transcript, &self.config.compaction);
-        self.pause
-            .note(&compacted, || resume_above(transcript, compaction, triggers));
+        let (transcript, config) = (&*self.transcript, self.config);
+        self.pause.note(&compacted, || resume_above(transcript, config));
         compacted
     }
 
@@ -288,58 +268,31 @@ impl<'a> RunScope<'a> {
             .unwrap_or(LastMessage::Nothing)
     }
 
-    /// 对运行现在请求的模型，自动摘要是否开启：即会话的模型，两次运行之间的切换会改变它。
-    pub(super) fn compacts_automatically(&self) -> bool {
+    /// 自动摘要的触发点（估算的 token 数），对运行现在请求的模型：即会话的模型，两次运行之间的切换会改变它。
+    fn trigger(&self) -> Option<u64> {
         self.config
             .compaction
-            .automatic(&self.config.models, &self.config.model)
+            .trigger_tokens_for(&self.config.models, &self.config.model)
     }
 
-    /// 自动摘要的触发条件：字节触发，以及运行现在请求的模型的 token 触发。
-    fn triggers(&self) -> Triggers {
-        Triggers {
-            bytes: self.config.compaction.trigger_bytes,
-            tokens: self
-                .config
-                .compaction
-                .trigger_tokens_for(&self.config.models, &self.config.model),
-        }
-    }
-
-    /// 上下文是否越过了 `triggers` 中的某一个：它的字节数，或估算的 token 数。
-    /// 每种只在对应的触发条件适用时才度量。
-    fn passes(&self, triggers: Triggers) -> anyhow::Result<bool> {
-        if let Some(limit) = triggers.bytes
-            && compaction::context_bytes(&self.transcript.messages())? > limit
-        {
-            return Ok(true);
-        }
-        match triggers.tokens {
-            Some(limit) => Ok(compaction::context_tokens(self.transcript)? > limit),
-            None => Ok(false),
-        }
-    }
-
-    /// 在任务请求之前准备上下文：开启了自动摘要且上下文越过触发条件时，先做摘要；
+    /// 在任务请求之前准备上下文：开启了自动摘要且上下文越过触发点时，先做摘要；
     /// 摘要记录的内容之后会体现在投影中。返回摘要是否改变了上下文：没有可做的或摘要失败时不算。
     /// 每个摘要请求及其用量都计入 `accounting`，包括失败的，这样不论结果如何都计入运行的预算。
     ///
-    /// 触发条件低于模型能接受的上限，所以无法让上下文降到触发条件以下的摘要（因为摘要失败，
+    /// 触发点低于模型能接受的上限，所以无法让上下文降到触发点以下的摘要（因为摘要失败，
     /// 或没有足够旧的内容可摘要），会让上下文保持原样，运行带着它继续：
     /// 只有模型以过长为由拒绝上下文时才必须摘要，从这种溢出中恢复时会尝试。
-    /// 运行在之后的请求之前不再尝试。自动摘要暂停期间，运行改为等待暂停时更高的触发条件。
+    /// 运行在之后的请求之前不再尝试。自动摘要暂停期间，运行改为等待暂停时更高的触发点。
     ///
     /// 错误会停止循环：上下文无法度量或摘要被取消（[`Halt::Failed`]），
     /// 或会话无法记录（[`Halt::Unrecorded`]）。
     pub(super) async fn prepare_context(&mut self, accounting: &mut RunAccounting) -> Result<bool, Halt> {
-        if !self.compacts_automatically() {
+        let Some(trigger) = self.pause.resume_above().or_else(|| self.trigger()) else {
             return Ok(false);
-        }
-        let triggers = self.pause.resume_above().unwrap_or_else(|| self.triggers());
-        let over_trigger = self
-            .passes(triggers)
+        };
+        let tokens = compaction::context_tokens(self.transcript)
             .map_err(|error| Halt::Failed(format!("cannot measure context: {error:#}")))?;
-        if !over_trigger || accounting.automatic_compaction_failed {
+        if tokens <= trigger || accounting.automatic_compaction_failed {
             return Ok(false);
         }
         match self.compact_for_run(accounting).await.end {

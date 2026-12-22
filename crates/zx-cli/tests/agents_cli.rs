@@ -285,7 +285,7 @@ async fn run_keeps_auto_compaction_disabled_unless_the_agent_enables_it() {
         let server = MockServer::start(replies).await;
         let mut args = vec!["--tools", "", "--session", "audit.jsonl", "--output", "jsonl"];
         if enable {
-            agent(dir.path(), "[compaction]\ntriggerBytes = 262144");
+            agent(dir.path(), "[compaction]\ntriggerTokens = 65536");
         }
         args.push("continue");
         let output = run(&server, dir.path(), &args).await;

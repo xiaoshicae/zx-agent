@@ -109,7 +109,7 @@ async fn compaction_write_failures_fail_the_run_before_any_further_model_request
         let mut runner = Runner::new(
             LoopConfig {
                 compaction: compaction::Config {
-                    trigger_bytes: Some(1024),
+                    trigger_tokens: Some(256),
                     keep_recent_bytes: 1,
                     ..compaction::Config::default()
                 },
@@ -148,7 +148,7 @@ async fn a_cancelled_summary_whose_failure_cannot_be_recorded_ends_the_run_as_an
     let mut runner = Runner::new(
         LoopConfig {
             compaction: compaction::Config {
-                trigger_bytes: Some(1024),
+                trigger_tokens: Some(256),
                 keep_recent_bytes: 1,
                 ..compaction::Config::default()
             },
