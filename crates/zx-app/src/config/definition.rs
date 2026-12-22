@@ -7,9 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use zx_core::agent::RunLimits;
 use zx_core::compaction;
-use zx_core::compaction::{DEFAULT_RESERVE_TOKENS, TokenTrigger};
 
-use super::agent_file::{AgentFile, compaction_error, settle_token_trigger};
+use super::agent_file::{AgentFile, compaction_error};
 use super::context::ProjectContext;
 use super::permissions::Permissions;
 use super::skills::{READ_SKILL, Skill, validate_skills};
@@ -86,8 +85,7 @@ pub(crate) struct AgentDefinition {
     pub(crate) context: ProjectContext,
     /// 目录元数据；加载时不解码 skill 正文。
     pub(crate) skills: Vec<Skill>,
-    /// 自动触发与有界的手动摘要设置。没有文件设置的 token 触发，
-    /// 在字节触发开启时跟随所用模型的上下文窗口。
+    /// 自动触发与有界的手动摘要设置。
     pub(crate) compaction: compaction::Config,
 }
 
@@ -145,12 +143,11 @@ impl AgentDefinition {
         agent.checked(config, host).with_context(invalid)
     }
 
-    /// agent 的所有文件都应用之后的 agent：确定其 token 触发（[`settle_token_trigger`]），并对照
-    /// `config` 与 `host` 的工具检查其设置。它的 skills 要求工具中有 read_skill：没有这个工具，
+    /// agent 的所有文件都应用之后的 agent，对照 `config` 与 `host` 的工具检查其设置。
+    /// 它的 skills 要求工具中有 read_skill：没有这个工具，
     /// skills 会通过检查，然后悄无声息地被排除在每个会话之外。这里只针对文件中的工具检查：
     /// 宿主为某次启动代替给出的工具可能有意不含它。
-    fn checked(mut self, config: &Config, host: &HostTools) -> Result<Self> {
-        settle_token_trigger(&mut self.compaction);
+    fn checked(self, config: &Config, host: &HostTools) -> Result<Self> {
         self.validate(config, host)?;
         ensure!(
             self.skills.is_empty() || self.tools.iter().any(|tool| tool == READ_SKILL),
@@ -184,14 +181,7 @@ impl AgentDefinition {
                 files: Vec::new(),
             },
             skills: Vec::new(),
-            // 在某个文件设置 `triggerTokens` 之前，token 触发跟随上下文窗口；`load`
-            // 在所有文件都应用之后确定它。
-            compaction: compaction::Config {
-                trigger_tokens: Some(TokenTrigger::BelowWindow {
-                    reserve_tokens: DEFAULT_RESERVE_TOKENS,
-                }),
-                ..compaction::Config::default()
-            },
+            compaction: compaction::Config::default(),
         }
     }
 

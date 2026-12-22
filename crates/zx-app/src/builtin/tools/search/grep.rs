@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::{
-    MAX_LINE_BYTES, VCS_DIRECTORIES, WITHOUT_DOT_SLASH, Wording, choose_engine, finish, first_lines, glob_of, limit_or,
-    quote, ripgrep_excludes, search, search_path,
+    MAX_LINE_BYTES, VCS_DIRECTORIES, WITHOUT_DOT_SLASH, Wording, alternatives, choose_engine, finish, first_lines,
+    glob_of, limit_or, quote, ripgrep_excludes, search, search_path,
 };
 use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Executor, LocalExecutor};
@@ -75,7 +75,7 @@ impl Args {
 
     /// shell 脚本：装有 ripgrep 时用它，否则用系统的 grep；路径不带 `./`，每行截短，最多 `lines`
     /// 行。
-    fn script(&self, lines: usize) -> String {
+    fn script(&self, lines: usize) -> Result<String, String> {
         let path = quote(search_path(self.path.as_deref()));
         let pattern = quote(&self.pattern);
         let mut rg =
@@ -93,9 +93,11 @@ impl Args {
         }
         if let Some(glob) = self.glob() {
             rg.push(format!("--glob {}", quote(glob)));
-            // grep 的 --include 只与文件名匹配。
-            let name = glob.rsplit('/').next().unwrap_or(glob);
-            grep.push(format!("--include={}", quote(name)));
+            for glob in alternatives(glob)? {
+                // grep 的 --include 只与文件名匹配。
+                let name = glob.rsplit('/').next().unwrap_or(&glob);
+                grep.push(format!("--include={}", quote(name)));
+            }
         }
         if self.context > 0 {
             rg.push(format!("--context {}", self.context));
@@ -107,11 +109,11 @@ impl Args {
         rg.push(ripgrep_excludes());
         rg.push(format!("-- {pattern} {path}"));
         grep.push(format!("-e {pattern} -- {path}"));
-        format!(
+        Ok(format!(
             "{} | {WITHOUT_DOT_SLASH} | {}",
             choose_engine(&rg.join(" "), "grep", &grep.join(" ")),
             first_lines(lines)
-        )
+        ))
     }
 }
 
@@ -168,7 +170,7 @@ impl Tool for GrepTool {
         } else {
             limit.saturating_mul(2 * args.context + 2).min(MAX_LINES)
         };
-        let searched = search(self.executor.as_ref(), &args.script(lines), ctx).await?;
+        let searched = search(self.executor.as_ref(), &args.script(lines)?, ctx).await?;
         finish(
             &searched,
             lines,
@@ -193,7 +195,8 @@ mod tests {
 
     #[test]
     fn version_control_is_excluded_after_the_models_glob() {
-        let script = Args::parse(&json!({"pattern": "x", "glob": "*"})).unwrap().0.script(10);
+        let (args, _) = Args::parse(&json!({"pattern": "x", "glob": "*"})).unwrap();
+        let script = args.script(10).unwrap();
         let model = script.find("--glob '*'").unwrap();
         let excluded = script.find("--glob '!.git'").unwrap();
         assert!(model < excluded, "{script}");
@@ -201,10 +204,8 @@ mod tests {
 
     #[test]
     fn a_glob_that_starts_at_the_search_directory_reaches_ripgrep_without_the_dot() {
-        let script = Args::parse(&json!({"pattern": "x", "glob": "./src/*.rs"}))
-            .unwrap()
-            .0
-            .script(10);
+        let (args, _) = Args::parse(&json!({"pattern": "x", "glob": "./src/*.rs"})).unwrap();
+        let script = args.script(10).unwrap();
         assert!(script.contains("--glob 'src/*.rs'"), "{script}");
     }
 

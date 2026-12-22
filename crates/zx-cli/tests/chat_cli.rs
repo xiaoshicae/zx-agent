@@ -226,10 +226,13 @@ async fn manual_compact_persists_a_summary_and_the_next_prompt_uses_it() {
     assert!(seed.raw_projection().iter().any(|item| item.entry_id == id));
 }
 
+/// 约 12.8 万个估算 token 的上下文：填满了没有写明窗口的模型按默认值算出的窗口。
+const FULL_WINDOW_BYTES: usize = 500 * 1024;
+
 #[tokio::test]
-async fn chat_automatically_compacts_at_its_default_byte_budget() {
+async fn chat_automatically_compacts_before_the_window_a_model_is_taken_to_have_is_full() {
     let dir = tempfile::tempdir().unwrap();
-    let id = seed_context(dir.path(), 300 * 1024).await;
+    let id = seed_context(dir.path(), FULL_WINDOW_BYTES).await;
     let server = MockServer::start(vec![Reply::text(&summary_json(&id)), Reply::text("answer")]).await;
     let output = run(
         &server,
@@ -251,24 +254,22 @@ async fn chat_automatically_compacts_at_its_default_byte_budget() {
 
 #[tokio::test]
 async fn agent_settings_disable_automatic_compaction() {
-    for disable in ["triggerBytes = 0\ntriggerTokens = 0", "triggerBytes = 0"] {
-        let dir = tempfile::tempdir().unwrap();
-        seed_context(dir.path(), 300 * 1024).await;
-        let server = MockServer::start(vec![Reply::text("answer")]).await;
-        agent(dir.path(), &format!("[compaction]\n{disable}"));
-        let args = ["--tools", "", "--session", "chat.jsonl"];
-        let output = run(&server, dir.path(), &args, "continue\n/quit\n").await;
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert_eq!(server.requests().len(), 1);
-        assert!(users(&server, 0)[0].len() > 256 * 1024);
-        assert!(
-            zx_testing::open_session_file(&dir.path().join("chat.jsonl"))
-                .await
-                .unwrap()
-                .latest_compaction()
-                .is_none()
-        );
-    }
+    let dir = tempfile::tempdir().unwrap();
+    seed_context(dir.path(), FULL_WINDOW_BYTES).await;
+    let server = MockServer::start(vec![Reply::text("answer")]).await;
+    agent(dir.path(), "[compaction]\ntriggerTokens = 0");
+    let args = ["--tools", "", "--session", "chat.jsonl"];
+    let output = run(&server, dir.path(), &args, "continue\n/quit\n").await;
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(users(&server, 0)[0].len(), FULL_WINDOW_BYTES);
+    assert!(
+        zx_testing::open_session_file(&dir.path().join("chat.jsonl"))
+            .await
+            .unwrap()
+            .latest_compaction()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -1630,12 +1631,12 @@ async fn request_headers_and_the_prompt_cache_key_reach_the_server() {
 }
 
 #[tokio::test]
-async fn a_known_context_window_adds_a_token_trigger_to_automatic_summaries() {
+async fn a_known_context_window_brings_automatic_summaries_forward() {
     let dir = tempfile::tempdir().unwrap();
     let id = seed_context(dir.path(), 120 * 1024).await;
     let server = MockServer::start(vec![Reply::text(&summary_json(&id)), Reply::text("answer")]).await;
-    // 约 120 KiB 的上下文：按估算约 30000 token，低于 256 KiB 的字节预算，但高于 40000 token
-    // 的窗口扣除预留后剩下的 23616 token。
+    // 约 120 KiB 的上下文：按估算约 30000 token，远低于 agent 的阈值，但高于 40000 token
+    // 的窗口的 70%，即 28000 token。
     window_agent(dir.path(), 40000, "");
     let output = run(
         &server,
@@ -1653,11 +1654,7 @@ async fn a_known_context_window_adds_a_token_trigger_to_automatic_summaries() {
     assert_eq!(server.requests().len(), 2);
 
     // 窗口远大于上下文、窗口太小以至于容不下最近的消息、摘要已关闭：这三种情况都不做摘要。
-    for (window, compaction) in [
-        (1_000_000, ""),
-        (17000, ""),
-        (40000, "[compaction]\ntriggerBytes = 0\ntriggerTokens = 0"),
-    ] {
+    for (window, compaction) in [(1_000_000, ""), (17000, ""), (40000, "[compaction]\ntriggerTokens = 0")] {
         let dir = tempfile::tempdir().unwrap();
         seed_context(dir.path(), 120 * 1024).await;
         let server = MockServer::start(vec![Reply::text("answer")]).await;
@@ -1671,29 +1668,12 @@ async fn a_known_context_window_adds_a_token_trigger_to_automatic_summaries() {
 }
 
 #[tokio::test]
-async fn a_token_trigger_of_zero_is_not_replaced_by_one_from_the_context_window() {
-    let dir = tempfile::tempdir().unwrap();
-    seed_context(dir.path(), 120 * 1024).await;
-    let server = MockServer::start(vec![Reply::text("answer")]).await;
-    // 字节触发阈值保持开启，且高于这段上下文；只关闭 token 触发阈值，
-    // 否则这个窗口会给出一个低于上下文的 token 阈值。
-    window_agent(dir.path(), 40000, "[compaction]\ntriggerTokens = 0");
-    let args = ["--tools", "", "--session", "chat.jsonl", "--output", "jsonl"];
-
-    let output = run(&server, dir.path(), &args, "continue\n/quit\n").await;
-
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(!stdout(&output).contains("compaction_start"), "{}", stdout(&output));
-    assert_eq!(server.requests().len(), 1);
-}
-
-#[tokio::test]
 async fn after_a_model_switch_the_token_trigger_follows_the_window_of_the_new_model() {
     let dir = tempfile::tempdir().unwrap();
     let id = seed_context(dir.path(), 120 * 1024).await;
     let server = MockServer::start(vec![Reply::text(&summary_json(&id)), Reply::text("answer")]).await;
-    // 约 30000 个估算 token 的上下文：远低于 mock-model 的窗口扣除预留后剩下的量，高于 small-model
-    // 的窗口剩下的 23616 token。
+    // 约 30000 个估算 token 的上下文：远低于 mock-model 的触发点，高于 small-model 的窗口的 70%，即 28000
+    // token。
     config(
         dir.path(),
         "[[models]]\nid = \"mock-model\"\ncontextWindow = 1000000\n\

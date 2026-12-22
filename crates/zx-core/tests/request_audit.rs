@@ -201,7 +201,7 @@ async fn requests_around_a_recovery_from_context_overflow_are_rebuilt_from_the_s
         FauxStep::text("answer"),
     ]));
     let compaction = Config {
-        trigger_bytes: Some(100_000),
+        trigger_tokens: Some(100_000),
         keep_recent_bytes: 1,
         ..Config::default()
     };

@@ -45,7 +45,7 @@
 
 - 直接输入问题开始下一轮。任务运行期间输入的文本作为插话，在下一次模型请求前进入上下文；任务结束时没被读到的插话作为下一轮提问，Ctrl+C 取消任务时丢弃。一次粘贴的多行合为一条消息（非 Unix 平台不合并），管道输入逐行消费。一条消息至多 1 MiB，超限或无效 UTF-8 的行丢弃并提示。逐行读取，没有行编辑。
 - stdout 只有模型的回答，其余在 stderr：每个工具调用一行 `[tool] bash: <命令> -> ok 12ms` 及结果的前 3 行（`edit_file` 与覆盖文本文件的 `write_file` 显示补丁的前 20 行），每轮一行 `[turn] 3 request(s) · 30 in · 15 out · 4.4s`。
-- 会话：不给 `--session` 时存为主目录下的 `sessions/--<工作目录>--/<UTC 时间>_<会话 ID>.jsonl`（目录名是工作目录去掉开头的 `/`、其余 `/` 换成 `-`），Unix 上新建的目录为 0700、文件为 0600。`--resume` 找不到会话时新建并提示，`--resume <ID 前缀>` 找不到或不唯一时以 2 结束。`zx-agent sessions` 每行一个会话：ID 前 8 个字符、最近活动时间、消息数、会话名称（没有名称时为第一条提示词的首行）。
+- 会话：不给 `--session` 时存为主目录下的 `sessions/--<工作目录>--/<UTC 时间>_<会话 ID>.jsonl`（目录名是工作目录去掉开头的 `/`、其余 `/` 换成 `-`），Unix 上新建的目录为 0700、文件为 0600。`--resume` 找不到会话时新建并提示，`--resume <ID 前缀>` 找不到或不唯一时以 2 结束；没说过话的会话不算，也不列出。`zx-agent sessions` 每行一个会话：ID 前 8 个字符、最近活动时间、消息数、会话名称（没有名称时为第一条提示词的首行）。
 
 | 输入 | 行为 |
 |---|---|
@@ -77,7 +77,7 @@
 
 经 stdin 与 stdout 收发 ACP v1 的 JSON-RPC 消息，诊断在 stderr。客户端给的 `mcpServers` 被忽略，MCP 服务器只来自 `config.toml`。
 
-- 会话：`session/new` 的 `cwd` 由客户端给出，会话此后一直在这个目录工作。每个会话一个文件，放在 chat 为该工作目录使用的会话目录中（`--no-session` 时只在内存）。`session/load` 续接并回放整段对话（含摘要替换掉的部分与图片），`session/resume` 续接但不回放，两者只认在所给 `cwd` 开始的会话；`session/list` 列出会话，标题为会话名称或第一条提问。`session/close` 取消进行中的回合，把会话移出内存并释放文件，文件保留；客户端不发它时，会话留到进程退出。`session/fork` 未实现。
+- 会话：`session/new` 的 `cwd` 由客户端给出，会话此后一直在这个目录工作。每个会话一个文件，放在 chat 为该工作目录使用的会话目录中（`--no-session` 时只在内存）。`session/load` 续接并回放整段对话（含摘要替换掉的部分与图片），`session/resume` 续接但不回放，两者只认在所给 `cwd` 开始的会话；`session/list` 列出说过话的会话，标题为会话名称或第一条提问。`session/close` 取消进行中的回合，把会话移出内存并释放文件，文件保留；客户端不发它时，会话留到进程退出。`session/fork` 未实现。
 - 能力：`initialize` 声明 `promptCapabilities.image` 与 `sessionCapabilities.close`；保存会话文件时另声明 `loadSession` 与 `sessionCapabilities` 的 `list`、`resume`。
 - 命令：以 `available_commands_update` 声明 `/name` 与 `/compact`。`/name <名称>` 给会话起名，不发给模型，以 `session_info_update` 通知新标题；`/compact` 摘要较早的对话，自成一个回合，可以用 `session/cancel` 取消，进度以 `compaction_update` 通知（客户端声明了 `session.compaction` 时）。没给名称、`/compact` 带了输入或图片时以 `-32602` 应答。其他文本是普通提问。
 - 回合：`session/prompt` 结束时应答 `stopReason`：完成为 `end_turn`，截断与 token、成本预算用尽为 `max_tokens`，请求次数用尽为 `max_turn_requests`，取消为 `cancelled`；出错或超时以 JSON-RPC 错误应答。提问取文本与图片，`resource_link` 以一行 `[resource <URI> (<名称>)]` 交给模型，音频与内嵌资源略去；图片适配不了、提问既没有文本也没有图片时以 `-32602` 应答，不记入会话。
@@ -174,7 +174,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 | 工具结果与图片 | 文本 `content` 与图片 `images`（在文本旁，不穿插），另有不发给模型的 `details` 与 `usage`；没有 `structuredContent`、`runToolCall` |
 | 失败分类 | provider 判断失败的种类，运行只按种类决定重试或摘要；pi 按错误文本判断 |
 | 上下文过长 | 只按错误识别（HTTP 413、错误码、通用措辞），不按服务推断 |
-| 摘要 | 读取边界之前的上下文，上一份摘要代替它替换的记录；每条事实引用边界之前的原始条目，沿用上一份摘要的事实沿用它的引用；宿主自己做摘要时实现 `Summarizer` |
+| 摘要 | 触发点是 `triggerTokens` 与窗口的 70% 中较小的（pi 取窗口减 `reserveTokens`）；读取边界之前的上下文，上一份摘要代替它替换的记录；每条事实引用边界之前的原始条目，沿用上一份摘要的事实沿用它的引用；宿主自己做摘要时实现 `Summarizer` |
 | 续跑 | 以失败或被取消的回答结尾时，先省略该回答再续跑 |
 | `prepare_request` | 只能替换模型与推理强度，不能改上下文 |
 | 流式事件 | 增量只有文本、思考、工具调用的开始与参数四种；流以一个 `End` 结束，成败看回答的 `stop_reason`（pi 分 `done` 与 `error`） |
@@ -266,4 +266,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.57 · 2026年12月
+REFERENCE.md · v0.58 · 2026年12月

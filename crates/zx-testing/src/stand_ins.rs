@@ -1,4 +1,4 @@
-//! 测试交给被测代码的替身：请求开始时发出通知的 provider、回显并统计调用次数的工具，
+//! 测试交给被测代码的替身：请求开始时发出通知的 provider、改写回答的 provider、回显并统计调用次数的工具，
 //! 以及测试直接调用钩子或工具时它们得到的上下文。
 
 use std::path::{Path, PathBuf};
@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use zx_ai::{EventReceiver, Provider, Request, ToolDef};
+use zx_ai::provider::{event_channel, send_event};
+use zx_ai::{AssistantMessage, EventReceiver, Provider, Request, StreamEvent, ToolDef};
 use zx_core::hooks::HookContext;
 use zx_core::input::{Input, InputQueues};
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
@@ -63,6 +65,36 @@ impl Provider for NotifyingProvider {
         let events = self.provider.stream(request, cancel);
         self.started.notify_one();
         events
+    }
+}
+
+/// 像 `provider` 那样作答，但每个最终的回答先经 `edit` 改过：例如换成服务端报告的另一个模型名，
+/// 或去掉用量。
+pub struct EditingProvider {
+    pub provider: Arc<dyn Provider>,
+    pub edit: fn(&mut AssistantMessage),
+}
+
+impl Provider for EditingProvider {
+    fn name(&self) -> &str {
+        self.provider.name()
+    }
+
+    fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
+        let mut events = self.provider.stream(request, cancel);
+        let edit = self.edit;
+        let (mut tx, rx) = event_channel();
+        tokio::spawn(async move {
+            while let Some(mut event) = events.next().await {
+                if let StreamEvent::End(message) = &mut event {
+                    edit(message);
+                }
+                if send_event(&mut tx, event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        rx
     }
 }
 

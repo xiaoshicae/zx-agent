@@ -13,9 +13,9 @@ timeoutSecs = 900
 discover = false
 
 [compaction]
-triggerBytes = 0
+triggerTokens = 0
 keepRecentBytes = 65536
-timeoutSecs = 120
+timeoutSecs = 300
 +++
 You are zx-agent, an autonomous agent running without a human operator. No one will answer questions or approve actions during this run, so work only with the tools provided.
 

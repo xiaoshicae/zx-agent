@@ -7,17 +7,19 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{ContentBlock, Message, ProviderErrorKind, Request, StopReason, ToolResultMessage, UserMessage};
+use zx_ai::{
+    ContentBlock, Message, Provider, ProviderErrorKind, Request, StopReason, ToolResultMessage, Usage, UserMessage,
+};
 use zx_core::agent::RunLimits;
-use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, Outcome, Report};
+use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, MAX_SOURCE_BYTES, Outcome, Report};
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_core::hooks::{ContextEdit, Hook, HookContext};
 use zx_core::session::SessionError;
 use zx_core::transcript::Entry;
 use zx_testing::summary_eval::{PLANTED, Planted, ROUNDS, evaluate, round, text_of};
 use zx_testing::{
-    EchoTool, NotifyingProvider, RunnerSetup, Seed, config, fast_retry, header, replayed_requests, seeded_session,
-    summarize, summary_json,
+    EchoTool, EditingProvider, NotifyingProvider, RunnerSetup, Seed, config, fast_retry, header, replayed_requests,
+    seeded_session, summarize, summary_json,
 };
 
 fn budget() -> Config {
@@ -26,6 +28,15 @@ fn budget() -> Config {
         timeout: Duration::from_secs(1),
         ..Config::default()
     }
+}
+
+/// 像 `provider` 那样作答，但不报告用量，上下文因此始终由字节估算。脚本里的用量固定为几个 token：
+/// 照它算，上下文在每个回答之后都像是缩到了触发点以下。
+fn unmetered(provider: &Arc<FauxProvider>) -> Arc<dyn Provider> {
+    Arc::new(EditingProvider {
+        provider: provider.clone(),
+        edit: |answer| answer.usage = Usage::default(),
+    })
 }
 
 #[tokio::test]
@@ -83,7 +94,7 @@ async fn automatic_compaction_counts_against_task_request_budget_and_usage() {
             ..RunLimits::default()
         },
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config(provider.clone(), vec![]))
@@ -138,7 +149,7 @@ async fn steering_received_during_a_summary_is_persisted_before_the_next_task_re
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config)
@@ -167,7 +178,7 @@ async fn summary_cannot_spend_an_extra_task_request_after_request_limit() {
             ..RunLimits::default()
         },
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config(provider.clone(), vec![]))
@@ -203,7 +214,7 @@ async fn a_summary_request_counts_against_the_token_budget() {
             ..RunLimits::default()
         },
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config(provider.clone(), vec![]))
@@ -370,7 +381,7 @@ async fn a_failed_automatic_summary_leaves_the_context_and_the_run_goes_on_witho
             session: seed.into(),
             retry: fast_retry(3),
             compaction: Config {
-                trigger_bytes: Some(1024),
+                trigger_tokens: Some(256),
                 ..budget()
             },
             ..RunnerSetup::new(config(provider.clone(), vec![]))
@@ -407,10 +418,10 @@ async fn a_run_whose_summary_failed_does_not_summarize_before_its_later_requests
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
-        ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
+        ..RunnerSetup::new(config(unmetered(&provider), vec![Arc::new(EchoTool::new("echo"))]))
     }
     .build()
     .await;
@@ -483,10 +494,10 @@ async fn an_automatic_summary_that_got_no_answer_is_tried_again_on_the_next_prom
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
+        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
     }
     .build()
     .await;
@@ -511,10 +522,10 @@ async fn a_failed_automatic_summary_is_not_paid_for_again_on_the_next_prompt() {
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
+        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
     }
     .build()
     .await;
@@ -548,14 +559,14 @@ async fn the_pause_survives_a_run_whose_future_is_dropped() {
         FauxStep::text("third answer"),
     ]));
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let mut config = config(provider.clone(), vec![]);
+    let mut config = config(unmetered(&provider), vec![]);
     config
         .hooks
         .push_with_timeout("hold", Arc::new(Hold(waiting.clone())), Duration::from_secs(3600));
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config)
@@ -596,10 +607,10 @@ async fn a_successful_manual_summary_resumes_automatic_summaries() {
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
+        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
     }
     .build()
     .await;
@@ -629,10 +640,10 @@ async fn a_paused_automatic_summary_is_tried_again_once_the_context_has_grown() 
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
+        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
     }
     .build()
     .await;
@@ -653,7 +664,7 @@ async fn an_input_over_the_trigger_with_nothing_to_summarize_goes_to_the_model_w
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answered")]));
     let (runner, _) = RunnerSetup {
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config(provider.clone(), vec![]))
@@ -705,7 +716,7 @@ async fn context_hooks_are_persisted_before_a_summary_sees_the_source() {
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config)
@@ -765,7 +776,7 @@ async fn a_context_plan_that_edits_a_summary_is_rejected_before_any_edit_is_writ
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config)
@@ -853,7 +864,7 @@ async fn compaction_timeout_is_bounded_and_keeps_original_context() {
 #[tokio::test]
 async fn a_source_over_its_byte_limit_is_not_sent() {
     let (mut seed, _) = seeded_session().await;
-    seed.append_message(Message::user("x".repeat(2 * 1024 * 1024)))
+    seed.append_message(Message::user("x".repeat(MAX_SOURCE_BYTES)))
         .await
         .unwrap();
     seed.append_message(Message::user("latest")).await.unwrap();
@@ -977,7 +988,7 @@ async fn reasoning_over_its_own_limit_fails_the_summary() {
 fn invalid_budgets_are_rejected_before_use() {
     for invalid in [
         Config {
-            trigger_bytes: Some(1),
+            trigger_tokens: Some(0),
             ..budget()
         },
         Config {
@@ -997,26 +1008,6 @@ fn invalid_budgets_are_rejected_before_use() {
     }
 }
 
-#[test]
-fn a_trigger_whose_first_summary_cannot_be_read_is_rejected() {
-    // 摘要读取保留的近期消息之前的内容，最多 2 MiB。
-    let keep = 64 * 1024;
-    let readable = Config {
-        trigger_bytes: Some(2 * 1024 * 1024 + keep),
-        keep_recent_bytes: keep,
-        ..budget()
-    };
-    let unreadable = Config {
-        trigger_bytes: Some(3 * 1024 * 1024),
-        keep_recent_bytes: keep,
-        ..budget()
-    };
-
-    assert!(readable.validate().is_ok());
-    let error = unreadable.validate().unwrap_err();
-    assert!(error.to_string().contains("trigger_bytes"), "{error}");
-}
-
 #[tokio::test]
 async fn the_run_timeout_also_bounds_automatic_compaction() {
     let (seed, _) = seeded_session().await;
@@ -1028,7 +1019,7 @@ async fn the_run_timeout_also_bounds_automatic_compaction() {
             ..RunLimits::default()
         },
         compaction: Config {
-            trigger_bytes: Some(1024),
+            trigger_tokens: Some(256),
             ..budget()
         },
         ..RunnerSetup::new(config(provider.clone(), vec![]))
@@ -1057,10 +1048,10 @@ async fn one_prompt_whose_tool_calls_pass_the_trigger_is_compacted_within_its_tu
     ]));
     let (runner, events) = RunnerSetup {
         compaction: Config {
-            trigger_bytes: Some(1800),
+            trigger_tokens: Some(450),
             ..budget()
         },
-        ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
+        ..RunnerSetup::new(config(unmetered(&provider), vec![Arc::new(EchoTool::new("echo"))]))
     }
     .build()
     .await;
@@ -1099,7 +1090,7 @@ async fn a_single_large_old_message_does_not_force_the_entire_history_to_be_kept
     let (runner, _) = RunnerSetup {
         session: seed.into(),
         compaction: Config {
-            trigger_bytes: Some(256 * 1024),
+            trigger_tokens: Some(64 * 1024),
             ..Config::default()
         },
         ..RunnerSetup::new(config(provider, vec![]))

@@ -175,7 +175,7 @@ async fn a_summarizer_makes_the_summary_and_the_model_is_not_asked() {
 async fn an_automatic_summary_by_a_summarizer_counts_as_a_request_and_its_usage_as_the_runs() {
     let summarizer = Arc::new(Scripted::answering(citing_first));
     let compaction = Config {
-        trigger_bytes: Some(1024),
+        trigger_tokens: Some(256),
         ..budget()
     };
     let steps = vec![FauxStep::text("answer")];

@@ -21,9 +21,11 @@ timeoutSecs = 0
 discover = true
 
 [compaction]
-triggerBytes = 262144
+# Summarize above this many tokens, or at 70% of the model's contextWindow if that comes
+# first. Long contexts cost more and recall less, so a million-token window is not filled.
+triggerTokens = 400000
 keepRecentBytes = 65536
-timeoutSecs = 120
+timeoutSecs = 300
 +++
 You are zx-agent, a helpful assistant working with a person.
 Reply in the user's language and use the provided tools when useful.

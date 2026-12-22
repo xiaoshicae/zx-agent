@@ -7,8 +7,8 @@
 //!   [`answer_reporting`]、[`note`]、[`custom_type`]、[`summary_json`]、[`summary_of_the_source`]）
 //!   以及读回的内容：[`summarize`]、[`request_ids`]、[`replayed_requests`]、[`json_lines`]、
 //!   [`read_lines`]
-//! - `stand_ins`：真实部件的替身：[`EchoTool`]；[`NotifyingProvider`]，请求开始时发出通知；以及
-//!   [`hook_context`] 与 [`tool_context`]，用于直接调用钩子或工具
+//! - `stand_ins`：真实部件的替身：[`EchoTool`]；[`NotifyingProvider`]，请求开始时发出通知；
+//!   [`EditingProvider`]，改写回答；以及 [`hook_context`] 与 [`tool_context`]，用于直接调用钩子或工具
 //! - `sessions`：测试的会话从哪里来（[`Start`]、[`Seed`]、[`seeded_session`]），
 //!   包括只有内核才会写的记录，例如崩溃留下的那些（[`Seed::append_record`]、
 //!   [`Seed::record_tool_call_started`]），以及会话保存在哪里：[`TestStore`] 与
@@ -73,4 +73,4 @@ pub use self::sessions::{
 };
 #[cfg(feature = "jsonl")]
 pub use self::sessions::{create_session_file, open_session_file};
-pub use self::stand_ins::{EchoTool, NotifyingProvider, hook_context, tool_context};
+pub use self::stand_ins::{EchoTool, EditingProvider, NotifyingProvider, hook_context, tool_context};

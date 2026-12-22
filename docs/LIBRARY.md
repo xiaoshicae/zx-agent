@@ -42,7 +42,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - 图片先经 `builtin::images::fit`（文件的字节）或 `fit_base64` 适配，再放进提问（`Input::User` 的 `images`）或工具结果（`ToolOutput::with_images`）；没适配的图片可能超出 API 的上限，此后每次请求都失败。模型能否看图写在 `AgentConfig::models` 的 `ModelMeta::takes_images`。
 - 调用者：`SessionOptions::labels`（如租户或所属对话）与 `Input::User` 的 `actor` 经 `PolicyContext`、`HookContext` 交给策略与钩子，内核只记录与传递。
 - 待处理的输入不限量：要计量时用 `PendingInput::held(输入, 凭证)`，凭证在输入离开队列或写入会话后被丢弃。
-- 按上下文窗口自动摘要：`AgentConfig::compaction` 的 `trigger_tokens` 设为 `Some(TokenTrigger::BelowWindow { reserve_tokens })`，窗口写进 `AgentConfig::models`，按会话当时的模型取。
+- 自动摘要默认关闭：`AgentConfig::compaction` 的 `trigger_tokens` 设为 `Some(阈值)` 开启。窗口写进 `AgentConfig::models`，按会话当时的模型取：上下文先超过窗口的 70% 时提前摘要。
 - 内核给每个任务请求带上会话 ID（`Request::cache_key`），发不发由 provider 的设置决定，如 `OpenAiConfig` 的 `body.prompt_cache_key`。
 - 宿主自己的会话索引用 `Agent::session_headers`：只读头部，按开始时间从新到旧。
 - 一组工具、策略与钩子没有打包的接口：由宿主的一个函数放进 `AgentConfig`；MCP 服务器的工具由 `builtin::mcp::Server::tools()` 给出。
@@ -78,4 +78,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.53 · 2026年12月
+LIBRARY.md · v0.54 · 2026年12月

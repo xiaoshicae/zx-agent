@@ -44,9 +44,8 @@ pub struct AgentConfig {
     pub policies: PolicyChain,
     /// 策略询问一个调用时由谁回答；默认没有人，即拒绝。
     pub approval_mode: ApprovalMode,
-    /// 已知的模型信息，按 ID：价格让每个响应有费用；会话请求的模型的上下文窗口，
-    /// 是自动摘要的触发条件 [`TokenTrigger::BelowWindow`](compaction::TokenTrigger::BelowWindow)
-    /// 据以计算的窗口。默认为空：费用与窗口都未知。
+    /// 已知的模型信息，按 ID：价格让每个响应有费用；会话请求的模型的上下文窗口限制自动摘要最晚何时触发
+    /// （[`Config::trigger_tokens`](compaction::Config::trigger_tokens)）。默认为空：费用与窗口都未知。
     pub models: HashMap<String, ModelMeta>,
     /// 每次运行的界限；默认没有。
     pub limits: RunLimits,

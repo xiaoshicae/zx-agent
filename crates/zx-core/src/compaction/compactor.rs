@@ -271,24 +271,22 @@ impl<'a> Compactor<'a> {
             },
             kept: Kept::of(&raw, cut, kept_input_index),
         };
-        if self.automatic() {
-            // 摘要保留的内容已经超过触发条件：没有摘要能帮上忙，所以不请求摘要。
-            let kept = context_bytes(&candidate.kept.messages)?;
+        if let Some(trigger) = self.trigger() {
+            // 摘要保留的内容已经到了触发点：没有摘要能帮上忙，所以不请求摘要。
             ensure!(
-                self.compaction.trigger_bytes.is_none_or(|limit| kept < limit),
-                "kept system messages and latest input already exceed trigger_bytes; raise it or start a new session"
-            );
-            ensure!(
-                self.token_trigger().is_none_or(|limit| estimated_tokens(kept) < limit),
+                estimated_tokens(context_bytes(&candidate.kept.messages)?) < trigger,
                 "kept system messages and latest input already exceed trigger_tokens; raise it or start a new session"
             );
         }
         Ok(Some(candidate))
     }
 
-    /// 适用于所请求模型的 token 触发条件（如果有）。
-    fn token_trigger(&self) -> Option<u64> {
-        self.compaction.trigger_tokens_for(self.models, self.model)
+    /// 自动摘要要让上下文降到的估算 token 数：所请求模型的触发点。手动摘要没有这个要求，为 `None`；
+    /// 模型没有触发点时也是。
+    fn trigger(&self) -> Option<u64> {
+        self.automatic()
+            .then(|| self.compaction.trigger_tokens_for(self.models, self.model))
+            .flatten()
     }
 
     /// 由谁为 `source` 做摘要，按开始记录写下的样子。对请求只记录说明：provider、
@@ -497,17 +495,11 @@ impl<'a> Compactor<'a> {
             output_bytes < input_bytes,
             "summary did not reduce the context: {output_bytes} bytes with it, {input_bytes} before"
         );
-        ensure!(
-            !self.automatic() || self.compaction.trigger_bytes.is_none_or(|limit| output_bytes <= limit),
-            "kept context still exceeds trigger_bytes; reduce the kept input or raise the trigger"
-        );
         // 还没有回答来测量它，所以新上下文的 token 数由字节数估算，
-        // 与下一次请求检查触发条件时的估算方式相同。
+        // 与下一次请求检查触发点时的估算方式相同。
         ensure!(
-            !self.automatic()
-                || self
-                    .token_trigger()
-                    .is_none_or(|limit| estimated_tokens(output_bytes) <= limit),
+            self.trigger()
+                .is_none_or(|trigger| estimated_tokens(output_bytes) <= trigger),
             "kept context still exceeds trigger_tokens; reduce the kept input or raise the trigger"
         );
         if self.cancel.is_cancelled() {
