@@ -189,6 +189,30 @@ async fn resume_continues_the_most_recent_session_of_this_working_directory() {
 }
 
 #[tokio::test]
+async fn resume_and_the_listing_pass_over_a_session_in_which_nothing_was_said() {
+    let dirs = Dirs::new();
+    let dir = dirs.session_dir();
+    let earlier = write_session_file(&dir, "aaaa0001", &dirs.cwd(), 1_000, "earlier");
+    let server = MockServer::start(vec![Reply::text("ok")]).await;
+    // 打开后什么也没说就退出：它的文件只有头部，比上一段对话新。
+    let opened = dirs.chat(&server, &[], "/quit\n").await;
+    assert_eq!(opened.status.code(), Some(0), "{}", stderr(&opened));
+    assert_eq!(session_files(&dir).len(), 2);
+
+    let listed = dirs.sessions(&[]).await;
+    let resumed = dirs.chat(&server, &["--resume"], "next\n/quit\n").await;
+
+    let listed = stdout(&listed);
+    assert!(
+        listed.starts_with("aaaa0001  ") && listed.lines().count() == 1,
+        "{listed}"
+    );
+    assert_eq!(resumed.status.code(), Some(0), "{}", stderr(&resumed));
+    assert_eq!(server.requests()[0].user_texts(), ["earlier", "next"]);
+    assert_eq!(prompts(&earlier), ["earlier", "next"]);
+}
+
+#[tokio::test]
 async fn resume_takes_a_session_id_prefix_that_names_one_session() {
     let dirs = Dirs::new();
     let dir = dirs.session_dir();

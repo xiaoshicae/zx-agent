@@ -95,13 +95,16 @@ impl SessionPlace {
         }
     }
 
-    /// 存放在这里、在 `cwd` 中开始的会话，最近活动的在前，以及其中发现了却无法读取的。
+    /// 存放在这里、在 `cwd` 中开始的对话，最近活动的在前，以及其中发现了却无法读取的。
+    /// 会话一打开就存下，什么也没说就结束的也在：其中没有可以继续的，所以不算。
     pub async fn started_in(&self, cwd: &Path) -> Result<TranscriptList> {
         let query = TranscriptQuery {
             cwd: Some(cwd.to_path_buf()),
             ..TranscriptQuery::default()
         };
-        self.store().list(&query).await
+        let mut list = self.store().list(&query).await?;
+        list.transcripts.retain(|listed| listed.message_count > 0);
+        Ok(list)
     }
 
     /// 打开会话 `id` 时得到的 `error`，会话有文件时写明它的文件。
@@ -124,6 +127,13 @@ mod tests {
     /// 在 `place` 中以 `header` 新建的会话，已打开、可以追加。
     async fn create(place: &SessionPlace, header: &TranscriptHeader) -> Transcript {
         Transcript::create(place.store(), header.clone()).await.unwrap()
+    }
+
+    /// 同 [`create`]，其中已有一条提示。
+    async fn create_asked(place: &SessionPlace, header: &TranscriptHeader) -> Transcript {
+        let mut transcript = create(place, header).await;
+        transcript.append_message(Message::user("q")).await.unwrap();
+        transcript
     }
 
     #[tokio::test]
@@ -165,7 +175,7 @@ mod tests {
     async fn memory_has_no_location() {
         let place = SessionPlace::memory();
         let header = TranscriptHeader::new(Path::new("/w"));
-        let _open = create(&place, &header).await;
+        let _open = create_asked(&place, &header).await;
 
         assert_eq!(place.location(Path::new("/w")), None);
         assert_eq!(place.path_of(&header.id).await.unwrap(), None);
@@ -177,7 +187,7 @@ mod tests {
         let store = Arc::new(MemoryStore::default());
         let place = SessionPlace::from_store(store.clone());
         let header = TranscriptHeader::new(Path::new("/w"));
-        drop(create(&place, &header).await);
+        drop(create_asked(&place, &header).await);
 
         assert!(place.is_persistent());
         assert_eq!(place.location(Path::new("/w")), None);
@@ -192,10 +202,8 @@ mod tests {
         // 长时间运行的宿主在客户端关闭会话时所依赖的行为。
         let place = SessionPlace::memory();
         let header = TranscriptHeader::new(Path::new("/w"));
-        let mut open = create(&place, &header).await;
-        open.append_message(Message::user("q")).await.unwrap();
 
-        drop(open);
+        drop(create_asked(&place, &header).await);
 
         assert!(place.started_in(Path::new("/w")).await.unwrap().transcripts.is_empty());
         assert!(place.store().open(&header.id).await.is_err());
@@ -207,8 +215,8 @@ mod tests {
         let place = SessionPlace::directory(dir.path());
         let here = TranscriptHeader::new(Path::new("/w"));
         let elsewhere = TranscriptHeader::new(Path::new("/w/nested"));
-        drop(create(&place, &here).await);
-        drop(create(&place, &elsewhere).await);
+        drop(create_asked(&place, &here).await);
+        drop(create_asked(&place, &elsewhere).await);
 
         let started = |cwd: &'static str| async {
             let list = place.started_in(Path::new(cwd)).await.unwrap();
@@ -218,5 +226,16 @@ mod tests {
         assert_eq!(started("/w").await, [here.id.as_str()]);
         assert_eq!(started("/w/nested").await, [elsewhere.id.as_str()]);
         assert!(started("/other").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_in_which_nothing_was_said_is_kept_but_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = SessionPlace::directory(dir.path());
+        let header = TranscriptHeader::new(Path::new("/w"));
+        drop(create(&place, &header).await);
+
+        assert!(place.started_in(Path::new("/w")).await.unwrap().transcripts.is_empty());
+        assert!(place.path_of(&header.id).await.unwrap().is_some());
     }
 }
