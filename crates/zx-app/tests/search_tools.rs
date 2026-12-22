@@ -115,10 +115,31 @@ async fn grep_includes_dotfiles_and_skips_version_control() {
 }
 
 #[tokio::test]
+async fn braces_in_a_glob_match_any_of_their_alternatives() {
+    let dir = project();
+
+    let found = find(dir.path(), json!({"pattern": "*.{rs,md}"})).await.unwrap();
+    assert_eq!(lines(&found), ["README.md", "src/main.rs", "src/nested/util.rs"]);
+
+    let matches = grep(
+        dir.path(),
+        json!({"pattern": "hello", "glob": "**/{util.rs,README.md}"}),
+    )
+    .await
+    .unwrap();
+    let mut matches = lines(&matches);
+    matches.sort();
+    assert_eq!(
+        matches,
+        ["README.md:1:hello world", "src/nested/util.rs:1:pub fn hello() {}"]
+    );
+}
+
+#[tokio::test]
 async fn grep_reports_no_matches_and_errors() {
     let dir = project();
     let none = grep(dir.path(), json!({"pattern": "absent-text"})).await.unwrap();
-    assert_eq!(none.content, "No matches found.");
+    assert_eq!(lines(&none), ["No matches found."]);
     let missing = grep(dir.path(), json!({"pattern": "x", "path": "no/such/dir"}))
         .await
         .unwrap_err();
@@ -217,7 +238,7 @@ async fn find_includes_dotfiles_skips_version_control_and_shows_at_most_the_limi
     assert_eq!(lines(&limited), [".env.example", "README.md"]);
     assert!(limited.content.contains("more files match"), "{}", limited.content);
     let none = find(dir.path(), json!({"pattern": "*.go"})).await.unwrap();
-    assert_eq!(none.content, "No files found.");
+    assert_eq!(lines(&none), ["No files found."]);
     let missing = find(dir.path(), json!({"pattern": "*", "path": "no/such/dir"}))
         .await
         .unwrap_err();

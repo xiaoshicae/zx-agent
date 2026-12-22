@@ -37,6 +37,8 @@ const RIPGREP: &str = "rg";
 const VCS_DIRECTORIES: [&str; 3] = [".git", ".hg", ".svn"];
 /// 被截短到 [`MAX_LINE_BYTES`] 的行之后的说明。
 const LINE_TRUNCATED: &str = " [line truncated]";
+/// 一个 glob 的花括号最多展开成多少个 glob：它们都写进同一条命令，而命令的长度有限。
+const MAX_ALTERNATIVES: usize = 256;
 
 /// 把 `text` 写成一个用单引号括起的 shell 词：其中的内容都不会被解释。
 pub(super) fn quote(text: &str) -> String {
@@ -88,6 +90,35 @@ struct Searched {
     engine: Option<String>,
     /// 执行环境因为输出过多而丢弃的字节数。
     dropped_bytes: usize,
+}
+
+impl Searched {
+    /// 系统程序代替 ripgrep 搜索时的说明：由谁搜索，以及除 `.gitignore` 外还有什么（`also`）没有应用。
+    fn engine_note(&self, also: Option<&str>) -> Option<String> {
+        let program = self.engine.as_deref().filter(|name| *name != RIPGREP)?;
+        let not_applied = match also {
+            Some(also) => format!(".gitignore and {also} were"),
+            None => ".gitignore was".to_string(),
+        };
+        Some(format!(
+            "ripgrep is not installed, so {program} searched and {not_applied} not applied"
+        ))
+    }
+
+    /// 搜索的结果：`text`，之后每条说明各占一行；细节里写明由哪个程序搜索。
+    fn output(&self, mut text: String, notes: &[String]) -> ToolOutput {
+        for note in notes {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("[{note}]\n"));
+        }
+        let output = ToolOutput::ok(text);
+        match &self.engine {
+            Some(engine) => output.with_details(json!({ "engine": engine })),
+            None => output,
+        }
+    }
 }
 
 /// 用 `executor` 在调用的工作目录中运行 `script`。
@@ -164,16 +195,18 @@ struct Wording {
 /// 它漏掉了什么、报告了什么。只要有行没显示出来，无论是因为 `shown` 还是因为结果的上限，
 /// 都有一条说明写明显示了多少行。只输出了错误的搜索以这些错误失败，错误像结果一样限长。
 fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOutput, String> {
+    let engine_note = searched.engine_note(wording.also_not_applied);
     if searched.stdout.trim().is_empty() {
         return match searched.stderr.trim() {
-            "" => Ok(ToolOutput::ok(wording.empty)),
+            // 系统程序的模式语法不同，“没有”也可能是它没认出模式，所以同样说明由谁搜索。
+            "" => Ok(searched.output(wording.empty.to_string(), engine_note.as_slice())),
             errors => Err(truncate_head_noted(errors, "errors")),
         };
     }
     let mut all: Vec<&str> = searched.stdout.lines().collect();
     let more = all.len() > shown || searched.dropped_bytes > 0;
     all.truncate(shown);
-    let (mut text, cut) = bound(&all.join("\n"));
+    let (text, cut) = bound(&all.join("\n"));
     let kept = text.lines().count();
     let mut notes = Vec::new();
     if more || kept < all.len() {
@@ -184,37 +217,89 @@ fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOut
     } else if cut {
         notes.push(wording.long_lines.to_string());
     }
-    if let Some(program) = searched.engine.as_deref().filter(|name| *name != RIPGREP) {
-        let not_applied = match wording.also_not_applied {
-            Some(also) => format!(".gitignore and {also} were"),
-            None => ".gitignore was".to_string(),
-        };
-        notes.push(format!(
-            "ripgrep is not installed, so {program} searched and {not_applied} not applied"
-        ));
-    }
+    notes.extend(engine_note);
     if !searched.stderr.trim().is_empty() {
         let first = searched.stderr.lines().next().unwrap_or_default();
         let first = prefix_noted(first, MAX_LINE_BYTES, |_, _| LINE_TRUNCATED.to_string());
         notes.push(format!("some paths could not be searched: {first}"));
     }
-    for note in &notes {
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&format!("[{note}]\n"));
-    }
-    let output = ToolOutput::ok(text);
-    Ok(match &searched.engine {
-        Some(engine) => output.with_details(json!({ "engine": engine })),
-        None => output,
-    })
+    Ok(searched.output(text, &notes))
 }
 
 /// 把模型写的 glob 转成两个程序都接受的形式：开头的 `./` 只是指搜索目录，而 ripgrep 用来匹配 glob
 /// 的路径不以它开头。
 fn glob_of(raw: &str) -> &str {
     raw.trim().trim_start_matches("./")
+}
+
+/// 展开 `glob` 的花括号得到的各个 glob，没有花括号时只有它自己：`*.{ts,tsx}` 得到 `*.ts` 与
+/// `*.tsx`。ripgrep 认得花括号，系统的 find 与 grep 不认得。展开出太多时返回错误。
+fn alternatives(glob: &str) -> Result<Vec<String>, String> {
+    let mut expanded = Vec::new();
+    let mut pending = vec![glob.to_string()];
+    while let Some(glob) = pending.pop() {
+        let Some((before, mut options, after)) = first_braces(&glob) else {
+            expanded.push(glob);
+            continue;
+        };
+        // 与 ripgrep 一样，空的选项不算；里面什么也没有的花括号等于不写。
+        options.retain(|option| !option.is_empty());
+        if options.is_empty() {
+            options.push("");
+        }
+        if expanded.len() + pending.len() + options.len() > MAX_ALTERNATIVES {
+            return Err(format!(
+                "the braces stand for more than {MAX_ALTERNATIVES} globs; search for fewer of them at a time"
+            ));
+        }
+        pending.extend(options.iter().map(|option| format!("{before}{option}{after}")));
+    }
+    Ok(expanded)
+}
+
+/// `glob` 的第一对花括号之前的部分、其中以逗号分开的选项（可以再含花括号）与之后的部分；
+/// 没有成对的花括号时为 `None`。
+fn first_braces(glob: &str) -> Option<(&str, Vec<&str>, &str)> {
+    let mut options = Vec::new();
+    let mut depth = 0usize;
+    let (mut opened, mut option_starts) = (0, 0);
+    let mut at = 0;
+    while let Some(next) = glob[at..].chars().next() {
+        match next {
+            '{' => {
+                depth += 1;
+                if depth == 1 {
+                    (opened, option_starts) = (at, at + 1);
+                }
+            }
+            ',' if depth == 1 => {
+                options.push(&glob[option_starts..at]);
+                option_starts = at + 1;
+            }
+            '}' if depth == 1 => {
+                options.push(&glob[option_starts..at]);
+                return Some((&glob[..opened], options, &glob[at + 1..]));
+            }
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        at += match next {
+            // 反斜杠之后的字符与方括号里的字符只代表自己。
+            '\\' => 1 + glob[at + 1..].chars().next().map_or(0, char::len_utf8),
+            '[' => bracket_len(&glob[at..]).unwrap_or(1),
+            _ => next.len_utf8(),
+        };
+    }
+    None
+}
+
+/// `glob` 开头的方括号表达式有多长；没有闭合时为 `None`。紧跟在左括号（与取反的 `!`）之后的 `]`
+/// 属于集合。
+fn bracket_len(glob: &str) -> Option<usize> {
+    let set_starts = if glob[1..].starts_with('!') { 2 } else { 1 };
+    let first = glob[set_starts..].chars().next()?.len_utf8();
+    let closes = glob[set_starts + first..].find(']')?;
+    Some(set_starts + first + closes + 1)
 }
 
 /// `raw`，缺省或为空白时为 `.`，按 read_file 读路径的方式读取。
@@ -356,6 +441,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_search_that_found_nothing_says_which_program_searched() {
+        let nothing = grep_printing(b"", b"zx-engine=grep\n");
+        let output = nothing.execute(json!({"pattern": "hit"}), &ctx()).await.unwrap();
+        assert!(
+            output
+                .content
+                .starts_with("No matches found.\n[ripgrep is not installed, so grep searched"),
+            "{}",
+            output.content
+        );
+        assert_eq!(output.details.unwrap()["engine"], "grep");
+
+        let with_ripgrep = grep_printing(b"", b"zx-engine=rg\n");
+        let output = with_ripgrep.execute(json!({"pattern": "hit"}), &ctx()).await.unwrap();
+        assert_eq!(output.content, "No matches found.");
+    }
+
+    #[tokio::test]
     async fn a_search_that_only_produced_errors_reports_them_bounded() {
         // 很多读不了的文件：执行环境最多保留 1 MiB 这样的行。
         let line = "grep: /var/log/x: Permission denied\n";
@@ -423,6 +526,24 @@ mod tests {
         assert!(second.ends_with(LINE_TRUNCATED), "{second}");
         assert!(second.len() <= MAX_LINE_BYTES + LINE_TRUNCATED.len());
         assert_eq!(bound("a\nb\n"), ("a\nb\n".to_string(), false));
+    }
+
+    #[test]
+    fn braces_are_expanded_as_ripgrep_reads_them() {
+        let expanded = |glob: &str| {
+            let mut globs = alternatives(glob).unwrap();
+            globs.sort();
+            globs
+        };
+        assert_eq!(expanded("*.rs"), ["*.rs"]);
+        assert_eq!(expanded("{a,b}/*.{c,d}"), ["a/*.c", "a/*.d", "b/*.c", "b/*.d"]);
+        assert_eq!(expanded("*.{t{s,sx},js}"), ["*.js", "*.ts", "*.tsx"]);
+        assert_eq!(expanded("a{,.b}"), ["a.b"], "an empty alternative does not count");
+        assert_eq!(expanded("a{}b"), ["ab"]);
+        for literal in [r"\{a,b\}", "[{]a,b[}]", "{a,b", "a,b}"] {
+            assert_eq!(expanded(literal), [literal]);
+        }
+        assert!(alternatives(&"{a,b}".repeat(40)).unwrap_err().contains("fewer"));
     }
 
     #[test]

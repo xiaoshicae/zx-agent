@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::{
-    VCS_DIRECTORIES, WITHOUT_DOT_SLASH, Wording, choose_engine, finish, first_lines, glob_of, limit_or, quote,
-    ripgrep_excludes, search, search_path,
+    VCS_DIRECTORIES, WITHOUT_DOT_SLASH, Wording, alternatives, bracket_len, choose_engine, finish, first_lines,
+    glob_of, limit_or, quote, ripgrep_excludes, search, search_path,
 };
 use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Executor, LocalExecutor};
@@ -60,14 +60,14 @@ impl Args {
 
     /// 在搜索目录中运行的 shell 脚本：装有 `rg --files` 时用它，否则用 `find`，排序，最多
     /// `limit + 1` 个路径。环境中的 `CDPATH` 会让带相对路径的 `cd` 跳到别处，并打印出跳到了哪里。
-    fn script(&self, limit: usize) -> String {
+    fn script(&self, limit: usize) -> Result<String, String> {
         let directory = quote(search_path(self.path.as_deref()));
         let glob = glob_of(&self.pattern);
-        format!(
+        Ok(format!(
             "unset CDPATH; cd -- {directory} || exit 2; {} | LC_ALL=C sort | {}",
-            choose_engine(&ripgrep(glob), "find", &posix_find(glob)),
+            choose_engine(&ripgrep(glob), "find", &posix_find(glob)?),
             first_lines(limit)
-        )
+        ))
     }
 }
 
@@ -81,23 +81,32 @@ fn ripgrep(glob: &str) -> String {
 }
 
 /// 用 POSIX find 找出 `glob` 匹配的路径，按 ripgrep 的方式打印，不带 `./`。
-fn posix_find(glob: &str) -> String {
+fn posix_find(glob: &str) -> Result<String, String> {
+    let globs = alternatives(glob)?;
     // find 把不含斜杠的模式与文件名匹配。它的 `-path` 会让 `*` 也匹配 `/`，
     // 所以含斜杠的模式改为事后逐个路径匹配，与管道中的 sed 一样按字节读取。
     let (test, filter) = if glob.contains('/') {
+        let regexes: Vec<String> = globs.iter().map(|glob| path_regex(glob)).collect();
         (
             String::new(),
-            format!(" | LC_ALL=C grep -E {}", quote(&path_regex(glob))),
+            format!(" | LC_ALL=C grep -E {}", quote(&regexes.join("|"))),
         )
     } else {
-        (format!("-name {} ", quote(glob)), String::new())
+        (format!("{} ", any_name(&globs)), String::new())
     };
-    let prune = VCS_DIRECTORIES
+    let prune = any_name(&VCS_DIRECTORIES);
+    Ok(format!(
+        "find . {prune} -prune -o {test}-type f -print | {WITHOUT_DOT_SLASH}{filter}"
+    ))
+}
+
+/// find 的条件：名字匹配 `globs` 中的任一个。
+fn any_name(globs: &[impl AsRef<str>]) -> String {
+    let names: Vec<String> = globs
         .iter()
-        .map(|directory| format!("-name {directory}"))
-        .collect::<Vec<_>>()
-        .join(" -o ");
-    format!("find . \\( {prune} \\) -prune -o {test}-type f -print | {WITHOUT_DOT_SLASH}{filter}")
+        .map(|glob| format!("-name {}", quote(glob.as_ref())))
+        .collect();
+    format!("\\( {} \\)", names.join(" -o "))
 }
 
 /// 从搜索目录起、`glob` 按 ripgrep 的方式所匹配路径的扩展正则表达式：`*` 与 `?` 不跨出一个名字，
@@ -133,16 +142,14 @@ fn path_regex(glob: &str) -> String {
     regex
 }
 
-/// `glob` 开头的方括号表达式转成的正则表达式及其长度；没有闭合时为 `None`。紧跟在左括号之后的 `]`
-/// 属于集合。
+/// `glob` 开头的方括号表达式转成的正则表达式及其长度；没有闭合时为 `None`。
 fn bracket(glob: &str) -> Option<(String, usize)> {
-    let negated = glob[1..].starts_with('!');
-    let set_starts = if negated { 2 } else { 1 };
-    let first = glob[set_starts..].chars().next()?.len_utf8();
-    let set_len = first + glob[set_starts + first..].find(']')?;
-    let set = &glob[set_starts..set_starts + set_len];
-    let not = if negated { "^" } else { "" };
-    Some((format!("[{not}{set}]"), set_starts + set_len + 1))
+    let len = bracket_len(glob)?;
+    let regex = match glob[..len].strip_prefix("[!") {
+        Some(others) => format!("[^{others}"),
+        None => glob[..len].to_string(),
+    };
+    Some((regex, len))
 }
 
 /// 只匹配 `character` 本身的正则表达式。
@@ -195,7 +202,7 @@ impl Tool for FindTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let (args, limit) = Args::parse(&args)?;
-        let searched = search(self.executor.as_ref(), &args.script(limit), ctx).await?;
+        let searched = search(self.executor.as_ref(), &args.script(limit)?, ctx).await?;
         finish(
             &searched,
             limit,
@@ -216,14 +223,18 @@ mod tests {
 
     #[test]
     fn find_matches_a_glob_with_a_slash_against_the_whole_path() {
-        let script = |pattern: &str| Args::parse(&json!({"pattern": pattern})).unwrap().0.script(10);
+        let script = |pattern: &str| {
+            let (args, _) = Args::parse(&json!({"pattern": pattern})).unwrap();
+            args.script(10).unwrap()
+        };
         assert!(script("*.rs").contains("-name '*.rs'"));
         assert!(script("src/**/*.ts").contains(r"grep -E '^src/(.*/)?[^/]*\.ts$'"));
     }
 
     #[test]
     fn a_glob_that_starts_at_the_search_directory_reaches_both_programs_without_the_dot() {
-        let script = Args::parse(&json!({"pattern": "./a/*.txt"})).unwrap().0.script(10);
+        let (args, _) = Args::parse(&json!({"pattern": "./a/*.txt"})).unwrap();
+        let script = args.script(10).unwrap();
         assert!(script.contains("--glob 'a/*.txt'"), "{script}");
         assert!(script.contains(r"grep -E '^a/[^/]*\.txt$'"), "{script}");
     }
@@ -243,7 +254,7 @@ mod tests {
             std::fs::write(path, "").unwrap();
         }
         let output = std::process::Command::new("sh")
-            .args(["-c", &format!("{} | LC_ALL=C sort", posix_find(glob))])
+            .args(["-c", &format!("{} | LC_ALL=C sort", posix_find(glob).unwrap())])
             .current_dir(dir.path())
             .output()
             .unwrap();
@@ -291,9 +302,25 @@ mod tests {
         assert_eq!(found_by_find(&files, "d/[!ab]1.txt"), ["d/x1.txt"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn braces_match_any_of_their_alternatives_as_with_ripgrep() {
+        let files = ["src/a.ts", "src/b.tsx", "src/x/c.js", "tests/d.ts"];
+        assert_eq!(
+            found_by_find(&files, "*.{ts,tsx}"),
+            ["src/a.ts", "src/b.tsx", "tests/d.ts"]
+        );
+        assert_eq!(
+            found_by_find(&files, "{src,tests}/*.{ts,js}"),
+            ["src/a.ts", "tests/d.ts"]
+        );
+        assert_eq!(found_by_find(&files, "src/{*.tsx,x/*.js}"), ["src/b.tsx", "src/x/c.js"]);
+    }
+
     #[test]
     fn version_control_is_excluded_after_the_models_glob() {
-        let script = Args::parse(&json!({"pattern": "*"})).unwrap().0.script(10);
+        let (args, _) = Args::parse(&json!({"pattern": "*"})).unwrap();
+        let script = args.script(10).unwrap();
         let model = script.find("--glob '*'").unwrap();
         let excluded = script.find("--glob '!.git'").unwrap();
         assert!(model < excluded, "{script}");
@@ -316,7 +343,7 @@ mod tests {
         }
         let args = Args::parse(&json!({"pattern": "*.rs", "path": "src"})).unwrap().0;
         let output = std::process::Command::new("sh")
-            .args(["-c", &args.script(10)])
+            .args(["-c", &args.script(10).unwrap()])
             .current_dir(work.path())
             .env("CDPATH", elsewhere.path())
             .output()
