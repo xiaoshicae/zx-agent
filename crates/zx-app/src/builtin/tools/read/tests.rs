@@ -68,35 +68,6 @@ async fn refuses_special_files() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn refuses_named_pipes() {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("fifo");
-    crate::builtin::test_support::make_fifo(&path);
-    let writer_path = path.clone();
-    // 这个写入者也让旧的实现能够完成，这样失败的回归测试不会在运行时关闭期间留下一个阻塞的读取。
-    let writer = tokio::task::spawn_blocking(move || {
-        let mut file = std::fs::OpenOptions::new().write(true).open(writer_path).unwrap();
-        file.write_all(b"pipe contents")
-    });
-    let result = ReadFileTool::default()
-        .execute(json!({"path": "fifo"}), &ctx(dir.path()))
-        .await;
-    // 如果读取方在打开 FIFO 之前就拒绝了它，放开写入者。
-    let _unblock = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
-        .unwrap();
-    // 拒绝先关闭了读描述符时，出现 broken pipe 是预期的。
-    let _ = writer.await.unwrap();
-    assert!(result.unwrap_err().contains("not a regular file"));
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn refusing_a_named_pipe_does_not_open_it() {
     use std::os::unix::fs::OpenOptionsExt;
 

@@ -493,39 +493,6 @@ fn a_cost_budget_of_zero_disables_it() {
 }
 
 #[test]
-fn unknown_fields_and_invalid_budget_values_are_rejected() {
-    for text in [
-        "typo = true",
-        "[limits]\nmaxModelRequests = -1",
-        "[limits]\nmaxModelRequests = 'infinite'",
-        "[limits]\ntokenBudget = -1",
-        "[limits]\ntokenBudget = 'unlimited'",
-        "[limits]\ncostBudget = -0.5",
-        "[limits]\ncostBudget = nan",
-        "[limits]\ncostBudget = inf",
-    ] {
-        assert!(load_file(text).is_err(), "{text}");
-    }
-}
-
-#[test]
-fn environment_settings_and_unsupported_extensions_are_not_agent_fields() {
-    for text in [
-        "execution = 'kubernetes'",
-        "execution = 'container'",
-        "[extensions]\nenabled = ['mcp']",
-        "extends = 'other.toml'",
-        "model = 'm'",
-        "[container]\nimage = 'x'",
-        "[toolOutput]\nthresholdBytes = 0",
-        "[[models]]\nid = 'm'",
-        "[[mcp]]\nname = 'prom'",
-    ] {
-        assert!(load_file(text).is_err(), "{text}");
-    }
-}
-
-#[test]
 fn approving_every_call_needs_no_tool_that_asks() {
     // 命令在哪里执行由执行环境决定：由装配检查是否可以批准所有调用。
     let agent = load_file("[permissions]\napproveAll = true\nask = []").unwrap();
@@ -539,39 +506,42 @@ fn approving_every_call_needs_no_tool_that_asks() {
 }
 
 #[test]
-fn approve_all_must_be_a_boolean() {
-    assert!(load_file("[permissions]\napproveAll = 'yes'").is_err());
-}
-
-#[test]
-fn redaction_cannot_be_removed_by_an_agent() {
-    // 脱敏没有开关：试图设置开关的 agent 被拒绝。
-    let error = format!("{:#}", load_file("redaction = false").unwrap_err());
-    assert!(error.contains("unknown field `redaction`"), "{error}");
-}
-
-#[test]
-fn context_management_settings_overlay_individually_and_validate() {
+fn context_management_settings_overlay_individually() {
     let agent = load_file("extends = 'assistant'\n[compaction]\nmaxSummaryTokens = 1024").unwrap();
     assert_eq!(agent.compaction.trigger_tokens, Some(400_000));
     assert_eq!(agent.compaction.keep_recent_bytes, 64 * 1024);
     assert_eq!(agent.compaction.max_summary_tokens, 1024);
     let off = load_file("extends = 'assistant'\n[compaction]\ntriggerTokens = 0").unwrap();
     assert_eq!(off.compaction.trigger_tokens, None);
-    for text in [
-        "[compaction]\nkeepRecentBytes = 0",
-        "[compaction]\ntriggerTokens = 50\nkeepRecentBytes = 200",
-        "[compaction]\nmaxSummaryTokens = 0",
-        "[compaction]\ntimeoutSecs = 0",
-        "[compaction]\nunknown = 1",
-    ] {
-        assert!(load_file(text).is_err(), "{text}");
-    }
 }
 
 #[test]
-fn compaction_errors_name_the_keys_of_the_agent_file() {
+fn an_agent_file_is_refused_with_the_reason() {
     for (text, expected) in [
+        ("typo = true", "unknown field `typo`"),
+        // 脱敏没有开关；环境的设置属于 config.toml。
+        ("redaction = false", "unknown field `redaction`"),
+        ("execution = 'container'", "unknown field `execution`"),
+        ("model = 'm'", "unknown field `model`"),
+        ("[container]\nimage = 'x'", "unknown field `container`"),
+        ("[toolOutput]\nthresholdBytes = 0", "unknown field `toolOutput`"),
+        ("[[models]]\nid = 'm'", "unknown field `models`"),
+        ("[[mcp]]\nname = 'prom'", "unknown field `mcp`"),
+        ("[extensions]\nenabled = ['mcp']", "unknown field `extensions`"),
+        ("extends = 'other.toml'", "unknown variant `other.toml`"),
+        ("tools = ['missing']", "tools: unknown tool \"missing\""),
+        ("[limits]\nmaxModelRequests = -1", "did not match any variant"),
+        ("[limits]\nmaxModelRequests = 'infinite'", "did not match any variant"),
+        ("[limits]\ntokenBudget = -1", "expected u64"),
+        ("[limits]\ntokenBudget = 'unlimited'", "expected u64"),
+        ("[limits]\ncostBudget = -0.5", "zero (none) or a positive amount"),
+        ("[limits]\ncostBudget = nan", "zero (none) or a positive amount"),
+        ("[limits]\ncostBudget = inf", "zero (none) or a positive amount"),
+        ("[permissions]\napproveAll = 'yes'", "expected a boolean"),
+        ("[permissions]\nask = ['missing']", "permissions.ask: unknown tool"),
+        ("[permissions]\ndeny = ['bash(  )']", "names no command"),
+        ("[permissions]\nallow = ['']", "an entry must not be empty"),
+        ("[compaction]\nunknown = 1", "unknown field `unknown`"),
         (
             "[compaction]\nkeepRecentBytes = 0",
             "compaction.keepRecentBytes must be greater than zero",
@@ -591,18 +561,6 @@ fn compaction_errors_name_the_keys_of_the_agent_file() {
     ] {
         let error = format!("{:#}", load_file(text).unwrap_err());
         assert!(error.contains(expected), "{text}: {error}");
-    }
-}
-
-#[test]
-fn invalid_tool_names_and_empty_entries_are_configuration_errors() {
-    for text in [
-        "tools = ['missing']",
-        "[permissions]\nask = ['missing']",
-        "[permissions]\ndeny = ['bash(  )']",
-        "[permissions]\nallow = ['']",
-    ] {
-        assert!(load_file(text).is_err(), "{text}");
     }
 }
 

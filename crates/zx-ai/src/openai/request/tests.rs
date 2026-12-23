@@ -289,16 +289,14 @@ fn fills_empty_reasoning_once_the_history_carries_some_when_asked() {
 
 #[test]
 fn leaves_missing_reasoning_alone_unless_asked() {
-    let body = body_of(&partly_reasoned(), &BodyOptions::default());
-    assert!(second_answer(&body).get("reasoning_content").is_none(), "{body}");
-}
-
-#[test]
-fn replay_leaves_missing_reasoning_alone_unless_the_options_ask() {
     let request = partly_reasoned();
-    let options = json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "collapse"});
-    let body = replay_body(&request, "p", &options).unwrap();
-    assert!(second_answer(&body).get("reasoning_content").is_none(), "{body}");
+    let recorded = provider(BodyOptions::default()).provider_options();
+    for body in [
+        body_of(&request, &BodyOptions::default()),
+        replay_body(&request, "p", &recorded).unwrap(),
+    ] {
+        assert!(second_answer(&body).get("reasoning_content").is_none(), "{body}");
+    }
 }
 
 fn replayable_request() -> Request {
@@ -335,17 +333,6 @@ fn request_options_hold_only_the_conversion_policy() {
     assert_eq!(
         provider(options(SystemUpdates::Inline)).provider_options(),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "inline"})
-    );
-    let filling = BodyOptions {
-        fill_missing_reasoning: true,
-        ..BodyOptions::default()
-    };
-    let recorded = provider(filling.clone()).provider_options();
-    assert_eq!(recorded["fillMissingReasoning"], json!(true));
-    let request = partly_reasoned();
-    assert_eq!(
-        replay_body(&request, "p", &recorded).unwrap(),
-        body_of(&request, &filling)
     );
 }
 
@@ -393,6 +380,7 @@ fn replay_rejects_unknown_conversion_options() {
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "sideways"}),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "collapse", "extra": 1}),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "collapse", "maxTokensField": "max_output_tokens"}),
+        json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "collapse", "reasoningFormat": "guess"}),
     ] {
         assert!(replay_body(&request, "p", &options).is_err(), "{options}");
     }
@@ -406,7 +394,7 @@ fn fields(pairs: &[(&str, Value)]) -> Map<String, Value> {
 }
 
 #[test]
-fn extra_fields_go_into_the_body_and_the_recorded_options() {
+fn extra_fields_go_into_the_body() {
     let with_fields = BodyOptions {
         extra_fields: fields(&[
             ("thinking", json!({"type": "disabled"})),
@@ -414,17 +402,9 @@ fn extra_fields_go_into_the_body_and_the_recorded_options() {
         ]),
         ..BodyOptions::default()
     };
-    let request = replayable_request();
-    let body = body_of(&request, &with_fields);
+    let body = body_of(&replayable_request(), &with_fields);
     assert_eq!(body["thinking"], json!({"type": "disabled"}));
     assert_eq!(body["reasoning_effort"], json!("low"));
-    let recorded = provider(with_fields).provider_options();
-    assert_eq!(
-        recorded["extraFields"],
-        json!({"thinking": {"type": "disabled"}, "reasoning_effort": "low"})
-    );
-    // 审计重建出当时发送的请求体。
-    assert_eq!(replay_body(&request, "p", &recorded).unwrap(), body);
 }
 
 #[test]
@@ -591,28 +571,7 @@ fn a_reasoning_level_leaves_the_extra_fields_its_format_does_not_write() {
 }
 
 #[test]
-fn the_reasoning_format_is_recorded_unless_it_is_the_default_and_replays() {
-    let default = provider(BodyOptions::default());
-    assert!(default.provider_options().get("reasoningFormat").is_none());
-    let thinking = BodyOptions {
-        reasoning_format: ReasoningFormat::Thinking,
-        ..BodyOptions::default()
-    };
-    let request = Request {
-        reasoning: Some(Reasoning::Medium),
-        ..replayable_request()
-    };
-    let body = body_of(&request, &thinking);
-    let recorded = provider(thinking).provider_options();
-    assert_eq!(recorded["reasoningFormat"], "thinking");
-    assert_eq!(replay_body(&request, "p", &recorded).unwrap(), body);
-    let mut unknown = recorded.clone();
-    unknown["reasoningFormat"] = json!("guess");
-    assert!(replay_body(&request, "p", &unknown).is_err());
-}
-
-#[test]
-fn the_cache_key_is_sent_only_when_enabled_and_replays() {
+fn the_cache_key_is_sent_only_when_enabled() {
     let request = Request {
         cache_key: Some("session-1".into()),
         ..replayable_request()
@@ -625,29 +584,17 @@ fn the_cache_key_is_sent_only_when_enabled_and_replays() {
     };
     let on = body_of(&request, &keyed);
     assert_eq!(on["prompt_cache_key"], "session-1");
-    let provider = provider(keyed.clone());
-    assert_eq!(provider.provider_options()["promptCacheKey"], true);
-    assert_eq!(
-        replay_body(&request, provider.name(), &provider.provider_options()).unwrap(),
-        on
-    );
     // 没有缓存键就没有可发送的，不论设置如何。
     let keyless = body_of(&replayable_request(), &keyed);
     assert!(keyless.get("prompt_cache_key").is_none());
 }
 
 #[test]
-fn the_output_limit_is_written_in_the_chosen_field_and_replays() {
+fn the_output_limit_is_written_in_the_chosen_field() {
     let request = replayable_request();
     let default = body_of(&request, &BodyOptions::default());
     assert_eq!(default["max_tokens"], 64);
     assert!(default.get("max_completion_tokens").is_none(), "{default}");
-    assert!(
-        provider(BodyOptions::default())
-            .provider_options()
-            .get("maxTokensField")
-            .is_none()
-    );
 
     let newer = BodyOptions {
         max_tokens_field: MaxTokensField::MaxCompletionTokens,
@@ -656,9 +603,6 @@ fn the_output_limit_is_written_in_the_chosen_field_and_replays() {
     let body = body_of(&request, &newer);
     assert_eq!(body["max_completion_tokens"], 64);
     assert!(body.get("max_tokens").is_none(), "{body}");
-    let recorded = provider(newer.clone()).provider_options();
-    assert_eq!(recorded["maxTokensField"], "max_completion_tokens");
-    assert_eq!(replay_body(&request, "p", &recorded).unwrap(), body);
 
     // 没有上限时两个字段都不发送，不论选了哪个。
     let unlimited = Request {

@@ -127,6 +127,8 @@ fn unknown_keys_and_invalid_values_are_errors_that_name_the_file() {
         ("typo = true", "unknown field `typo`"),
         // key 写在 `apiKey` 中，原样或写成占位符。
         ("[provider]\napiKeyEnv = 'KEY'", "unknown field `apiKeyEnv`"),
+        ("[toolOutput]\nthreshold_bytes = 256", "unknown field `threshold_bytes`"),
+        ("[toolOutput]\nmaxAgeDays = -1", "expected u32"),
         ("model = ' '", "model must not be empty"),
         ("reasoning = 'hard'", "unknown reasoning level"),
         ("[provider]\nsystemUpdates = 'merge'", "in `systemUpdates`"),
@@ -177,24 +179,7 @@ fn container_execution_reads_its_settings_and_defaults_to_local() {
 }
 
 #[test]
-fn invalid_container_settings_are_configuration_errors() {
-    for text in [
-        "execution = 'container'",
-        "execution = 'container'\n[container]\nimage = ' '",
-        "[container]\nimage = 'x'\npidsLimit = 0",
-        "[container]\nimage = 'x'\nuser = ''",
-        "[container]\nimage = 'x'\nnetwork = 'host'",
-        "[container]\nimage = 'x'\nnetwork = 'container:other'",
-        "[container]\nimage = 'x'\nnetwork = ' '",
-        "[container]\nimage = 'x'\nworkspace = 'ro'",
-        "[container]\nimage = 'x'\nrootfs = 'writable'",
-    ] {
-        assert!(load_text(text).is_err(), "{text}");
-    }
-}
-
-#[test]
-fn the_executors_refusals_of_container_settings_name_their_keys() {
+fn container_settings_are_refused_with_the_reason() {
     for (text, expected) in [
         (
             "[container]\nimage = 'x'\nuser = 'root'",
@@ -204,6 +189,21 @@ fn the_executors_refusals_of_container_settings_name_their_keys() {
             "execution = 'container'\n[container]\nimage = 'x'\nuser = '0:0'",
             "container.user \"0:0\" is root",
         ),
+        ("[container]\nimage = ' '", "container.image must not be empty"),
+        (
+            "[container]\nimage = 'x'\nuser = ''",
+            "container.user must not be empty",
+        ),
+        (
+            "[container]\nimage = 'x'\nnetwork = 'container:other'",
+            "container.network \"container:other\" could share a network namespace",
+        ),
+        (
+            "[container]\nimage = 'x'\nnetwork = ' '",
+            "container.network must not be empty",
+        ),
+        ("[container]\nimage = 'x'\nworkspace = 'ro'", "unknown variant `ro`"),
+        ("[container]\nimage = 'x'\nrootfs = 'w'", "unknown variant `w`"),
         (
             "[container]\nimage = 'x'\npidsLimit = 0",
             "container.pidsLimit must be greater than zero",
@@ -223,7 +223,7 @@ fn the_executors_refusals_of_container_settings_name_their_keys() {
 }
 
 #[test]
-fn output_settings_replace_the_defaults_and_validate() {
+fn output_settings_replace_the_defaults() {
     let config = load_text("[toolOutput]\ndirectory = 'results'\nthresholdBytes = 0").unwrap();
     assert_eq!(config.tool_output.directory, Path::new("results"));
     assert_eq!(config.tool_output.threshold_bytes, None);
@@ -234,15 +234,6 @@ fn output_settings_replace_the_defaults_and_validate() {
         Some(std::time::Duration::from_secs(2 * 24 * 60 * 60))
     );
     assert_eq!(days("[toolOutput]\nmaxAgeDays = 0"), None);
-    for text in [
-        "[toolOutput]\ndirectory = ''",
-        "[toolOutput]\nthreshold_bytes = 256",
-        "[toolOutput]\nthresholdBytes = 1",
-        "[toolOutput]\nmaxFileBytes = 1048577",
-        "[toolOutput]\nmaxAgeDays = -1",
-    ] {
-        assert!(load_text(text).is_err(), "{text}");
-    }
 }
 
 #[test]
