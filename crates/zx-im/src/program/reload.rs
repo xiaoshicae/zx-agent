@@ -7,79 +7,70 @@
 
 use std::path::PathBuf;
 
-use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
+use tokio::signal::unix::{SignalKind, signal};
 
 use super::config_file::{OwnChat, ServerSections, read_file};
 use super::log;
 use crate::{Access, ChatId, UserId};
 
-/// 启动时确定、每次重读都依据的内容：im.toml 在哪里，以及 `[[chats]]` 给各聊天的自己的设置，
-/// 重启前一直生效。
-pub(super) struct Started {
-    pub(super) path: PathBuf,
-    pub(super) chats: Vec<OwnChat>,
+/// 重读 im.toml 所依据的东西。
+pub(super) struct Reload {
+    pub(super) im_toml: PathBuf,
+    /// 启动时 `[[chats]]` 给各聊天的自己的设置，重启前一直生效：重读的文件与它比较（[`plan`]）。
+    pub(super) own_chats: Vec<OwnChat>,
+    /// 服务端的名单，由重读到的替换。
+    pub(super) access: Access,
 }
 
-/// 每次收到 SIGHUP 都重读 `started` 的 im.toml，直到 `cancel`，并把名单交给 `access`，
-/// 等待重启的聊天除外（[`plan`]）。本函数返回之前就开始监听信号，这样此后的 SIGHUP 会触发重读，
-/// 而不是结束进程。文件读不出，或服务端各段没通过检查时，名单保持不变，日志说明原因。
-/// 无法监听信号时，记录下来，不做任何重读，也没有任务。
-pub(super) fn on_hangup(started: Started, access: Access, cancel: CancellationToken) -> Option<JoinHandle<()>> {
-    match signal(SignalKind::hangup()) {
-        Ok(hangups) => Some(tokio::spawn(reload_on(hangups, started, access, cancel))),
-        Err(error) => {
-            log::failed(&format!(
-                "cannot listen for SIGHUP; {} is read again only by a restart: {error}",
-                started.path.display()
-            ));
-            None
-        }
-    }
-}
-
-/// 每收到一次 `hangups` 就重读 `started` 的文件，直到 `cancel`。
-async fn reload_on(mut hangups: Signal, started: Started, access: Access, cancel: CancellationToken) {
-    loop {
-        tokio::select! {
-            () = cancel.cancelled() => return,
-            received = hangups.recv() => {
-                if received.is_none() {
-                    return;
+impl Reload {
+    /// 每次收到 SIGHUP 都重读。调用时就开始监听信号，不等返回的 future 第一次被轮询，
+    /// 这样此后的 SIGHUP 会触发重读，而不是结束进程。无法监听时记录下来，不做任何重读。
+    pub(super) fn on_hangup(self) -> impl Future<Output = ()> + Send {
+        let hangups = signal(SignalKind::hangup());
+        async move {
+            let mut hangups = match hangups {
+                Ok(hangups) => hangups,
+                Err(error) => {
+                    return log::failed(&format!(
+                        "cannot listen for SIGHUP; {} is read again only by a restart: {error}",
+                        self.im_toml.display()
+                    ));
                 }
+            };
+            while hangups.recv().await.is_some() {
+                // 对文件的一次小而有界的读取，与信号一样少见。
+                self.read_again();
             }
         }
-        // 对文件的一次小而有界的读取，与信号一样少见。
-        reload(&started, &access);
     }
-}
 
-/// 重读 `started` 的 im.toml，把它规划的名单交给 `access`，否则记录原因；
-/// 日志指明每个自己的设置要等重启的聊天。
-fn reload(started: &Started, access: &Access) {
-    let Started { path, chats } = started;
-    match read_file(path).and_then(|file| file.server_sections()) {
-        Ok(sections) => {
-            let Plan {
-                served_chats,
-                approvers,
-                held_back,
-                changed,
-            } = plan(|platform, chat| access.serves(platform, chat), chats, sections);
-            log::reloaded(served_chats.len(), approvers.len());
-            access.replace(served_chats, approvers);
-            for (platform, chat) in &held_back {
-                log::held_back(platform, chat);
+    /// 重读 im.toml，把它规划的名单交给服务端（[`plan`]）；文件读不出，或服务端各段没通过检查时，
+    /// 名单保持不变。日志说明原因，以及每个自己的设置要等重启的聊天。
+    fn read_again(&self) {
+        let sections = match read_file(&self.im_toml).and_then(|file| file.server_sections()) {
+            Ok(sections) => sections,
+            Err(error) => {
+                return log::failed(&format!(
+                    "cannot reload {}; the lists stay as they were: {error:#}",
+                    self.im_toml.display()
+                ));
             }
-            for (platform, chat) in &changed {
-                log::settings_wait(platform, chat);
-            }
+        };
+        let was_served = |platform: &str, chat: &ChatId| self.access.serves(platform, chat);
+        let Plan {
+            served_chats,
+            approvers,
+            held_back,
+            changed,
+        } = plan(was_served, &self.own_chats, sections);
+        log::reloaded(served_chats.len(), approvers.len());
+        self.access.replace(served_chats, approvers);
+        for (platform, chat) in &held_back {
+            log::held_back(platform, chat);
         }
-        Err(error) => log::failed(&format!(
-            "cannot reload {}; the lists stay as they were: {error:#}",
-            path.display()
-        )),
+        for (platform, chat) in &changed {
+            log::settings_wait(platform, chat);
+        }
     }
 }
 
