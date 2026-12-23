@@ -15,7 +15,7 @@ use super::worker::{self, Command, Incoming, Retire, WorkerInput, WorkerSetup};
 use super::{ServerEvent, SessionKey, Shared};
 use crate::{
     Addressee, Backlog, ChatKind, Destination, ImChannel, ImError, Inbound, Inlet, MessageId, MessageKey, MessageRef,
-    Post, ThreadId, UserId,
+    Post, SenderKind, ThreadId, UserId,
 };
 
 /// 在通道与 router 之间缓冲的入站事件，router 只负责转交。
@@ -291,9 +291,17 @@ impl Router {
                 chat_kind,
                 addressee,
                 sender,
+                sender_kind,
                 text,
                 images,
             } => {
+                // 机器人里只回答同伴，且只在它 @ 了本机器人时；机器人的其他话只是别人的谈话。
+                let addressee = match sender_kind {
+                    SenderKind::Bot if addressee != Addressee::Bot || !self.shared.is_peer(&platform, &sender.0) => {
+                        Addressee::Others
+                    }
+                    SenderKind::Bot | SenderKind::Person => addressee,
+                };
                 // 消息在这里无论在哪儿结束都随它一起丢弃，这就算处理了它。
                 let receipt = self.receipts.receipt(MessageKey {
                     platform: platform.clone(),
@@ -307,6 +315,7 @@ impl Router {
                     let incoming = Incoming {
                         message: MessageRef { at, id },
                         sender,
+                        sender_kind,
                         addressee,
                         text,
                         images,
@@ -486,6 +495,8 @@ impl Router {
                 id: MessageId(format!("{}:trigger", root.id)),
             },
             sender: source,
+            // 它代替人提问。
+            sender_kind: SenderKind::Person,
             addressee: Addressee::Bot,
             text: trigger.prompt,
             images: Vec::new(),

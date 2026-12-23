@@ -35,15 +35,16 @@ use std::process::ExitCode;
 pub use self::backlog::{Backlog, Kept, MemoryBacklog, MessageKey};
 pub use self::channel::{
     Addressee, ApprovalCard, ApprovalId, Attachment, CardLabels, ChatId, ChatKind, Choice, Destination, ErrorReport,
-    ImChannel, ImError, ImageRef, Inbound, Inlet, MessageId, MessageRef, Post, Replacement, Said, ThreadId, UserId,
+    ImChannel, ImError, ImageRef, Inbound, Inlet, MessageId, MessageRef, Post, Replacement, Said, SenderKind, ThreadId,
+    UserId,
 };
 pub use self::platform::{BuiltChannel, PlatformFactory, PlatformInput, SlackChannel, SlackConfig};
 #[cfg(feature = "feishu")]
 pub use self::platform::{FeishuChannel, FeishuConfig};
 pub use self::program::Program;
 pub use self::server::{
-    Access, ApprovalRecord, ChatConfig, ChatUsage, DailyLimit, InvalidDailyLimit, Replies, RunEnd, RunRecord, Server,
-    ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore, Trigger, Triggers, UsageStore,
+    Access, ApprovalRecord, ChatConfig, ChatUsage, DailyLimit, InvalidDailyLimit, Peer, Replies, RunEnd, RunRecord,
+    Server, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore, Trigger, Triggers, UsageStore,
 };
 
 /// 运行带内置平台的程序（[`Program::run`]）。

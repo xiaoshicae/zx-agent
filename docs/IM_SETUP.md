@@ -102,6 +102,12 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 - **加一个审批人：** 请这个人私聊机器人一句，取 `user`；要让这个人私聊使用机器人，同一行的 `chat` 就是私聊的 ID，也加进 `chats`。日志行没有姓名，一次只请一个人发，按时间对上人。
 - **审批人要在机器人发卡片的群里**，才能看到并点击卡片；私聊里的卡片只有提问的人看得到。
 
+- **加一个同伴：** 用它的 bot token 调用 `auth.test`，取 `user_id`（`U…`），不是 `bot_id`（`B…`）：
+
+  ```bash
+  curl -s -H "Authorization: Bearer $SLACK_BOT_TOKEN" https://slack.com/api/auth.test
+  ```
+
 飞书的 open_id（`ou_…`）按应用区分，同一个人在不同应用里的 open_id 不同，要用本应用的。日志之外还有三种取法：
 
 - **API 调试台：** 在 <https://open.feishu.cn/api-explorer> 选本应用，打开“发送消息”接口，`user_id_type` 选 `open_id`，用“快速复制 open_id”复制成员的 ID。不需要额外权限，适合只加几个人。
@@ -115,6 +121,74 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 3. 让它运行一条要审批的命令：出现审批卡片，审批人点允许的按钮（`cardLabels.allowOnce`，默认 “Allow once”）后执行。
 4. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
 
+## 两个 agent 协作
+
+两个 agent 可以在一个线程里互相 @、交接工作，例如一个写代码、一个只读审代码。目前只支持 Slack，行为见 [REFERENCE.md](REFERENCE.md#agent-之间)。
+
+1. **各建一个应用。** 按上文建两个 Slack 应用，各有自己的两个 token。都要订阅 `message.channels`、`message.groups`（连同它们的权限），否则听不到对方没 @ 自己的话，对方的 @ 也可能收不到；都要加进用到的频道。
+2. **各写一份 `im.toml`。** `[[peers]]` 互相写对方（ID 的取法见[取得 ID](#取得-id)），会话目录各用各的。写代码的一方：
+
+   ```toml
+   [slack]
+
+   [access]
+   chats = ["slack:C0123456789"]
+   approvers = ["slack:U0123456789"]
+
+   [sessions]
+   dir = "/data/coder/sessions"
+
+   [[peers]]
+   user = "slack:U0222222222"         # 审代码的应用
+   name = "reviewer"
+   description = "审代码，只读：告诉它分支名和要重点看什么。"
+   ```
+
+   审代码的一方用 `[[chats]]` 换成只读的 agent：
+
+   ```toml
+   [slack]
+
+   [access]
+   chats = ["slack:C0123456789"]
+   approvers = ["slack:U0123456789"]
+
+   [sessions]
+   dir = "/data/reviewer/sessions"
+
+   [[chats]]
+   chat = "slack:C0123456789"
+   agent = "reviewer"                 # 主目录的 agents/reviewer.md
+
+   [[peers]]
+   user = "slack:U0111111111"         # 写代码的应用
+   name = "coder"
+   description = "写代码：按审查意见修改，提交到分支。"
+   ```
+3. **只读的 agent 文件。** `agents/reviewer.md` 不启用改文件的工具，查看提交的 git 命令不用审批，其余命令照常审批：
+
+   ```markdown
+   +++
+   extends = "assistant"
+   tools = ["bash", "read_file", "grep", "find", "ls", "read_skill", "read_output"]
+
+   [permissions]
+   # 整个替换 assistant 的清单，所以连它的几条一起写
+   allow = [
+     "bash(grep)", "bash(head)", "bash(tail)", "bash(wc)", "bash(jq)",
+     "bash(git log)", "bash(git diff)", "bash(git show)",
+   ]
+
+   [permissions.allowOptions.git]
+   long = ["stat", "name-only", "oneline"]
+   +++
+   You review code without changing files. Reply in the user's language.
+   Read the change and the code around it before making a claim.
+   Report actionable findings with file paths and line numbers; if there are none, say so.
+   ```
+4. **各在自己的工作目录启动。** 两个目录可以是同一个仓库的两个 `git worktree`：一方提交之后，另一方不用拉取就能看到那个分支。环境变量是各自应用的 token。
+5. **只 @ 先动手的那个，** 另一个只写名字，例如“@coder 修一下登录超时，改完让 reviewer 看”；两个都 @ 会同时开工。
+
 ## 常见问题
 
 ### Slack
@@ -124,6 +198,8 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 | 频道里 @ 机器人没反应 | 机器人不在频道里：`/invite @应用名` |
 | 线程里不 @ 机器人的回复没有回应 | 缺事件 `message.channels`、`message.groups`，或缺权限 `channels:history`、`groups:history` |
 | 模型看不到图片，日志有下载失败 | 缺 `files:read`；添加后重新安装应用 |
+| agent @ 了同伴，对方没反应 | 对方没在运行、不在频道里、没有订阅 `message.channels` 与 `message.groups`、频道不在它的 `chats` 中，或它的 `[[peers]]` 没有写本 agent 的 `user_id` |
+| 回复 “Paused: agents have gone back and forth…” | 没有人说话时的来回到了 `maxPeerTurns`：看过之后 @ 其中一个，让它继续 |
 | 长回答分成多条文字发出，日志的 `failed` 行说发不出 `answer.md` | Slack 缺 `files:write`（错误为 `missing_scope`）、飞书缺 `im:resource`；添加后（Slack 要重新安装应用）就作为文件发出 |
 
 ### 飞书
@@ -146,4 +222,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.6 · 2026年12月
+IM_SETUP.md · v0.7 · 2026年12月

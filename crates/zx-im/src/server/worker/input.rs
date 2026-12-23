@@ -3,10 +3,10 @@
 use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
-use super::{AfterRun, Command, Heard, Incoming, Phase, Running, Worker, WorkerInput};
-use crate::Addressee;
+use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
 use crate::server::admission::Limit;
-use crate::server::outlet::{Asked, said, unshown, with_notes};
+use crate::server::talk::{Asked, said, unshown, with_notes};
+use crate::{Addressee, MessageRef};
 
 impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
@@ -28,12 +28,13 @@ impl Worker {
 
     async fn message(&mut self, incoming: Incoming) {
         let answer = self.answers(&incoming);
-        if answer && let Some(command) = Command::parse(&incoming.text) {
-            return match command {
-                Command::Cancel => self.cancel().await,
-                Command::New => self.renew().await,
-                Command::Compact => self.compact().await,
-            };
+        let by_peer = self.out.is_peer(&incoming.sender.0);
+        // 命令是给人用的：同伴写的总是消息。
+        if answer
+            && !by_peer
+            && let Some(command) = Command::parse(&incoming.text)
+        {
+            return self.obey(command).await;
         }
         // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
         let (images, notes) = if answer {
@@ -55,11 +56,14 @@ impl Worker {
             }
             return;
         };
+        // 同伴说了什么，都不改变人的下一条消息是不是说给机器人的。
+        if !by_peer {
+            self.answering = answer.then(|| incoming.sender.clone());
+        }
         let hold = (permit, incoming.receipt);
         if !answer {
-            self.answering = None;
             self.heard.push(Heard {
-                message: said(content),
+                message: said(content, Some(incoming.sender_kind)),
                 hold,
             });
             self.record_heard().await;
@@ -68,22 +72,23 @@ impl Worker {
         let input = Input::User {
             text: content,
             images,
-            actor: Some(incoming.sender.0.clone()),
+            actor: Some(incoming.sender.0),
         };
-        self.answering = Some(incoming.sender);
-        let asked = Asked(PendingInput::held(input, hold));
+        self.ask(Asked(PendingInput::held(input, hold)), incoming.message, by_peer)
+            .await;
+    }
+
+    /// 回答 `asked`，即消息 `message` 提的问题：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
+    /// 同伴的消息（`by_peer`）等它结束后单独运行。
+    async fn ask(&mut self, asked: Asked, message: MessageRef, by_peer: bool) {
         let taken = match &mut self.phase {
-            // 被 `/cancel` 或 `/new` 停止的运行不再接收输入：现在的提问接下来运行。
-            Phase::Running(Running {
-                after: AfterRun::Cancel | AfterRun::Renew,
-                asked: later,
-                ..
-            }) => {
-                later.push(asked);
+            Phase::Running(running) if running.after == AfterRun::Continue && !by_peer => {
+                running.open.session.queues().steer(asked.0);
                 true
             }
+            // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
             Phase::Running(running) => {
-                running.open.session.queues().steer(asked.0);
+                running.asked.push(asked);
                 true
             }
             Phase::Waiting(waiting) => {
@@ -92,13 +97,13 @@ impl Worker {
             }
             Phase::Idle { open, .. } => {
                 let open = open.take();
-                self.begin(open, vec![asked], Some(incoming.message.clone())).await;
+                self.begin(open, vec![asked], Some(message.clone())).await;
                 false
             }
         };
         // 插进运行，或留给下一次运行：无论哪种都会得到回答。
         if taken {
-            self.out.acknowledge(&incoming.message).await;
+            self.out.acknowledge(&message).await;
         }
     }
 
@@ -127,9 +132,7 @@ impl Worker {
 
     pub(super) async fn record_in(&mut self, session: &Session) {
         for Heard { message, hold } in std::mem::take(&mut self.heard) {
-            if let Err(error) = session.append_custom_message(message).await {
-                self.out.failed(format!("cannot record a message: {error}"));
-            }
+            self.out.record(session, message).await;
             // 已记录，或已报告未能记录：这条消息处理完毕。
             drop(hold);
         }

@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, FeishuChannel, FeishuConfig,
-    ImChannel, ImError, ImageRef, Inbound, MessageId, MessageRef, Post, Replacement, UserId,
+    ImChannel, ImError, ImageRef, Inbound, MessageId, MessageRef, Post, Replacement, SenderKind, UserId,
 };
 use zx_testing::WAIT;
 use zx_testing::fake_feishu::{Answer, FakeFeishu, TestFrame};
@@ -83,6 +83,7 @@ fn said(id: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, te
         chat_kind,
         addressee,
         sender: UserId("ou_u1".into()),
+        sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
     }
@@ -714,6 +715,7 @@ async fn an_image_and_rich_text_are_passed_on_with_their_images() {
             chat_kind,
             addressee,
             sender,
+            sender_kind,
             text,
             ..
         } = direct(id, text)
@@ -726,6 +728,7 @@ async fn an_image_and_rich_text_are_passed_on_with_their_images() {
             chat_kind,
             addressee,
             sender,
+            sender_kind,
             text,
             images,
         }

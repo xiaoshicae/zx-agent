@@ -622,7 +622,7 @@ mod tests {
     use reqwest::header::{HeaderValue, RETRY_AFTER};
 
     use super::*;
-    use crate::{Addressee, ChatId, ChatKind, Destination, MemoryBacklog, MessageId, UserId};
+    use crate::{Addressee, ChatId, ChatKind, Destination, MemoryBacklog, MessageId, SenderKind, UserId};
 
     #[tokio::test]
     async fn a_turn_further_away_than_a_call_waits_is_answered_at_once() {
@@ -862,6 +862,7 @@ mod tests {
             chat_kind: ChatKind::Group,
             addressee: Addressee::Bot,
             sender: UserId("U1".into()),
+            sender_kind: SenderKind::Person,
             text: "hello".into(),
             images: Vec::new(),
         }

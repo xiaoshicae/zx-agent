@@ -7,6 +7,7 @@
 //! - `worker`：一个对话：它的会话、它的运行，以及等待这些运行的输入
 //! - `admission`：一个对话同时可以有多少输入在等待
 //! - `outlet`：对话往哪里发消息，以及它持有的会话
+//! - `talk`：人与同伴说的话，按模型读到、会话记下的形式
 //! - `render`：说明对话的工作如何结束的文字
 //! - `approval`：一次运行的审批请求，以对话中的卡片呈现
 //! - `progress`：运行进行中告诉其对话的内容：它的审批，以及它接着继续的回答
@@ -14,11 +15,13 @@
 //! - `received`：每条消息在处理完之前的回执，以及早先的进程留在 backlog 中未处理的内容
 //! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
+//! - `peers`：可以互相 @ 的其他 agent，以及会话记录里与它们的往来
 
 mod access;
 mod admission;
 mod approval;
 mod outlet;
+mod peers;
 mod progress;
 mod received;
 mod render;
@@ -26,6 +29,7 @@ mod replies;
 mod router;
 mod shared;
 mod status;
+mod talk;
 mod trigger;
 mod usage;
 mod worker;
@@ -43,11 +47,14 @@ use zx_core::events::{ApprovalResult, RunOutcome};
 use zx_core::{Agent, compaction};
 
 pub use self::access::Access;
+pub use self::peers::Peer;
+pub(crate) use self::peers::check as check_peers;
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 pub(crate) use self::replies::{CONVERSATION, CONVERSATION_SECTION};
 use self::router::{Router, RouterSetup};
-use self::shared::{Shared, timed};
+use self::shared::Shared;
+pub(crate) use self::shared::timed;
 pub(crate) use self::status::StatusFiles;
 pub use self::status::StatusStore;
 use self::status::{left_behind, replace_left_behind};
@@ -60,6 +67,8 @@ const DEFAULT_MAX_CONVERSATIONS: NonZeroUsize = NonZeroUsize::new(128).expect("1
 const DEFAULT_PENDING_MESSAGES: NonZeroUsize = NonZeroUsize::new(32).expect("32 is not zero");
 const DEFAULT_PENDING_BYTES: NonZeroUsize = NonZeroUsize::new(256 * 1024).expect("256 KiB is not zero");
 const DEFAULT_IDLE: Duration = Duration::from_secs(30 * 60);
+/// 够一次请求加几轮修改；再多往往是在原地打转，该由人来决定。
+const DEFAULT_MAX_PEER_TURNS: NonZeroUsize = NonZeroUsize::new(6).expect("6 is not zero");
 /// 两条文本消息（每条 `platform::MAX_TEXT_CHARS`）：更长的回答作为文件读起来比一串消息更好。
 const DEFAULT_LONG_ANSWER_CHARS: NonZeroUsize = NonZeroUsize::new(8000).expect("8000 is not zero");
 
@@ -187,6 +196,14 @@ pub struct ServerConfig {
     /// [`Server::new`] 拒绝不在其中的聊天，以及给出两次的聊天。
     /// 之后从名单中去掉的聊天（[`Access::replace`]），其设置不再用到。
     pub chats: Vec<ChatConfig>,
+    /// 可以与本服务端的 agent 互相 @ 的其他 agent；其他机器人的消息从不回答。agent 要主动 @
+    /// 它们，还需要一个工具，它把 [`Peer::mention_details`] 放进自己的结果，例如程序 `zx-im` 的
+    /// `mention_agent`。[`Server::new`] 拒绝字段为空或重复的同伴，[`Server::run`]
+    /// 拒绝所在平台的通道不与机器人往来的（[`ImChannel::talks_to_bots`]）。
+    pub peers: Vec<Peer>,
+    /// 一个线程里没有人说话时，连续接下多少条同伴的消息。再来的只记录下来，对话得到
+    /// [`Replies::peer_limit`]，直到有人说话。
+    pub max_peer_turns: NonZeroUsize,
     /// 可以同时运行的对话数；其余的按到达顺序等待。
     pub max_running: NonZeroUsize,
     /// 同时服务的对话数：正在运行、在等运行名额，或空闲直到会话被释放。
@@ -227,6 +244,8 @@ impl Default for ServerConfig {
             served_chats: Vec::new(),
             approvers: Vec::new(),
             chats: Vec::new(),
+            peers: Vec::new(),
+            max_peer_turns: DEFAULT_MAX_PEER_TURNS,
             max_running: DEFAULT_MAX_RUNNING,
             max_conversations: DEFAULT_MAX_CONVERSATIONS,
             max_pending_messages: DEFAULT_PENDING_MESSAGES,
@@ -270,9 +289,13 @@ pub struct ChatConfig {
 /// - 在群里，@ 机器人的消息会在其下开一个线程，每个线程是一个对话。在别人开的线程里第一次 @
 ///   机器人时，会读取那里之前说过的内容（[`ImChannel::thread_history`]），除非之前先发了 `/new`。
 /// - 在机器人参与的线程里，一条消息在 @ 了机器人时得到回答；或者它来自机器人刚回答过的人、没有 @
-///   任何人、且中间没有别人说话时也得到回答。那里的其他消息只记录下来，供下次回答使用。
+///   任何人、且中间没有别人说话（同伴不算）时也得到回答。那里的其他消息只记录下来，供下次回答使用。
 ///   来自群的消息带着发送人的名字交给模型。
 /// - 已在运行的对话把它要回答的消息作为插话接收，并确认收到（[`ImChannel::acknowledge`]）。
+/// - 同伴（[`ServerConfig::peers`]）的 @ 与人的一样得到回答，但它不插进运行，而是等运行结束后单独回答；
+///   它的文字不当作命令。它提问时，回答另发一条消息 @ 它；它答复 agent 的提问时，回答是给人的，不再 @
+///   它，这样往来才会结束。没有给出回答的运行（被取消、超时或失败）不 @ 任何人，由人处理。
+/// - 平台上有同伴时，线程里的回答都另发一条消息，因为同伴听不到对消息的改动。
 /// - 单独发 `/cancel` 取消对话的运行。
 /// - 最多同时运行 [`ServerConfig::max_running`] 个对话。
 /// - 审批请求变成卡片；审批人点击即做出决定，不管审批如何结束，卡片都显示结果。
@@ -301,14 +324,15 @@ impl Server {
     /// 按 `config` 运行的服务端，其对话是 `agent` 的会话（有自己 agent 的聊天除外），并向 `sink`
     /// 报告。
     ///
-    /// [`ServerConfig::idle`] 为零，或有自己设置的聊天（[`ServerConfig::chats`]）不在
-    /// [`ServerConfig::served_chats`] 中，或给出了不止一次时，返回配置错误。名单在这里、
-    /// 用它们创建服务端时检查，之后不再检查：之后（服务端运行前或运行中）被 [`Access::replace`]
-    /// 从名单中去掉的聊天，只是不再用到它的设置。
+    /// [`ServerConfig::idle`] 为零，有同伴（[`ServerConfig::peers`]）的字段为空或重复，或有自己设置的聊天
+    /// （[`ServerConfig::chats`]）不在 [`ServerConfig::served_chats`] 中、或给出了不止一次时，
+    /// 返回配置错误。名单在这里、用它们创建服务端时检查，之后不再检查：之后（服务端运行前或运行中）被
+    /// [`Access::replace`] 从名单中去掉的聊天，只是不再用到它的设置。
     pub fn new(mut config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
         if config.idle.is_zero() {
             return Err(ImError::Config("the idle time must be greater than zero".into()));
         }
+        check_peers(&config.peers).map_err(ImError::Config)?;
         let (triggers, triggered) = Triggers::channel();
         let access = Access::new(
             std::mem::take(&mut config.served_chats),
@@ -342,7 +366,7 @@ impl Server {
     /// 停止时取消各次运行，并等每个对话都发出了结束方式（被取消的运行发 [`Replies::stopped`]）。
     /// 到那时还没处理的消息，无论在等运行名额、作为插话发进运行却没被接收，还是停机期间收到的，
     /// 都留在 [`backlog`](ServerConfig::backlog) 中待处理。随后返回通道的错误。
-    /// 两个通道的平台名相同属于配置错误。
+    /// 两个通道的平台名相同，或同伴所在平台的通道不与机器人往来，属于配置错误。
     ///
     /// 服务端启动时，先按保存的顺序处理 backlog 中待处理的内容，再处理新的。有
     /// [`ServerConfig::statuses`] 时，在接收任何内容之前读取早先的进程留下的状态，
@@ -350,6 +374,7 @@ impl Server {
     /// 停机时放弃剩下的，它们留到下次启动。
     pub async fn run(self, channels: Vec<Arc<dyn ImChannel>>, cancel: &CancellationToken) -> Result<(), ImError> {
         distinct_platforms(&channels)?;
+        reach_peers(&channels, &self.config.peers)?;
         // 服务端自己的句柄在这里丢弃，这样 router 不在之后触发就会失败。
         let Server {
             config,
@@ -423,6 +448,19 @@ fn distinct_platforms(channels: &[Arc<dyn ImChannel>]) -> Result<(), ImError> {
             return Err(ImError::Config(format!(
                 "more than one channel is named {:?}",
                 channel.platform()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `peers` 中某个同伴所在平台的通道不与机器人往来时返回错误。
+fn reach_peers(channels: &[Arc<dyn ImChannel>], peers: &[Peer]) -> Result<(), ImError> {
+    for channel in channels {
+        let platform = channel.platform();
+        if !channel.talks_to_bots() && peers.iter().any(|peer| peer.platform == platform) {
+            return Err(ImError::Config(format!(
+                "peers are listed on {platform}, whose channel does not talk to other bots"
             )));
         }
     }

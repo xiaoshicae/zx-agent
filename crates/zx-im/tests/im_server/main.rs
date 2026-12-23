@@ -12,6 +12,7 @@
 //! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
 //! - `access`：服务的聊天与审批人，在服务器运行中替换
 //! - `files`：服务器发出的文件：长回答作为文件
+//! - `peers`：可以互相 @ 的其他 agent：它们的消息何时得到回答、回答 @ 谁，以及往来的上限
 
 mod access;
 mod approvals;
@@ -22,6 +23,7 @@ mod daily;
 mod files;
 mod images;
 mod lifecycle;
+mod peers;
 mod runs;
 mod statuses;
 mod triggers;
@@ -54,8 +56,8 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog, MessageId, MessageRef,
-    Post, Replacement, Replies, RunEnd, RunRecord, Said, Server, ServerConfig, ServerEvent, ServerSink, SessionKey,
-    StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
+    Peer, Post, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
+    ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
@@ -90,6 +92,22 @@ enum Sent {
         to: Destination,
         file: Attachment,
     },
+    /// @ 了 `user` 的消息。
+    Mention {
+        to: Destination,
+        user: UserId,
+        text: String,
+    },
+}
+
+/// 平台如何对待 @ 其他机器人；支持时，无论成败都记下这次 @。
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Mentions {
+    #[default]
+    Done,
+    Refused,
+    /// 通道不与其他机器人往来。
+    Unsupported,
 }
 
 /// 平台如何应答一次更新；无论如何都记下这次更新。
@@ -126,6 +144,7 @@ struct FakeChannel {
     refused_post: Option<String>,
     /// 平台拒绝发出的文件名；无论如何都记下这次发送。
     refused_file: Option<String>,
+    mentions: Mentions,
     /// 每个线程在机器人被 @ 之前已有的内容。
     history: Vec<Said>,
     /// 有关口时，挡住每次读取线程历史。
@@ -248,6 +267,24 @@ impl ImChannel for FakeChannel {
             return Err(ImError::Transport("file refused".into()));
         }
         Ok(())
+    }
+
+    fn talks_to_bots(&self) -> bool {
+        self.mentions != Mentions::Unsupported
+    }
+
+    async fn mention(&self, to: &Destination, user: &UserId, text: &str) -> Result<(), ImError> {
+        self.sent
+            .send(Sent::Mention {
+                to: to.clone(),
+                user: user.clone(),
+                text: text.into(),
+            })
+            .unwrap();
+        match self.mentions {
+            Mentions::Done => Ok(()),
+            Mentions::Refused | Mentions::Unsupported => Err(ImError::Transport("mention refused".into())),
+        }
     }
 }
 
@@ -423,7 +460,8 @@ impl Sessions {
         Ok(list.transcripts.into_iter().map(|listed| listed.id).collect())
     }
 
-    /// 每个对话的 agent：它的 `echo` 工具要求审批，审批等待 `approval_timeout`；其他一切都放行。
+    /// 每个对话的 agent：它的 `echo` 工具要求审批，审批等待 `approval_timeout`；其他一切都放行，包括
+    /// `mention`：结果的 `details` 由调用给出，像 @ 了一个同伴的工具那样。
     /// 摘要原样保留对话内容最近的 `keep_recent_bytes`，没有给数值时用 agent 的默认值；有
     /// `summary_gate` 时由在那里等待的摘要器生成，而不是由模型生成。有 `answer_gate` 时，
     /// 模型每完成一个回答，运行都在那里等待。
@@ -434,7 +472,7 @@ impl Sessions {
         summary_gate: Option<Arc<Gate>>,
         answer_gate: Option<Arc<Gate>>,
     ) -> Agent {
-        let tools: Vec<Arc<dyn Tool>> = vec![self.echo.clone()];
+        let tools: Vec<Arc<dyn Tool>> = vec![self.echo.clone(), Arc::new(EchoTool::new("mention"))];
         let mut config = config(self.provider.clone(), tools);
         if let Some(bytes) = keep_recent_bytes {
             config.compaction.keep_recent_bytes = bytes;
@@ -564,6 +602,7 @@ struct Setup {
     refused_post: Option<String>,
     /// 通道拒绝发出的文件名。
     refused_file: Option<String>,
+    mentions: Mentions,
     history: Vec<Said>,
     chat: Vec<Said>,
     names: HashMap<String, String>,
@@ -602,6 +641,7 @@ impl Default for Setup {
             updates: Updates::default(),
             refused_post: None,
             refused_file: None,
+            mentions: Mentions::default(),
             history: Vec::new(),
             chat: Vec::new(),
             names: HashMap::new(),
@@ -675,6 +715,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         updates: setup.updates,
         refused_post: setup.refused_post,
         refused_file: setup.refused_file,
+        mentions: setup.mentions,
         history: setup.history,
         history_gate: setup.history_gate,
         chat: setup.chat,
@@ -778,6 +819,7 @@ fn group_message(
         chat_kind: ChatKind::Group,
         addressee,
         sender: UserId(sender.into()),
+        sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
     }
@@ -807,6 +849,7 @@ impl Harness {
             chat_kind: ChatKind::Direct,
             addressee: Addressee::Bot,
             sender: UserId(ASKER.into()),
+            sender_kind: SenderKind::Person,
             text: text.into(),
             images: Vec::new(),
         };

@@ -7,7 +7,7 @@ use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
 use crate::platform::split_text;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef, Inbound,
-    MessageId, Said, ThreadId, UserId,
+    MessageId, Said, SenderKind, ThreadId, UserId,
 };
 
 /// 作为图片转交的文件类型：模型 API 接受的那些。
@@ -33,8 +33,8 @@ impl Me {
     }
 }
 
-/// 要转交的消息：私聊消息、@ 了机器人的频道消息，或频道线程中的回复。另一个机器人在线程中的回复无论
-/// @ 了谁，都作为发给其他人的消息转交：机器人的话会被听到，但不发起对话，也不引发回答。
+/// 要转交的消息：私聊消息、@ 了机器人的频道消息，或频道线程中的回复。其他机器人在频道里发的与人发的
+/// 一样转交，并标明是机器人发的：是否回答由服务决定。
 ///
 /// 一次 @ 可能到达两次，分别作为 `app_mention` 和频道的 `message`；两者都是带有其频道与 `ts`
 /// 的同一条消息，第二次到达时 backlog 能认出来。
@@ -51,9 +51,13 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
         (Some("message"), Some("im")) => ChatKind::Direct,
         _ => return None,
     };
-    let by_bot = event.get("bot_id").is_some();
+    let sender_kind = if event.get("bot_id").is_some() {
+        SenderKind::Bot
+    } else {
+        SenderKind::Person
+    };
     // 私聊里的每条消息都是发给机器人的，所以私聊里不接收机器人发的消息。
-    if !me.hears(event) || (by_bot && chat_kind == ChatKind::Direct) {
+    if !me.hears(event) || (sender_kind == SenderKind::Bot && chat_kind == ChatKind::Direct) {
         return None;
     }
     let sender = speaker(event)?;
@@ -64,7 +68,6 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
     let bot = me.user.as_deref();
     let thread = event["thread_ts"].as_str().map(|ts| ThreadId(ts.into()));
     let addressee = match (chat_kind, event["type"].as_str()) {
-        _ if by_bot => Addressee::Others,
         (ChatKind::Direct, _) | (ChatKind::Group, Some("app_mention")) => Addressee::Bot,
         (ChatKind::Group, _) => addressee(&raw, bot),
     };
@@ -81,6 +84,7 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
         chat_kind,
         addressee,
         sender: UserId(sender.into()),
+        sender_kind,
         text: unescape(&without_mention(&raw, bot)),
         images: images(event),
     })
@@ -171,7 +175,7 @@ pub(super) fn history(answer: &Value, me: &Me) -> Vec<Said> {
         .filter(|message| me.hears(message))
         .filter_map(|message| {
             let raw = text_of(message)?;
-            // 与消息到达时一样：机器人的消息无论 @ 了谁，都不发起任何事。
+            // 机器人的消息无论 @ 了谁，都不算发给本机器人（[`Said::addressee`]）。
             let addressee = if message.get("bot_id").is_some() {
                 Addressee::Others
             } else {

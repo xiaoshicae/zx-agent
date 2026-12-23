@@ -9,10 +9,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use zx_app::config::{Credentials, Holds, expand_table, read_text};
 
-use crate::{CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Replies, ServerConfig, Trigger, UserId};
+use crate::server::check_peers;
+use crate::{CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Peer, Replies, ServerConfig, Trigger, UserId};
 
 /// im.toml 中属于服务端的段；其余每段配置以其名字登记的平台。
-const SERVER_SECTIONS: [&str; 7] = [
+const SERVER_SECTIONS: [&str; 8] = [
     "access",
     "limits",
     "sessions",
@@ -20,6 +21,7 @@ const SERVER_SECTIONS: [&str; 7] = [
     "cardLabels",
     "schedules",
     "chats",
+    "peers",
 ];
 /// 定时任务的最短间隔：每次都会在聊天里发消息并运行模型，所以比每分钟一次更频繁就只是噪音和成本，
 /// 而不是盯守。
@@ -48,6 +50,9 @@ pub(super) struct ConfigFile {
     /// 有自己的 agent、审批人或每日上限的聊天，`[[chats]]`。
     #[serde(default)]
     chats: Vec<ChatSection>,
+    /// 可以与服务端的 agent 互相 @ 的其他 agent，`[[peers]]`。
+    #[serde(default)]
+    peers: Vec<PeerSection>,
     /// 各平台的段，按名字区分：文件中除服务端各段以外剩下的部分，其中的占位符没有替换，
     /// 由平台自己替换。
     #[serde(skip)]
@@ -62,6 +67,7 @@ pub(super) struct ServerSections {
     pub(super) served_chats: ServedChats,
     pub(super) approvers: Approvers,
     pub(super) chats: Vec<OwnChat>,
+    pub(super) peers: Vec<Peer>,
     pub(super) daily: DailyLimit,
     pub(super) schedules: Vec<(Duration, Trigger)>,
     pub(super) sessions: SessionsIn,
@@ -73,12 +79,14 @@ impl ConfigFile {
     pub(super) fn server_sections(&self, platforms: &HashSet<&str>) -> Result<ServerSections> {
         let (served_chats, approvers) = access(&self.access, platforms)?;
         let chats = chats(&self.chats, &served_chats, platforms)?;
+        let peers = peers(&self.peers, platforms)?;
         let daily = self.limits.daily()?;
         let schedules = schedules(&self.schedules, &served_chats, platforms)?;
         Ok(ServerSections {
             served_chats,
             approvers,
             chats,
+            peers,
             daily,
             schedules,
             sessions: self.sessions.sessions_in()?,
@@ -133,6 +141,8 @@ pub(super) struct LimitsSection {
     max_conversations: Option<NonZeroUsize>,
     max_pending_messages: Option<NonZeroUsize>,
     max_pending_bytes: Option<NonZeroUsize>,
+    /// 没有人说话时，一个线程里连续接下多少条同伴的消息。
+    max_peer_turns: Option<NonZeroUsize>,
     idle_secs: Option<NonZeroU64>,
     /// 回答超过这个字符数时以文件发出。
     long_answer_chars: Option<NonZeroUsize>,
@@ -260,6 +270,34 @@ fn chats(sections: &[ChatSection], served_chats: &ServedChats, platforms: &HashS
     Ok(chats)
 }
 
+/// `[[peers]]` 中的一项：另一个 agent，在平台上是另一个机器人。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PeerSection {
+    /// 它在平台上的用户，写作 `platform:id`。
+    user: String,
+    /// agent 对它的称呼。
+    name: String,
+    /// 它负责什么，写给 agent 看。
+    description: String,
+}
+
+/// 文件中的同伴，已检查（[`check_peers`]）：每个都在 `platforms` 之一上。
+fn peers(sections: &[PeerSection], platforms: &HashSet<&str>) -> Result<Vec<Peer>> {
+    let mut peers = Vec::with_capacity(sections.len());
+    for section in sections {
+        let (platform, user) = entry(&section.user, platforms, "peers")?;
+        peers.push(Peer {
+            platform,
+            user: UserId(user),
+            name: section.name.clone(),
+            description: section.description.clone(),
+        });
+    }
+    check_peers(&peers).map_err(anyhow::Error::msg)?;
+    Ok(peers)
+}
+
 /// `field` 规定的一天工作可用量：`tokens` 与 `cost`，按上限接受的形式。拒绝的值会指明是 `field`
 /// 的哪个键给出的。
 fn daily_limit(tokens: Option<NonZeroU64>, cost: Option<f64>, field: &str) -> Result<DailyLimit> {
@@ -352,6 +390,7 @@ pub(super) fn server_config(
         max_conversations: limits.max_conversations.unwrap_or(defaults.max_conversations),
         max_pending_messages: limits.max_pending_messages.unwrap_or(defaults.max_pending_messages),
         max_pending_bytes: limits.max_pending_bytes.unwrap_or(defaults.max_pending_bytes),
+        max_peer_turns: limits.max_peer_turns.unwrap_or(defaults.max_peer_turns),
         idle: limits
             .idle_secs
             .map_or(defaults.idle, |secs| Duration::from_secs(secs.get())),
@@ -551,6 +590,54 @@ mod tests {
         }
     }
 
+    /// 只配置 slack 的文件中的同伴，`peers` 跟在服务端各段之后。
+    fn checked_peers(peers: &str) -> Result<Vec<Peer>> {
+        let file = ConfigFile::parse(&format!("{SERVER}{peers}"))?;
+        super::peers(&file.peers, &slack_only())
+    }
+
+    const REVIEWER: &str = "[[peers]]\nuser = \"slack:U2\"\nname = \"reviewer\"\ndescription = \"reviews changes\"\n";
+
+    #[test]
+    fn the_agents_it_works_with_are_listed_by_their_users() {
+        let reviewer = Peer {
+            platform: "slack".into(),
+            user: UserId("U2".into()),
+            name: "reviewer".into(),
+            description: "reviews changes".into(),
+        };
+        assert_eq!(checked_peers(REVIEWER).unwrap(), [reviewer]);
+    }
+
+    #[test]
+    fn a_peer_that_cannot_be_used_as_written_is_refused() {
+        let cases = [
+            (REVIEWER.replace("slack:U2", "U2"), "is not of the form platform:id"),
+            (REVIEWER.replace("slack:U2", "teams:U2"), "which is not configured"),
+            (
+                REVIEWER.replace("\"reviewer\"", "\" \""),
+                "the peer slack:U2 has an empty name",
+            ),
+            (
+                REVIEWER.replace("reviews changes", ""),
+                "the peer slack:U2 has an empty description",
+            ),
+            (
+                format!("{REVIEWER}{}", REVIEWER.replace("slack:U2", "slack:U3")),
+                "more than one peer on slack has the name \"reviewer\"",
+            ),
+            (
+                format!("{REVIEWER}{}", REVIEWER.replace("reviewer", "tester")),
+                "more than one peer on slack has the user \"U2\"",
+            ),
+            (format!("{REVIEWER}model = \"m\"\n"), "unknown field `model`"),
+        ];
+        for (peers, expected) in cases {
+            let error = format!("{:#}", checked_peers(&peers).unwrap_err());
+            assert!(error.contains(expected), "{peers}: expected {expected:?} in {error}");
+        }
+    }
+
     #[test]
     fn daily_limits_are_read_for_all_chats_and_for_one() {
         let file = ConfigFile::parse(&format!("{SERVER}[limits]\ndailyTokens = 1000\ndailyCost = 2.5\n")).unwrap();
@@ -658,6 +745,7 @@ mod tests {
             "maxConversations",
             "maxPendingMessages",
             "maxPendingBytes",
+            "maxPeerTurns",
             "idleSecs",
             "longAnswerChars",
         ] {

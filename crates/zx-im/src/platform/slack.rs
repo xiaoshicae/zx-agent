@@ -164,7 +164,7 @@ impl PlatformFactory for Slack {
 /// 用于确认插话。没有这些时，机器人只回答 @ 它的消息，并显示用户 ID。
 ///
 /// 其他机器人在线程中发的消息与任何人在那里说的话一样会被听到（例如有人问起的一条告警），
-/// 并随线程一起读取；但从不回答，也不会发起任何事。
+/// 并随线程一起读取；它们 @ 本机器人的消息也会转交，标明是机器人发的，由服务决定是否回答。
 pub struct SlackChannel {
     config: SlackConfig,
     /// `config.api_base`，已在建通道时检查过。
@@ -315,6 +315,23 @@ impl ImChannel for SlackChannel {
                 self.edit(posted, &result, Some(blocks)).await.map_err(ImError::from)
             }
         }
+    }
+
+    fn talks_to_bots(&self) -> bool {
+        true
+    }
+
+    /// `<@U…>` 是标记，保持原样；正文已转义，写不出别的 @。
+    async fn mention(&self, to: &Destination, user: &UserId, text: &str) -> Result<(), ImError> {
+        let mention = format!("<@{user}> ");
+        // 每段都给 @ 留出位置：拆完才知道哪一段是最后一段。
+        let room = MAX_TEXT_CHARS.saturating_sub(mention.chars().count());
+        let (mut last, rest) = split(text, room);
+        for next in rest {
+            let part = std::mem::replace(&mut last, next);
+            self.post(to, &part, None).await?;
+        }
+        self.post(to, &format!("{mention}{last}"), None).await.map(drop)
     }
 
     /// 外部上传（需要 `files:write`）。

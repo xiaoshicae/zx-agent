@@ -109,6 +109,7 @@ fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file:
         approvers,
         chats,
         // 属于重启才生效的，与聊天自己的设置一样。
+        peers: _,
         daily: _,
         schedules: _,
         sessions: _,

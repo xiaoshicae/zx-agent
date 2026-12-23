@@ -28,14 +28,25 @@ impl Command {
 }
 
 impl Worker {
+    /// 执行人发来的命令 `command`。
+    pub(super) async fn obey(&mut self, command: Command) {
+        match command {
+            Command::Cancel => self.cancel().await,
+            Command::New => self.renew().await,
+            Command::Compact => self.compact().await,
+        }
+    }
+
     /// `/cancel`：取消进行中的运行，或正在等运行名额的输入。
-    pub(super) async fn cancel(&mut self) {
+    async fn cancel(&mut self) {
         if let Phase::Running(running) = &mut self.phase {
             // 运行以中止结束，其状态消息随即说明这一点。插进运行的消息随之丢弃，
             // 运行刚好在此之前结束时也一样；此后的提问等下一次运行。
             running.open.session.cancel();
             if running.after == AfterRun::Continue {
                 running.after = AfterRun::Cancel;
+                // 等它结束的同伴消息与插话一样丢弃。
+                running.asked.clear();
             }
             return;
         }
@@ -47,11 +58,15 @@ impl Worker {
 
     /// `/new`：对话在新会话里继续。进行中的运行先被取消，它结束时开始新会话；
     /// 等运行名额的输入与它原本要进入的会话一起丢弃。
-    pub(super) async fn renew(&mut self) {
+    async fn renew(&mut self) {
         self.answering = None;
         self.heard.clear();
         let open = match self.phase.take() {
             Phase::Running(mut running) => {
+                if running.after == AfterRun::Continue {
+                    // 等它结束的同伴消息说的是之前的事，与听到的话一样丢弃。
+                    running.asked.clear();
+                }
                 running.after = AfterRun::Renew;
                 running.open.session.cancel();
                 self.phase = Phase::Running(running);
@@ -68,7 +83,7 @@ impl Worker {
     /// 并像运行一样可被 `/cancel`、`/new` 与停机结束。只在对话空闲且有空闲名额时进行，
     /// 否则回复正忙，需要重新发送命令。没有会话的对话没有可摘要的内容，也不会为这条命令新建会话。
     /// 当天用量用完后不做摘要。
-    pub(super) async fn compact(&mut self) {
+    async fn compact(&mut self) {
         if self.out.daily_limit_refuses().await {
             return;
         }
@@ -99,6 +114,6 @@ impl Worker {
             Err(OpenFailure::Failed(error)) => return self.out.cannot_open(&error).await,
         };
         let work = self.out.compact(&open.session, self.stop.clone());
-        self.start(open, slot, work).await;
+        self.start(open, slot, work, None, Vec::new()).await;
     }
 }

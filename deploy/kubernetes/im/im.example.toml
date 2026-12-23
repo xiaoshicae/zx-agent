@@ -21,6 +21,14 @@ idleSecs = 1800
 [sessions]
 dir = "/data/sessions"
 
+# Another agent, a Slack app with a zx-im of its own: the two can mention each other in a
+# thread (docs/IM_SETUP.md, "两个 agent 协作"). maxPeerTurns in [limits] says how often
+# they may do so with no person speaking.
+# [[peers]]
+# user = "slack:U0222222222"
+# name = "reviewer"
+# description = "审代码，只读：告诉它分支名和要重点看什么。"
+
 # The texts the service posts besides answers, and those of approval cards, are English
 # unless set here; any field may be left out. These are Chinese versions.
 [replies]
@@ -38,6 +46,7 @@ compacted = "已摘要较早的对话，此后以摘要代替它们。"
 nothingToCompact = "还没有可摘要的内容。"
 busy = "有任务在进行，结束后再发一次。"
 dailyLimit = "今天的用量已达上限，请在 UTC 0 点之后再问。"
+peerLimit = "已暂停：没有人说话时，agent 之间的来回已达上限。@ 我可以继续。"
 noAnswer = "（没有回答）"
 truncated = "（回答达到输出上限，已截断）"
 modelRequestLimit = "（已达到模型请求上限，任务没有完成）"

@@ -78,6 +78,7 @@
 | D61 | 会话记录层只用 transcript 的词，存储只有一个接口：`TranscriptStore` 按会话 ID 创建、打开、追加（`append(id, seq, json)`）、关闭（同步的 `close`）、读取与列出，去掉每个会话一个的 `SessionLog` 与 `LogRecord`；`Transcript` 持有私有的写入守卫，丢弃时调用 `close`。契约：只有 `Transcript` 调用 `append` 与 `close`；每次成功的 `create` 或 `open` 恰好对应一次 `close`，失败或被丢弃的不调用，所以存储在最后一个 `.await` 之后才登记写入者；一次追加失败、超时或被丢弃后不再追加，JSONL 文件写入失败后也不再接受记录；格式版本由 `Transcript::create` 检查，存储不检查。会话不会分叉：已有的 `seq` 一律拒绝；内存与 JSONL（`flock` 与进程内的写入表）在打开时拒绝第二个写入者，数据库允许两个都打开，靠唯一键让后写入同一个 `seq` 的那个失败。`Session*` 改名为 `Transcript*`（如 `TranscriptHeader`、`LoadedTranscript`、`TranscriptQuery`、`TranscriptList`），存储的实现改名为 `MemoryStore` 与 `JsonlStore`，`AgentConfig::storage` 与 `SessionPlace::from_storage` 改名为 `store` 与 `from_store`；`Agent` 与 `Session` 的方法仍叫 session（`list_sessions`、`set_name`），收发记录层的类型（`TranscriptList`、`TranscriptName`）：运行中的叫 session，存下来的叫 transcript；报错仍说 session，不向用户暴露记录层的词。一并整理的记录层 API：`Transcript::branch(Option<&str>)` 代替 `branch` 与 `reset_leaf`，`SummarizedBy::Request` 直接带 `instructions`、去掉 `SummaryRequest`（JSON 不变），`session_name` 与 `append_session_name` 改名为 `name` 与 `append_name`，`measured_context` 收窄为 `pub(crate)`。会话格式版本 18：`session_info` 记录改名为 `name`，头部的 `parentSession` 改名为 `forkedFrom`，JSONL 头部行的标签仍是 `session`；版本 17 的会话被拒绝，不写兼容代码（用户同意）。理由：用户选定 Codex 的风格，一个按 ID 读写的接口比存储加写入日志两层好懂、好维护 |
 | D62 | crate 按功能合并（用户 2026-12-17 定），由 12 个减为 7 个：`zx-ai-openai`、`zx-ai-anthropic` 与 `zx-ai-http` 并进 `zx-ai`，provider 在默认开启的 feature `openai`、`anthropic` 后，二者都打开 `http`；工作区以 `default-features = false` 引用 `zx-ai`，内核不打开 provider，依赖中没有 HTTP 客户端。`zx-builtin` 并进 `zx-app` 的 `builtin` 模块，原来的 feature `mcp` 去掉（`zx-app` 一直需要 MCP 客户端）；代价是只要内核加内置工具的宿主也要依赖 `zx-app` 的配置与追踪导出。只做再导出的 `zx-agent` 删去，它的集成测试按规则 06 分开：测内核的移到 `crates/zx-core/tests/`，会话放在内存里；用到附带实现、会话文件或 HTTP provider 运行的移到 `crates/zx-app/tests/`。测试设施随之分层：工作区不默认打开 `zx-core` 的 `json-schema`（由 `zx-app` 打开），`zx-testing` 用到 `zx-app` 的会话文件辅助在 feature `jsonl` 后；否则内核的测试经 `zx-testing → zx-app` 绕回内核，`--no-default-features` 的检查会被重新打开的 feature 架空 |
 | D63 | 自动摘要只按 token 触发（用户 2026-12-22 指出约 5.8 万 token 就摘要太早，要求参照业界做法调高）：触发点取 `compaction.triggerTokens` 与会话当时模型的窗口的 70% 中较小的一个，没写 `contextWindow` 的模型按 128000 算；去掉 `triggerBytes` 与 `reserveTokens`。内置的 `assistant` 为 40 万 token，`unattended` 仍关闭。理由：① 原来先触发的是 256 KiB 的字节阈值，百万窗口用到 6% 就摘要；字节与 token 的比例随内容变化（实测每 token 2.3 到 4.5 字节），所以不再按字节；② 百万窗口也不用满：上下文越长费用越高，模型也越容易漏掉其中的内容，Claude Code 对这样的模型同样默认取 40 万；③ 不用 pi 的“窗口减 16384”：这里的摘要请求把原文写成带条目 ID 的 JSON，实测比同样内容的任务请求多占约 30% 的 token，照那样算，12.8 万到 40 万的窗口都装不下自己的摘要请求 |
+| D64 | agent 之间经 IM 协作（用户 2026-12-22 定，先做 Slack）：每个 agent 是单独的平台应用与单独的 `zx-im` 进程，凭据、工作目录与会话各自分开，只经线程里的消息往来；可以互相 @ 的写在 `im.toml` 的 `[[peers]]`，其他机器人仍只作上下文。① 模型只能用工具 `mention_agent` @ 同伴，回答里的文字照旧转义：说到对方与叫对方要分得开；② 同伴提问时回答 @ 它，同伴答复时回答给人、不再 @，往来由此结束；③ 没有人说话时连续接下的同伴消息有上限（默认 6，取 NanoClaw 的默认值），到了等人；④ 同伴的话不算批准、不当命令、不插进运行；⑤ 谁在等谁从会话记录推出，不另存状态。Slack 的[指南](https://docs.slack.dev/ai/building-for-multiplayer)同样要求只回应 @ 了自己的机器人、并给 agent 之间的回复设上限。不做：一个进程里几个 agent（凭据与工作目录分不开）、运行失败时通知对方（由人处理） |
 
 ## 4. 当前阶段
 
@@ -86,6 +87,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - P6 执行环境、P7 MCP、P8 `acp`：已实现，待真实集群、MCP 服务器与 ACP 客户端（Zed 或 Wisp）上的验收，见第 5 节。
 - P9 可选增强：Anthropic 的 provider 已实现，只对模拟服务测试过，待真实 API 验收（付费，须用户授权）；DeepSeek 经 OpenAI 兼容接口可用。
 - P15 IM 对话模型（D16）：Slack 实现了读线程与频道、查名字与回执；飞书读话题与群，名字与回执待按需补上。⚠ COMPLIANCE REVIEW: [飞书：读取该平台上话题与群的历史消息；补上名字后还会读取用户名称] Subject to Legal/Export Compliance approval。
+- P20 agent 之间经 IM 协作（D64）：Slack 已实现，只对假的 Slack 测过，待真实工作区验收，见第 5 节。
 
 观测、数据库等场景能力由外部实现（D8、D10）。
 
@@ -101,6 +103,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - 读频道与话题的历史（D16）只对模拟服务测过；飞书待真实租户核实：历史消息里 @ 机器人的 `mentions[].id` 是否就是 `/bot/v3/info` 给的 `open_id`、富文本在列消息接口里的结构、话题的根消息是否在 `thread` 容器的结果里、`end_time` 是否包含边界那一秒。⚠ COMPLIANCE REVIEW: [飞书：读取群与话题的历史消息（数据）] Subject to Legal/Export Compliance approval。
 - 图片（D36）：Anthropic provider 收发图片没有在真实 API 上验证；IM 的图片只验证过飞书只开 `im:message` 时的下载，`im:message:readonly` 与 `im:message.history:readonly` 没有试。⚠ COMPLIANCE REVIEW: [飞书平台模块下载用户发送的图片（软件/数据）] Subject to Legal/Export Compliance approval。
 - Slack 线程里其他机器人的消息（只读 `text` 与附件的文字、不读 `blocks`）与带 `file_share` 子类型的消息，处理方式依据 Slack 文档，没有在真实工作区验证。
+- agent 之间的 @（D64）只对假的 Slack 测过，要两个应用才能在真实工作区验证：来回一次的完整流程，以及一个应用 @ 另一个时送来的事件与其中的 `user`、`bot_id`。Slack 的[文档](https://docs.slack.dev/concepts/agent-design)写明会送来 `app_mention`，NanoClaw 的说明写机器人的消息不触发它；`zx-im` 也从 `message` 事件的正文认出 @，订阅了 `message.channels`、`message.groups` 就两种情况都能收到。
 - 应用层 `zx-app` 尚无真实 Web 宿主验收。
 - 容器里的文件写入在调用被丢弃后仍写完，只用假 docker 验证过。
 
@@ -108,6 +111,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 - 会话存在目录时单进程是部署边界：backlog 与状态记录只在本进程的会话目录里；存在 Postgres 时可以主备，不做多活。对话索引随机器人参与过的对话增长，不淘汰。接手的副本看不到上一个主在工作目录里写的文件。
 - 飞书群聊中 @ 任意机器人都算 @ 本机器人：事件不指出被 @ 的机器人是否属于本应用；事件里 `mentions` 的 `id.open_id` 能否与本机器人的 open_id 比较，未核实。⚠ COMPLIANCE REVIEW: [飞书平台模块的消息路由（软件/代码）] Subject to Legal/Export Compliance approval。
+- agent 之间（D64）：同伴的 @ 是提问还是答复，按会话记录里问过几次、得到几次答复推断，对不上时会认错：`/new` 之后才到的答复被当成提问，多一次来回；问过却一直没有答复的同伴，下一次提问被当成答复，回答不 @ 它。同伴反问之后，本 agent 的最终回答不会自动 @ 它，要模型再用一次 `mention_agent`。对方的“处理中”也会记进会话。⚑ D:5/CHINA FLAG: 飞书还不支持同伴：官方文档写明开通 `im:message.group_at_msg.include_bot:readonly` 后能收到其他机器人的 @，没有实现也没有验证。⚠ COMPLIANCE REVIEW: [飞书平台模块的消息路由（软件/代码）] Subject to Legal/Export Compliance approval。
 - 输入被钩子改写时，原始输入与替换它的 `context_edit` 分两次追加，其间崩溃时原始输入会留在投影中。
 - 输入队列按相等认条目：循环记录一条排队输入时宿主撤回了它，而它后面排着一条相等的输入，记录后的 `remove_front` 会移走后面那条（`crates/zx-core/src/input.rs` 的 `InputQueues::withdraw` 与 `remove_front`）。要有相等的重复输入和并发的撤回，范围很窄；修复要给每个条目单独的身份，所以只记录、不修。
 - 会话写入只 `flush`、不 `fsync`，断电时已写入的记录可能没有落盘。
@@ -128,7 +132,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 待评估与暂缓：
 
-- 待评估：保留近期用户消息原文、摘要前把较早的长工具结果换成引用；失败运行后排队输入的处置（pi 的 `afterFailedRun`，现由宿主用 `take_queued` 处置）；工具触发的 `handoff`；多 Agent 协作（单次运行的上下文或时长成为瓶颈时再评估）；对照 pi durable 的较大项（部分结果落盘、后台摘要、扩展的可读状态、延迟加载的工具、持久化的睡眠与定时、附带的数据库存储）；对照 pi 的 Discord 接入（附件的进出、停机期间漏掉的 @ 的补读、`/status`）。
+- 待评估：保留近期用户消息原文、摘要前把较早的长工具结果换成引用；失败运行后排队输入的处置（pi 的 `afterFailedRun`，现由宿主用 `take_queued` 处置）；工具触发的 `handoff`；一个进程内的子 agent（单次运行的上下文或时长成为瓶颈时再评估；几个 agent 经 IM 协作见 D64）；对照 pi durable 的较大项（部分结果落盘、后台摘要、扩展的可读状态、延迟加载的工具、持久化的睡眠与定时、附带的数据库存储）；对照 pi 的 Discord 接入（附件的进出、停机期间漏掉的 @ 的补读、`/status`）。
 - 暂缓：审计中写明自动放行命中的前缀（要改 `PolicyDecision` 的 JSON 契约）；FauxProvider 响应增量之间的取消；provider 取消后的宽限期与 `stop_reason` 一致性检查；`JsonlFile::create` 失败后留下文件。
 
 待用户决定：
@@ -173,4 +177,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.98 · 2026年12月
+ROADMAP.md · v0.99 · 2026年12月
