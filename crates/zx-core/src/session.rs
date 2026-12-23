@@ -22,7 +22,7 @@ use crate::compaction;
 use crate::events::Event;
 use crate::input::{InputQueues, PendingInput};
 use crate::policy::{ApprovalDecision, ApprovalGate};
-use crate::runner::{LoopConfig, RunLink, Runner, Start};
+use crate::runner::{RunLink, Runner, RunnerConfig, Start};
 use crate::sync::lock;
 use crate::tools::ActiveTools;
 use crate::transcript::{CustomMessage, CustomType, Transcript, TranscriptName};
@@ -139,7 +139,7 @@ struct Shared {
 
 impl Session {
     /// 记录在 `transcript` 中、以 `config` 运行的对话。
-    pub(crate) fn new(config: LoopConfig, transcript: Transcript) -> Self {
+    pub(crate) fn new(config: RunnerConfig, transcript: Transcript) -> Self {
         let runner = Runner::new(config, transcript);
         let config = runner.config();
         Self {

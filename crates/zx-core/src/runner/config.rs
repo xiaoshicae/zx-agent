@@ -23,7 +23,7 @@ use crate::transcript::Transcript;
 /// 钩子与提示词段落（[`SessionParts`](crate::agent::SessionParts)）；
 /// `model` 与 `reasoning` 随 [`Session::set_model`](crate::Session::set_model) 与
 /// [`Session::set_reasoning`](crate::Session::set_reasoning) 变化。
-pub(crate) struct LoopConfig {
+pub(crate) struct RunnerConfig {
     pub(crate) provider: Arc<dyn Provider>,
     pub(crate) model: String,
     pub(crate) system_prompt: SystemPrompt,
@@ -46,8 +46,8 @@ pub(crate) struct LoopConfig {
     pub(crate) compaction: compaction::Config,
 }
 
-impl LoopConfig {
-    /// 向 `provider` 请求 `model` 的循环：没有系统提示词、没有工具、没有钩子、没有人审批调用、
+impl RunnerConfig {
+    /// 向 `provider` 请求 `model` 的运行：没有系统提示词、没有工具、没有钩子、没有人审批调用、
     /// 没有上限，在当前目录中，按默认的重试策略重试。
     #[cfg(test)]
     pub(crate) fn new(provider: Arc<dyn Provider>, model: impl Into<String>) -> Self {

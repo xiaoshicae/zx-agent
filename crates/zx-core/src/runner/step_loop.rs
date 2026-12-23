@@ -5,13 +5,11 @@
 //! 循环不保存对话的副本。它在据以行动之前，把每一步记录到运行借给它的会话中；
 //! 需要上下文时就读取会话的投影，所以模型看到的始终是会话保存的内容。
 //!
-//! - `config`：循环运行所用的内容：[`LoopConfig`]
-//! - `context`：输入、排队的消息与上下文修正，在循环使用之前记录
+//! - `context`：输入、排队的消息与上下文修正，在循环使用之前记录；以及请求之前何时先做摘要
 //! - `model`：记录任务请求，并流式接收它的响应
 //! - `tools`：检查、审批、运行并记录一次响应的调用
 //! - `step`：一步之后怎么做：结束钩子的决定与排队的输入
 
-mod config;
 mod context;
 mod model;
 mod step;
@@ -19,20 +17,19 @@ mod tools;
 
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use self::config::LoopConfig;
 use self::step::{AfterTools, NextInput};
 use crate::ai::{AssistantMessage, Message, StopReason, SystemMessage, SystemPrompt, ToolCall};
 use crate::events::EventKind;
 use crate::hooks::HookError;
 use crate::input::{PendingInput, Queue};
 use crate::runner::final_answer::is_truncated;
-use crate::runner::run_scope::RunScope;
+use crate::runner::run_scope::{FirstInput, RunScope};
 use crate::runner::{Ending, RunOutcome};
 use crate::time::now_ms;
 
 /// 循环为什么停止。一步的每个部分都以它为错误返回，所以无论哪里停止了这一步，`?` 都会结束尝试，
 /// [`StepLoop::run`] 返回造成停止的那个。尝试的花费在运行的账目中。
-pub(crate) enum Halt {
+pub(super) enum Halt {
     /// 尝试在没有失败的情况下结束：模型完成、预算用完，或运行被取消。
     Ended(Ending),
     /// provider 的响应失败。只有这种失败可以重试。响应按到达时的样子携带：记账依据实际的响应，
@@ -74,23 +71,12 @@ impl Halt {
 ///
 /// 运行器为每次尝试用 [`StepLoop::new`] 构建一个，并调用 [`StepLoop::run`] 运行它；重试、
 /// 时间上限与恢复留在运行中。
-pub(crate) struct StepLoop<'s, 'a> {
+pub(super) struct StepLoop<'s, 'a> {
     /// 这次尝试所属的运行：循环在据以行动之前把每一步记录到它的会话中，边进行边计入它的花费，
     /// 并在每次请求之前检查它的预算。
     scope: &'s mut RunScope<'a>,
     /// 进行中步骤的编号，在它的 `step_start` 与 `step_end` 之间。
     step: Option<u32>,
-}
-
-/// 一次尝试以什么开始。
-pub(crate) enum FirstInput {
-    /// 运行开始时的消息，在第一次请求之前记录；记录之后它的占位结束。
-    Message(PendingInput),
-    /// 没有新内容：尝试按对话现在的样子回答，与重试一样。
-    Conversation,
-    /// 队列中等待的后续消息，像在步骤之间那样取出：每次取队列所说的条数，
-    /// 且每条只在会话记录它之后才取走。
-    QueuedFollowUps,
 }
 
 impl<'s, 'a> StepLoop<'s, 'a> {
@@ -101,7 +87,7 @@ impl<'s, 'a> StepLoop<'s, 'a> {
 
     /// 取出尝试开始时的内容，逐步运行，直到模型停止、预算用完或运行被取消。
     /// provider 或工具失败时从不 panic；停止方式说明尝试怎样结束。
-    pub(crate) async fn run(mut self, first: FirstInput) -> Halt {
+    pub(super) async fn run(mut self, first: FirstInput) -> Halt {
         let attempt = self.scope.accounting.attempts;
         self.emit(EventKind::AttemptStart { attempt }).await;
 
@@ -238,7 +224,7 @@ impl<'s, 'a> StepLoop<'s, 'a> {
             self.record_plan(target_ids, edits).await?;
             self.ensure_can_request()?;
             // 摘要请求计入预算，但作为摘要报告，而不算作单独的步骤。
-            let compacted = self.scope.prepare_context().await?;
+            let compacted = self.prepare_context().await?;
             self.ensure_can_request()?;
             if !compacted {
                 return Ok(step);

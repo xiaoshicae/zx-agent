@@ -16,8 +16,8 @@ use crate::ai::{ModelMeta, Provider, Reasoning, SystemPrompt};
 use crate::compaction::{self, Summarizer};
 use crate::hooks::HookChain;
 use crate::policy::{ApprovalMode, PolicyChain};
-use crate::runner::LoopConfig;
 pub use crate::runner::RunLimits;
+use crate::runner::RunnerConfig;
 use crate::session::{Session, SessionError, SessionOptions};
 use crate::sync::lock;
 use crate::tools::{Tool, Toolbox};
@@ -324,7 +324,7 @@ impl Agent {
     /// 再是会话自己的 `parts`。
     ///
     /// 角色的每个字段都写出了名字，这样给它新增的字段必须在这里安排。
-    fn assemble(&self, header: &TranscriptHeader, parts: SessionParts) -> Result<LoopConfig> {
+    fn assemble(&self, header: &TranscriptHeader, parts: SessionParts) -> Result<RunnerConfig> {
         let AgentConfig {
             provider,
             model,
@@ -353,7 +353,7 @@ impl Agent {
             .fold(system_prompt.clone(), |prompt, (name, content)| {
                 prompt.with_section(name, content)
             });
-        Ok(LoopConfig {
+        Ok(RunnerConfig {
             provider: Arc::clone(provider),
             model: model.clone(),
             system_prompt,

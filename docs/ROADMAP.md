@@ -35,7 +35,7 @@
 | D18 | 没有命令白名单与幂等键（增量摘要见 D60） |
 | D19 | CLI 精简：chat 没有执行时间线、状态行、fork 与会话树命令（会话树与复制在 SDK）；otel 只导出 span；审批等待只有 `approvalTimeoutSecs` 一个设置；`--session` 只属于 `run` 与 `chat`；`[[mcp]]` 没有不看进度的总超时 |
 | D20 | 会话可以起名（pi 的 `/name`）：追加 `name` 记录，不改头部与文件名，不进入模型上下文，不能清除；只经 ACP 的 `/name` 与 SDK 的 `Session::set_name` 设置，chat 按 D13 不加命令；`session/set_title` 在协议中仍不稳定，不实现 |
-| D21 | 唯一入口是 `Agent`、`Session` 与由调用方读取的 `Run`；`Runner`、`StepLoop`、`LoopConfig` 与 `Toolbox` 是内核内部类型 |
+| D21 | 唯一入口是 `Agent`、`Session` 与由调用方读取的 `Run`；`Runner`、`StepLoop`、`RunnerConfig` 与 `Toolbox` 是内核内部类型 |
 | D22 | 摘要功能统一叫 compaction：操作及其记录、模块、类型与 ID 都叫 compaction；summary 只指 compaction 产出的文本、它的限额与要这段文本的请求（`kind: summary`）；任务请求叫 task（`kind: task`） |
 | D23 | 领域词只有 Session、Run、Step、ToolCall 四层：一次任务请求及其工具调用叫 step，不叫 turn（turn 只指 ACP 与 chat 里一次提问到回答）。运行结果用过去分词：`completed`、`truncated`、`failed`、`cancelled`、`timed_out`；预算用完是 `budget_exhausted` 并写明哪一项，因为退出码与 IM 回复要逐个区分预算。会话的记录树叫 transcript |
 | D24 | 库与接入方式分开（布局按 D62）：库是内核 `zx-core`、模型层 `zx-ai` 与应用层 `zx-app`；命令行、IM 服务与新的接入方式是建在库上的独立 crate，要共用配置的经 `zx-app`，它不依赖命令行解析、ACP 与 IM。`zx-util`（共用小工具）与 `zx_ai::http`（两个 provider 共用的 HTTP 部分）不属于 API；测试设施在只作测试依赖的 `zx-testing`，测试替身经 feature 打开、不进生产 API |
@@ -180,4 +180,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.100 · 2026年12月
+ROADMAP.md · v0.101 · 2026年12月

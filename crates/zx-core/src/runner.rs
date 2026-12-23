@@ -3,18 +3,19 @@
 //! 循环在第一个 provider 错误处停止；这一层决定是否重试，以会话作为模型上下文的来源，并执行请求数、
 //! 时间与 token 的上限。[`Session`](crate::session::Session) 持有运行器，每次借给一个运行。
 //!
-//! - `step_loop`：运行每次尝试运行一次的循环，以及它运行所用的内容（`LoopConfig`，
-//!   由 agent 为每个会话装配）
+//! - `config`：一个会话的运行所用的内容（`RunnerConfig`），由 agent 为每个会话装配
+//! - `step_loop`：运行每次尝试运行一次的循环
 //! - `accounting`：一次运行跨各次尝试的花费与预算；每次尝试的循环向它计入
 //! - `trace`：一次运行的身份与事件编号，以及它的事件去往哪里：先到运行的读取方，再到观察它们的钩子
 //! - `run_scope`：一次运行跨各次尝试所用的内容（循环与 `compactor` 经由它工作）、运行怎样开启，
-//!   以及何时摘要它的上下文
+//!   以及怎样摘要它的上下文
 //! - `failure`：provider 失败之后怎么做：重试，或从模型以过长为由拒绝的上下文中恢复一次
 //! - `interrupted`：为中断的运行留下的未完成工具调用补上结果
 //! - `final_answer`：回答，由续写被截断回答的各部分拼接而成
 //! - `tests`，只在测试时编译：无法写入的会话怎样在运行行动之前停止它
 
 mod accounting;
+mod config;
 mod failure;
 mod final_answer;
 mod interrupted;
@@ -29,9 +30,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use self::accounting::{Exhausted, RunAccounting};
+pub(crate) use self::config::RunnerConfig;
 use self::final_answer::{final_answer, is_truncated};
-use self::run_scope::{CompactionPause, PERSIST_FAILED, RunScope, RunStop};
-pub(crate) use self::step_loop::{FirstInput, Halt, LoopConfig, StepLoop};
+use self::run_scope::{CompactionPause, FirstInput, PERSIST_FAILED, RunScope, RunStop};
+use self::step_loop::{Halt, StepLoop};
 pub(crate) use self::trace::RunTrace;
 use crate::ai::{Provider, Reasoning};
 use crate::compaction::{self, Initiative};
@@ -69,7 +71,7 @@ pub(crate) struct RunLink {
 /// 在一个会话上运行提示，为循环加上重试、上限与持久化。一个运行器持有一段对话，
 /// `&mut self` 让它的运行不会重叠。
 pub(crate) struct Runner {
-    config: LoopConfig,
+    config: RunnerConfig,
     transcript: Transcript,
     /// 与会话的句柄共享，句柄回答在这里等待的请求。
     approvals: Arc<ApprovalGate>,
@@ -78,7 +80,7 @@ pub(crate) struct Runner {
 
 impl Runner {
     /// 创建运行器。运行的每一步在生效之前都记录到 `transcript` 中；它的事件随后发出。
-    pub(crate) fn new(config: LoopConfig, transcript: Transcript) -> Self {
+    pub(crate) fn new(config: RunnerConfig, transcript: Transcript) -> Self {
         Self {
             config,
             transcript,
@@ -116,8 +118,8 @@ impl Runner {
         }
     }
 
-    /// 循环的配置。
-    pub(crate) fn config(&self) -> &LoopConfig {
+    /// 运行所用的配置。
+    pub(crate) fn config(&self) -> &RunnerConfig {
         &self.config
     }
 
@@ -250,7 +252,8 @@ impl RunScope<'_> {
 }
 
 /// 没有失败时，一次尝试（以及随之的运行）怎样结束。失败不在其中：它带着原因（[`Halt::Failed`]、
-/// [`RunStop::Failed`]）。时间上限也不在其中：它取消运行，由运行的计时器把它与调用方的取消区分开。
+/// [`RunStop::Failed`]）。时间上限也不在其中：它取消运行，报告时再与调用方的取消区分开
+/// （[`RunTrace::timed_out`]）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Ending {
     Completed,

@@ -1,4 +1,4 @@
-//! 上下文的更新，以及它们在会话中的有序记录。
+//! 上下文的更新与它们在会话中的有序记录，以及请求之前何时先做摘要。
 
 use std::borrow::Cow;
 
@@ -6,10 +6,11 @@ use anyhow::{Context, Result, anyhow};
 
 use super::{Halt, StepLoop};
 use crate::ai::{Message, Role, UserMessage, UserMessageKind};
+use crate::compaction::{self, End};
 use crate::events::{CustomMessageInfo, EventKind};
 use crate::hooks::{ContextEdit, out_of_bounds};
 use crate::input::{Input, Queue, QueueMode};
-use crate::runner::run_scope::PERSIST_FAILED;
+use crate::runner::run_scope::{PERSIST_FAILED, RunScope};
 use crate::transcript::{CustomMessage, Entry};
 
 impl StepLoop<'_, '_> {
@@ -58,6 +59,39 @@ impl StepLoop<'_, '_> {
         })
         .await;
         Ok(())
+    }
+
+    /// 在任务请求之前准备上下文：开启了自动摘要且上下文越过触发点时，先做摘要；
+    /// 摘要记录的内容之后会体现在投影中。返回摘要是否改变了上下文：没有可做的或摘要失败时不算。
+    /// 每个摘要请求及其用量都计入运行的花费，包括失败的，这样不论结果如何都计入它的预算。
+    ///
+    /// 触发点低于模型能接受的上限，所以无法让上下文降到触发点以下的摘要（因为摘要失败，
+    /// 或没有足够旧的内容可摘要），会让上下文保持原样，运行带着它继续：
+    /// 只有模型以过长为由拒绝上下文时才必须摘要，从这种溢出中恢复时会尝试。
+    /// 运行在之后的请求之前不再尝试。自动摘要暂停期间，运行改为等待暂停时更高的触发点。
+    ///
+    /// 错误会停止循环：上下文无法度量或摘要被取消（[`Halt::Failed`]），
+    /// 或会话无法记录（[`Halt::Unrecorded`]）。
+    pub(super) async fn prepare_context(&mut self) -> Result<bool, Halt> {
+        let RunScope { config, pause, .. } = &*self.scope;
+        let configured = || config.compaction.trigger_tokens_for(&config.models, &config.model);
+        let Some(trigger) = pause.resume_above().or_else(configured) else {
+            return Ok(false);
+        };
+        let tokens = compaction::context_tokens(self.scope.transcript)
+            .map_err(|error| Halt::Failed(format!("cannot measure context: {error:#}")))?;
+        if tokens <= trigger || self.scope.accounting.automatic_compaction_failed {
+            return Ok(false);
+        }
+        match self.scope.compact_for_run().await.end {
+            End::Completed { .. } => Ok(true),
+            End::Failed(_) | End::Noop => {
+                self.scope.accounting.automatic_compaction_failed = true;
+                Ok(false)
+            }
+            End::Unrecorded(error) => Err(Halt::Unrecorded(error)),
+            End::Cancelled(error) => Err(Halt::Failed(error)),
+        }
     }
 
     /// 记录 `edits`，即上下文钩子的计划，它基于一个消息为条目 `target_ids` 的上下文制定。

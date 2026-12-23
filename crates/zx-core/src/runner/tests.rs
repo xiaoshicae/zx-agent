@@ -20,11 +20,11 @@ fn default_token_budget_is_unbounded() {
     assert_eq!(RunLimits::default().token_budget, None);
 }
 
-/// 基于 `provider` 与 `tools`、没有系统提示词的循环。
-fn config(provider: &Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> LoopConfig {
-    LoopConfig {
+/// 向 `provider` 请求、带着 `tools`、没有系统提示词的运行。
+fn config(provider: &Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> RunnerConfig {
+    RunnerConfig {
         tools: Toolbox::new(tools).unwrap(),
-        ..LoopConfig::new(provider.clone(), "m")
+        ..RunnerConfig::new(provider.clone(), "m")
     }
 }
 
@@ -108,7 +108,7 @@ async fn compaction_write_failures_fail_the_run_before_any_further_model_request
             FauxStep::text("must not execute"),
         ]));
         let mut runner = Runner::new(
-            LoopConfig {
+            RunnerConfig {
                 compaction: compaction::Config {
                     trigger_tokens: Some(256),
                     keep_recent_bytes: 1,
@@ -147,7 +147,7 @@ async fn a_cancelled_summary_whose_failure_cannot_be_recorded_ends_the_run_as_an
         FauxStep::Hang
     })]));
     let mut runner = Runner::new(
-        LoopConfig {
+        RunnerConfig {
             compaction: compaction::Config {
                 trigger_tokens: Some(256),
                 keep_recent_bytes: 1,

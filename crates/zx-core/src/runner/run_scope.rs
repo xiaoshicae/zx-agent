@@ -6,11 +6,11 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 use super::accounting::check_priced;
-use super::{Ending, FirstInput, Halt, LoopConfig, RunAccounting, RunTrace, Start};
+use super::{Ending, RunAccounting, RunTrace, RunnerConfig, Start};
 use crate::ai::{Message, StopReason};
 use crate::compaction::{self, Compacted, Compactor, End, Initiative, SummaryReply};
 use crate::events::EventKind;
-use crate::input::{Input, Queue};
+use crate::input::{Input, PendingInput, Queue};
 use crate::policy::ApprovalGate;
 use crate::transcript::Transcript;
 
@@ -23,6 +23,17 @@ pub(super) enum RunStop {
     Ended(Ending),
     /// 运行因为这个原因失败。
     Failed(String),
+}
+
+/// 一次尝试以什么开始。
+pub(super) enum FirstInput {
+    /// 运行开始时的消息，在第一次请求之前记录；记录之后它的占位结束。
+    Message(PendingInput),
+    /// 没有新内容：尝试按对话现在的样子回答，与重试一样。
+    Conversation,
+    /// 队列中等待的后续消息，像在步骤之间那样取出：每次取队列所说的条数，
+    /// 且每条只在会话记录它之后才取走。
+    QueuedFollowUps,
 }
 
 /// 模型读到的对话中最后一条不是 system 的消息。
@@ -48,7 +59,7 @@ pub(super) struct CompactionPause(Option<u64>);
 
 impl CompactionPause {
     /// 暂停期间自动摘要等待的触发点。
-    fn resume_above(&self) -> Option<u64> {
+    pub(super) fn resume_above(&self) -> Option<u64> {
         self.0
     }
 
@@ -70,7 +81,7 @@ impl CompactionPause {
 }
 
 /// 暂停的自动摘要等待的触发点，按 `transcript` 现在的上下文与 `config` 所请求的模型计算。
-fn resume_above(transcript: &Transcript, config: &LoopConfig) -> Option<u64> {
+fn resume_above(transcript: &Transcript, config: &RunnerConfig) -> Option<u64> {
     // 度量失败不会启动摘要：它无法度量的上下文，
     // 会让下一次自动摘要的运行在检查触发点之前就停止（`prepare_context`）。
     let now = compaction::context_tokens(transcript).ok()?;
@@ -81,7 +92,7 @@ fn resume_above(transcript: &Transcript, config: &LoopConfig) -> Option<u64> {
 /// 以及它自己的追踪、花费与起点。每次尝试的循环与 `compactor` 都经由它工作。
 pub(super) struct RunScope<'a> {
     pub(super) transcript: &'a mut Transcript,
-    pub(super) config: &'a LoopConfig,
+    pub(super) config: &'a RunnerConfig,
     pub(super) approvals: &'a ApprovalGate,
     pub(super) pause: &'a mut CompactionPause,
     pub(super) trace: RunTrace<'a>,
@@ -269,44 +280,6 @@ impl RunScope<'_> {
                 Message::Assistant(_) => Some(LastMessage::Answered),
             })
             .unwrap_or(LastMessage::Nothing)
-    }
-
-    /// 自动摘要的触发点（估算的 token 数），对运行现在请求的模型：即会话的模型，两次运行之间的切换会改变它。
-    fn trigger(&self) -> Option<u64> {
-        self.config
-            .compaction
-            .trigger_tokens_for(&self.config.models, &self.config.model)
-    }
-
-    /// 在任务请求之前准备上下文：开启了自动摘要且上下文越过触发点时，先做摘要；
-    /// 摘要记录的内容之后会体现在投影中。返回摘要是否改变了上下文：没有可做的或摘要失败时不算。
-    /// 每个摘要请求及其用量都计入运行的花费，包括失败的，这样不论结果如何都计入它的预算。
-    ///
-    /// 触发点低于模型能接受的上限，所以无法让上下文降到触发点以下的摘要（因为摘要失败，
-    /// 或没有足够旧的内容可摘要），会让上下文保持原样，运行带着它继续：
-    /// 只有模型以过长为由拒绝上下文时才必须摘要，从这种溢出中恢复时会尝试。
-    /// 运行在之后的请求之前不再尝试。自动摘要暂停期间，运行改为等待暂停时更高的触发点。
-    ///
-    /// 错误会停止循环：上下文无法度量或摘要被取消（[`Halt::Failed`]），
-    /// 或会话无法记录（[`Halt::Unrecorded`]）。
-    pub(super) async fn prepare_context(&mut self) -> Result<bool, Halt> {
-        let Some(trigger) = self.pause.resume_above().or_else(|| self.trigger()) else {
-            return Ok(false);
-        };
-        let tokens = compaction::context_tokens(self.transcript)
-            .map_err(|error| Halt::Failed(format!("cannot measure context: {error:#}")))?;
-        if tokens <= trigger || self.accounting.automatic_compaction_failed {
-            return Ok(false);
-        }
-        match self.compact_for_run().await.end {
-            End::Completed { .. } => Ok(true),
-            End::Failed(_) | End::Noop => {
-                self.accounting.automatic_compaction_failed = true;
-                Ok(false)
-            }
-            End::Unrecorded(error) => Err(Halt::Unrecorded(error)),
-            End::Cancelled(error) => Err(Halt::Failed(error)),
-        }
     }
 
     /// 由运行发起摘要，在请求之前或为了从上下文溢出中恢复，把摘要的请求与用量计入运行的花费。
