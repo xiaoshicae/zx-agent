@@ -254,11 +254,12 @@ async fn a_long_protocol_error_is_cut_like_a_result() {
 
 #[tokio::test]
 async fn a_call_without_an_answer_times_out_and_is_abandoned() {
-    for era in [Era::Modern, Era::Legacy] {
+    let check = async |era| {
         let fake = FakeMcp::start(era, three_tools()).await;
         fake.reply("query", vec![Reply::Hang]);
         let server = Server::connect(ServerConfig {
-            call_timeout: Duration::from_millis(200),
+            // 机器很忙时，请求也要能在超时之前到达服务器：没有到达的不算被放弃。
+            call_timeout: Duration::from_secs(1),
             ..settings(&fake, &["query"])
         })
         .await
@@ -270,7 +271,8 @@ async fn a_call_without_an_answer_times_out_and_is_abandoned() {
         if era == Era::Legacy {
             fake.wait_for("notifications/cancelled", 1).await;
         }
-    }
+    };
+    tokio::join!(check(Era::Modern), check(Era::Legacy));
 }
 
 #[tokio::test]
@@ -463,20 +465,20 @@ fn progress_steps() -> Vec<serde_json::Value> {
 
 #[tokio::test]
 async fn progress_notifications_reach_the_tool_context_and_re_arm_the_timeout() {
-    for era in [Era::Modern, Era::Legacy] {
+    let check = async |era| {
         let fake = FakeMcp::start(era, three_tools()).await;
-        // 三条通知后再给出回答，每次间隔 150 ms：总共 600 ms，超过一次调用可以没有消息的 450 ms，
-        // 而每次消息都远在这个时限之内到达。
+        // 三条通知后再给出回答，每次间隔 400 ms：总共 1600 ms，超过一次调用可以没有消息的 1500 ms，
+        // 而每次消息都远在这个时限之内到达，机器很忙时也是。
         fake.reply(
             "query",
             vec![Reply::Progress {
                 steps: progress_steps(),
-                every: Duration::from_millis(150),
+                every: Duration::from_millis(400),
                 result: json!({"content": [{"type": "text", "text": "finished"}]}),
             }],
         );
         let server = Server::connect(ServerConfig {
-            call_timeout: Duration::from_millis(450),
+            call_timeout: Duration::from_millis(1500),
             ..settings(&fake, &["query"])
         })
         .await
@@ -499,7 +501,8 @@ async fn progress_notifications_reach_the_tool_context_and_re_arm_the_timeout() 
             "{era:?}: {:?}",
             call.params
         );
-    }
+    };
+    tokio::join!(check(Era::Modern), check(Era::Legacy));
 }
 
 /// 服务器收到的每个 POST 的 JSON-RPC 方法与会话，按顺序排列。

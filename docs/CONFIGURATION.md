@@ -334,7 +334,7 @@ agent 启用 `read_output` 时，超过阈值的工具结果在脱敏之后写�
 
 ## im.toml
 
-`zx-im --config <im.toml>` 读取的 IM 服务配置，与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段必须写。服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`、`[[peers]]`）以外，每个段配置以段名注册的平台：内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
+`zx-im --config <im.toml>` 读取的 IM 服务配置，与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段必须写。服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[worktrees]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`、`[[peers]]`）以外，每个段配置以段名注册的平台：内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
 
 ```toml
 [slack]
@@ -368,6 +368,11 @@ longAnswerChars = 8000       # 比这更长的回答作为 Markdown 文件 answe
 dir = "/data/sessions"       # 会话文件在 <dir>/--<工作目录>--/ 下；<dir>/.running 与 <dir>/.backlog 是服务自己的记录
 # postgresUrl = "${ZX_IM_POSTGRES_URL}"   # 改存 Postgres：连接串，与 dir 二选一
 
+# 可选：每个对话在自己的 git worktree 里工作，同时改一个仓库时互不影响
+[worktrees]
+dir = "/data/worktrees"      # 一个 zx-im、一个仓库单独用一个目录
+maxAgeDays = 3               # 对话这么多天没有人说话就删掉它的 worktree，默认 3；0 从不删
+
 # 可选：定时开始对话，可以写多个（行为见 REFERENCE.md 的“主动发起”）
 [[schedules]]
 name = "hourly"                    # 不能重复；对话的来源记为 schedule:hourly
@@ -399,10 +404,11 @@ allowed = "已批准"
 - 平台段里的地址（`apiBase`，`[feishu]` 还有 `tokenUrl`）须是 `http://` 或 `https://` 的 URL，`apiBase` 不带查询串与片段，否则以 2 报错并写明段与键（不写地址本身）。
 - `[limits]` 中的各个 `max*` 与 `longAnswerChars` 须为正整数；`dailyTokens` 须为正整数，`dailyCost` 须为正数。写了 `dailyCost`（`[limits]` 或任一 `[[chats]]`）时，模型要在 `config.toml` 的 `[[models]]` 中有单价，否则以 2 报错。
 - `[sessions]` 写 `dir` 与 `postgresUrl` 之一。`dir` 是本机磁盘或持久卷上的目录，供一个进程使用。`postgresUrl` 是 Postgres 的连接串（凭据），如 `postgres://zx:<密码>@db.example.com:5432/zx?sslmode=require`：账号要能在库的默认 schema 中建表与函数（如库的所有者）；`sslmode` 只有 `disable`、`prefer`（默认）与 `require`，用 TLS 时按系统的根证书校验证书与主机名，跨网络连接写 `require`；连不上库或表的版本不是这个程序的时以 2 结束。存在 Postgres 时可以用同一个 `im.toml` 运行几个副本（见 [REFERENCE.md](REFERENCE.md#崩溃重启与多副本)）。Postgres 在默认开启的 cargo feature `postgres` 后。
+- `[worktrees]` 要求本机有 git（仓库里 `deploy/kubernetes/Dockerfile` 的镜像没有装）、`--cwd` 在仓库当前检出的提交里，并且命令在本机执行（`execution = "local"`），否则以 2 结束。`dir` 缺少时创建，Unix 上只有本用户能读。换掉 `dir` 或去掉这一段之后，之前的对话仍在原来的 worktree 里工作，那里的不再到期删除；worktree 已经删掉的对话回复打不开，发 `/new` 后换到新的地方。行为见 [REFERENCE.md](REFERENCE.md#各对话的-worktree)。
 - `[[chats]]` 让一个进程服务的聊天各有自己的角色，例如生产群用只读的 agent、只让值班的人审批。每项至少写 `agent`、`approvers`、`dailyTokens`、`dailyCost` 之一；工具、权限、上限与说明都随 agent 文件。每个 agent 启动时各装配一次、试开一个会话，有误时以 2 结束；MCP 连接、`[sessions]` 与 `[limits]` 由所有聊天共用。聊天换了 agent 后，已有的对话在原会话里继续，按新 agent 的设置。
 - `[[peers]]` 写对方，不写自己；对方也要把本 agent 写进它的名单。三个键都必填，不能为空。所在平台要能与其他机器人往来，否则以 2 结束：内置的平台里目前只有 Slack 可以。接入步骤见 [IM_SETUP.md](IM_SETUP.md#两个-agent-协作)，行为见 [REFERENCE.md](REFERENCE.md#agent-之间)。
 - 改了 `[access]` 不必重启，发 SIGHUP 让 `zx-im` 重读；其他段的改动重启后生效，规则见 [REFERENCE.md](REFERENCE.md#名单与重读)。
 
 ---
 
-CONFIGURATION.md · v0.63 · 2026年12月
+CONFIGURATION.md · v0.64 · 2026年12月

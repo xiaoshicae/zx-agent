@@ -1,7 +1,7 @@
 //! im.toml，IM 服务的配置：服务端的各段（已检查），以及每个平台一段，只有那个平台能检查。
 
 use std::collections::HashSet;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,10 +13,11 @@ use crate::server::check_peers;
 use crate::{CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Peer, Replies, ServerConfig, Trigger, UserId};
 
 /// im.toml 中属于服务端的段；其余每段配置以其名字登记的平台。
-const SERVER_SECTIONS: [&str; 8] = [
+const SERVER_SECTIONS: [&str; 9] = [
     "access",
     "limits",
     "sessions",
+    "worktrees",
     "replies",
     "cardLabels",
     "schedules",
@@ -26,6 +27,8 @@ const SERVER_SECTIONS: [&str; 8] = [
 /// 定时任务的最短间隔：每次都会在聊天里发消息并运行模型，所以比每分钟一次更频繁就只是噪音和成本，
 /// 而不是盯守。
 const MIN_SCHEDULE_SECS: u64 = 60;
+/// 没有写 `worktrees.maxAgeDays` 时，对话的 worktree 在多少天没有人说话后删掉。
+const DEFAULT_WORKTREE_DAYS: u32 = 3;
 
 type ServedChats = Vec<(String, ChatId)>;
 type Approvers = Vec<(String, UserId)>;
@@ -38,6 +41,8 @@ pub(super) struct ConfigFile {
     #[serde(default)]
     pub(super) limits: LimitsSection,
     sessions: SessionsSection,
+    /// 有这一段时，每个对话在自己的 git worktree 里工作。
+    pub(super) worktrees: Option<WorktreesSection>,
     /// 服务端在回答之外发出的文案；每个字段都可选，默认为英文。
     #[serde(default)]
     pub(super) replies: Replies,
@@ -188,6 +193,21 @@ impl SessionsSection {
             }
             _ => bail!("sessions: give dir or postgresUrl, one of them"),
         }
+    }
+}
+
+/// 各对话的 git worktree 放在哪里，留多久。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct WorktreesSection {
+    pub(super) dir: PathBuf,
+    max_age_days: Option<u32>,
+}
+
+impl WorktreesSection {
+    /// 多少天没有人说话后删掉对话的 worktree；写 0 时从不删，为 `None`。
+    pub(super) fn max_age_days(&self) -> Option<NonZeroU32> {
+        NonZeroU32::new(self.max_age_days.unwrap_or(DEFAULT_WORKTREE_DAYS))
     }
 }
 
@@ -713,6 +733,32 @@ mod tests {
         ] {
             let error = format!("{:#}", sessions(section).unwrap_err());
             assert!(error.contains(expected), "{section}: expected {expected:?} in {error}");
+        }
+    }
+
+    #[test]
+    fn worktrees_are_kept_for_three_days_unless_the_file_says_otherwise() {
+        let section = |text: &str| ConfigFile::parse(&format!("{SERVER}{text}")).map(|file| file.worktrees);
+        assert!(section("").unwrap().is_none());
+        for (max_age, days) in [
+            ("", NonZeroU32::new(3)),
+            ("maxAgeDays = 14", NonZeroU32::new(14)),
+            ("maxAgeDays = 0", None),
+        ] {
+            let worktrees = section(&format!("[worktrees]\ndir = \"/data/worktrees\"\n{max_age}\n"));
+            let worktrees = worktrees.unwrap().unwrap();
+            assert_eq!(worktrees.dir, Path::new("/data/worktrees"));
+            assert_eq!(worktrees.max_age_days(), days, "{max_age:?}");
+        }
+        for (text, expected) in [
+            ("[worktrees]\n", "missing field `dir`"),
+            (
+                "[worktrees]\ndir = \"d\"\nbranch = \"main\"\n",
+                "unknown field `branch`",
+            ),
+        ] {
+            let error = format!("{:#}", section(text).err().unwrap());
+            assert!(error.contains(expected), "{text}: expected {expected:?} in {error}");
         }
     }
 

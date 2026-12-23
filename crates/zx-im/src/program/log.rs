@@ -147,6 +147,11 @@ impl ServerSink for Log {
                 line
             }
             ServerEvent::Ran(record) => run_line(record),
+            ServerEvent::WorktreeRemoved { key, path } => line(
+                "worktree_removed",
+                key,
+                json!({"path": path.display().to_string(), "timeMs": now_ms()}),
+            ),
         };
         print_line(&line.to_string());
     }

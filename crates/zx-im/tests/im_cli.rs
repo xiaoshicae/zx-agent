@@ -1,11 +1,15 @@
 //! 程序 `zx-im`：配置错误、开始服务前连接的 MCP 服务器，以及对接假 Slack 与假模型的完整流程：@
 //! 机器人、审批卡片及其点击、隐藏与脱敏的 Slack token、会话文件、操作日志、停机、
 //! 被杀后的重启（状态消息被替换，尚未处理的消息得到回答）、聊天自己的 agent，
-//! 以及两个进程的 agent 在一个线程里互相移交工作。
+//! 两个进程的 agent 在一个线程里互相移交工作，以及两个线程各在自己的 git worktree 里改同一个仓库。
+
+#[cfg(unix)]
+#[path = "common/git.rs"]
+mod git;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -715,6 +719,131 @@ async fn settings_the_zx_agent_home_cannot_serve_stop_the_start() {
         for part in expected {
             assert!(stderr.contains(part), "{config}: expected {part:?} in {stderr}");
         }
+    }
+}
+
+/// 在 `dir/repository` 里服务的 `zx-im`，每个线程在 `dir/worktrees` 下自己的 worktree 里工作；agent 的
+/// git 命令不必审批。
+#[cfg(unix)]
+fn im_with_worktrees(dir: &Path, model: &str, slack_api: &str) -> Command {
+    let served = VALID.replace("[slack]\n", &format!("[slack]\napiBase = \"{slack_api}\"\n"));
+    let config = write_im_config(dir, &format!("{served}\n[worktrees]\ndir = \"worktrees\"\n"));
+    let mut command = im(dir, &config, model);
+    command.arg("--cwd").arg(dir.join("repository"));
+    for name in git::GIT_ENV {
+        command.env_remove(name);
+    }
+    let permissions = "[permissions]\nask = [\"bash\"]\nallow = [\"bash(git)\"]";
+    write_agent(&dir.join(".zx-agent-home"), "assistant", permissions);
+    command
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn threads_change_one_repository_without_taking_each_others_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [("login.txt", "timeout = 60\n"), ("deps.txt", "v1\n")];
+    let repository = git::repository(&dir.path().join("repository"), &files);
+    let write = |id, path, content| Reply::tool_call(id, "write_file", &json!({"path": path, "content": content}));
+    let model = MockServer::start(vec![
+        // 第一个线程改到一半，停下来问一句。
+        Reply::bash("a1", "git checkout -q -b fix-login"),
+        write("a2", "login.txt", "timeout = 30\n"),
+        Reply::text("30 or 90 seconds?"),
+        // 这时第二个线程提交它工作目录里的所有改动。
+        Reply::bash("b1", "git checkout -q -b upgrade-deps"),
+        write("b2", "deps.txt", "v2\n"),
+        Reply::bash("b3", "git add --all"),
+        Reply::bash("b4", "git commit -q -m upgrade"),
+        Reply::text("committed"),
+    ])
+    .await;
+    let mut slack = FakeSlack::start().await;
+    let mut child = im_with_worktrees(dir.path(), &model.base_url, &slack.api_base)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut socket = slack.socket().await;
+    socket.send(mention("e1", "1700000001.000100", "fix the login")).await;
+    slack.wait_for("chat.update", 1).await;
+    socket.send(mention("e2", "1700000002.000100", "upgrade deps")).await;
+    let updates = slack.wait_for("chat.update", 2).await;
+    assert_eq!(updates[1].body["text"], json!("committed"));
+
+    let committed = ["log", "--format=", "--name-only", "main..upgrade-deps"];
+    assert_eq!(git::git(&repository, &committed), "deps.txt");
+    let status = ["status", "--porcelain", "--branch"];
+    assert_eq!(git::git(&repository, &status), "## main");
+    let worktrees = dir.path().canonicalize().unwrap().join("worktrees");
+    let first = worktrees.join("slack.C1.1700000001=2E000100");
+    assert_eq!(git::git(&first, &status), "## fix-login\n M login.txt");
+    // 模型读到它在哪里工作，以及那个目录是什么。
+    let prompt = model.requests()[0].body["messages"][0]["content"].to_string();
+    for part in [
+        format!("Working directory: {}", first.display()),
+        format!("under {}, it is a git worktree", worktrees.display()),
+    ] {
+        assert!(prompt.contains(&part), "expected {part:?} in {prompt}");
+    }
+    child.kill().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_expired_worktree_is_removed_at_the_start_and_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    git::repository(&dir.path().join("repository"), &[("app.txt", "v1\n")]);
+    let model = MockServer::start(vec![Reply::text("done")]).await;
+    let mut slack = FakeSlack::start().await;
+    let mut serve = im_with_worktrees(dir.path(), &model.base_url, &slack.api_base);
+    serve.stdout(Stdio::piped()).stderr(Stdio::null());
+    let first = serve.spawn().unwrap();
+    let mut socket = slack.socket().await;
+    socket.send(mention("e1", "1700000001.000100", "look around")).await;
+    slack.wait_for("chat.update", 1).await;
+    zx_testing::signal(&first, "-TERM").await;
+    program::ended_output(first).await;
+
+    // 四天没有人在这个线程里说话：过了默认的三天。
+    let worktrees = dir.path().canonicalize().unwrap().join("worktrees");
+    let worktree = worktrees.join("slack.C1.1700000001=2E000100");
+    let four_days_ago = SystemTime::now() - Duration::from_secs(4 * 24 * 60 * 60);
+    let git_file = std::fs::File::options().write(true).open(worktree.join(".git"));
+    git_file.unwrap().set_modified(four_days_ago).unwrap();
+    let mut second = serve.spawn().unwrap();
+    let mut log = BufReader::new(second.stdout.take().unwrap()).lines();
+    let removed = next_log_line(&mut log, "worktree_removed").await;
+    assert_eq!(
+        (&removed["chat"], &removed["thread"], &removed["path"]),
+        (&json!("C1"), &json!("1700000001.000100"), &json!(worktree))
+    );
+    assert!(!worktree.exists());
+    second.kill().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worktrees_need_a_repository_and_commands_that_run_on_this_machine() {
+    let in_containers = "execution = \"container\"\n[container]\nimage = \"unused\"";
+    let cases = [
+        ("", "[worktrees]: the working directory"),
+        (in_containers, "[worktrees] needs commands to run on this machine"),
+    ];
+    for (settings, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("repository")).unwrap();
+        let unused = "http://127.0.0.1:9";
+        let mut serve = im_with_worktrees(dir.path(), unused, unused);
+        let home = dir.path().join(".zx-agent-home");
+        program::write_config(&home, &fake_model_config(KEY_VAR, settings, ""));
+        let output = serve.output().await.unwrap();
+        let stderr = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{settings}: {stderr}");
+        assert!(
+            stderr.contains(expected),
+            "{settings}: expected {expected:?} in {stderr}"
+        );
     }
 }
 

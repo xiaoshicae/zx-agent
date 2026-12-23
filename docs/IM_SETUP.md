@@ -126,7 +126,7 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 两个 agent 可以在一个线程里互相 @、交接工作，例如一个写代码、一个只读审代码。目前只支持 Slack，行为见 [REFERENCE.md](REFERENCE.md#agent-之间)。
 
 1. **各建一个应用。** 按上文建两个 Slack 应用，各有自己的两个 token。都要订阅 `message.channels`、`message.groups`（连同它们的权限），否则听不到对方没 @ 自己的话，对方的 @ 也可能收不到；都要加进用到的频道。
-2. **各写一份 `im.toml`。** `[[peers]]` 互相写对方（ID 的取法见[取得 ID](#取得-id)），会话目录各用各的。写代码的一方：
+2. **各写一份 `im.toml`。** `[[peers]]` 互相写对方（ID 的取法见[取得 ID](#取得-id)），会话目录与 `[worktrees]` 的目录各用各的。写代码的一方：
 
    ```toml
    [slack]
@@ -186,7 +186,7 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
    Read the change and the code around it before making a claim.
    Report actionable findings with file paths and line numbers; if there are none, say so.
    ```
-4. **各在自己的工作目录启动。** 两个目录可以是同一个仓库的两个 `git worktree`：一方提交之后，另一方不用拉取就能看到那个分支。环境变量是各自应用的 token。
+4. **各在自己的工作目录启动。** 两个目录可以是同一个仓库的两个 `git worktree`：一方提交之后，另一方不用拉取就能看到那个分支。要在几个线程里同时改代码的一方加上 [`[worktrees]`](REFERENCE.md#各对话的-worktree)。环境变量是各自应用的 token。
 5. **只 @ 先动手的那个，** 另一个只写名字，例如“@coder 修一下登录超时，改完让 reviewer 看”；两个都 @ 会同时开工。
 
 ## 常见问题
@@ -222,4 +222,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.7 · 2026年12月
+IM_SETUP.md · v0.8 · 2026年12月

@@ -16,6 +16,7 @@
 //! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
 //! - `peers`：可以互相 @ 的其他 agent，以及会话记录里与它们的往来
+//! - `worktrees`：每个对话自己的 git worktree：建、重建与过期后的删除
 
 mod access;
 mod admission;
@@ -33,6 +34,7 @@ mod talk;
 mod trigger;
 mod usage;
 mod worker;
+mod worktrees;
 
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroUsize;
@@ -60,6 +62,7 @@ pub use self::status::StatusStore;
 use self::status::{left_behind, replace_left_behind};
 pub use self::trigger::{Trigger, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
+pub use self::worktrees::Worktrees;
 use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, ThreadId, UserId};
 
 const DEFAULT_MAX_RUNNING: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
@@ -142,6 +145,8 @@ pub enum ServerEvent {
     Failed { key: Option<SessionKey>, error: String },
     /// 一个对话的一次运行结束了：运维人员的指标所统计的内容。
     Ran(RunRecord),
+    /// 对话 `key` 的 worktree 过期，已从 `path` 删掉（[`Worktrees`]）。
+    WorktreeRemoved { key: SessionKey, path: PathBuf },
 }
 
 /// 一个对话结束的一次运行（提示词的或 `/compact` 的），连同它的用量。
@@ -186,6 +191,9 @@ pub struct ApprovalRecord {
 pub struct ServerConfig {
     /// 新对话的会话在哪里工作，再次打开时也继续在那里工作；默认为当前目录。
     pub cwd: PathBuf,
+    /// 有它时，新会话不都在 [`cwd`](Self::cwd) 里工作，而是每个对话在自己的 git worktree 里；之前在
+    /// `cwd` 里开始的会话仍在那里继续。默认为 `None`。
+    pub worktrees: Option<Worktrees>,
     /// 服务端在其中回答的聊天，按平台区分。来自其他聊天的消息只得到 [`Replies::unauthorized`]。
     /// [`Server::access`] 在服务端运行期间替换这个名单与 [`approvers`](Self::approvers)。
     pub served_chats: Vec<(String, ChatId)>,
@@ -241,6 +249,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             cwd: PathBuf::from("."),
+            worktrees: None,
             served_chats: Vec::new(),
             approvers: Vec::new(),
             chats: Vec::new(),
@@ -400,6 +409,7 @@ impl Server {
             stop.clone(),
         ));
         let (receipts, completing) = complete_handled(Arc::clone(&backlog), Arc::clone(&sink), stop.clone());
+        let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
         let mut router = Router::new(RouterSetup {
             channels,
             shared,
@@ -411,6 +421,7 @@ impl Server {
         });
         router.replay(pending);
         let result = router.run().await;
+        sweeping.abort();
         // 所有回执随 router 一起消失：任务把停机前处理完的消息标为完成，然后结束。
         if let Err(error) = completing.await {
             sink.emit(&ServerEvent::Failed {

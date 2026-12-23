@@ -70,6 +70,8 @@ pub struct ConfiguredAgent {
     auto_approve_commands: Option<Vec<String>>,
     /// [`isolates_commands`](Self::isolates_commands)。
     isolates_commands: bool,
+    /// [`hidden_env`](Self::hidden_env)。
+    hidden_env: Vec<String>,
     /// [`notices`](Self::notices)。
     notices: Vec<String>,
     place: SessionPlace,
@@ -144,7 +146,7 @@ impl ConfiguredAgent {
                 context,
                 skills,
                 executor_factory,
-                hidden_env: credentials.variables,
+                hidden_env: credentials.variables.clone(),
                 tool_timeout: config.tool_timeout(),
                 tool_output: config.tool_output.clone(),
                 place: place.clone(),
@@ -163,6 +165,7 @@ impl ConfiguredAgent {
                 Asked::Tools { .. } => Some(auto_approve_commands),
             },
             isolates_commands,
+            hidden_env: credentials.variables,
             notices,
             place: place.clone(),
             cwd: app.overrides.cwd.clone(),
@@ -195,6 +198,11 @@ impl ConfiguredAgent {
     /// 供宿主显示。
     pub fn isolates_commands(&self) -> bool {
         self.isolates_commands
+    }
+
+    /// agent 的命令不能看到的变量：API key 与其他凭据的变量。宿主自己运行程序时同样去掉它们。
+    pub fn hidden_env(&self) -> &[String] {
+        &self.hidden_env
     }
 
     /// 宿主在第一次运行前告诉用户一次的关于 agent 的事：没有人回答审批且执行环境不隔离命令时，bash

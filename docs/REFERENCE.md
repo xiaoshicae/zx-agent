@@ -108,6 +108,16 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 - 要回答的消息带图片（PNG、JPEG、GIF、WebP）时，交给模型前向平台下载：每条至多 4 张，每个文件至多 20 MiB，再缩到模型接口的上限内。用不了的图片在正文末尾写一行 `[image <名字> could not be used: <原因>]`；只记进会话的消息不下载，写 `[image <名字> not shown]`；读入的历史不带图片。Slack 的 bot token 只发往 `files.slack.com` 或 `apiBase` 的主机。⚠ COMPLIANCE REVIEW: [飞书：下载用户发送的图片（数据）] Subject to Legal/Export Compliance approval。
 - 比 `longAnswerChars` 更长的回答作为 `answer.md` 发出，状态换成 `replies.answerAttached`；发不出时（如缺发文件的权限）照旧分段发文字，记一条 `failed`。每个会话有工具 `send_file`，不由 agent 的 `tools` 启用，受 `permissions.ask` 与 `deny` 约束：发模型写的内容，或工作目录下的一个文件（至多 20 MiB，原样发出、不经脱敏，见 [SECURITY.md](SECURITY.md#工具)）。飞书的图片也作为文件发出。⚠ COMPLIANCE REVIEW: [飞书：zx-im 向该平台上传 agent 产出的文件（数据）] Subject to Legal/Export Compliance approval。
 
+### 各对话的 worktree
+
+会话默认都在 `--cwd` 里工作，几个对话同时改代码时会互相影响：后一个在前一个的分支上提交，连同它没改完的文件。`im.toml` 的 `[worktrees]` 让每个对话（一个线程或一段私聊）在 `<dir>/<平台>.<聊天>.<线程>` 的 git worktree 里工作：
+
+- 第一次打开会话时建，停在 `--cwd` 的仓库当时检出的提交上，不在任何分支上；`--cwd` 是仓库的子目录时，会话在 worktree 的同一子目录里。拉取最新代码与建分支由 agent 做，提示词里有说明。`/new` 之后仍用同一个；`[[schedules]]` 每次开出的线程也各有一个。建不成时回复 `replies.cannotOpen` 与原因，下一条消息再试。
+- 启动时与此后每小时删掉上次打开会话已过 `maxAgeDays` 天的，记 `worktree_removed`，被 git 忽略的文件一起删掉；对话再继续时在原路径重建，提交过的分支还在仓库里。里面有只此一份的东西时不删：未提交的改动、未跟踪的文件、不在任何分支或标签上的提交、检出的子模块；用 `git worktree lock` 锁住的也不删。还留着哪些，用 `git worktree list` 看。
+- 分开的只有仓库跟踪的文件：子模块不检出，被忽略的文件（如 `.env`、`node_modules`、`target`）不带过去，`git stash`、端口与测试数据库仍然共用。
+- 写上这一段之前开始的对话仍在 `--cwd` 里，`/new` 之后换到自己的 worktree。
+- 几个副本共用 Postgres 时，`dir` 在各副本自己的磁盘上：接手的副本在原路径重建，上一个主那里没提交或没推送的内容不在其中。
+
 ### agent 之间
 
 `[[peers]]` 列出可以互相 @ 的其他 agent（同伴）。每个 agent 是平台上单独的应用和单独的 `zx-im` 进程，凭据、工作目录与会话各自分开，只经线程里的消息往来；接入步骤见 [IM_SETUP.md](IM_SETUP.md#两个-agent-协作)。
@@ -147,7 +157,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 - 只需出网。平台要求限流等待时按它说的秒数等待后重试：一次调用至多重试 3 次、合计至多等 20 秒，要求更久时这次调用立即失败。经 HTTP 代理出网写 `config.toml` 的 [`[proxy]`](CONFIGURATION.md#代理)。WebSocket 长连接只信任编译进程序的根证书：在解开 TLS 的出口代理（私有 CA）后面，REST 调用能通而长连接的握手可能失败。
 - 平台凭据与 `postgresUrl` 的保护见 [SECURITY.md](SECURITY.md#密钥)。
 - 会话头部带标签 `im.platform`、`im.chat` 与 `im.thread`（私聊为空）。启动时读会话头部，记下每个对话最近的会话，续接时打开它；存储里已没有这个会话时记一条 `failed`，像首次一样新建。
-- stdout 每行一个 JSON 日志：`approval`（谁批准或拒绝了哪个调用）、`released`（空闲的对话释放了会话）、`unauthorized`（名单外的聊天：平台、聊天、线程与发送人）、`triggered`（触发开出了线程）、`reloaded`、`deferred`、`run`（一次运行结束：对话、`work`、`outcome`、模型请求数、token 用量、`cost` 与耗时）与 `failed`。平台的连接重试、中途断开、静默后重连与读不了的帧，也是带 `platform` 的 `failed`。对话内容在会话文件中。
+- stdout 每行一个 JSON 日志：`approval`（谁批准或拒绝了哪个调用）、`released`（空闲的对话释放了会话）、`worktree_removed`（删掉了过期的 worktree：对话与 `path`）、`unauthorized`（名单外的聊天：平台、聊天、线程与发送人）、`triggered`（触发开出了线程）、`reloaded`、`deferred`、`run`（一次运行结束：对话、`work`、`outcome`、模型请求数、token 用量、`cost` 与耗时）与 `failed`。平台的连接重试、中途断开、静默后重连与读不了的帧，也是带 `platform` 的 `failed`。对话内容在会话文件中。
 - 退出：SIGINT 或 SIGTERM 时取消进行中的任务，状态改为 `stopped` 的文案；还没写入会话的消息不回复，留在 backlog 里等下次启动。收尾期间再收到信号时进程立即被它结束。退出码：正常为 0，配置错误与被拒的凭据为 2，平台连接意外结束或失去主的身份为 1；错误写到 stderr，以 `zx-im:` 开头。
 
 ## 语义
@@ -231,6 +241,7 @@ HTTP 错误按状态归类，错误码表明上下文过长或凭据、配额问
 | `<project_context>` | 自动发现的 `AGENTS.md` 与 agent 列出的文件 | 有项目说明时 |
 | `<available_skills>` | skill 的名称、描述与正文文件路径 | 启用 `read_skill` 且登记了 skill 时 |
 | `<conversation>` | 对话经聊天平台进行：群聊中每条消息前有发言人的名字；一次任务只发出最终回答，所以最终回答要自成一体 | `zx-im` 的会话 |
+| `<worktree>` | 工作目录在 `[worktrees]` 的目录下时怎么用它：先拉取与建分支、不用 `git stash`、多少天后删掉、重建后先看在哪个分支上 | `im.toml` 有 `[worktrees]` 时 |
 
 环境信息通过读文件获得，不执行命令；主机名和用户名不写入，因为提示词会发给模型服务方。恢复会话时只追加有变化的段落，发送方式见 `provider.systemUpdates`。
 
@@ -277,4 +288,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.59 · 2026年12月
+REFERENCE.md · v0.60 · 2026年12月
