@@ -23,9 +23,10 @@ use opentelemetry_otlp::{
     WithHttpConfig,
 };
 use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::resource::{EnvResourceDetector, ResourceDetector};
-use opentelemetry_sdk::trace::SdkTracerProvider;
+use opentelemetry_sdk::trace::{self, SdkTracerProvider, SpanData};
 use zx_ai::Proxy;
 use zx_ai::http::client::routed;
 use zx_util::sync::lock;
@@ -112,6 +113,8 @@ impl TraceParent {
 pub struct Telemetry {
     tracer_provider: SdkTracerProvider,
     spans: Arc<Mutex<Spans>>,
+    /// 收集器收下了什么（[`Counting`]）；导出器由宿主自己配置时无从得知。
+    received: Option<Arc<Mutex<Received>>>,
 }
 
 impl Telemetry {
@@ -128,12 +131,23 @@ impl Telemetry {
         if ENDPOINT_ENVS.iter().all(|name| env_value(name).is_none()) {
             return Ok(None);
         }
-        let exporter = exporter(proxy)?;
+        Ok(Some(Self::exporting(exporter(proxy)?, resource(service_name))))
+    }
+
+    /// 经 `exporter` 成批导出，数着收集器收下了多少。
+    fn exporting(exporter: impl trace::SpanExporter + 'static, resource: Resource) -> Self {
+        let received = Arc::default();
         let tracer_provider = SdkTracerProvider::builder()
-            .with_resource(resource(service_name))
-            .with_batch_exporter(exporter)
+            .with_resource(resource)
+            .with_batch_exporter(Counting {
+                exporter,
+                received: Arc::clone(&received),
+            })
             .build();
-        Ok(Some(Self::with_provider(tracer_provider)))
+        Self {
+            received: Some(received),
+            ..Self::with_provider(tracer_provider)
+        }
     }
 
     /// 经 `tracer_provider` 导出追踪，例如带有宿主自己配置的导出器的 tracer provider。
@@ -143,6 +157,7 @@ impl Telemetry {
         Self {
             tracer_provider,
             spans: Arc::new(Mutex::new(spans)),
+            received: None,
         }
     }
 
@@ -164,19 +179,78 @@ impl Telemetry {
         }
     }
 
-    /// 结束仍然打开的 span，导出缓冲中的内容，最多等待收集器 `SHUTDOWN_TIMEOUT`。
+    /// 结束仍然打开的 span，导出缓冲中的内容，最多等待收集器 `SHUTDOWN_TIMEOUT`。没有等到时失败；
+    /// 由 [`from_env`](Self::from_env) 导出时，有 span 没有送达也算失败，错误写明有多少个以及原因。
     ///
     /// 之后发出的事件不再导出。
     pub async fn shutdown(self) -> Result<()> {
-        lock(&self.spans).end_all(SystemTime::now());
+        let begun = {
+            let mut spans = lock(&self.spans);
+            spans.end_all(SystemTime::now());
+            spans.begun
+        };
         // 收尾会阻塞，直到最后一批发送完毕或时间用完。
-        tokio::task::spawn_blocking(move || {
+        let flushed = tokio::task::spawn_blocking(move || {
             self.tracer_provider
                 .shutdown_with_timeout(SHUTDOWN_TIMEOUT)
                 .context("cannot export the remaining spans")
         })
         .await
-        .context("the export failed")?
+        .context("the export failed")?;
+        let Some(received) = self.received else {
+            return flushed;
+        };
+        let Received { spans, failure } = std::mem::take(&mut *lock(&received));
+        // 收尾之后，仍在运行的会话还可能开始并送出 span，所以收下的可能比 `begun` 多。
+        let lost = begun.saturating_sub(spans);
+        if lost == 0 {
+            return flushed;
+        }
+        // 每一批都送出了的话，少的只能是队列满时丢弃的。
+        let cause = flushed.err().or_else(|| failure.map(anyhow::Error::msg));
+        let cause = cause.unwrap_or_else(|| anyhow!("the export queue was full"));
+        Err(cause.context(format!("{lost} of {begun} spans were not exported")))
+    }
+}
+
+/// 收集器收下了什么：由批处理器的线程记下，收尾时读。
+#[derive(Debug, Default)]
+struct Received {
+    spans: u64,
+    /// 最近一次没能送出一批的原因。
+    failure: Option<String>,
+}
+
+/// `exporter`，记下收集器收下了什么。没有它就无从得知丢了什么：批处理器的队列满时丢弃 span，
+/// 送出一批失败时丢弃这一批，两者 SDK 都只写进自己的日志，这里没有打开它。
+#[derive(Debug)]
+struct Counting<E> {
+    exporter: E,
+    received: Arc<Mutex<Received>>,
+}
+
+impl<E: trace::SpanExporter> trace::SpanExporter for Counting<E> {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        let count = batch.len() as u64;
+        let sent = self.exporter.export(batch).await;
+        let mut received = lock(&self.received);
+        match &sent {
+            Ok(()) => received.spans += count,
+            Err(error) => received.failure = Some(error.to_string()),
+        }
+        sent
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.exporter.shutdown_with_timeout(timeout)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.exporter.force_flush()
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        self.exporter.set_resource(resource);
     }
 }
 
@@ -187,7 +261,7 @@ impl Telemetry {
 /// 的运行（[`Application::set_traces`](crate::Application::set_traces)）。
 ///
 /// 导出器拒绝其配置（例如端点无效）时，在 `body` 开始之前失败。导出从不改变 `body` 的返回值：
-/// 剩下的 span 能否全部发送与它一并给出。
+/// 有 span 没有送达时，原因与它一并给出（[`Telemetry::shutdown`]）。
 pub async fn with_telemetry<B, T>(service_name: &str, proxy: &Proxy, body: B) -> Result<(T, Result<()>)>
 where
     B: AsyncFnOnce(Option<&Telemetry>) -> T,
@@ -263,9 +337,70 @@ fn resource(default_name: &str) -> Resource {
 
 #[cfg(test)]
 mod tests {
+    use zx_core::events::{EVENT_SCHEMA_VERSION, Event, EventKind};
+
     use super::*;
 
     const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    /// 记下收到多少个 span 的收集器；测试握着锁时，它一个也不收。
+    #[derive(Clone, Debug, Default)]
+    struct Collector(Arc<Mutex<u64>>);
+
+    impl trace::SpanExporter for Collector {
+        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+            *lock(&self.0) += batch.len() as u64;
+            Ok(())
+        }
+    }
+
+    /// 让 `telemetry` 观察 `runs` 次运行，每次一个 span。
+    fn observe(telemetry: &Telemetry, runs: u64) {
+        for run in 0..runs {
+            let event = Event {
+                schema_version: EVENT_SCHEMA_VERSION,
+                seq: run,
+                at_ms: run,
+                session_id: "s1".into(),
+                run_id: format!("r{run}"),
+                event: EventKind::RunStart {
+                    model: "m".into(),
+                    provider: "p".into(),
+                },
+            };
+            lock(&telemetry.spans).apply(&event, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn spans_that_a_full_queue_dropped_are_counted_at_the_end() {
+        // 比队列（2048）与正在发送的一批（512）加起来还多。
+        const RUNS: u64 = 4000;
+        let collector = Collector::default();
+        let telemetry = Telemetry::exporting(collector.clone(), Resource::builder().build());
+        {
+            let _busy = lock(&collector.0);
+            observe(&telemetry, RUNS);
+        }
+
+        let error = format!("{:#}", telemetry.shutdown().await.unwrap_err());
+
+        let lost = RUNS - *lock(&collector.0);
+        assert!(lost > 0);
+        assert_eq!(
+            error,
+            format!("{lost} of {RUNS} spans were not exported: the export queue was full")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_export_that_lost_nothing_ends_well() {
+        let collector = Collector::default();
+        let telemetry = Telemetry::exporting(collector.clone(), Resource::builder().build());
+        observe(&telemetry, 3);
+        telemetry.shutdown().await.unwrap();
+        assert_eq!(*lock(&collector.0), 3);
+    }
 
     #[test]
     fn traceparents_are_checked_before_use() {

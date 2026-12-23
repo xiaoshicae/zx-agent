@@ -1141,6 +1141,27 @@ async fn a_run_exports_its_trace_only_when_an_endpoint_is_configured() {
     assert_eq!(received.lock().unwrap().len(), 1, "nothing more was sent");
 }
 
+#[tokio::test]
+async fn spans_that_reach_no_collector_are_counted_on_stderr_and_leave_the_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![Reply::text("the answer")]).await;
+
+    let output = run(&server, dir.path(), &GO)
+        // 没有程序监听的端口。
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+        .output()
+        .await
+        .unwrap();
+
+    let stderr = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    // 运行、尝试、步骤与请求各一个。
+    assert!(
+        stderr.contains("[otel] 4 of 4 spans were not exported: Operation failed: "),
+        "{stderr}"
+    );
+}
+
 /// 在 `dir` 中一次运行唯一的一次追踪导出的请求体：描述资源的变量设为 `resource`，
 /// 追踪的其他变量不设置。
 async fn exported_trace(dir: &Path, resource: &[(&str, &str)]) -> Vec<u8> {

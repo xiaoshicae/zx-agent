@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use opentelemetry::trace::{SpanContext, Status, TraceContextExt, Tracer};
+use opentelemetry::trace::{Span, SpanContext, Status, TraceContextExt, Tracer};
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_sdk::trace::SdkTracer;
 use zx_ai::{Message, StopReason, Usage};
@@ -38,6 +38,8 @@ impl Hook for TraceHook {
 pub(super) struct Spans {
     tracer: SdkTracer,
     open: HashMap<String, Open>,
+    /// 开始过的 span 数，不含没有被采样的；每个都会结束，最迟在导出停止时（[`Self::end_all`]）。
+    pub(super) begun: u64,
 }
 
 /// 一次运行或手动摘要打开的 span。
@@ -65,6 +67,7 @@ impl Spans {
         Self {
             tracer,
             open: HashMap::new(),
+            begun: 0,
         }
     }
 
@@ -80,6 +83,7 @@ impl Spans {
         }
         let mut now = Now {
             tracer: &self.tracer,
+            begun: &mut self.begun,
             open,
             at,
             caller,
@@ -254,6 +258,7 @@ impl Open {
 /// 应用一个事件时：它的会话打开的 span，以及它的时间。
 struct Now<'a> {
     tracer: &'a SdkTracer,
+    begun: &'a mut u64,
     open: &'a mut Open,
     at: SystemTime,
     caller: Option<&'a SpanContext>,
@@ -307,7 +312,7 @@ impl Now<'_> {
     }
 
     /// 在最内层打开的 span 之内开始一个 span；没有打开的时，开始一条追踪，有调用方时在其 span 之下。
-    fn begin(&self, name: Cow<'static, str>, attributes: Vec<KeyValue>) -> Context {
+    fn begin(&mut self, name: Cow<'static, str>, attributes: Vec<KeyValue>) -> Context {
         let parent = match (self.innermost(), self.caller) {
             (Some(parent), _) => parent.clone(),
             (None, Some(caller)) => Context::new().with_remote_span_context(caller.clone()),
@@ -320,6 +325,7 @@ impl Now<'_> {
             .with_start_time(self.at)
             .with_attributes(attributes);
         let span = self.tracer.build_with_context(builder, &parent);
+        *self.begun += u64::from(span.span_context().is_sampled());
         parent.with_span(span)
     }
 }
