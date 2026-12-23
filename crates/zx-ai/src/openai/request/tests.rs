@@ -3,7 +3,10 @@ use serde_json::Map;
 use super::*;
 use crate::openai::OpenAiCompatible;
 use crate::openai::config::{MaxTokensField, OpenAiConfig, RESERVED_FIELDS};
-use crate::{ApiKey, Provider, SectionChange, StopReason, SystemMessage, ToolCall, ToolDef, ToolResultMessage, Usage};
+use crate::{
+    ApiKey, HttpSettings, Provider, SectionChange, StopReason, SystemMessage, ToolCall, ToolDef, ToolResultMessage,
+    Usage,
+};
 
 /// 一个 provider 的选项：按 `system_updates` 发送系统提示词改动，其他设置都取默认值。
 fn options(system_updates: SystemUpdates) -> BodyOptions {
@@ -20,14 +23,9 @@ fn body_of(request: &Request, options: &BodyOptions) -> Value {
 
 /// 名为 `p`、按 `body` 写请求体的 provider。它的地址与 key 不在请求的记录之内。
 fn provider(body: BodyOptions) -> OpenAiCompatible {
-    OpenAiCompatible::new(OpenAiConfig {
-        base_url: "https://example.invalid/v1".into(),
-        api_key: ApiKey::fixed("sk-not-recorded"),
-        provider_name: "p".into(),
-        body,
-        ..OpenAiConfig::default()
-    })
-    .unwrap()
+    let mut http = HttpSettings::new("p", "https://example.invalid/v1");
+    http.api_key = ApiKey::fixed("sk-not-recorded");
+    OpenAiCompatible::new(OpenAiConfig { http, body }).unwrap()
 }
 
 #[test]

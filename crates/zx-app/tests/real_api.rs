@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use zx_ai::openai::{BodyOptions, OpenAiCompatible, OpenAiConfig, SystemUpdates};
+use zx_ai::openai::{OpenAiCompatible, OpenAiConfig, SystemUpdates};
 use zx_ai::{Message, Provider, SystemPrompt};
 use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::builtin::policy::{AutoApprove, Rule, RuleMatcher, RulePolicy};
@@ -82,16 +82,11 @@ impl Endpoint {
 
     /// 这个端点的 provider，用 `api_key` 认证。
     fn provider(&self, api_key: String) -> OpenAiCompatible {
-        OpenAiCompatible::new(OpenAiConfig {
-            base_url: self.base_url.clone(),
-            api_key: api_key.into(),
-            body: BodyOptions {
-                system_updates: self.system_updates,
-                ..BodyOptions::default()
-            },
-            ..OpenAiConfig::default()
-        })
-        .unwrap()
+        let mut settings = OpenAiConfig::default();
+        settings.http.base_url = self.base_url.clone();
+        settings.http.api_key = api_key.into();
+        settings.body.system_updates = self.system_updates;
+        OpenAiCompatible::new(settings).unwrap()
     }
 
     /// 对接这个端点的 runner，使用工作目录为 `cwd` 的内存会话，预算很小，

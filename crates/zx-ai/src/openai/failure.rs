@@ -9,20 +9,19 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::ProviderError;
 use crate::http::failure::{
     diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message, unstreamed_failure,
 };
-use crate::openai::config::OpenAiConfig;
 use crate::provider::Failure;
+use crate::{HttpSettings, ProviderError};
 
 /// 带错误状态的响应的失败，种类由状态码、响应体的错误码与措辞决定（[`kind::of_status`]），
 /// 并带上服务端的 Retry-After 提示。文字是响应体中错误对象的消息，没有时为响应体本身。
 /// 客户端读不懂的提示交给本地退避，无法读取的响应体只是少了摘录；种类仍由状态码决定。
-pub(crate) async fn http_failure(response: reqwest::Response, config: &OpenAiConfig) -> Failure {
+pub(crate) async fn http_failure(response: reqwest::Response, settings: &HttpSettings) -> Failure {
     let status = response.status().as_u16();
     let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
-    let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
+    let bytes = diagnostic_body(response, settings).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
     let error = body.as_ref().and_then(error_object);
     let code = error.and_then(error_code);
@@ -42,8 +41,8 @@ pub(crate) async fn http_failure(response: reqwest::Response, config: &OpenAiCon
 
 /// 成功状态下的 JSON 响应体说明了什么：它的错误对象，没有时说明服务端没有以流式回应。
 /// 无法读取的响应体只是少了摘录。
-pub(crate) async fn json_body_failure(response: reqwest::Response, config: &OpenAiConfig) -> Failure {
-    let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
+pub(crate) async fn json_body_failure(response: reqwest::Response, settings: &HttpSettings) -> Failure {
+    let bytes = diagnostic_body(response, settings).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
     if let Some(error) = body.as_ref().and_then(error_object) {
         return provider_failure(error);

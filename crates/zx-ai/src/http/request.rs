@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use crate::http::failure::transport_failure;
 use crate::provider::Failure;
-use crate::{ApiKey, ProviderErrorKind};
+use crate::{HttpSettings, ProviderErrorKind};
 
-/// `api_key` 为这个请求给出的 key，每次请求都索取，使上次之后过期的 key 得到更换；没有要发送的 key
-/// 时为 `None`。来源在 `idle_timeout` 内没有回应或给不出 key 时失败，key
+/// `settings` 为这个请求给出的 key，每次请求都索取，使上次之后过期的 key 得到更换；没有要发送的 key
+/// 时为 `None`。来源在空闲超时内没有回应或给不出 key 时失败，key
 /// 不能作为头部的值时（例如含换行）也失败：请求不发送，再请求也没有用。
-pub async fn resolve_api_key(api_key: &ApiKey, idle_timeout: Duration) -> Result<Option<String>, Failure> {
-    let key = tokio::time::timeout(idle_timeout, api_key.resolve())
+pub async fn resolve_api_key(settings: &HttpSettings) -> Result<Option<String>, Failure> {
+    let idle_timeout = settings.idle_timeout;
+    let key = tokio::time::timeout(idle_timeout, settings.api_key.resolve())
         .await
         .map_err(|_| {
             Failure::error(
@@ -55,10 +56,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_key_a_header_cannot_carry_fails_before_anything_is_sent() {
+        let mut settings = HttpSettings::new("p", "https://api.example.com");
+        settings.api_key = crate::ApiKey::fixed("sk-line\nbreak");
         let Err(Failure::Error {
             provider_error,
             error_message,
-        }) = resolve_api_key(&ApiKey::fixed("sk-line\nbreak"), Duration::from_secs(1)).await
+        }) = resolve_api_key(&settings).await
         else {
             panic!("the key was accepted");
         };

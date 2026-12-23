@@ -8,10 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use zx_ai::Reasoning;
 use zx_ai::anthropic::{AnthropicConfig, ApiKeyHeader};
 use zx_ai::openai::OpenAiConfig;
 use zx_ai::retry::RetryPolicy;
+use zx_ai::{HttpSettings, Reasoning};
 
 use super::parsed;
 
@@ -156,6 +156,22 @@ fn refuse_key_header(headers: &BTreeMap<String, String>, key_header: &str) -> Re
     Ok(())
 }
 
+/// 把文件给出的连接设置写进 `http`，没写的保持默认。
+fn connect(
+    http: &mut HttpSettings,
+    base_url: Option<String>,
+    headers: BTreeMap<String, String>,
+    idle_timeout_secs: Option<u64>,
+) {
+    if let Some(url) = base_url {
+        http.base_url = url;
+    }
+    http.headers = headers.into_iter().collect();
+    if let Some(secs) = idle_timeout_secs {
+        http.idle_timeout = Duration::from_secs(secs);
+    }
+}
+
 /// `options` 给出的 OpenAI 兼容 provider 设置，叠加在其默认值之上并经过检查，也对照 `reasoning`
 /// 强度检查；不含 API key，它由装配读取。
 pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>) -> Result<OpenAiConfig> {
@@ -177,9 +193,7 @@ pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>)
         "provider.apiKeyHeader is a setting of the {ANTHROPIC} provider, not of {OPENAI}"
     );
     let mut config = OpenAiConfig::default();
-    if let Some(url) = base_url {
-        config.base_url = url;
-    }
+    connect(&mut config.http, base_url, headers, idle_timeout_secs);
     if let Some(updates) = parsed("provider.systemUpdates", system_updates)? {
         config.body.system_updates = updates;
     }
@@ -192,10 +206,6 @@ pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>)
     config.body.fill_missing_reasoning = fill_missing_reasoning;
     config.body.prompt_cache_key = prompt_cache_key;
     config.body.extra_fields = extra_fields;
-    config.headers = headers.into_iter().collect();
-    if let Some(secs) = idle_timeout_secs {
-        config.idle_timeout = Duration::from_secs(secs);
-    }
     if reasoning.is_some()
         && let Some(field) = config.body.reasoning_overlap()
     {
@@ -231,19 +241,11 @@ pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasonin
         api_key_header,
         ..AnthropicConfig::default()
     };
-    // 地址、请求字段、请求头与空闲超时的设置方式与 OpenAI 兼容 provider 相同：
-    // 两种配置没有可以共用来设置它们的类型。
-    if let Some(url) = base_url {
-        config.base_url = url;
-    }
+    connect(&mut config.http, base_url, headers, idle_timeout_secs);
     if let Some(updates) = parsed("provider.systemUpdates", system_updates)? {
         config.body.system_updates = updates;
     }
     config.body.extra_fields = extra_fields;
-    config.headers = headers.into_iter().collect();
-    if let Some(secs) = idle_timeout_secs {
-        config.idle_timeout = Duration::from_secs(secs);
-    }
     if reasoning.is_some()
         && let Some(field) = config.body.reasoning_overlap()
     {
@@ -316,14 +318,14 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(config.base_url, "http://localhost:8000/v1");
+        assert_eq!(config.http.base_url, "http://localhost:8000/v1");
         assert_eq!(config.body.system_updates, SystemUpdates::Inline);
         assert_eq!(config.body.reasoning_format, ReasoningFormat::Thinking);
         assert_eq!(config.body.max_tokens_field, MaxTokensField::MaxCompletionTokens);
         assert!(config.body.fill_missing_reasoning && config.body.prompt_cache_key);
         assert_eq!(config.body.extra_fields.get("top_k"), Some(&serde_json::json!(5)));
-        assert_eq!(config.headers, [("X-Route".to_string(), "eu".to_string())]);
-        assert_eq!(config.idle_timeout, Duration::from_secs(15));
+        assert_eq!(config.http.headers, [("X-Route".to_string(), "eu".to_string())]);
+        assert_eq!(config.http.idle_timeout, Duration::from_secs(15));
     }
 
     #[test]
@@ -336,11 +338,11 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(config.base_url, "https://gateway.example/anthropic");
+        assert_eq!(config.http.base_url, "https://gateway.example/anthropic");
         assert_eq!(config.body.system_updates, anthropic::SystemUpdates::Inline);
-        assert_eq!(config.idle_timeout, Duration::from_secs(30));
+        assert_eq!(config.http.idle_timeout, Duration::from_secs(30));
         assert!(config.body.extra_fields.contains_key("metadata"));
-        assert_eq!(config.headers, [("anthropic-beta".to_string(), "x".to_string())]);
+        assert_eq!(config.http.headers, [("anthropic-beta".to_string(), "x".to_string())]);
     }
 
     #[test]

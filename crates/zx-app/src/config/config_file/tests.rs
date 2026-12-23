@@ -59,15 +59,15 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     fields.insert("top_k".into(), serde_json::json!(5));
     let provider = &config.provider;
     let openai = openai_config(&provider.options, config.reasoning).unwrap();
-    assert_eq!(openai.base_url, "http://localhost:8000/v1");
+    assert_eq!(openai.http.base_url, "http://localhost:8000/v1");
     assert_eq!(provider.api_key.as_deref(), Some("sk-local"));
     assert_eq!(openai.body.system_updates, SystemUpdates::Inline);
     assert_eq!(openai.body.reasoning_format, ReasoningFormat::Thinking);
     assert_eq!(openai.body.max_tokens_field, MaxTokensField::MaxCompletionTokens);
     assert!(openai.body.fill_missing_reasoning && openai.body.prompt_cache_key);
     assert_eq!(openai.body.extra_fields, fields);
-    assert_eq!(openai.headers, [("X-Route".to_string(), "eu".to_string())]);
-    assert_eq!(openai.idle_timeout, Duration::from_secs(15));
+    assert_eq!(openai.http.headers, [("X-Route".to_string(), "eu".to_string())]);
+    assert_eq!(openai.http.idle_timeout, Duration::from_secs(15));
     assert_eq!(provider.retry.max_retries, 0);
     assert_eq!(config.approval_timeout, Duration::from_secs(60));
 }

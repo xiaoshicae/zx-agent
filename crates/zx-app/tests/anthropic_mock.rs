@@ -14,14 +14,13 @@ use zx_testing::{RunnerSetup, config, fast_retry};
 
 /// 用 key `test-key` 与 `server` 通信的 provider 的设置。
 fn settings(server: &MockServer) -> AnthropicConfig {
-    AnthropicConfig {
-        // 假服务器响应任何路径；provider 会在地址后加上 `/v1/messages`。
-        base_url: server.base_url.trim_end_matches("/v1").to_string(),
-        api_key: "test-key".into(),
-        proxy: Proxy::Direct,
-        idle_timeout: Duration::from_secs(10),
-        ..AnthropicConfig::default()
-    }
+    let mut settings = AnthropicConfig::default();
+    // 假服务器响应任何路径；provider 会在地址后加上 `/v1/messages`。
+    settings.http.base_url = server.base_url.trim_end_matches("/v1").to_string();
+    settings.http.api_key = "test-key".into();
+    settings.http.proxy = Proxy::Direct;
+    settings.http.idle_timeout = Duration::from_secs(10);
+    settings
 }
 
 /// 一个 runner，其 Anthropic provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。

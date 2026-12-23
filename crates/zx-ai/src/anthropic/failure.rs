@@ -7,12 +7,11 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::anthropic::config::AnthropicConfig;
 use crate::http::failure::{
     diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message, unstreamed_failure,
 };
 use crate::provider::Failure;
-use crate::{ProviderError, ProviderErrorKind};
+use crate::{HttpSettings, ProviderError, ProviderErrorKind};
 
 /// 请求超出模型上下文窗口的措辞，用于错误类型没有说明这一点的无效请求。
 const OVERFLOW_TEXT: &[&str] = &[
@@ -28,10 +27,10 @@ const SPEND_CAP: &str = "enforced_spend_limit_reached";
 
 /// 带错误状态的响应的失败，种类由状态码与错误类型决定（[`of_status`]），达到支出上限时为拒绝访问，
 /// 并带上服务端的 Retry-After 提示。无法读取的响应体只是少了文字；种类仍由状态码决定。
-pub(crate) async fn http_failure(response: reqwest::Response, config: &AnthropicConfig) -> Failure {
+pub(crate) async fn http_failure(response: reqwest::Response, settings: &HttpSettings) -> Failure {
     let status = response.status().as_u16();
     let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
-    let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
+    let bytes = diagnostic_body(response, settings).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
     let error = body.as_ref().and_then(error_object);
     let code = error.and_then(error_type);
@@ -55,8 +54,8 @@ pub(crate) async fn http_failure(response: reqwest::Response, config: &Anthropic
 }
 
 /// 成功状态下的 JSON 响应体说明了什么：它的错误，没有时说明服务端没有以流式回应。
-pub(crate) async fn json_body_failure(response: reqwest::Response, config: &AnthropicConfig) -> Failure {
-    let bytes = diagnostic_body(response, config.idle_timeout, config.max_response_bytes).await;
+pub(crate) async fn json_body_failure(response: reqwest::Response, settings: &HttpSettings) -> Failure {
+    let bytes = diagnostic_body(response, settings).await;
     let body = serde_json::from_slice::<Value>(&bytes).ok();
     if let Some(error) = body.as_ref().and_then(error_object) {
         return provider_failure(error);

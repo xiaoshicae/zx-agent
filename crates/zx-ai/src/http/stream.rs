@@ -4,10 +4,10 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::ProviderErrorKind;
 use crate::http::failure::transport_failure;
 use crate::http::sse::SseParser;
 use crate::provider::Failure;
+use crate::{HttpSettings, ProviderErrorKind};
 
 /// 流式响应中每个事件的数据，按顺序，在调用方索取时读取。
 pub struct SseEvents {
@@ -23,19 +23,13 @@ pub struct SseEvents {
 }
 
 impl SseEvents {
-    /// `response` 的事件：响应体总共最多 `max_response_bytes`，每个事件最多 `max_sse_event_bytes`，
-    /// 无数据的间隔不超过 `idle_timeout`。
-    pub fn new(
-        response: reqwest::Response,
-        idle_timeout: Duration,
-        max_response_bytes: usize,
-        max_sse_event_bytes: usize,
-    ) -> Self {
+    /// `response` 的事件，在 `settings` 的字节上限与空闲超时之内。
+    pub fn new(response: reqwest::Response, settings: &HttpSettings) -> Self {
         Self {
             response,
-            parser: SseParser::new(max_sse_event_bytes),
-            idle_timeout,
-            max_response_bytes,
+            parser: SseParser::new(settings.max_sse_event_bytes),
+            idle_timeout: settings.idle_timeout,
+            max_response_bytes: settings.max_response_bytes,
             received_bytes: 0,
             ready: VecDeque::new(),
             ended: false,

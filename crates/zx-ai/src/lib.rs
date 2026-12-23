@@ -47,6 +47,8 @@ mod system_prompt;
 mod usage;
 
 pub use self::error::{ProviderError, ProviderErrorKind};
+#[cfg(feature = "http")]
+pub use self::http::settings::HttpSettings;
 pub use self::message::{
     AssistantMessage, ContentBlock, Image, InputTransformation, Message, Role, StopReason, ToolCall, ToolResultMessage,
     UserMessage, UserMessageKind,

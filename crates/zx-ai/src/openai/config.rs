@@ -1,16 +1,13 @@
 //! provider 的设置及其检查：连接到哪里、如何认证、请求如何写。
 
 use std::fmt;
-use std::time::Duration;
 
 use serde::de::IntoDeserializer;
 use serde::de::value::{Error as NameError, StrDeserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::http::settings::{check_base_url, check_headers, check_limits, check_provider_name};
-use crate::http::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_SSE_EVENT_BYTES};
-use crate::{ApiKey, Proxy};
+use crate::HttpSettings;
 
 /// 由 provider 自己设置的请求体字段，[`BodyOptions::extra_fields`] 不能替换它们。输出 token
 /// 上限的两个名字（[`MaxTokensField`]）都归 provider 设置：一个请求只带其中一个。
@@ -24,77 +21,29 @@ pub(crate) const RESERVED_FIELDS: [&str; 7] = [
     "max_completion_tokens",
 ];
 
-/// OpenAI 兼容服务端的连接设置。Debug 输出隐去 API key。
-#[derive(Clone)]
+/// OpenAI 兼容服务端的设置。
+#[derive(Clone, Debug)]
 pub struct OpenAiConfig {
-    /// 不含 `/chat/completions` 的基础 URL，例如 `https://api.openai.com/v1`：以路径结尾的 http 或
-    /// https 地址，不带查询或片段。
-    pub base_url: String,
-    /// bearer token，固定的或每次请求前索取的。本地服务端常常不需要。
-    pub api_key: ApiKey,
-    /// 加到每个请求上的头部，例如网关的路由头。拒绝 `Authorization`：key 经 `api_key` 给出。
-    /// 头部的名字与值都不记录在会话中。
-    pub headers: Vec<(String, String)>,
-    /// 记录在 assistant 消息上以及随每个请求记录的名字；不能为空白。thinking 只发回给同名、
-    /// 同模型的回答，所以另一种协议的 provider 需要另一个名字。
-    pub provider_name: String,
-    /// 请求每一步的最长等待：从来源取 key、响应头部、每个流分块，以及错误响应的响应体。
-    pub idle_timeout: Duration,
-    /// 请求如何访问网络：默认经环境中的代理。
-    pub proxy: Proxy,
-    /// 每个请求的流式响应最多的原始字节数。
-    pub max_response_bytes: usize,
-    /// 单个 SSE 事件最多的字节数，含分帧。
-    pub max_sse_event_bytes: usize,
-    /// 请求体如何写：这些设置中会话随每个请求记录的唯一部分。
+    /// 怎样连接服务端：`/chat/completions` 接在基础 URL 后面，key 作为 bearer token 发送。
+    pub http: HttpSettings,
+    /// 请求体如何写：会话随每个请求记录的唯一部分。
     pub body: BodyOptions,
 }
 
 impl Default for OpenAiConfig {
     fn default() -> Self {
         Self {
-            base_url: "https://api.openai.com/v1".to_string(),
-            api_key: ApiKey::None,
-            headers: Vec::new(),
-            provider_name: "openai-compatible".to_string(),
-            idle_timeout: Duration::from_secs(120),
-            proxy: Proxy::default(),
-            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
-            max_sse_event_bytes: DEFAULT_MAX_SSE_EVENT_BYTES,
+            http: HttpSettings::new("openai-compatible", "https://api.openai.com/v1"),
             body: BodyOptions::default(),
         }
     }
 }
 
 impl OpenAiConfig {
-    /// 检查设置。出错的情形：空白的 provider 名字、请求无法发往的地址、为零的字节预算或超时、
-    /// provider 自己设置的额外字段，以及客户端无法发送的头部。
+    /// 检查设置：连接的设置（[`HttpSettings`]），以及 provider 自己设置的额外字段。
     pub(crate) fn check(&self) -> anyhow::Result<()> {
-        check_provider_name(&self.provider_name)?;
-        check_base_url(&self.base_url)?;
-        check_limits(self.idle_timeout, self.max_response_bytes, self.max_sse_event_bytes)?;
-        self.body.check()?;
-        check_headers(&self.headers, "Authorization")
-    }
-}
-
-impl fmt::Debug for OpenAiConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Debug 输出可能进入日志与 panic 消息；key 不能。
-        f.debug_struct("OpenAiConfig")
-            .field("base_url", &self.base_url)
-            .field("api_key", &self.api_key)
-            .field(
-                "headers",
-                &self.headers.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
-            )
-            .field("provider_name", &self.provider_name)
-            .field("idle_timeout", &self.idle_timeout)
-            .field("proxy", &self.proxy)
-            .field("max_response_bytes", &self.max_response_bytes)
-            .field("max_sse_event_bytes", &self.max_sse_event_bytes)
-            .field("body", &self.body)
-            .finish()
+        self.http.check("Authorization")?;
+        self.body.check()
     }
 }
 
@@ -272,48 +221,10 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_never_contains_the_api_key() {
-        let config = OpenAiConfig {
-            api_key: ApiKey::fixed("sk-debug-secret"),
-            ..OpenAiConfig::default()
-        };
-        let debug = format!("{config:?}");
-        assert!(!debug.contains("sk-debug-secret"), "{debug}");
-        assert!(debug.contains("[REDACTED]"), "{debug}");
-    }
-
-    #[test]
-    fn building_the_provider_runs_the_shared_checks_of_its_settings() {
-        for config in [
-            OpenAiConfig {
-                base_url: "ftp://example.com".into(),
-                ..OpenAiConfig::default()
-            },
-            OpenAiConfig {
-                idle_timeout: Duration::ZERO,
-                ..OpenAiConfig::default()
-            },
-            OpenAiConfig {
-                headers: vec![("bad name".into(), "x".into())],
-                ..OpenAiConfig::default()
-            },
-            OpenAiConfig {
-                provider_name: " ".into(),
-                ..OpenAiConfig::default()
-            },
-        ] {
-            assert!(OpenAiCompatible::new(config).is_err());
-        }
-    }
-
-    #[test]
-    fn the_authorization_header_comes_from_the_api_key() {
-        let error = OpenAiCompatible::new(OpenAiConfig {
-            headers: vec![("Authorization".into(), "Bearer x".into())],
-            ..OpenAiConfig::default()
-        })
-        .err()
-        .expect("the header is refused");
+    fn building_the_provider_checks_its_settings() {
+        let mut config = OpenAiConfig::default();
+        config.http.headers = vec![("Authorization".into(), "Bearer x".into())];
+        let error = OpenAiCompatible::new(config).err().expect("the header is refused");
         assert!(error.to_string().contains("Authorization"), "{error}");
     }
 

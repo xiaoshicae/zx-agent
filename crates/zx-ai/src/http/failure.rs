@@ -2,12 +2,12 @@
 //! 日期读取（pi: provider-retry.ts）；以及连接的失败与不以流式回应的服务端的失败。状态码、
 //! 错误码或措辞属于哪一种失败，由各 provider 判断。
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use zx_util::text::clip;
 
-use crate::ProviderErrorKind;
 use crate::provider::Failure;
+use crate::{HttpSettings, ProviderErrorKind};
 
 /// 错误响应体只补充诊断细节；它占用的内存不应取决于服务端。
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
@@ -68,15 +68,11 @@ pub fn excerpt(text: &str) -> String {
     clip(text.trim(), MAX_ERROR_EXCERPT_CHARS)
 }
 
-/// 只为说明失败而读取的响应体的开头部分，读取限于 `idle_timeout` 与 provider 的
-/// `max_response_bytes` 之内。不能及时读完的响应体只是少了说明，所以按空读取。
-pub async fn diagnostic_body(
-    response: reqwest::Response,
-    idle_timeout: Duration,
-    max_response_bytes: usize,
-) -> Vec<u8> {
-    let read = read_error_body(response, MAX_ERROR_BODY_BYTES.min(max_response_bytes));
-    match tokio::time::timeout(idle_timeout, read).await {
+/// 只为说明失败而读取的响应体的开头部分，读取限于 `settings` 的空闲超时与字节上限之内。
+/// 不能及时读完的响应体只是少了说明，所以按空读取。
+pub async fn diagnostic_body(response: reqwest::Response, settings: &HttpSettings) -> Vec<u8> {
+    let read = read_error_body(response, MAX_ERROR_BODY_BYTES.min(settings.max_response_bytes));
+    match tokio::time::timeout(settings.idle_timeout, read).await {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) | Err(_) => Vec::new(),
     }
@@ -270,7 +266,7 @@ mod tests {
     #[test]
     fn retry_after_hints_are_read_as_milliseconds_seconds_or_a_date() {
         use reqwest::header::{HeaderMap, HeaderValue};
-        let now = UNIX_EPOCH + Duration::from_secs(784_111_777);
+        let now = UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
         let headers = |name: &str, value: &str| {
             let mut headers = HeaderMap::new();
             headers.insert(
