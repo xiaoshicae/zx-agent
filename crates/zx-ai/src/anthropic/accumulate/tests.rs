@@ -3,13 +3,7 @@ use serde_json::json;
 use super::*;
 
 fn apply_all(acc: &mut Accumulator, events: &[Value]) -> Vec<Delta> {
-    events
-        .iter()
-        .flat_map(|event| {
-            acc.apply(event)
-                .unwrap_or_else(|failure| panic!("{failure:?} at {event}"))
-        })
-        .collect()
+    events.iter().flat_map(|event| acc.apply(event)).collect()
 }
 
 fn ended(reason: &str) -> Value {
@@ -170,8 +164,7 @@ fn a_server_tools_block_is_not_kept() {
 /// 以 `reason` 结束、`stop_details` 为 `details` 的响应的结果。
 fn outcome(reason: &str, details: &Value) -> Result<StopReason, Failure> {
     let mut acc = Accumulator::new("anthropic", "m");
-    acc.apply(&json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_details": details}}))
-        .unwrap_or_else(|failure| panic!("{failure:?}"));
+    acc.apply(&json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_details": details}}));
     acc.outcome()
 }
 
@@ -303,13 +296,4 @@ fn a_stream_without_a_stop_reason_broke_off() {
 #[test]
 fn a_failed_answer_keeps_what_streamed() {
     assert_eq!(cut_off_text().answer().text(), "par");
-}
-
-#[test]
-fn an_error_event_fails_the_response_as_its_type() {
-    let error = json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
-    let Failure::Error { provider_error, .. } = cut_off_text().apply(&error).unwrap_err() else {
-        panic!("an error event fails the response");
-    };
-    assert_eq!(provider_error.kind, ProviderErrorKind::Unavailable);
 }

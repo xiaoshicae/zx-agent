@@ -22,10 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use self::accumulate::Accumulator;
 pub use self::config::{BodyOptions, MaxTokensField, OpenAiConfig, ReasoningFormat, SystemUpdates};
-use self::failure::{error_object, http_failure, json_body_failure, provider_failure};
+use self::failure::failure;
 pub use self::request::replay_body;
 use crate::http::client::provider_client;
-use crate::http::failure::answers_json;
+use crate::http::failure::{ErrorReport, answers_json};
 use crate::http::request::{resolve_api_key, send};
 use crate::http::stream::SseEvents;
 use crate::provider::{EventSender, Failure, end, event_channel, send_event};
@@ -91,11 +91,8 @@ impl OpenAiCompatible {
     ) -> Result<StopReason, Failure> {
         let http = &self.config.http;
         let response = self.send(request).await?;
-        if !response.status().is_success() {
-            return Err(http_failure(response, http).await);
-        }
-        if answers_json(&response) {
-            return Err(json_body_failure(response, http).await);
+        if !response.status().is_success() || answers_json(&response) {
+            return Err(failure(ErrorReport::read(response, http).await?));
         }
         send_event(tx, StreamEvent::Start).await?;
         let mut events = SseEvents::new(response, http);
@@ -134,8 +131,8 @@ async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) ->
     }
     let chunk: Value = serde_json::from_str(data)
         .map_err(|error| Failure::error(ProviderErrorKind::Protocol, format!("invalid stream chunk: {error}")))?;
-    if let Some(error) = error_object(&chunk) {
-        return Err(provider_failure(error));
+    if let Some(report) = ErrorReport::in_body(&chunk) {
+        return Err(failure(report));
     }
     for delta in acc.apply(&chunk) {
         send_event(tx, StreamEvent::Delta(delta)).await?;

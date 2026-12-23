@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use zx_util::time::now_ms;
 
-use crate::openai::failure::kind;
+use crate::openai::failure::of_finish_reason;
 use crate::provider::Failure;
 use crate::{AssistantMessage, ContentBlock, Delta, ProviderError, ProviderErrorKind, StopReason, ToolCall, Usage};
 
@@ -234,7 +234,7 @@ impl Accumulator {
     }
 
     /// 回答停止的原因，或它为什么算失败：只有已知的结束方式算成功，其他任何值都说明服务端中断或拒绝了
-    /// 回答，这是 [`kind::of_finish_reason`] 给出的那一种失败，以该原因为错误码。没有结束原因就结束的流是
+    /// 回答，这是 [`of_finish_reason`] 给出的那一种失败，以该原因为错误码。没有结束原因就结束的流是
     /// 中途断开了，例如被网关或代理切断。
     pub(crate) fn outcome(&self) -> Result<StopReason, Failure> {
         let Some(reason) = self.finish_reason.as_deref() else {
@@ -255,7 +255,7 @@ impl Accumulator {
         };
         let provider_error = ProviderError {
             code: Some(reason.to_string()),
-            ..kind::of_finish_reason(reason).into()
+            ..of_finish_reason(reason).into()
         };
         Err(Failure::error(provider_error, error))
     }

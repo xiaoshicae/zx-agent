@@ -270,6 +270,25 @@ async fn a_stream_that_ends_without_a_stop_reason_broke_off_and_is_tried_again()
 }
 
 #[tokio::test]
+async fn an_error_event_fails_the_request_as_its_type() {
+    let error = json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
+    let server = MockServer::start(vec![answer(vec![started(), text(0, "partial"), vec![error]])]).await;
+    let (runner, _) = setup(&server).build().await;
+
+    let report = runner.run("check").await;
+
+    assert_eq!(report.outcome, RunOutcome::Failed);
+    assert_eq!(report.final_text, "partial");
+    assert_eq!(
+        runner.provider_error(),
+        ProviderError {
+            code: Some("overloaded_error".into()),
+            ..ProviderError::from(ProviderErrorKind::Unavailable)
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_refusal_fails_the_run_as_refused() {
     let server = MockServer::start(vec![Reply::Sse(vec![
         started()[0].clone(),

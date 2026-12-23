@@ -1,17 +1,9 @@
-//! 请求在 Messages API 如何失败：错误状态、响应体与流事件所报告的失败，以及按 API 的状态码、
-//! 错误类型与措辞判断每种失败属于哪一种（[`ProviderErrorKind`]）。内核只依据种类行事，所以 API
-//! 的错误类型只在这里出现，别处都不知道；每个 HTTP provider 共用的部分，例如传输层的失败与
-//! Retry-After 提示，在 `crate::http::failure` 中。
+//! 请求在 Messages API 如何失败：按 API 的状态码、错误类型与措辞判断它报告的失败属于哪一种
+//! （[`ProviderErrorKind`]）。内核只依据种类行事，所以 API 的错误类型只在这里出现，别处都不知道。
 
-use std::time::SystemTime;
-
-use serde_json::Value;
-
-use crate::http::failure::{
-    diagnostic_body, error_object_message, excerpt, retry_after_ms, status_message, unstreamed_failure,
-};
+use crate::ProviderErrorKind;
+use crate::http::failure::ErrorReport;
 use crate::provider::Failure;
-use crate::{HttpSettings, ProviderError, ProviderErrorKind};
 
 /// 请求超出模型上下文窗口的措辞，用于错误类型没有说明这一点的无效请求。
 const OVERFLOW_TEXT: &[&str] = &[
@@ -25,71 +17,18 @@ const OVERFLOW_TEXT: &[&str] = &[
 /// 在恢复访问之前再请求也会失败。
 const SPEND_CAP: &str = "enforced_spend_limit_reached";
 
-/// 带错误状态的响应的失败，种类由状态码与错误类型决定（[`of_status`]），达到支出上限时为拒绝访问，
-/// 并带上服务端的 Retry-After 提示。无法读取的响应体只是少了文字；种类仍由状态码决定。
-pub(crate) async fn http_failure(response: reqwest::Response, settings: &HttpSettings) -> Failure {
-    let status = response.status().as_u16();
-    let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
-    let bytes = diagnostic_body(response, settings).await;
-    let body = serde_json::from_slice::<Value>(&bytes).ok();
-    let error = body.as_ref().and_then(error_object);
-    let code = error.and_then(error_type);
-    let text = error
-        .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
-        .map_or_else(|| String::from_utf8_lossy(&bytes).into_owned(), str::to_string);
-    let text = excerpt(&text);
-    let kind = if reached_spend_cap(error) {
+/// `report` 所说的失败：错误码是错误对象的 `type`，达到支出上限时为拒绝访问。
+pub(crate) fn failure(report: ErrorReport) -> Failure {
+    let code = report.error["type"].as_str().map(str::to_string);
+    let kind = if report.error["details"]["error_code"] == SPEND_CAP {
         ProviderErrorKind::AccessDenied
     } else {
-        of_status(status, code.as_deref(), &text)
+        match report.status {
+            Some(status) => of_status(status, code.as_deref(), &report.text),
+            None => of_error(code.as_deref(), &report.text),
+        }
     };
-    let provider_error = ProviderError {
-        kind,
-        status: Some(status),
-        code,
-        retry_after_ms,
-    };
-    Failure::error(provider_error, status_message(status, &text))
-}
-
-/// 成功状态下的 JSON 响应体说明了什么：它的错误，没有时说明服务端没有以流式回应。
-pub(crate) async fn json_body_failure(response: reqwest::Response, settings: &HttpSettings) -> Failure {
-    let bytes = diagnostic_body(response, settings).await;
-    let body = serde_json::from_slice::<Value>(&bytes).ok();
-    if let Some(error) = body.as_ref().and_then(error_object) {
-        return provider_failure(error);
-    }
-    unstreamed_failure(&bytes)
-}
-
-/// 响应体中的错误对象，如果有的话。
-fn error_object(body: &Value) -> Option<&Value> {
-    body.get("error").filter(|error| error.is_object())
-}
-
-/// 错误（来自流中的 `error` 事件或 JSON 响应体）报告的失败，种类由其类型决定（[`of_error`]）。
-pub(crate) fn provider_failure(error: &Value) -> Failure {
-    let code = error_type(error);
-    let text = error
-        .get("message")
-        .and_then(Value::as_str)
-        .map_or_else(|| error.to_string(), str::to_string);
-    let text = excerpt(&text);
-    let kind = of_error(code.as_deref(), &text);
-    Failure::error(ProviderError { code, ..kind.into() }, error_object_message(&text))
-}
-
-fn error_type(error: &Value) -> Option<String> {
-    error.get("type").and_then(Value::as_str).map(str::to_string)
-}
-
-/// 错误对象 `error` 是否说明达到了支出上限（[`SPEND_CAP`]）。
-fn reached_spend_cap(error: Option<&Value>) -> bool {
-    error
-        .and_then(|error| error.pointer("/details/error_code"))
-        .and_then(Value::as_str)
-        == Some(SPEND_CAP)
+    report.into_failure(kind, code)
 }
 
 /// 响应的状态码所说明的失败种类，状态码本身说明不了时再看错误类型与措辞：529 即 API 过载，属于 5xx
@@ -162,12 +101,23 @@ mod tests {
         let Failure::Error {
             provider_error,
             error_message,
-        } = provider_failure(&json!({"type": "overloaded_error", "message": "Overloaded"}))
+        } = failure(
+            ErrorReport::in_body(&json!({"error": {"type": "overloaded_error", "message": "Overloaded"}})).unwrap(),
+        )
         else {
             panic!("expected an error");
         };
         assert_eq!(provider_error.kind, ProviderErrorKind::Unavailable);
         assert_eq!(provider_error.code.as_deref(), Some("overloaded_error"));
         assert_eq!(error_message, "provider error: Overloaded");
+    }
+
+    #[test]
+    fn a_spend_cap_reported_in_the_stream_denies_access_like_one_in_a_status() {
+        let event = json!({"error": {"type": "rate_limit_error", "details": {"error_code": SPEND_CAP}}});
+        let Failure::Error { provider_error, .. } = failure(ErrorReport::in_body(&event).unwrap()) else {
+            panic!("expected an error");
+        };
+        assert_eq!(provider_error.kind, ProviderErrorKind::AccessDenied);
     }
 }

@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use serde_json::Value;
 use zx_util::time::now_ms;
 
-use crate::anthropic::failure::provider_failure;
 use crate::anthropic::request::REDACTED;
 use crate::provider::Failure;
 use crate::{
@@ -67,8 +66,8 @@ impl Accumulator {
         }
     }
 
-    /// 应用流中的一个事件，返回要转发的增量。`error` 事件使响应失败；API 后来新增类型的事件跳过。
-    pub(crate) fn apply(&mut self, event: &Value) -> Result<Vec<Delta>, Failure> {
+    /// 应用流中的一个事件，返回要转发的增量。`error` 事件由调用方识别；API 后来新增类型的事件跳过。
+    pub(crate) fn apply(&mut self, event: &Value) -> Vec<Delta> {
         let mut deltas = Vec::new();
         match event["type"].as_str() {
             Some("message_start") => self.start(&event["message"]),
@@ -81,11 +80,10 @@ impl Accumulator {
                 self.apply_usage(&event["usage"]);
                 self.apply_transformations(&event["input_transformations"]);
             }
-            Some("error") => return Err(provider_failure(&event["error"])),
             // `content_block_stop`、`message_stop` 与 `ping` 在这里不改变任何东西。
             _ => {}
         }
-        Ok(deltas)
+        deltas
     }
 
     fn start(&mut self, message: &Value) {
