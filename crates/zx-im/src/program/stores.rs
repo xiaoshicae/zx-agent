@@ -15,7 +15,7 @@ use zx_util::stdio::eprint_line;
 use super::config_file::SessionsIn;
 use crate::backlog::BacklogFiles;
 #[cfg(feature = "postgres")]
-use crate::postgres::{self, Database, Pace, PostgresSessions};
+use crate::postgres::{self, Database, Pace};
 use crate::server::StatusFiles;
 use crate::{Backlog, StatusStore, UsageStore};
 
@@ -72,9 +72,9 @@ fn in_directory(dir: &Path) -> Result<Stores> {
 /// 连接串为 `url` 的 Postgres 中的各存储，缺少的表会被建好。
 #[cfg(feature = "postgres")]
 async fn in_postgres(url: &str) -> Result<Stores> {
-    let database = Database::open(connection(url)?).await.map_err(anyhow::Error::msg)?;
+    let database = Database::connect(connection(url)?).await.map_err(anyhow::Error::msg)?;
     Ok(Stores {
-        place: SessionPlace::from_store(Arc::new(PostgresSessions::new(Arc::clone(&database)))),
+        place: SessionPlace::from_store(database.clone()),
         statuses: database.clone(),
         backlog: database.clone(),
         usage_store: Some(database.clone()),

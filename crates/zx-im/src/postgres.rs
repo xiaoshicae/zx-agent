@@ -38,7 +38,6 @@ use tokio_postgres::{Client, Config, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 pub(crate) use self::leader::{Pace, lead};
-pub(crate) use self::sessions::PostgresSessions;
 
 /// 连接最多可用的时长。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,7 +56,7 @@ pub(crate) struct Database {
 
 /// 语句失败的原因。
 #[derive(Debug)]
-pub(crate) enum Failure {
+enum Failure {
     /// 已有键相同的行：这条语句本会覆盖它。
     Duplicate,
     /// 其他错误，以运维人员读到的形式表示。
@@ -97,7 +96,7 @@ impl Database {
     /// 按 `config` 连接，并创建缺少的表。TLS 按其 `sslmode`，使用系统的信任库。
     ///
     /// 数据库连不上或拒绝凭据，以及表的版本是本程序不认识的时失败。
-    pub(crate) async fn open(mut config: Config) -> Result<Arc<Self>, String> {
+    pub(crate) async fn connect(mut config: Config) -> Result<Arc<Self>, String> {
         config.connect_timeout(CONNECT_TIMEOUT);
         let database = Arc::new(Self {
             config,
@@ -117,7 +116,7 @@ impl Database {
     /// 执行 `statement`（某个存储的写入），参数为 `params`，最后加上本进程为主的任期，语句用
     /// `zx_im_fence($n)` 检查它，`n` 为 `params` 的个数加一；返回它改动的行数。
     /// 本进程还没有成为主，或现在由另一个副本为主时报错。
-    pub(crate) async fn write(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
+    async fn write(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
         let term = self
             .term
             .get()
@@ -135,7 +134,7 @@ impl Database {
     }
 
     /// 以 `params` 执行 `statement`：返回它改动的行数。
-    pub(crate) async fn execute(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
+    async fn execute(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
         timed(async {
             let client = self.client().await?;
             Ok(client.execute(statement, params).await?)
@@ -144,7 +143,7 @@ impl Database {
     }
 
     /// 以 `params` 执行 `statement`：返回它返回的行。
-    pub(crate) async fn query(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Failure> {
+    async fn query(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Failure> {
         timed(async {
             let client = self.client().await?;
             Ok(client.query(statement, params).await?)

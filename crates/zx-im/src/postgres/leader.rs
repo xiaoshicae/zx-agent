@@ -20,8 +20,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// 另一个副本为主时，本副本尝试成为主的频率；以及主核对自己仍然为主的频率。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pace {
-    pub(crate) try_every: Duration,
-    pub(crate) check_every: Duration,
+    try_every: Duration,
+    check_every: Duration,
 }
 
 impl Default for Pace {

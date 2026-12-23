@@ -1,8 +1,6 @@
 //! 对话的会话：每个会话在 `zx_im_sessions` 里有一行头部，每条记录在 `zx_im_records` 里占一行，
 //! 以会话和它的 `seq` 为键，这样两个写入者中后追加同一个 `seq` 的那个失败，而不是让会话分叉。
 
-use std::sync::Arc;
-
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use tokio_postgres::Row;
@@ -12,31 +10,10 @@ use zx_core::transcript::{
 
 use super::{Database, Failure, bigint};
 
-/// 存在数据库里的会话。
-pub(crate) struct PostgresSessions {
-    database: Arc<Database>,
-}
-
-impl PostgresSessions {
-    pub(crate) fn new(database: Arc<Database>) -> Self {
-        Self { database }
-    }
-
-    /// 所存的会话 `id`：它的头部和按顺序排列的记录。
-    async fn load(&self, id: &str) -> Result<LoadedTranscript> {
-        let headers = self
-            .database
-            .query("SELECT header FROM zx_im_sessions WHERE id = $1", &[&id])
-            .await
-            .map_err(|failure| anyhow!("cannot read session {id}: {failure}"))?;
-        let row = headers.first().ok_or_else(|| anyhow!("no session {id}"))?;
-        self.with_records(id, header_of(row, 0)?).await
-    }
-
+impl Database {
     /// 头部为 `header` 的会话 `id`，连同按顺序排列的记录。
     async fn with_records(&self, id: &str, header: TranscriptHeader) -> Result<LoadedTranscript> {
         let rows = self
-            .database
             .query(
                 "SELECT record FROM zx_im_records WHERE session_id = $1 ORDER BY seq",
                 &[&id],
@@ -56,11 +33,10 @@ impl PostgresSessions {
     }
 
     /// `query` 要的那些会话的 ID 与头部，不管它的数量上限。
-    async fn matching(&self, query: &TranscriptQuery) -> Result<Vec<Row>> {
+    async fn sessions_matching(&self, query: &TranscriptQuery) -> Result<Vec<Row>> {
         let cwd = query.cwd.as_ref().map(|cwd| cwd.display().to_string());
         let labels = serde_json::to_string(&query.labels)?;
         let rows = self
-            .database
             .query(
                 "SELECT id, header FROM zx_im_sessions \
                  WHERE ($1::text IS NULL OR cwd = $1) AND labels @> $2::text::jsonb",
@@ -73,12 +49,11 @@ impl PostgresSessions {
 }
 
 #[async_trait]
-impl TranscriptStore for PostgresSessions {
+impl TranscriptStore for Database {
     async fn create(&self, header: &TranscriptHeader) -> Result<()> {
         let text = serde_json::to_string(header)?;
         let labels = serde_json::to_string(&header.labels)?;
         let created = self
-            .database
             .write(
                 "INSERT INTO zx_im_sessions (id, header, cwd, labels) \
                  SELECT $1::text, $2::text, $3::text, $4::text::jsonb WHERE zx_im_fence($5)",
@@ -94,13 +69,12 @@ impl TranscriptStore for PostgresSessions {
 
     /// 第二个写入者也能打开它：两者中后追加同一个 `seq` 的那个失败。
     async fn open(&self, id: &str) -> Result<LoadedTranscript> {
-        self.load(id).await
+        self.read(id).await
     }
 
     async fn append(&self, id: &str, seq: u64, json: &str) -> Result<()> {
         let number = bigint(seq, "the record number").map_err(|failure| anyhow!("{failure}"))?;
         let appended = self
-            .database
             .write(
                 "INSERT INTO zx_im_records (session_id, seq, record) \
                  SELECT $1::text, $2::bigint, $3::text WHERE zx_im_fence($4)",
@@ -118,18 +92,23 @@ impl TranscriptStore for PostgresSessions {
     fn close(&self, _id: &str) {}
 
     async fn read(&self, id: &str) -> Result<LoadedTranscript> {
-        self.load(id).await
+        let headers = self
+            .query("SELECT header FROM zx_im_sessions WHERE id = $1", &[&id])
+            .await
+            .map_err(|failure| anyhow!("cannot read session {id}: {failure}"))?;
+        let row = headers.first().ok_or_else(|| anyhow!("no session {id}"))?;
+        self.with_records(id, header_of(row, 0)?).await
     }
 
     async fn headers(&self, query: &TranscriptQuery) -> Result<Vec<TranscriptHeader>> {
-        let rows = self.matching(query).await?;
+        let rows = self.sessions_matching(query).await?;
         // 读不出的头部被略去；列出时会报告它。
         let headers = rows.iter().filter_map(|row| header_of(row, 1).ok()).collect();
         Ok(query.arrange_headers(headers))
     }
 
     async fn list(&self, query: &TranscriptQuery) -> Result<TranscriptList> {
-        let rows = self.matching(query).await?;
+        let rows = self.sessions_matching(query).await?;
         let mut loaded = Vec::with_capacity(rows.len());
         let mut unreadable = Vec::new();
         for row in &rows {
@@ -176,10 +155,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_is_written_found_by_its_labels_and_opened_again() {
-        let Some(database) = leading().await else {
+        let Some(store) = leading().await else {
             return;
         };
-        let store = Arc::new(PostgresSessions::new(database));
         let header = header("/work", "ops");
         let id = header.id.clone();
         let mut session = Transcript::create(store.clone(), header.clone()).await.unwrap();
@@ -209,10 +187,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_of_another_format_is_left_out_of_the_headers_and_reported_by_a_listing() {
-        let Some(database) = leading().await else {
+        let Some(store) = leading().await else {
             return;
         };
-        let store = PostgresSessions::new(Arc::clone(&database));
         let current = header("/work", "ops");
         store.create(&current).await.unwrap();
         // 如同早先的程序写下的那样。
@@ -230,10 +207,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_is_created_once_and_a_second_writer_cannot_fork_it() {
-        let Some(database) = leading().await else {
+        let Some(store) = leading().await else {
             return;
         };
-        let store = Arc::new(PostgresSessions::new(database));
         let header = header("/work", "ops");
         let mut first = Transcript::create(store.clone(), header.clone()).await.unwrap();
         let error = store.create(&header).await.err().unwrap();
