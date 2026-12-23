@@ -66,7 +66,7 @@ pub(crate) fn describe_arguments(args: &Value) -> Vec<String> {
                 .collect();
             for (key, value) in fields {
                 if !shown.contains(&key.as_str()) {
-                    describe_value(key, value, &mut lines);
+                    describe_value(&visible(key), value, &mut lines);
                 }
             }
         }
@@ -75,6 +75,7 @@ pub(crate) fn describe_arguments(args: &Value) -> Vec<String> {
     lines
 }
 
+/// `value` 的各行，追加到 `lines`；`path` 指明它在参数中的位置，控制字符已经转义。
 fn describe_value(path: &str, value: &Value, lines: &mut Vec<String>) {
     match value {
         Value::String(text) if text.contains('\n') || text.chars().count() > INLINE_CHARS => {
@@ -97,7 +98,7 @@ fn describe_value(path: &str, value: &Value, lines: &mut Vec<String>) {
         Value::Object(fields) if fields.is_empty() => lines.push(format!("{path}: {{}}")),
         Value::Object(fields) => {
             for (key, item) in fields {
-                describe_value(&format!("{path}.{key}"), item, lines);
+                describe_value(&format!("{path}.{}", visible(key)), item, lines);
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => lines.push(format!("{path}: {value}")),
