@@ -5,7 +5,7 @@ use serde_json::json;
 use zx_core::input::{Input, PendingInput};
 use zx_core::transcript::{CustomMessage, CustomType};
 
-use crate::{ImageRef, MessageRef, SenderKind};
+use crate::{ImageRef, MessageRef, SenderKind, UserId};
 
 /// 记录人们所说、机器人未回答的内容的自定义消息的类型。
 const SAID_TYPE: &str = "im_message";
@@ -18,17 +18,11 @@ pub(super) struct Asked {
     pub(super) input: PendingInput,
     /// 提问的那条消息；从会话的队列收回的没有。
     pub(super) message: Option<MessageRef>,
+    /// 提问的同伴；人提的问没有。
+    pub(super) peer: Option<UserId>,
 }
 
 impl Asked {
-    /// 发送者的用户 ID。
-    pub(super) fn sender(&self) -> Option<&str> {
-        match self.input.input() {
-            Input::User { actor, .. } => actor.as_deref(),
-            Input::Custom(_) => None,
-        }
-    }
-
     /// 把几条消息合成一个提示词，带上所有图片，并持有每条消息原本持有的东西，直到会话记录下它；
     /// 回答是给最后一条消息的发送人的。
     pub(super) fn joined(asked: Vec<Self>) -> PendingInput {

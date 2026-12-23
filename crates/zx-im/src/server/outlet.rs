@@ -63,7 +63,11 @@ impl Opened {
         let mut asked = Vec::new();
         for input in queues.take_all() {
             match input.input() {
-                Input::User { .. } => asked.push(Asked { input, message: None }),
+                Input::User { .. } => asked.push(Asked {
+                    input,
+                    message: None,
+                    peer: None,
+                }),
                 Input::Custom(_) => queues.steer(input),
             }
         }

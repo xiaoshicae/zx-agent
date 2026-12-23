@@ -21,8 +21,9 @@ impl Worker {
                 let asked = Asked {
                     input: input.into(),
                     message: None,
+                    peer: None,
                 };
-                self.ask(asked, false).await;
+                self.ask(asked).await;
             }
             WorkerInput::Decision { user, approval, choice } => self.decide(user, approval, choice).await,
         }
@@ -45,10 +46,12 @@ impl Worker {
             receipt,
         } = incoming;
         let answer = self.answers(&message);
-        let by_peer = self.out.is_peer(&message.sender.0);
+        let peer = Some(&message.sender)
+            .filter(|sender| self.out.is_peer(&sender.0))
+            .cloned();
         // 命令是给人用的：同伴写的总是消息。
         if answer
-            && !by_peer
+            && peer.is_none()
             && let Some(command) = Command::parse(&message.text)
         {
             return self.obey(command).await;
@@ -72,7 +75,7 @@ impl Worker {
             return;
         };
         // 同伴说了什么，都不改变人的下一条消息是不是说给机器人的。
-        if !by_peer {
+        if peer.is_none() {
             self.answering = answer.then(|| message.sender.clone());
         }
         let hold = (permit, receipt);
@@ -92,13 +95,14 @@ impl Worker {
         let asked = Asked {
             input: PendingInput::held(input, hold),
             message: Some(posted),
+            peer,
         };
-        self.ask(asked, by_peer).await;
+        self.ask(asked).await;
     }
 
     /// 回答 `asked`：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
-    /// 同伴的消息（`by_peer`）等它结束后单独运行。
-    async fn ask(&mut self, asked: Asked, by_peer: bool) {
+    /// 同伴的消息等它结束后单独运行。
+    async fn ask(&mut self, asked: Asked) {
         let message = asked.message.clone();
         match &mut self.phase {
             Phase::Idle { open, .. } => {
@@ -107,7 +111,7 @@ impl Worker {
                 return self.begin(open).await;
             }
             Phase::Waiting { .. } => return self.asked.push(asked),
-            Phase::Running(running) if running.after == AfterRun::Continue && !by_peer => {
+            Phase::Running(running) if running.after == AfterRun::Continue && asked.peer.is_none() => {
                 running.open.session.queues().steer(asked.input);
             }
             // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
