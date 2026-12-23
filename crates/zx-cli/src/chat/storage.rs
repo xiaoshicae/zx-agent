@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use zx_app::{SessionPlace, resolve_cwd};
 use zx_core::transcript::{ListedTranscript, TranscriptList};
-use zx_util::stdio::eprint_line;
 
+use super::output::Output;
+use super::term::Tone;
 use crate::render::visible;
 use crate::session_file;
 
@@ -30,112 +31,79 @@ impl Storage {
     }
 }
 
-/// 对话开始时打开的会话。
-pub(super) enum First {
-    /// 要继续的会话，按 ID 指定：`--resume` 指明的那个、本目录最近的那个，或 `--session`
-    /// 的文件中已有的那个。
-    Resume(String),
-    /// 新会话。
-    Fresh,
-    /// 新会话，因为 `--resume` 在本目录中一个会话也没找到；显示的那一行会说明这一点。
-    NothingToResume(String),
-}
-
-impl First {
-    /// 继续之前的会话时要打开的会话。
-    pub(super) fn id(&self) -> Option<&str> {
-        match self {
-            Self::Resume(id) => Some(id),
-            Self::Fresh | Self::NothingToResume(_) => None,
-        }
+/// 命令行决定的对话保存位置，以及先继续其中哪个会话，按 ID；没有时新建一个。`cwd` 是命令行的工作目录。
+/// 解析器拒绝 `--no-session`、`--session` 与 `--resume` 中的任何两个同时出现。
+///
+/// - `no_session`：在内存中；
+/// - `session`：在这个文件中，继续其中的会话，或新建这个文件；
+/// - 否则在主目录的会话文件中：`resume` 继续在 `cwd` 中启动的会话，ID 以给出的值开头的那个，没有值时是
+///   最近的那个。
+pub(super) async fn opening(
+    no_session: bool,
+    session: Option<PathBuf>,
+    resume: Option<Option<String>>,
+    cwd: Option<&Path>,
+    output: &mut Output,
+) -> Result<(Storage, Option<String>)> {
+    if no_session {
+        let place = SessionPlace::memory();
+        return Ok((Storage { place, original: None }, None));
     }
-
-    /// 对话构建好后，关于这次选择要显示的一行。
-    pub(super) fn notice(&self) -> Option<String> {
-        match self {
-            Self::NothingToResume(line) => Some(line.clone()),
-            Self::Resume(_) | Self::Fresh => None,
-        }
+    if let Some(path) = session {
+        let (place, held) = session_file::open(&path, cwd).await?;
+        return Ok((
+            Storage {
+                place,
+                original: Some(path),
+            },
+            held,
+        ));
     }
-}
-
-/// 命令行指定的 chat 对话保存位置：`--no-session`、`--session` 与 `--resume` 互斥。
-pub(super) enum Keeping<'a> {
-    /// `--no-session`：在内存中。
-    Memory,
-    /// `--session`：在这个文件中，继续其中的会话。
-    File(PathBuf),
-    /// 在主目录的会话文件中；给出 `--resume` 时继续它指明的会话。
-    Home(Option<Resume<'a>>),
-}
-
-impl<'a> Keeping<'a> {
-    /// `--no-session`、`--session` 与 `--resume` 决定的对话保存位置。解析器拒绝 `--no-session`
-    /// 与另外两个中的任何一个同时出现，也拒绝 `--resume` 与 `--session` 同时出现。
-    pub(super) fn of(no_session: bool, session: Option<PathBuf>, resume: Option<&'a Option<String>>) -> Self {
-        match (no_session, session) {
-            (true, _) => Self::Memory,
-            (false, Some(path)) => Self::File(path),
-            (false, None) => Self::Home(resume.map(|id| id.as_deref().map_or(Resume::Latest, Resume::Prefix))),
-        }
-    }
-}
-
-/// `--resume` 要继续的会话，从在工作目录中启动的会话里选。
-pub(super) enum Resume<'a> {
-    /// 最近的那个。
-    Latest,
-    /// ID 以此开头的那个。
-    Prefix(&'a str),
-}
-
-/// 对话保存在哪里，以及先打开的会话：按 `keeping` 的指定，在命令行的工作目录 `cwd` 中。
-pub(super) async fn opening(keeping: Keeping<'_>, cwd: Option<&Path>) -> Result<(Storage, First)> {
-    let (place, original, first) = match keeping {
-        Keeping::Memory => (SessionPlace::memory(), None, First::Fresh),
-        // `--session` 继续其文件中的会话，或新建这个文件。
-        Keeping::File(path) => {
-            let (place, held) = session_file::open(&path, cwd).await?;
-            (place, Some(path), held.map_or(First::Fresh, First::Resume))
-        }
-        Keeping::Home(resume) => {
-            let place = SessionPlace::home()?;
-            let first = match resume {
-                Some(resume) => resume_target(&place, cwd, resume).await?,
-                None => First::Fresh,
-            };
-            (place, None, first)
-        }
+    let place = SessionPlace::home()?;
+    let first = match resume {
+        Some(prefix) => resume_target(&place, cwd, prefix.as_deref(), output).await?,
+        None => None,
     };
-    Ok((Storage { place, original }, first))
+    Ok((Storage { place, original: None }, first))
 }
 
-/// `--resume` 在本工作目录中启动的会话里打开的那个，或没有可恢复会话的原因。读不出的会话不在选择之列，
-/// 有这样的会话时说明：最近的那个可能正在其中。
-async fn resume_target(place: &SessionPlace, cwd: Option<&Path>, resume: Resume<'_>) -> Result<First> {
+/// `--resume` 在本工作目录中启动的会话里打开的那个，按 ID：ID 以 `prefix` 开头的，或最近的那个；
+/// 一个会话也没有时说明会新建一个。读不出的会话不在选择之列，有这样的会话时说明：最近的那个可能正在其中。
+async fn resume_target(
+    place: &SessionPlace,
+    cwd: Option<&Path>,
+    prefix: Option<&str>,
+    output: &mut Output,
+) -> Result<Option<String>> {
     let cwd = resolve_cwd(cwd)?;
     let list = place.started_in(&cwd).await?;
     if !list.unreadable.is_empty() {
-        eprint_line(&format!(
-            "[chat] --resume passes over {} session(s) that cannot be read; `zx-agent sessions` says why",
-            list.unreadable.len()
-        ));
+        output.line(
+            Tone::Warn,
+            &format!(
+                "[chat] --resume passes over {} session(s) that cannot be read; `zx-agent sessions` says why",
+                list.unreadable.len()
+            ),
+        );
     }
     let directory = place.location(&cwd).unwrap_or_default();
-    match resume {
-        Resume::Prefix(id) => {
-            let session = session_with_id_prefix(&list, id)
-                .with_context(|| format!("--resume: no single session to resume in {}", directory.display()))?;
-            Ok(First::Resume(session.id.clone()))
-        }
-        Resume::Latest => Ok(match list.transcripts.first() {
-            Some(session) => First::Resume(session.id.clone()),
-            None => First::NothingToResume(format!(
+    let session = match prefix {
+        Some(prefix) => Some(
+            session_with_id_prefix(&list, prefix)
+                .with_context(|| format!("--resume: no single session to resume in {}", directory.display()))?,
+        ),
+        None => list.transcripts.first(),
+    };
+    if session.is_none() {
+        output.line(
+            Tone::Dim,
+            &format!(
                 "[chat] no earlier session of this directory in {}; starting a new one",
                 visible(&directory.display().to_string())
-            )),
-        }),
+            ),
+        );
     }
+    Ok(session.map(|session| session.id.clone()))
 }
 
 /// `list` 中 ID 以 `prefix` 开头的唯一会话。没有匹配、匹配多个或 `prefix` 为空时失败。
@@ -172,14 +140,6 @@ mod tests {
             last_activity_ms,
             ..test_support::session(id)
         }
-    }
-
-    #[tokio::test]
-    async fn a_conversation_kept_in_memory_continues_nothing() {
-        let (storage, first) = opening(Keeping::Memory, None).await.unwrap();
-        assert!(!storage.place.is_persistent());
-        assert_eq!(first.id(), None);
-        assert!(storage.beside().is_none());
     }
 
     #[test]

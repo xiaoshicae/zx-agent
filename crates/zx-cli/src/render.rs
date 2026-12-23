@@ -126,7 +126,7 @@ pub(crate) enum Severity {
 }
 
 /// 关于异常结束的回答的一行，附其严重程度：它的错误，或它碰到的输出 token 上限。
-pub(crate) fn answer_end_line(message: &AssistantMessage) -> Option<(Severity, String)> {
+fn answer_end_line(message: &AssistantMessage) -> Option<(Severity, String)> {
     if let Some(error) = &message.error_message {
         Some((
             Severity::Error,

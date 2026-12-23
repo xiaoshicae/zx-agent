@@ -127,11 +127,6 @@ impl Terminal {
         self.write(Stream::Stderr, &painted);
     }
 
-    /// 显示在输入提示符之后的文本，就像用户输入的一样，并结束这一行。
-    pub(super) fn echo(&mut self, text: &str) {
-        self.write(Stream::Stderr, &format!("{text}\n"));
-    }
-
     /// 终端回显了用户输入的一行，所以光标位于新一行的开头，在已绘制的内容下方。
     pub(super) fn input_echoed(&mut self) {
         self.open_line = None;

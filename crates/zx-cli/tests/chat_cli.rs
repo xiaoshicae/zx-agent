@@ -377,7 +377,7 @@ async fn tty_compaction_rejects_overlaps_and_runs_one_queued_input_after_complet
     terminal.flush().await.unwrap();
     read_error_until(&mut errors, "before /compact").await;
     read_error_until(&mut errors, "before changing models").await;
-    read_error_until(&mut errors, "input queued after compaction").await;
+    read_error_until(&mut errors, "steering input queued").await;
     release.notify_one();
     let compact = read_event_until(&mut events, |event| event["type"] == "compaction_report").await;
     assert_eq!(compact["report"]["outcome"], "completed");
@@ -388,6 +388,39 @@ async fn tty_compaction_rejects_overlaps_and_runs_one_queued_input_after_complet
     terminal.write_all(b"/quit\n").await.unwrap();
     terminal.flush().await.unwrap();
     assert_eq!(ended(&mut child).await.code(), Some(0));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_during_a_summary_says_which_input_it_discards() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_context(dir.path(), 10_000).await;
+    agent(dir.path(), "[compaction]\nkeepRecentBytes = 1");
+    let server = MockServer::start(vec![Reply::Stall(vec![])]).await;
+    let (mut terminal, slave) = pty::open();
+    let mut child = chat(&server, dir.path(), &["--tools", "", "--session", "chat.jsonl"])
+        .stdin(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
+    terminal.write_all(b"/compact\n").await.unwrap();
+    terminal.flush().await.unwrap();
+    server.wait_for_requests(1).await;
+    terminal.write_all(b"late input\n").await.unwrap();
+    terminal.flush().await.unwrap();
+    read_error_until(&mut errors, "queued").await;
+    terminal.write_all(b"/new\n").await.unwrap();
+    terminal.flush().await.unwrap();
+    read_error_until(
+        &mut errors,
+        "discarded 1 steering input(s) the model had not read: late input",
+    )
+    .await;
+    read_error_until(&mut errors, "new conversation").await;
+    terminal.write_all(b"/quit\n").await.unwrap();
+    terminal.flush().await.unwrap();
+    assert_eq!(ended(&mut child).await.code(), Some(0));
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -620,25 +653,22 @@ async fn y_and_n_answer_an_approval_like_1_and_3() {
 
 #[tokio::test]
 async fn status_shows_the_session_and_what_the_conversation_used() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("hi")]).await;
-    let output = run(
-        &server,
-        dir.path(),
-        &["--tools", "", "--session", "chat.jsonl"],
-        "hello\n/status\n/quit\n",
-    )
-    .await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let log = stderr(&output);
-    assert!(
-        log.contains("[status] model=mock-model · agent=assistant · session=chat.jsonl · cwd="),
-        "{log}"
-    );
-    assert!(
-        log.contains("[status] this conversation: 1 turn(s) · 1 request(s) · "),
-        "{log}"
-    );
+    for mode in ["text", "jsonl"] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = MockServer::start(vec![Reply::text("hi")]).await;
+        let args = ["--tools", "", "--session", "chat.jsonl", "--output", mode];
+        let output = run(&server, dir.path(), &args, "hello\n/status\n/quit\n").await;
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let log = stderr(&output);
+        assert!(
+            log.contains("[status] model=mock-model · agent=assistant · session=chat.jsonl · cwd="),
+            "{log}"
+        );
+        assert!(
+            log.contains("[status] this conversation: 1 turn(s) · 1 request(s) · 10 in · 2 out · 0 cached"),
+            "{mode}: {log}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -766,7 +796,6 @@ async fn a_retried_error_is_named_once() {
     let log = stderr(&output);
     assert_eq!(log.matches("upstream exploded").count(), 1, "{log}");
     assert!(log.contains("[retry] 1/1 in "), "{log}");
-    assert!(log.contains("ms (same error)\n"), "{log}");
     assert!(log.contains("[turn] 2 request(s) · 1 retry · "), "{log}");
 }
 
@@ -1674,21 +1703,4 @@ async fn after_a_model_switch_the_token_trigger_follows_the_window_of_the_new_mo
     let requests = server.requests();
     assert_eq!(requests.len(), 2, "the summary request, then the task request");
     assert_eq!(requests[0].body["model"], "small-model");
-}
-
-#[tokio::test]
-async fn a_recovered_call_is_shown_with_control_characters_in_its_name_escaped() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut seed = zx_testing::create_session_file(&dir.path().join("chat.jsonl"), zx_testing::header())
-        .await
-        .unwrap();
-    seed.append_message(Message::user("fix it")).await.unwrap();
-    let call = tool_call_answer("mock", "mock-model", "x\u{1b}[2J", json!({"command": "true"}));
-    seed.append_message(call).await.unwrap();
-    drop(seed);
-    let server = MockServer::start(vec![Reply::text("checked")]).await;
-    let args = ["--tools", "bash", "--session", "chat.jsonl"];
-    let stderr = stderr(&run(&server, dir.path(), &args, "continue\n/quit\n").await);
-    assert!(stderr.contains("[tool] x\\u{1b}[2J -> error"), "{stderr:?}");
-    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }

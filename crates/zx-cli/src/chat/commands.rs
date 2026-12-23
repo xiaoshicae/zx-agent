@@ -17,24 +17,20 @@ pub(super) enum Command {
 }
 
 /// 解析一行。
-pub(super) fn parse(line: String) -> Command {
+pub(super) fn parse(line: &str) -> Command {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return Command::Empty;
     }
     if !trimmed.starts_with('/') {
-        return Command::Prompt(line);
+        return Command::Prompt(line.to_string());
     }
     let (name, rest) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
-    builtin(name, rest.trim()).unwrap_or_else(|| unknown(name))
-}
-
-/// `name` 指明的、由 chat 自己处理的命令，`rest` 是它后面的文本：带了命令不接受的文本时为无效命令。
-/// `name` 不是命令时为 `None`。
-fn builtin(name: &str, rest: &str) -> Option<Command> {
+    let rest = rest.trim();
+    // 带了命令不接受的文本时为无效命令。
     let bare = |command| if rest.is_empty() { command } else { unknown(name) };
     let text = || (!rest.is_empty()).then(|| rest.to_string());
-    Some(match name {
+    match name {
         "/new" => bare(Command::New),
         "/quit" => bare(Command::Quit),
         "/help" => bare(Command::Help),
@@ -43,26 +39,17 @@ fn builtin(name: &str, rest: &str) -> Option<Command> {
         "/status" => bare(Command::Status),
         "/model" => Command::Model(text()),
         "/reasoning" => Command::Reasoning(text()),
-        _ => return None,
-    })
+        _ => unknown(name),
+    }
 }
 
 fn unknown(name: &str) -> Command {
     Command::Invalid(format!("unknown command or arguments: {name}; use /help"))
 }
 
-/// `text` 是否为 `/quit` 或 `/new`，它们会结束正在运行的操作；其他行都是对调用所等待的审批的回答。
-pub(super) fn ends_the_operation(text: &str) -> bool {
-    matches!(builtin(text.trim(), ""), Some(Command::Quit | Command::New))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse(line: &str) -> Command {
-        super::parse(line.into())
-    }
 
     #[test]
     fn ordinary_input_keeps_its_unicode_and_whitespace() {
