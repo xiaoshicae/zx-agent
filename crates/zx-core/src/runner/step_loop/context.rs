@@ -10,7 +10,7 @@ use crate::input::{Input, Queue, QueueMode};
 use crate::runner::run_scope::PERSIST_FAILED;
 use crate::transcript::{CustomMessage, Entry};
 
-impl StepLoop<'_> {
+impl StepLoop<'_, '_> {
     /// 记录一条完成的消息（它的开始已由流报告），然后报告它的结束。返回它的条目 ID。
     pub(super) async fn record_finished_message(&mut self, message: Message) -> Result<String, Halt> {
         // 报告消息的事件持有它，所以会话存一份副本。
@@ -141,13 +141,13 @@ impl StepLoop<'_> {
         else {
             return self.append(message).await.map(drop);
         };
-        self.scope.target.trace.set_actor(actor.as_deref());
+        self.scope.trace.set_actor(actor.as_deref());
         let text = content.clone();
         let transformed = match self
             .scope
             .config
             .hooks
-            .on_input(text.clone(), &self.scope.target.trace.hook_context())
+            .on_input(text.clone(), self.scope.trace.hook_context())
             .await
         {
             Err(error) if error.is_cancelled() => {

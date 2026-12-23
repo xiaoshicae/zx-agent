@@ -1,15 +1,15 @@
 //! provider 失败之后怎么做：运行是否再试、怎样再试。重试会等待并再次请求；
 //! 被模型以过长为由拒绝的上下文改为摘要一次。不论哪种，失败的回答都留在会话中，并从上下文中移出。
 
+use super::Ending;
 use super::run_scope::{RunScope, RunStop};
-use super::{Ending, RunAccounting, Running};
 use crate::ai::AssistantMessage;
 use crate::ai::retry::{is_context_overflow, is_retryable};
 use crate::compaction::End;
 use crate::events::EventKind;
 use crate::time::duration_ms;
 
-impl Running<'_> {
+impl RunScope<'_> {
     /// 通过摘要一次从上下文溢出中恢复，或安排一次重试；返回错误说明运行为什么改为结束。
     /// 两者都是请求，所以都需要预算。`failed` 是失败的响应，在会话中为 `failed_id`；
     /// `attempt_steps` 是它所在尝试的步数。
@@ -19,11 +19,10 @@ impl Running<'_> {
         failed_id: &str,
         attempt_steps: u32,
     ) -> Result<(), RunStop> {
-        let config = self.scope.config;
+        let config = self.config;
         let retry = &config.retry;
         let error = failed.failure_reason();
-        let cancelled = self.scope.is_cancelled();
-        let no_further_request = self.accounting.exhausted().is_some() || cancelled;
+        let no_further_request = self.accounting.exhausted().is_some() || self.is_cancelled();
         if is_context_overflow(failed) && config.compaction.trigger_tokens.is_some() {
             // 被模型以过长为由拒绝的上下文，不论发送多少次都会再次失败：摘要一次再继续。
             // 这不是重试，所以有自己的上限：每次运行一次，直到再次有回答成功（尝试中多于一步）。
@@ -37,9 +36,7 @@ impl Running<'_> {
             if no_further_request {
                 return Err(RunStop::Failed(error.to_string()));
             }
-            self.scope
-                .recover_overflow(error, failed_id, &mut self.accounting)
-                .await?;
+            self.recover_overflow(error, failed_id).await?;
             self.overflow_recovered = true;
             return Ok(());
         }
@@ -53,11 +50,9 @@ impl Running<'_> {
                 retry.max_delay
             )));
         }
-        self.scope.schedule_retry(failed, failed_id, &mut self.accounting).await
+        self.schedule_retry(failed, failed_id).await
     }
-}
 
-impl RunScope<'_> {
     /// 把失败的回答 `answer_id` 留在会话中，但从模型上下文中去掉，
     /// 这样下一次尝试从它之前的消息继续，而不重复用户消息。
     pub(super) async fn omit_answer(&mut self, answer_id: &str) -> Result<(), String> {
@@ -72,7 +67,7 @@ impl RunScope<'_> {
             .await
             .map_err(|error| format!("cannot omit the failed attempt: {error:#}"))?;
         if let Some(index) = index {
-            self.target
+            self.trace
                 .emit(EventKind::ContextEdited {
                     index,
                     replacement: None,
@@ -84,18 +79,13 @@ impl RunScope<'_> {
     }
 
     /// 省略失败的回答并摘要旧的前缀，这样新的尝试可以从摘要后的上下文继续。
-    /// 摘要的费用不论成功与否都计入 `accounting`。
-    pub(super) async fn recover_overflow(
-        &mut self,
-        error: &str,
-        failed_id: &str,
-        accounting: &mut RunAccounting,
-    ) -> Result<(), RunStop> {
-        self.target
+    /// 摘要的费用不论成功与否都计入运行的花费。
+    async fn recover_overflow(&mut self, error: &str, failed_id: &str) -> Result<(), RunStop> {
+        self.trace
             .emit(EventKind::ContextOverflow { error: error.into() })
             .await;
         self.omit_answer(failed_id).await.map_err(RunStop::Failed)?;
-        let compacted = self.compact_for_run(accounting).await;
+        let compacted = self.compact_for_run().await;
         let reason = match compacted.end {
             End::Completed { .. } => return Ok(()),
             End::Cancelled(_) => return Err(RunStop::Ended(Ending::Cancelled)),
@@ -113,20 +103,14 @@ impl RunScope<'_> {
 
     /// 从上下文中省略失败的回答，然后计数并发布重试、等待退避结束：与每一步一样，重试先记录再发布。
     /// 会话无法记录这次修正或等待被取消时结束运行。
-    pub(super) async fn schedule_retry(
-        &mut self,
-        failed: &AssistantMessage,
-        failed_id: &str,
-        accounting: &mut RunAccounting,
-    ) -> Result<(), RunStop> {
-        let config = self.config;
-        let retry = &config.retry;
+    async fn schedule_retry(&mut self, failed: &AssistantMessage, failed_id: &str) -> Result<(), RunStop> {
+        let retry = &self.config.retry;
         self.omit_answer(failed_id).await.map_err(RunStop::Failed)?;
-        accounting.retries = accounting.retries.saturating_add(1);
-        let delay = retry.delay_for(accounting.retries, failed);
-        self.target
+        self.accounting.retries = self.accounting.retries.saturating_add(1);
+        let delay = retry.delay_for(self.accounting.retries, failed);
+        self.trace
             .emit(EventKind::RetryScheduled {
-                retry: accounting.retries,
+                retry: self.accounting.retries,
                 max_retries: retry.max_retries,
                 delay_ms: duration_ms(delay),
                 error: failed.failure_reason().to_string(),

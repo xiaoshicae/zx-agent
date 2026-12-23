@@ -19,7 +19,7 @@ use crate::policy::{ApprovalDecision, ApprovalEnd, ApprovalMode, NO_HUMAN, Polic
 use crate::time::{duration_ms, now_ms};
 use crate::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, MAX_QUEUED_PROGRESS, Tool, ToolContext, ToolOutput};
 
-impl StepLoop<'_> {
+impl StepLoop<'_, '_> {
     /// 模型称为 `name` 的工具，以及它声明自己会改变什么。
     fn find_tool(&self, name: &str) -> Option<(Arc<dyn Tool>, Effects)> {
         let declared = self.scope.config.tools.declared(name)?;
@@ -67,7 +67,7 @@ impl StepLoop<'_> {
             return Checked::Ended(CallEnd::not_started());
         }
         if let Err(text) = authorized {
-            self.accounting.denied_calls = self.accounting.denied_calls.saturating_add(1);
+            self.scope.accounting.denied_calls = self.scope.accounting.denied_calls.saturating_add(1);
             return Checked::blocked(text);
         }
         Checked::Ready(Runnable {
@@ -118,14 +118,14 @@ impl StepLoop<'_> {
             .scope
             .config
             .policies
-            .check(call, &self.scope.target.trace.policy_context())
+            .check(call, self.scope.trace.policy_context())
             .await;
         self.report_decision(call, decision.clone()).await;
         match decision {
             PolicyDecision::Allow => {}
             PolicyDecision::Deny(reason) => return Err(blocked_by_policy(&reason)),
             PolicyDecision::Ask(reason) => {
-                if self.approvals.allows(call) {
+                if self.scope.approvals.allows(call) {
                     // 会话级授权涵盖了这个调用：没有询问任何人。
                     self.emit(EventKind::ApprovalResolved {
                         approval_id: None,
@@ -149,7 +149,7 @@ impl StepLoop<'_> {
     async fn ask(&mut self, call: &ToolCall, reason: String) -> Result<(), String> {
         let waiting = match self.scope.config.approval_mode {
             ApprovalMode::Deny => None,
-            ApprovalMode::Wait(timeout) => Some((self.approvals.open(), timeout)),
+            ApprovalMode::Wait(timeout) => Some((self.scope.approvals.open(), timeout)),
         };
         let approval_id = waiting
             .as_ref()
@@ -171,7 +171,7 @@ impl StepLoop<'_> {
         let (approval, denial) = match answer {
             ApprovalEnd::Decided(ApprovalDecision::AllowOnce) => (ApprovalResult::AllowOnce, None),
             ApprovalEnd::Decided(ApprovalDecision::AllowSession) => {
-                self.approvals.remember(call);
+                self.scope.approvals.remember(call);
                 (ApprovalResult::AllowSession, None)
             }
             ApprovalEnd::Decided(ApprovalDecision::Deny(reason)) => (ApprovalResult::Denied, Some(reason)),
@@ -374,7 +374,7 @@ impl StepLoop<'_> {
             .scope
             .config
             .hooks
-            .filter_tool_progress(call, ToolOutput::ok(text), &self.scope.target.trace.hook_context())
+            .filter_tool_progress(call, ToolOutput::ok(text), self.scope.trace.hook_context())
             .await
         {
             Ok(output) => {
@@ -398,7 +398,7 @@ impl StepLoop<'_> {
         let usage = outcome.output.usage.clone();
         self.append(Message::ToolResult(to_result(call, outcome))).await?;
         if let Some(usage) = &usage {
-            self.accounting.count_tool_usage(&call.name, usage);
+            self.scope.accounting.count_tool_usage(&call.name, usage);
         }
         Ok(terminate)
     }
@@ -408,7 +408,7 @@ impl StepLoop<'_> {
             .scope
             .config
             .hooks
-            .after_tool(call, outcome.output, &self.scope.target.trace.hook_context())
+            .after_tool(call, outcome.output, self.scope.trace.hook_context())
             .await
         {
             Ok(output) => output,

@@ -25,10 +25,9 @@ use crate::ai::{AssistantMessage, Message, StopReason, SystemMessage, SystemProm
 use crate::events::EventKind;
 use crate::hooks::HookError;
 use crate::input::{PendingInput, Queue};
-use crate::policy::ApprovalGate;
 use crate::runner::final_answer::is_truncated;
 use crate::runner::run_scope::RunScope;
-use crate::runner::{Ending, EventTarget, RunAccounting, RunOutcome};
+use crate::runner::{Ending, RunOutcome};
 use crate::time::now_ms;
 
 /// 循环为什么停止。一步的每个部分都以它为错误返回，所以无论哪里停止了这一步，`?` 都会结束尝试，
@@ -75,15 +74,10 @@ impl Halt {
 ///
 /// 运行器为每次尝试用 [`StepLoop::new`] 构建一个，并调用 [`StepLoop::run`] 运行它；重试、
 /// 时间上限与恢复留在运行中。
-pub(crate) struct StepLoop<'a> {
-    /// 这次尝试所用的运行范围：在循环据以行动之前记录每一步、并保存上下文的会话，配置，
-    /// 运行的事件去往哪里，以及携带取消的运行追踪。
-    scope: RunScope<'a>,
-    /// 调用在哪里等待宿主审批，以及会话获得了哪些授权。
-    approvals: &'a ApprovalGate,
-    /// 运行已经花了多少、还能花多少：循环边进行边计入，并在每次请求之前检查预算，
-    /// 所以总数跨越运行的各次尝试。
-    accounting: &'a mut RunAccounting,
+pub(crate) struct StepLoop<'s, 'a> {
+    /// 这次尝试所属的运行：循环在据以行动之前把每一步记录到它的会话中，边进行边计入它的花费，
+    /// 并在每次请求之前检查它的预算。
+    scope: &'s mut RunScope<'a>,
     /// 进行中步骤的编号，在它的 `step_start` 与 `step_end` 之间。
     step: Option<u32>,
 }
@@ -99,22 +93,16 @@ pub(crate) enum FirstInput {
     QueuedFollowUps,
 }
 
-impl<'a> StepLoop<'a> {
-    /// 作用范围为 `scope` 的运行中、正在进行的这次尝试的循环，花费计入 `accounting`；
-    /// 运行的取消就是它追踪中的取消。调用在 `approvals` 等待审批，它保存会话的授权。
-    pub(super) fn new(scope: RunScope<'a>, approvals: &'a ApprovalGate, accounting: &'a mut RunAccounting) -> Self {
-        Self {
-            scope,
-            approvals,
-            accounting,
-            step: None,
-        }
+impl<'s, 'a> StepLoop<'s, 'a> {
+    /// `scope` 的运行中、正在进行的这次尝试的循环。
+    pub(super) fn new(scope: &'s mut RunScope<'a>) -> Self {
+        Self { scope, step: None }
     }
 
     /// 取出尝试开始时的内容，逐步运行，直到模型停止、预算用完或运行被取消。
     /// provider 或工具失败时从不 panic；停止方式说明尝试怎样结束。
     pub(crate) async fn run(mut self, first: FirstInput) -> Halt {
-        let attempt = self.accounting.attempts;
+        let attempt = self.scope.accounting.attempts;
         self.emit(EventKind::AttemptStart { attempt }).await;
 
         let halt = self.run_steps(first).await.aborted_if_cancelled(self.scope.cancel());
@@ -155,19 +143,13 @@ impl<'a> StepLoop<'a> {
         self.decide_next_step(response).await
     }
 
-    /// 这次尝试的事件去往哪里。目标借用的是运行而不是循环，
-    /// 这样循环在持有它时仍能记录到运行的会话中。
-    fn target(&self) -> EventTarget<'a> {
-        self.scope.target
-    }
-
     async fn emit(&self, event: EventKind) {
-        self.target().emit(event).await;
+        self.scope.trace.emit(event).await;
     }
 
     /// 以 `hook_failed` 事件报告钩子失败。返回它的描述。
     async fn report_hook_failure(&self, error: HookError) -> String {
-        self.target().report_failure(error).await
+        self.scope.trace.report_failure(error).await
     }
 
     /// 结束尝试的钩子失败，以 `hook_failed` 事件报告。
@@ -180,8 +162,9 @@ impl<'a> StepLoop<'a> {
         if let Some(step) = self.step {
             return step;
         }
-        self.accounting.task_steps = self.accounting.task_steps.saturating_add(1);
-        let step = self.accounting.task_steps;
+        let accounting = &mut self.scope.accounting;
+        accounting.task_steps = accounting.task_steps.saturating_add(1);
+        let step = accounting.task_steps;
         self.step = Some(step);
         self.emit(EventKind::StepStart { step }).await;
         step
@@ -246,7 +229,7 @@ impl<'a> StepLoop<'a> {
                 .scope
                 .config
                 .hooks
-                .transform_context(&messages, &self.scope.target.trace.hook_context())
+                .transform_context(&messages, self.scope.trace.hook_context())
                 .await;
             let edits = match planned {
                 Ok(edits) => edits,
@@ -255,7 +238,7 @@ impl<'a> StepLoop<'a> {
             self.record_plan(target_ids, edits).await?;
             self.ensure_can_request()?;
             // 摘要请求计入预算，但作为摘要报告，而不算作单独的步骤。
-            let compacted = self.scope.prepare_context(self.accounting).await?;
+            let compacted = self.scope.prepare_context().await?;
             self.ensure_can_request()?;
             if !compacted {
                 return Ok(step);
@@ -306,7 +289,7 @@ impl<'a> StepLoop<'a> {
     /// 除非还能发出下一个请求（运行没有被取消，且每个预算都还有余量），否则结束尝试。
     fn ensure_can_request(&self) -> Result<(), Halt> {
         self.ensure_not_cancelled()?;
-        match self.accounting.exhausted() {
+        match self.scope.accounting.exhausted() {
             Some(exhausted) => Err(Halt::Ended(Ending::BudgetExhausted(exhausted))),
             None => Ok(()),
         }

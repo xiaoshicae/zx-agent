@@ -6,7 +6,7 @@ use crate::hooks::{FinishedStep, StepDecision, StepDisposition};
 use crate::input::Queue;
 use crate::runner::{Ending, Exhausted};
 
-impl StepLoop<'_> {
+impl StepLoop<'_, '_> {
     /// 询问结束钩子，决定下一步以什么开始。没有下一步时结束尝试。
     pub(super) async fn decide_next_step(&mut self, response: StepResponse) -> Result<NextInput, Halt> {
         let StepResponse {
@@ -17,13 +17,13 @@ impl StepLoop<'_> {
         let needs_more = after_tools == AfterTools::Ran;
         let stop = response.stop_reason;
         let disposition = self.disposition(after_tools);
-        let remaining = self.accounting.remaining_model_requests();
+        let remaining = self.scope.accounting.remaining_model_requests();
         let messages = self.scope.transcript.messages();
         let finished = FinishedStep {
             response: &response,
             messages: &messages,
             step,
-            answer_continuations: self.accounting.answer_continuations,
+            answer_continuations: self.scope.accounting.answer_continuations,
             remaining_model_requests: remaining,
             disposition,
         };
@@ -40,12 +40,12 @@ impl StepLoop<'_> {
         if !needs_more && queues.has(Queue::FollowUp) {
             return Ok(NextInput::FollowUps);
         }
-        let requested = requested_input(decision, disposition, self.accounting.exhausted())?;
+        let requested = requested_input(decision, disposition, self.scope.accounting.exhausted())?;
         if requested
             .as_ref()
             .is_some_and(|message| message.user_kind() == Some(UserMessageKind::ContinueAnswer))
         {
-            self.accounting.answer_continuations = self.accounting.answer_continuations.saturating_add(1);
+            self.scope.accounting.answer_continuations = self.scope.accounting.answer_continuations.saturating_add(1);
         }
         match requested {
             Some(message) => Ok(NextInput::Requested(Box::new(message))),
@@ -60,7 +60,7 @@ impl StepLoop<'_> {
             .scope
             .config
             .hooks
-            .finish_step(finished, &self.scope.target.trace.hook_context())
+            .finish_step(finished, self.scope.trace.hook_context())
             .await
         {
             Ok(decision) => Ok(decision),

@@ -13,7 +13,7 @@ use crate::guard::CancelSignal;
 use crate::hooks::{HookChain, HookContext};
 use crate::input::InputQueues;
 use crate::policy::{ApprovalMode, PolicyChain};
-use crate::runner::{RunLimits, RunTrace};
+use crate::runner::{RunLimits, RunLink, RunTrace};
 use crate::tools::{ActiveTools, Toolbox};
 use crate::transcript::Transcript;
 
@@ -72,19 +72,25 @@ impl LoopConfig {
         }
     }
 
-    /// `transcript` 的运行 `run_id` 的追踪，由 `cancel` 取消：
+    /// `transcript` 的运行 `link` 的追踪，由 `cancel` 取消：
     /// 它的钩子与策略得知会话的标签与最近输入的发送者，它的钩子能访问这份配置的队列与工具集。
-    pub(crate) fn trace(&self, transcript: &Transcript, run_id: String, cancel: CancellationToken) -> RunTrace {
+    pub(crate) fn trace<'a>(
+        &'a self,
+        transcript: &Transcript,
+        link: &'a RunLink,
+        cancel: CancellationToken,
+    ) -> RunTrace<'a> {
         let header = transcript.header();
-        RunTrace::new(HookContext {
+        let context = HookContext {
             session_id: header.id.clone(),
-            run_id,
+            run_id: link.id.clone(),
             cwd: self.cwd.clone(),
             labels: header.labels.clone(),
             actor: transcript.latest_actor().map(String::from),
             cancel: CancelSignal::new(cancel),
             queues: Arc::clone(&self.queues),
             active_tools: Arc::clone(&self.active_tools),
-        })
+        };
+        RunTrace::new(link, &self.hooks, context)
     }
 }

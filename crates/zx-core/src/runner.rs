@@ -23,7 +23,6 @@ mod step_loop;
 mod trace;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -31,10 +30,9 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) use self::accounting::{Exhausted, RunAccounting};
 use self::final_answer::{final_answer, is_truncated};
-use self::run_scope::PERSIST_FAILED;
-use self::run_scope::{CompactionPause, RunScope, RunStop};
+use self::run_scope::{CompactionPause, PERSIST_FAILED, RunScope, RunStop};
 pub(crate) use self::step_loop::{FirstInput, Halt, LoopConfig, StepLoop};
-pub(crate) use self::trace::{EventTarget, RunTrace};
+pub(crate) use self::trace::RunTrace;
 use crate::ai::{Provider, Reasoning};
 use crate::compaction::{self, Initiative};
 use crate::events::{Event, EventKind, RunOutcome, RunReport};
@@ -91,25 +89,31 @@ impl Runner {
 
     /// 不执行任务或工具，只摘要旧的前缀，作为 `link` 指定的运行。取消与丢弃 future 只取消这个操作。
     pub(crate) async fn compact(&mut self, link: &RunLink) -> compaction::Report {
-        // 范围按 `run` 的方式构建。各自保留自己的副本：目标借用追踪，追踪必须比范围活得久，
-        // 而 `run` 还会把运行器的其他字段借给运行。
-        let child = link.cancel.child_token();
-        let _cancel_on_drop = child.drop_guard_ref();
-        let trace = self.config.trace(&self.transcript, link.id.clone(), child.clone());
-        let target = EventTarget {
-            sender: &link.sender,
-            trace: &trace,
-            hooks: &self.config.hooks,
-        };
-        let run_start = self.transcript.entries().len();
-        let mut scope = RunScope {
-            transcript: &mut self.transcript,
-            run_start,
-            target,
-            config: &self.config,
-            pause: &mut self.pause,
-        };
-        scope.compact(Initiative::Manual, 1).await.into()
+        let cancel = link.cancel.child_token();
+        let _cancel_on_drop = cancel.drop_guard_ref();
+        self.scope(link, &cancel).compact(Initiative::Manual).await.into()
+    }
+
+    /// `link` 指定的运行的范围，由 `cancel` 取消。
+    fn scope<'a>(&'a mut self, link: &'a RunLink, cancel: &CancellationToken) -> RunScope<'a> {
+        let Self {
+            config,
+            transcript,
+            approvals,
+            pause,
+        } = self;
+        RunScope {
+            // 运行的回答是它在会话现有条目之后添加的内容。按条目计数：即使钩子省略了更早运行的消息，
+            // 条目的 ID 也保持稳定。
+            run_start: transcript.entries().len(),
+            trace: config.trace(transcript, link, cancel.clone()),
+            accounting: RunAccounting::new(&config.limits),
+            overflow_recovered: false,
+            transcript,
+            config,
+            approvals,
+            pause,
+        }
     }
 
     /// 循环的配置。
@@ -150,57 +154,18 @@ impl Runner {
     /// 见 [`Session::continue_run`](crate::session::Session::continue_run)）。
     /// provider 或工具失败时从不 panic；报告说明运行怎样结束。
     pub(crate) async fn run(&mut self, start: Start, link: &RunLink) -> RunReport {
-        let run_cancel = link.cancel.child_token();
+        let cancel = link.cancel.child_token();
         // 丢弃这个 future 必须取消后台的 provider，即使会话让运行的取消令牌继续存活。
-        let _cancel_on_drop = run_cancel.drop_guard_ref();
-        let timer = RunTimer::start(self.config.limits.timeout, &run_cancel);
-        let Self {
-            config,
-            transcript,
-            approvals,
-            pause,
-        } = self;
-        let trace = config.trace(transcript, link.id.clone(), run_cancel.clone());
-        let target = EventTarget {
-            sender: &link.sender,
-            trace: &trace,
-            hooks: &config.hooks,
-        };
-        // 运行的回答是它在会话现有条目之后添加的内容。按条目计数：即使钩子省略了更早运行的消息，
-        // 条目的 ID 也保持稳定。
-        let run_start = transcript.entries().len();
-        let running = Running {
-            scope: RunScope {
-                transcript,
-                run_start,
-                target,
-                config,
-                pause,
-            },
-            approvals,
-            accounting: RunAccounting::new(&config.limits),
-            overflow_recovered: false,
-            timer,
-        };
-        running.run(start).await
+        let _cancel_on_drop = cancel.drop_guard_ref();
+        let _timer = self.config.limits.timeout.map(|limit| cancel_after(limit, &cancel));
+        self.scope(link, &cancel).run(start).await
     }
 }
 
-/// 进行中的一次运行：它记录所经由的范围、它从运行器借来的其他东西，
-/// 以及它的各次尝试到目前为止的花费。
-struct Running<'a> {
-    scope: RunScope<'a>,
-    approvals: &'a ApprovalGate,
-    accounting: RunAccounting,
-    /// 已经从上下文溢出中恢复过一次。
-    overflow_recovered: bool,
-    timer: RunTimer,
-}
-
-impl Running<'_> {
+impl RunScope<'_> {
     /// 从 `start` 开启运行，运行它的各次尝试，并报告它怎样结束。
     async fn run(mut self, start: Start) -> RunReport {
-        let stop = match self.scope.open(start).await {
+        let stop = match self.open(start).await {
             Ok(first) => self.attempts(first).await,
             Err(error) => RunStop::Failed(error),
         };
@@ -212,10 +177,9 @@ impl Running<'_> {
     async fn attempts(&mut self, mut first: FirstInput) -> RunStop {
         loop {
             let steps_before = self.accounting.task_steps;
-            let (failed, failed_id) = match self
-                .attempt(std::mem::replace(&mut first, FirstInput::Conversation))
-                .await
-            {
+            self.accounting.attempts = self.accounting.attempts.saturating_add(1);
+            let input = std::mem::replace(&mut first, FirstInput::Conversation);
+            let (failed, failed_id) = match StepLoop::new(self).run(input).await {
                 Halt::Ended(ending) => break RunStop::Ended(ending),
                 // 钩子与记录的失败不同于失败的 provider 响应，不会重试。
                 Halt::Failed(error) => break RunStop::Failed(error),
@@ -229,26 +193,16 @@ impl Running<'_> {
         }
     }
 
-    /// 进行一次尝试：运行循环，循环把花费计入运行的账目并检查运行的预算。返回循环停止的原因。
-    async fn attempt(&mut self, first: FirstInput) -> Halt {
-        self.accounting.attempts = self.accounting.attempts.saturating_add(1);
-        // 只为这次尝试再次借用范围，这样循环对范围的借用与范围对运行器的借用一起结束。
-        StepLoop::new(self.scope.reborrow(), self.approvals, &mut self.accounting)
-            .run(first)
-            .await
-    }
-
     /// 关闭运行：保存钩子要求记录的状态，然后报告运行怎样结束以及它添加的回答。
     async fn close(mut self, stop: RunStop) -> RunReport {
         // 钩子在最后几个事件期间要求记录的状态，在报告运行之前保存，
         // 这样之后读取会话的宿主能找到它。记录失败会让运行失败，排在它已有的任何失败之后。
-        let stop = match (self.scope.record_pending_entries().await, stop) {
+        let stop = match (self.record_pending_entries().await, stop) {
             (Ok(()), stop) => stop,
             (Err(error), RunStop::Failed(reason)) => RunStop::Failed(format!("{reason}; then {error:#}")),
             (Err(error), RunStop::Ended(_)) => RunStop::Failed(format!("{error:#}")),
         };
-        let transcript = &self.scope.transcript;
-        let added = transcript.messages_since(self.scope.run_start);
+        let added = self.transcript.messages_since(self.run_start);
         let (outcome, error) = self.conclude(stop, is_truncated(&added));
         let accounting = &self.accounting;
         let report = RunReport {
@@ -260,10 +214,9 @@ impl Running<'_> {
             tool_usage: accounting.tool_usage.clone(),
             denied_calls: accounting.denied_calls,
             error,
-            session_id: transcript.header().id.clone(),
+            session_id: self.transcript.header().id.clone(),
         };
-        self.scope
-            .target
+        self.trace
             .emit(EventKind::RunEnd {
                 report: Box::new(report.clone()),
             })
@@ -284,15 +237,12 @@ impl Running<'_> {
             Ending::Truncated => Some(TRUNCATED.to_string()),
             Ending::BudgetExhausted(exhausted) if truncated => Some(format!("{exhausted}; {TRUNCATED}")),
             Ending::BudgetExhausted(exhausted) => Some(exhausted.to_string()),
-            // 时间上限会取消尝试，只有计时器能把这种取消与调用方的取消区分开。
-            Ending::Cancelled => match self.timer.reached() {
-                Some(limit) => {
-                    return (
-                        RunOutcome::TimedOut,
-                        Some(format!("run exceeded the {limit:?} time limit")),
-                    );
+            Ending::Cancelled => match self.config.limits.timeout {
+                Some(limit) if self.trace.timed_out() => {
+                    let error = format!("run exceeded the {limit:?} time limit");
+                    return (RunOutcome::TimedOut, Some(error));
                 }
-                None => Some("run was cancelled".to_string()),
+                Some(_) | None => Some("run was cancelled".to_string()),
             },
         };
         (ending.outcome(truncated), error)
@@ -334,36 +284,13 @@ pub(crate) enum Start {
     Continue,
 }
 
-/// 运行的墙钟时间上限一过就取消运行，并记住这件事。
-struct RunTimer {
-    limit: Option<Duration>,
-    timed_out: Arc<AtomicBool>,
-    _task: Option<AbortOnDrop<()>>,
-}
-
-impl RunTimer {
-    fn start(limit: Option<Duration>, cancel: &CancellationToken) -> Self {
-        let timed_out = Arc::new(AtomicBool::new(false));
-        let task = limit.map(|limit| {
-            let token = cancel.clone();
-            let flag = timed_out.clone();
-            AbortOnDrop(tokio::spawn(async move {
-                tokio::time::sleep(limit).await;
-                flag.store(true, Ordering::SeqCst);
-                token.cancel();
-            }))
-        });
-        Self {
-            limit,
-            timed_out,
-            _task: task,
-        }
-    }
-
-    /// 上限已经过去并取消了运行时，返回这个上限。
-    fn reached(&self) -> Option<Duration> {
-        self.limit.filter(|_| self.timed_out.load(Ordering::SeqCst))
-    }
+/// 经过 `limit` 就取消 `cancel` 的任务；丢弃它就不再取消。
+fn cancel_after(limit: Duration, cancel: &CancellationToken) -> AbortOnDrop<()> {
+    let cancel = cancel.clone();
+    AbortOnDrop(tokio::spawn(async move {
+        tokio::time::sleep(limit).await;
+        cancel.cancel();
+    }))
 }
 
 #[cfg(test)]

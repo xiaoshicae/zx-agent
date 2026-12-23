@@ -10,7 +10,7 @@ use crate::hooks::RequestSettings;
 use crate::runner::accounting::check_priced;
 use crate::transcript::RequestSource;
 
-impl StepLoop<'_> {
+impl StepLoop<'_, '_> {
     /// 记录并发送步骤 `step` 的任务请求，然后为它的响应记账。
     pub(super) async fn request_model(&mut self, step: u32) -> Result<AssistantMessage, Halt> {
         let config = self.scope.config;
@@ -21,7 +21,7 @@ impl StepLoop<'_> {
         };
         let prepared = config
             .hooks
-            .prepare_request(&messages, step, configured, &self.scope.target.trace.hook_context())
+            .prepare_request(&messages, step, configured, self.scope.trace.hook_context())
             .await;
         let settings = match prepared {
             Ok(settings) => settings,
@@ -58,14 +58,14 @@ impl StepLoop<'_> {
             kind: RequestKind::Task,
             entry_id: request_entry_id,
             model: request.model.clone(),
-            attempt: self.accounting.attempts,
+            attempt: self.scope.accounting.attempts,
         })
         .await;
-        self.accounting.model_requests = self.accounting.model_requests.saturating_add(1);
+        self.scope.accounting.model_requests = self.scope.accounting.model_requests.saturating_add(1);
         let model = request.model.clone();
         let mut message = self.stream(request, &model).await;
         message.usage.price(&config.models, &model);
-        self.accounting.usage.add(&message.usage);
+        self.scope.accounting.usage.add(&message.usage);
         Ok(message)
     }
 
