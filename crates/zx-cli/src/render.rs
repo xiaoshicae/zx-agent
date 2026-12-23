@@ -26,8 +26,8 @@ pub(crate) fn call_label(name: &str, args: &Value) -> String {
     clip(&describe_call(name, args), LABEL_CHARS)
 }
 
-/// `name: <main argument> other=value`，或 `name: <arguments as JSON>`；不截短，控制字符被转义，
-/// 多行命令保持在一行内，由 [`describe_arguments`] 再逐行列出。
+/// `name: <main argument> other=value`，或 `name: <arguments as JSON>`；不截短，多行命令保持在一行内
+/// （[`one_line`]），由 [`describe_arguments`] 再逐行列出。
 pub(crate) fn describe_call(name: &str, args: &Value) -> String {
     let mut labels = label_fields(args);
     let detail = match labels.next() {
@@ -40,7 +40,12 @@ pub(crate) fn describe_call(name: &str, args: &Value) -> String {
         }
         None => args.to_string(),
     };
-    format!("{}: {}", visible(name), visible(&detail).replace('\n', " "))
+    format!("{}: {}", one_line(name), one_line(&detail))
+}
+
+/// 放进一行的 `text`：换行改为空格，其他控制字符被转义（[`visible`]）。
+fn one_line(text: &str) -> String {
+    visible(text).replace('\n', " ")
 }
 
 /// `args` 中以字符串形式给出的标签字段，按 [`LABEL_FIELDS`] 的顺序排列。
@@ -66,7 +71,7 @@ pub(crate) fn describe_arguments(args: &Value) -> Vec<String> {
                 .collect();
             for (key, value) in fields {
                 if !shown.contains(&key.as_str()) {
-                    describe_value(&visible(key), value, &mut lines);
+                    describe_value(&one_line(key), value, &mut lines);
                 }
             }
         }
@@ -75,7 +80,8 @@ pub(crate) fn describe_arguments(args: &Value) -> Vec<String> {
     lines
 }
 
-/// `value` 的各行，追加到 `lines`；`path` 指明它在参数中的位置，控制字符已经转义。
+/// `value` 的各行，追加到 `lines`；`path` 指明它在参数中的位置。其中的名字由模型给出，所以各放进一行：
+/// 否则一个带换行的名字能在审批里冒充另一行。
 fn describe_value(path: &str, value: &Value, lines: &mut Vec<String>) {
     match value {
         Value::String(text) if text.contains('\n') || text.chars().count() > INLINE_CHARS => {
@@ -98,7 +104,7 @@ fn describe_value(path: &str, value: &Value, lines: &mut Vec<String>) {
         Value::Object(fields) if fields.is_empty() => lines.push(format!("{path}: {{}}")),
         Value::Object(fields) => {
             for (key, item) in fields {
-                describe_value(&format!("{path}.{}", visible(key)), item, lines);
+                describe_value(&format!("{path}.{}", one_line(key)), item, lines);
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => lines.push(format!("{path}: {value}")),
@@ -313,6 +319,19 @@ mod tests {
         assert_eq!(
             describe_call("bash", &json!("not an object")),
             "bash: \"not an object\""
+        );
+    }
+
+    // 审批按行显示：名字里的换行若原样写出，后面的文字就成了单独的一行。
+    #[test]
+    fn a_name_chosen_by_the_model_stays_on_one_line() {
+        assert_eq!(
+            describe_call("bash\nls", &json!({"command": "rm -r build"})),
+            "bash ls: rm -r build"
+        );
+        assert_eq!(
+            describe_arguments(&json!({"on\n  command: ls": true, "edits": [{"old\nText": "x"}]})),
+            ["on   command: ls: true", "edits[0].old Text: x"]
         );
     }
 
