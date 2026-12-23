@@ -11,8 +11,7 @@
 //! 离开进程组的子进程也会被停止，停止哪些进程不由命令能写的任何东西决定，而维持容器存活的 root
 //! 进程收不到信号。由于清扫也会停止并发的调用，执行环境一次只运行一条命令、一次读文件或一次写文件。
 //!
-//! - `config`：容器怎样启动、怎样描述：它的设置与检查（以及启动时对工作区的发现）、它的网络，
-//!   以及描述它的提示词段落
+//! - `config`：容器怎样启动、怎样描述：它的设置与检查，以及描述它的提示词段落
 //! - `scripts`：在容器里运行的 shell 脚本，以及它们回应的退出码
 
 mod config;
@@ -31,6 +30,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 use zx_core::tools::ExecutionMode;
+use zx_util::text::clip;
 
 pub use self::config::{Access, ContainerConfig};
 use self::config::{Platform, check_workspace, container_section, parse_platform};
@@ -43,7 +43,6 @@ use super::{
     Captured, CommandEnd, CommandOutput, Executor, SHELL, ShellCommand, directory_read_error, directory_write_error,
     over_limit_error, special_file_error,
 };
-use crate::builtin::text::clip;
 
 /// 容器启动期间两次就绪探测之间的间隔。
 const START_POLL: Duration = Duration::from_millis(100);
@@ -109,8 +108,6 @@ pub struct ContainerExecutor {
     target: Target,
     /// 启动容器所用的设置，容器的提示词段落据此描述它。
     config: ContainerConfig,
-    /// 挂载在相同路径。
-    workspace: PathBuf,
     platform: Platform,
     /// 一次只由一条命令、一次读文件或一次写文件取得，因为清扫会停止命令用户的所有进程。
     /// 命令的任务可能比发起它的调用活得更久，所以与它共享（`Arc`）。
@@ -125,7 +122,8 @@ impl ContainerExecutor {
     /// 等待新容器开始接受命令的最长时间。
     pub const START_TIMEOUT: Duration = Duration::from_secs(60);
 
-    /// 用 `config` 启动一个容器，把 `workspace` 挂载在相同路径，并检查它能运行命令。
+    /// 用 `config` 启动一个容器，把 `workspace` 挂载在相同路径，以 `label`（例如会话 ID）为它的
+    /// `zx-agent.session` 标签，并检查它能运行命令。
     /// 以下情况失败并删除容器：设置无效（[`ContainerConfig::validate`]）、
     /// 工作区不是 Docker 能挂载的绝对路径、Docker 无法运行、镜像不在本地、容器在
     /// [`Self::START_TIMEOUT`] 内不接受命令、镜像缺少必需的程序、命令会以 root 运行，
@@ -133,7 +131,7 @@ impl ContainerExecutor {
     ///
     /// 工作区里的一切在容器内都可读，使用 [`Access::ReadWrite`] 时还可修改，
     /// 所以容器不能读取或修改的文件（例如会话文件）要放在别处。
-    pub async fn start(config: ContainerConfig, workspace: &Path) -> Result<Self> {
+    pub async fn start(config: ContainerConfig, workspace: &Path, label: &str) -> Result<Self> {
         config.validate()?;
         check_workspace(workspace)?;
         let name = format!("zx-agent-{}", uuid::Uuid::new_v4().simple());
@@ -144,7 +142,7 @@ impl ContainerExecutor {
         };
         let mut command = docker(&config.docker);
         command
-            .args(run_args(&config, workspace, &name))
+            .args(run_args(&config, workspace, &name, label))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -175,7 +173,6 @@ impl ContainerExecutor {
         Ok(Self {
             target,
             config,
-            workspace: workspace.to_path_buf(),
             platform,
             turn: Arc::new(tokio::sync::Mutex::new(())),
             _client: client,
@@ -284,7 +281,7 @@ impl Executor for ContainerExecutor {
     /// 容器：启动时报告的系统、镜像、工作目录以及命令能否修改它、命令用户、网络，
     /// 以及容器自己的哪些文件可写。
     fn environment_section(&self, cwd: &Path) -> String {
-        container_section(&self.config, &self.workspace, &self.platform, cwd)
+        container_section(&self.config, &self.platform, cwd)
     }
 
     async fn run(&self, request: &ShellCommand<'_>, cancel: &CancellationToken) -> Result<CommandOutput, String> {
@@ -446,7 +443,7 @@ fn docker(program: &Path) -> Command {
 
 /// `docker run` 名为 `name`、挂载 `workspace` 的容器的参数；客户端保持附着，让它的 stdin
 /// 把容器的寿命与 agent 绑在一起。
-fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<String> {
+fn run_args(config: &ContainerConfig, workspace: &Path, name: &str, label: &str) -> Vec<String> {
     // 每项设置都写出名字，这样容器新增的设置必须在这里安排。
     let ContainerConfig {
         image,
@@ -459,7 +456,6 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
         user: _,
         memory,
         pids_limit,
-        label,
     } = config;
     let workspace = workspace.display().to_string();
     let mut args: Vec<String> = [
@@ -546,15 +542,12 @@ mod tests {
     }
 
     fn config() -> ContainerConfig {
-        ContainerConfig {
-            label: "s1".into(),
-            ..ContainerConfig::new("debian:bookworm-slim")
-        }
+        ContainerConfig::new("debian:bookworm-slim")
     }
 
     #[test]
     fn inside_the_walls_the_container_is_open_and_tied_to_its_client() {
-        let args = run_args(&config(), Path::new(WORK), "zx-agent-x");
+        let args = run_args(&config(), Path::new(WORK), "zx-agent-x", "s1");
         let joined = args.join(" ");
         for flag in [
             "run --interactive --rm --init --sig-proxy=false --pull never",
@@ -606,7 +599,7 @@ mod tests {
             network: "none".into(),
             ..config()
         };
-        let joined = run_args(&strict, Path::new(WORK), "zx-agent-x").join(" ");
+        let joined = run_args(&strict, Path::new(WORK), "zx-agent-x", "s1").join(" ");
         for flag in [
             "--network none --read-only --tmpfs /tmp",
             "--mount type=bind,source=/work,target=/work,readonly",
@@ -621,6 +614,7 @@ mod tests {
             },
             Path::new(WORK),
             "zx-agent-x",
+            "s1",
         )
         .join(" ");
         assert!(joined.contains("target=/work,readonly"), "{joined}");

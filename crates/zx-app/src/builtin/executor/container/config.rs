@@ -1,5 +1,4 @@
-//! 容器怎样启动、怎样描述：它的设置与检查（以及命令用户无法使用工作区时启动的发现）、它加入的网络、
-//! 它对自身的报告，以及告诉模型命令在哪里运行的提示词段落。
+//! 容器怎样启动、怎样描述：它的设置与检查、它对自身的报告，以及告诉模型命令在哪里运行的提示词段落。
 
 use std::path::{Path, PathBuf};
 
@@ -51,8 +50,6 @@ pub struct ContainerConfig {
     pub memory: String,
     /// 容器中进程数的上限。
     pub pids_limit: u32,
-    /// `zx-agent.session` 标签的值，例如会话 ID。
-    pub label: String,
 }
 
 impl ContainerConfig {
@@ -64,7 +61,7 @@ impl ContainerConfig {
     /// `image` 的默认设置：可写的工作区与根文件系统、`bridge` 网络、agent 自己的
     /// `uid:gid`（这样在工作区里写的文件属于 agent 的用户；agent 以 root 运行或不在 Unix 上时为
     /// nobody，即 `65534:65534`）、[`Self::DEFAULT_MEMORY`] 的内存、[`Self::DEFAULT_PIDS_LIMIT`]
-    /// 个进程、没有标签，以及在 `PATH` 上找到的 `docker` 客户端。
+    /// 个进程，以及在 `PATH` 上找到的 `docker` 客户端。
     pub fn new(image: impl Into<String>) -> Self {
         Self {
             image: image.into(),
@@ -75,7 +72,6 @@ impl ContainerConfig {
             user: default_user(),
             memory: Self::DEFAULT_MEMORY.into(),
             pids_limit: Self::DEFAULT_PIDS_LIMIT,
-            label: String::new(),
         }
     }
 
@@ -169,44 +165,30 @@ pub(super) fn parse_platform(output: &str) -> Platform {
     }
 }
 
-/// 命令在 `config` 启动、挂载了 `workspace` 的容器中运行时，提示词的 `environment` 段落：
-/// 容器的系统、工作目录 `cwd`，以及命令能修改和访问什么。`cwd` 是别的目录时，工作区单独占一行写出。
-pub(super) fn container_section(config: &ContainerConfig, workspace: &Path, platform: &Platform, cwd: &Path) -> String {
+/// 命令在 `config` 启动的容器中运行时，提示词的 `environment` 段落：容器的系统、工作目录 `cwd`
+/// （即挂载进去的工作区），以及命令能修改和访问什么。
+pub(super) fn container_section(config: &ContainerConfig, platform: &Platform, cwd: &Path) -> String {
     let name = pretty_name(&platform.os_release).unwrap_or_else(|| "Linux".to_string());
     let access = match config.workspace_access {
         Access::ReadWrite => "writable; changes are made to the host's files",
         Access::ReadOnly => "read-only",
-    };
-    let (directories, mounted) = if cwd == workspace {
-        (
-            format!("{WORKING_DIRECTORY_LABEL}{} ({access})", cwd.display()),
-            "the working directory",
-        )
-    } else {
-        (
-            format!(
-                "{WORKING_DIRECTORY_LABEL}{}\nWorkspace: {} ({access})",
-                cwd.display(),
-                workspace.display()
-            ),
-            "the workspace",
-        )
     };
     let network = match config.network.as_str() {
         "none" => "without network access".to_string(),
         network => format!("with network access (Docker network {network})"),
     };
     let files = match config.rootfs_access {
-        Access::ReadWrite => "the container's own files are writable and are discarded with the container".to_string(),
-        Access::ReadOnly => format!("outside {mounted} only /tmp is writable"),
+        Access::ReadWrite => "the container's own files are writable and are discarded with the container",
+        Access::ReadOnly => "outside the working directory only /tmp is writable",
     };
     format!(
-        "{OS_LABEL}{name}, Linux kernel {} ({}), in a container from image {}\n{OPENED_LABEL}{}\n{directories}\n\
-         Isolation: commands run as user {} {network}; {files}.",
+        "{OS_LABEL}{name}, Linux kernel {} ({}), in a container from image {}\n{OPENED_LABEL}{}\n\
+         {WORKING_DIRECTORY_LABEL}{} ({access})\nIsolation: commands run as user {} {network}; {files}.",
         platform.kernel,
         platform.arch,
         config.image,
         current_time(),
+        cwd.display(),
         config.user,
     )
 }
@@ -341,7 +323,7 @@ mod tests {
             ..ContainerConfig::new("debian:bookworm-slim")
         };
         let app = Path::new("/srv/app");
-        let section = container_section(&open, app, &platform, app);
+        let section = container_section(&open, &platform, app);
         let lines: Vec<&str> = section.lines().collect();
         assert_eq!(
             lines[0],
@@ -358,7 +340,7 @@ mod tests {
              the container's own files are writable and are discarded with the container."
         );
         let unnamed = Platform::default();
-        assert!(container_section(&open, app, &unnamed, app).starts_with("OS: Linux, Linux kernel"));
+        assert!(container_section(&open, &unnamed, app).starts_with("OS: Linux, Linux kernel"));
     }
 
     fn strict() -> ContainerConfig {
@@ -374,31 +356,12 @@ mod tests {
     #[test]
     fn a_strict_container_is_described_as_read_only_and_offline() {
         let app = Path::new("/srv/app");
-        let section = container_section(&strict(), app, &Platform::default(), app);
+        let section = container_section(&strict(), &Platform::default(), app);
         let lines: Vec<&str> = section.lines().collect();
         assert_eq!(lines[2], "Working directory: /srv/app (read-only)");
         assert_eq!(
             lines[3],
             "Isolation: commands run as user 65534:65534 without network access; outside the working directory only /tmp is writable."
-        );
-    }
-
-    #[test]
-    fn a_working_directory_other_than_the_workspace_is_told_apart_from_it() {
-        let section = container_section(
-            &strict(),
-            Path::new("/srv/app"),
-            &Platform::default(),
-            Path::new("/srv/app/web"),
-        );
-        let lines: Vec<&str> = section.lines().collect();
-        assert_eq!(
-            lines[2..4],
-            ["Working directory: /srv/app/web", "Workspace: /srv/app (read-only)"]
-        );
-        assert!(
-            lines[4].ends_with("; outside the workspace only /tmp is writable."),
-            "{section}"
         );
     }
 }

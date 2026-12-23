@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use zx_util::registry::Registry;
 
-use crate::builtin::executor::{ContainerConfig, ContainerExecutor, Executor, LocalExecutor};
+use crate::builtin::executor::{ContainerExecutor, Executor, LocalExecutor};
 use crate::config::{CONTAINER, Config, ContainerSettings, LOCAL};
 
 /// 为指名它的 config.toml `execution` 启动执行环境，每个会话用它执行命令。
@@ -96,11 +96,7 @@ impl ExecutorFactory for Container {
         // 几次同步读取元数据：两个位置途经的目录的真实路径。
         check_outside("the session file", session.location, session.cwd)?;
         check_outside("toolOutput.directory", session.outputs, session.cwd)?;
-        let config = ContainerConfig {
-            label: session.id.into(),
-            ..self.0.container_config()?
-        };
-        let container = ContainerExecutor::start(config, session.cwd)
+        let container = ContainerExecutor::start(self.0.container_config()?, session.cwd, session.id)
             .await
             .context("cannot start the container")?;
         Ok(Arc::new(container))

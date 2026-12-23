@@ -138,7 +138,7 @@ impl FakeDocker {
 
     /// 以 `config` 启动一个挂载工作区的容器。
     async fn start(&self, config: ContainerConfig) -> anyhow::Result<ContainerExecutor> {
-        ContainerExecutor::start(config, &self.workspace()).await
+        ContainerExecutor::start(config, &self.workspace(), "zx-agent-test").await
     }
 
     fn answer(&self, file: &str, text: &str) {
@@ -716,11 +716,9 @@ fn real_workspace() -> (tempfile::TempDir, PathBuf) {
 }
 
 async fn start_real(image: &str, workspace: &Path) -> ContainerExecutor {
-    let config = ContainerConfig {
-        label: "zx-agent-test".into(),
-        ..ContainerConfig::new(image)
-    };
-    ContainerExecutor::start(config, workspace).await.unwrap()
+    ContainerExecutor::start(ContainerConfig::new(image), workspace, "zx-agent-test")
+        .await
+        .unwrap()
 }
 
 /// 容器中运行 `sleep 30` 的进程数。
@@ -768,14 +766,15 @@ async fn real_a_strict_container_has_a_read_only_workspace_and_root_and_no_netwo
     let Some(image) = docker_image() else { return };
     let (_dir, workspace) = real_workspace();
     let config = ContainerConfig {
-        label: "zx-agent-test".into(),
         user: "65534:65534".into(),
         workspace_access: Access::ReadOnly,
         rootfs_access: Access::ReadOnly,
         network: "none".into(),
         ..ContainerConfig::new(&image)
     };
-    let executor = ContainerExecutor::start(config, &workspace).await.unwrap();
+    let executor = ContainerExecutor::start(config, &workspace, "zx-agent-test")
+        .await
+        .unwrap();
 
     let output = run(
         &executor,
@@ -920,7 +919,7 @@ async fn real_an_unreadable_workspace_is_refused_at_start() {
         user: "65534:65534".into(),
         ..ContainerConfig::new(&image)
     };
-    let error = ContainerExecutor::start(config, &workspace)
+    let error = ContainerExecutor::start(config, &workspace, "zx-agent-test")
         .await
         .err()
         .unwrap()
@@ -1000,11 +999,12 @@ async fn real_a_read_only_workspace_refuses_writes() {
     let Some(image) = docker_image() else { return };
     let (_dir, workspace) = real_workspace();
     let config = ContainerConfig {
-        label: "zx-agent-test".into(),
         workspace_access: Access::ReadOnly,
         ..ContainerConfig::new(&image)
     };
-    let executor = ContainerExecutor::start(config, &workspace).await.unwrap();
+    let executor = ContainerExecutor::start(config, &workspace, "zx-agent-test")
+        .await
+        .unwrap();
 
     let error = executor
         .write_file(&workspace.join("new.txt"), b"x".to_vec())
