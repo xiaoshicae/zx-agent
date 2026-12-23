@@ -152,8 +152,8 @@ pub struct Config {
     /// agent 执行的命令看到的是原样的环境。
     pub proxy: Proxy,
     /// 配置中的凭据：命令不继承它们的变量，它们的值以及这些变量的值都要从工具输出中脱敏。读取
-    /// config.toml 时会列出它们：API key、MCP 服务器的 token、引用变量的请求头值（原样写出的不算凭据），
-    /// 以及带用户名或密码的代理，连同它们引用的变量。
+    /// config.toml 时会列出它们：API key、MCP 服务器的 token、引用变量的请求头值与服务器地址
+    /// （原样写出的不算凭据）、`ZX_BASE_URL` 给出的地址，以及带用户名或密码的代理，连同它们引用的变量。
     /// 自己构建配置的宿主要列出从值本身看不出来的部分：它取凭据所用的变量，以及携带凭据的请求头；
     /// API key、token 与上述代理不论是否列出都会脱敏。宿主用
     /// [`Application::add_credentials`](crate::Application::add_credentials) 添加自己的凭据，例如
@@ -251,6 +251,11 @@ impl Config {
         let mut config = super::home()?.map_or_else(|| Ok(Self::default()), |home| Self::load(&home))?;
         config.model = env_value(MODEL_ENV).or(config.model);
         if let Some(url) = env_value(BASE_URL_ENV) {
+            // 与文件中引用变量的地址一样是凭据（`holds`）。
+            config.credentials.extend(Credentials {
+                variables: vec![BASE_URL_ENV.to_string()],
+                values: vec![url.clone()],
+            });
             config.provider.options.insert("baseUrl".into(), url.into());
         }
         if let Some(files) = std::env::var_os(SECRET_FILES_ENV) {

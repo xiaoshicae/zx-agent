@@ -135,6 +135,24 @@ async fn secret_files_named_in_the_environment_are_redacted() {
 }
 
 #[tokio::test]
+async fn an_address_from_the_variable_is_a_credential_like_one_that_names_a_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![
+        Reply::bash("c", "cat leaked; echo \"seen=${ZX_BASE_URL-none}\""),
+        Reply::text("done"),
+    ])
+    .await;
+    std::fs::write(dir.path().join("leaked"), format!("to {}\n", server.base_url)).unwrap();
+
+    let output = run_bash(&server, dir.path()).output().await.unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let messages = server.requests()[1].body["messages"].to_string();
+    assert!(messages.contains("to [REDACTED]"), "{messages}");
+    assert!(messages.contains("seen=none"), "{messages}");
+}
+
+#[tokio::test]
 async fn the_trace_collectors_headers_are_redacted_like_other_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let headers = "Authorization=Bearer collector-secret-123";

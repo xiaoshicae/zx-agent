@@ -48,7 +48,7 @@
 
 ## 密钥
 
-- 凭据是这些值：`config.toml` 的 `provider.apiKey`、MCP 的 `token`、`provider.headers` 与 MCP 的 `headers` 中引用了变量的值、引用了变量的 `provider.baseUrl` 与 MCP 的 `url`、带用户名或密码的代理地址，`im.toml` 的平台凭据（Slack 的两个 token，飞书的 App Secret）与 `postgresUrl`，以及 OpenTelemetry 的请求头变量（`OTEL_EXPORTER_OTLP_HEADERS` 等）。`provider.headers` 与 MCP 的 `headers` 中直接写的值、直接写的地址不算凭据。
+- 凭据是这些值：`config.toml` 的 `provider.apiKey`、MCP 的 `token`、`provider.headers` 与 MCP 的 `headers` 中引用了变量的值、引用了变量的 `provider.baseUrl` 与 MCP 的 `url`、`ZX_BASE_URL` 给出的地址、带用户名或密码的代理地址，`im.toml` 的平台凭据（Slack 的两个 token，飞书的 App Secret）与 `postgresUrl`，以及 OpenTelemetry 的请求头变量（`OTEL_EXPORTER_OTLP_HEADERS` 等）。`provider.headers` 与 MCP 的 `headers` 中直接写的值、直接写的地址不算凭据。算凭据的地址在工具输出中整个替换；地址里没有凭据、又要让模型看到它时，直接写在 `provider.baseUrl` 里。
 - 凭据通常写成 `${变量名}`；直接写在文件里时，它会随文件出现在任何能读到文件的地方：文件只给运行它的账号读，不要提交进仓库。
 - 在本机执行的命令看不到凭据引用的变量；工具输出在写入会话、事件和回传模型之前，把凭据的完整字面值替换为 `[REDACTED]`。这两项由 `zx-app` 的装配设置；作为库使用时要宿主自己设置（`LocalExecutor::hidden_env` 与 `RedactSecrets`，见 [LIBRARY.md](LIBRARY.md)）。宿主注册的执行环境经 `ExecutorSession::hidden_env` 得到要隐藏的变量，命令看不到它们由该执行环境负责；宿主加的 IM 平台经 `BuiltChannel::credentials` 报告自己的凭据，与内置平台的同样处理。
 - 其他凭据文件用 `config.toml` 的 `secretFiles` 或 `ZX_SECRET_FILES` 登记（如 Kubernetes ServiceAccount 的 token）。文件每次过滤前重新读取，轮换下来的旧值保留最近 32 个继续过滤；短于 8 个字符的值会替换掉所有相同的文本，启动时在 stderr 以 `[secret] <文件>: …` 提示。过滤器出错时丢弃原始输出，返回错误结果。
@@ -70,4 +70,4 @@
 
 ---
 
-SECURITY.md · v0.24 · 2026年12月
+SECURITY.md · v0.25 · 2026年12月
