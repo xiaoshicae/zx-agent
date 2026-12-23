@@ -56,7 +56,7 @@
 | 文件 | 内容 |
 |---|---|
 | `crates/zx-cli/tests/run_cli.rs` | `run`：退出码 0 到 9、jsonl 输出、参数冲突、追踪导出、请求设置、`[proxy]`、续接的会话在原目录工作、`@文件` 附图、`[bash]` 提示 |
-| `crates/zx-cli/tests/chat_cli.rs` | chat：审批与跳过审批、斜杠命令、摘要、输出行、信号、PTY、参数冲突 |
+| `crates/zx-cli/tests/chat_cli.rs` | chat：审批与跳过审批、斜杠命令、摘要、输出行、信号、PTY、会话写不进去、参数冲突 |
 | `crates/zx-cli/tests/sessions_cli.rs` | chat 的会话目录、`--resume` 与 `zx-agent sessions` |
 | `crates/zx-cli/tests/acp_cli.rs` | `acp`：协议、权限请求、取消、会话的加载、续接、列出与关闭、`/name` 与 `/compact`、信号、图片、配置项、上下文用量、工具调用的显示、通知 |
 | `crates/zx-cli/tests/agents_cli.rs` | agent 文件、权限、上下文、skill 与工具结果落盘；配置错误以 2 结束 |
@@ -87,4 +87,4 @@ ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgre
 
 ---
 
-TESTS.md · v0.58 · 2026年12月
+TESTS.md · v0.59 · 2026年12月

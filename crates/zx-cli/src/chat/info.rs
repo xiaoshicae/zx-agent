@@ -10,16 +10,17 @@ use super::{APPROVAL_MENU, Conversation, QUIT_INTERRUPT_WINDOW};
 use crate::render::local_time;
 
 /// `prefix` 之后的 `model= · agent= · session= · cwd=`，用于启动横幅与 `/status`。
-fn about_line(prefix: &str, model: &str, conversation: &Conversation) -> String {
-    let session = conversation
-        .file
+fn about_line(prefix: &str, conversation: &Conversation) -> Result<String> {
+    let Conversation { agent, session, file } = conversation;
+    let kept = file
         .as_deref()
         .map_or_else(|| "memory".to_string(), |path| path.display().to_string());
-    format!(
-        "{prefix} model={model} · agent={} · session={session} · cwd={}",
-        conversation.agent.name(),
-        conversation.session.cwd().display()
-    )
+    Ok(format!(
+        "{prefix} model={} · agent={} · session={kept} · cwd={}",
+        session.model()?,
+        agent.name(),
+        session.cwd().display()
+    ))
 }
 
 /// 会话中已有之前的对话时，其中有多少内容。
@@ -38,9 +39,9 @@ fn resumed_line(transcript: &Transcript) -> Option<String> {
 }
 
 /// 对话的运行环境，在第一次运行前显示一次。
-pub(super) fn banner(output: &mut Output, model: &str, conversation: &Conversation) -> Result<()> {
+pub(super) fn banner(output: &mut Output, conversation: &Conversation) -> Result<()> {
     let Conversation { agent, session, .. } = conversation;
-    output.line(Tone::Dim, &about_line("[chat]", model, conversation));
+    output.line(Tone::Dim, &about_line("[chat]", conversation)?);
     if let Some(line) = session.with_transcript(resumed_line)? {
         output.line(Tone::Dim, &line);
     }
@@ -73,8 +74,8 @@ fn commands_part(tools: &[String], auto_approved: Option<&[String]>, isolated: b
     format!(" · {asks} · {place}")
 }
 
-pub(super) fn status(output: &mut Output, model: &str, conversation: &Conversation) {
-    output.line(Tone::Dim, &about_line("[status]", model, conversation));
+pub(super) fn status(output: &mut Output, conversation: &Conversation) -> Result<()> {
+    output.line(Tone::Dim, &about_line("[status]", conversation)?);
     let Totals { turns, requests, usage } = &output.totals;
     let line = format!(
         "[status] this conversation: {turns} turn(s) · {requests} request(s) · {} in · {} out · {} cached{}",
@@ -84,6 +85,7 @@ pub(super) fn status(output: &mut Output, model: &str, conversation: &Conversati
         usage.total_cost.map(output::cost_part).unwrap_or_default()
     );
     output.line(Tone::Dim, &line);
+    Ok(())
 }
 
 pub(super) fn help(output: &mut Output) {
@@ -104,7 +106,6 @@ pub(super) fn help(output: &mut Output) {
         "Ctrl+C                cancel the current task or approval; keep the conversation",
         &quit,
         "While a task runs, a typed line is steering: the model sees it before its next request.",
-        "Lines pasted together are sent as one message; a slash command is always one line.",
         &approvals,
     ] {
         output.line(Tone::Plain, line);

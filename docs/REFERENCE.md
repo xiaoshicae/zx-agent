@@ -42,7 +42,7 @@
 
 ## chat
 
-- 直接输入问题开始下一轮。任务运行期间输入的文本作为插话，在下一次模型请求前进入上下文；任务结束时没被读到的插话作为下一轮提问，Ctrl+C 取消任务时丢弃。一次粘贴的多行合为一条消息（非 Unix 平台不合并），管道输入逐行消费。一条消息至多 1 MiB，超限或无效 UTF-8 的行丢弃并提示。逐行读取，没有行编辑。
+- 直接输入问题开始下一轮。任务运行期间输入的文本作为插话，在下一次模型请求前进入上下文；任务结束时没被读到的插话作为下一轮提问；任务被取消（Ctrl+C、`/new`、`/quit`）时丢弃，并说明丢弃了哪些。一行是一条消息：在终端粘贴多行时，第一行开始任务，其余各行是插话；管道输入的每一行等前一行的任务结束。一条消息至多 1 MiB，超限或无效 UTF-8 的行丢弃并提示。逐行读取，没有行编辑。
 - stdout 只有模型的回答，其余在 stderr：每个工具调用一行 `[tool] bash: <命令> -> ok 12ms` 及结果的前 3 行（`edit_file` 与覆盖文本文件的 `write_file` 显示补丁的前 20 行），每轮一行 `[turn] 3 request(s) · 30 in · 15 out · 4.4s`。
 - 会话：不给 `--session` 时存为主目录下的 `sessions/--<工作目录>--/<UTC 时间>_<会话 ID>.jsonl`（目录名是工作目录去掉开头的 `/`、其余 `/` 换成 `-`），Unix 上新建的目录为 0700、文件为 0600。`--resume` 续接最近的会话，跳过读不出的并说明有几个，一个都没有时新建并提示，`--resume <ID 前缀>` 找不到或不唯一时以 2 结束；没说过话的会话不算，也不列出。`zx-agent sessions` 每行一个会话：ID 前 8 个字符、最近活动时间、消息数、会话名称（没有名称时为第一条提示词的首行）。
 
@@ -57,20 +57,20 @@
 | `/status` | 模型、agent、会话文件、工作目录，以及本会话累计的轮数、请求数与 token 用量 |
 | `/quit` | 取消当前任务并退出 |
 | Ctrl+C | 取消当前任务或审批，保留会话；空闲时 2 秒内连按两次退出 |
-| EOF（Ctrl+D）、SIGTERM | EOF 结束会话，管道中的任务先完成，任务等审批时则拒绝这次审批并取消任务（退出码 0）；SIGTERM 取消并退出 |
+| EOF（Ctrl+D）、SIGTERM | EOF 结束会话，管道中的任务先完成，任务等审批时则取消任务（退出码 0）；SIGTERM 取消并退出 |
 
 需要审批的调用显示工具名、参数（长文本至多显示 60 行）与要审批的原因，等待选择：
 
 ```text
-[approval 1] bash: ls -la
-  the agent requires tool approval
-  1/y allow once · 2 allow identical calls in this conversation · 3/n deny · 4 discuss
-[approval] choose 1, 2, 3 or 4:
+[approval] bash: ls -la
+  the agent requires tool approval; not auto-approved: "ls -la" starts with none of the auto-approved commands
+  1/y allow once · 2 allow identical calls in this conversation · 3/n deny
+[approval] choose 1, 2 or 3:
 ```
 
-1 只允许这一次；2 本会话允许工具名与参数完全相同的调用；3 拒绝；4 不执行，把输入的话交给当前任务。空输入不授权，超时（`approvalTimeoutSecs`）不执行。自动放行的命令不询问，规则见 [SECURITY.md](SECURITY.md#自动放行)。
+1 只允许这一次；2 本会话允许工具名与参数完全相同的调用；3 拒绝，任务继续，此后在终端输入的话作为插话交给模型。其他输入不授权，再问一次；超时（`approvalTimeoutSecs`）不执行。自动放行的命令不询问，规则见 [SECURITY.md](SECURITY.md#自动放行)。
 
-退出码：`/quit`、EOF 与空闲时连按两次 Ctrl+C 为 0，参数或配置错误、读取终端失败为 2，SIGTERM 为 5。单轮的模型或预算错误报告后继续对话。会话记录写不进去时会话自行关闭，chat 从存储重新打开它；会话只在内存中或重新打开失败时以 1 结束。
+退出码：`/quit`、EOF 与空闲时连按两次 Ctrl+C 为 0，参数或配置错误、读取终端失败为 2，SIGTERM 为 5。单轮的模型或预算错误报告后继续对话。会话记录写不进去时报告原因、以 1 结束，不再发请求：此后的对话不会留下记录。原因排除后，用 `--resume` 或同一个 `--session` 接着对话。
 
 ## ACP
 

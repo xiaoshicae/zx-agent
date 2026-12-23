@@ -1,12 +1,10 @@
-//! 流式的终端输出。模型文本渲染时去掉可执行的控制码。
+//! 对话运行时流式显示的内容：文本模式下是给人看的行，jsonl 模式下是每行一个事件。
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::time::Duration;
 
-use zx_ai::{
-    AssistantMessage, ContentBlock, Delta, Message, Role, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
-};
+use zx_ai::{AssistantMessage, ContentBlock, Delta, Message, Role, StopReason, ToolCall, ToolResultMessage, Usage};
 use zx_core::compaction;
 use zx_core::compaction::Outcome;
 use zx_core::events::{Event, EventKind, RunReport};
@@ -23,6 +21,7 @@ const PREVIEW_LINES: usize = 3;
 const PATCH_PREVIEW_LINES: usize = 20;
 /// 预览的每一行保留的字符数。
 const LINE_PREVIEW_CHARS: usize = 120;
+
 /// 对话至今的用量，供 `/status` 显示。
 #[derive(Default)]
 pub(super) struct Totals {
@@ -154,14 +153,6 @@ impl Output {
         }
     }
 
-    /// 扩展发送并要求显示的消息：先是它的类型，然后预览其内容。
-    fn custom_message(&mut self, custom_type: &str, content: &str) {
-        self.line(Tone::Dim, &format!("[{custom_type}]"));
-        for (tone, line) in limited(content, PREVIEW_LINES, |_| Tone::Plain) {
-            self.line(tone, &format!("  {line}"));
-        }
-    }
-
     /// 显示进行中运行的 `event`。
     pub(super) fn emit(&mut self, event: &Event) {
         if self.mode != OutputMode::Text {
@@ -190,12 +181,6 @@ impl Output {
                 message: Message::ToolResult(result),
                 ..
             } => self.tool_result(result),
-            // 扩展发送的消息，在它要求时显示（pi: `display`）。
-            EventKind::MessageEnd {
-                message: Message::User(UserMessage { content, .. }),
-                custom: Some(info),
-                ..
-            } if info.display => self.custom_message(&info.custom_type, content),
             // 随后的结果行说明调用如何结束，随后的摘要报告说明 /compact 为什么失败。
             EventKind::ToolExecutionStart { .. }
             | EventKind::ToolExecutionEnd { .. }

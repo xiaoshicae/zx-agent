@@ -11,90 +11,38 @@ use zx_core::{Run, Session};
 
 use super::commands::{self, Command};
 use super::info::help;
+use super::input::{InputMode, Received, TerminalInput};
 use super::output::Output;
 use super::term::Tone;
-use super::{APPROVAL_MENU, Flow, InputMode, Received, TerminalInput};
+use super::{APPROVAL_MENU, Flow};
 use crate::process::{EXIT_CANCELLED, EXIT_COMPLETED};
 use crate::render::{describe_arguments, describe_call};
 
-const APPROVAL_PROMPT: &str = "[approval] choose 1, 2, 3 or 4:";
-
-/// 调用等待审批时的菜单选项。
-enum Choice {
-    Once,
-    Session,
-    Deny,
-    Discuss,
-}
-
-/// 等待用户审批的调用。
-struct Ticket {
-    /// 请求显示时用的编号。
-    number: u64,
-    request: ApprovalRequest,
-}
-
-/// 用户决定期间，调用所等待的审批。
-enum Pending {
-    None,
-    /// 菜单已显示；下一行就是对它的回答。
-    Choosing(Ticket),
-    /// 用户选择了讨论：下一行发给模型，并拒绝这个调用。
-    Discussing(Ticket),
-}
-
-impl Pending {
-    fn waiting(&self) -> bool {
-        !matches!(self, Self::None)
-    }
-
-    fn ticket(&self) -> Option<&Ticket> {
-        match self {
-            Self::None => None,
-            Self::Choosing(ticket) | Self::Discussing(ticket) => Some(ticket),
-        }
-    }
-
-    fn take(&mut self) -> Option<Ticket> {
-        match std::mem::replace(self, Self::None) {
-            Self::None => None,
-            Self::Choosing(ticket) | Self::Discussing(ticket) => Some(ticket),
-        }
-    }
-}
-
-fn approval_choice(text: &str) -> Option<Choice> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "1" | "y" | "yes" => Some(Choice::Once),
-        "2" => Some(Choice::Session),
-        "3" | "n" | "no" => Some(Choice::Deny),
-        "4" => Some(Choice::Discuss),
-        _ => None,
-    }
-}
+const APPROVAL_PROMPT: &str = "[approval] choose 1, 2 or 3:";
 
 /// 把 `session` 的 `run` 读到结束，同时由终端接收插话、审批与信号。返回它的报告；它被信号或输入的一行
 /// 取消时，还有 REPL 接下来要做的事。
 pub(super) async fn drive<T>(
     session: &Session,
     mut run: Run<T>,
-    terminal: &mut TerminalInput,
+    input: &mut TerminalInput,
     output: &mut Output,
 ) -> Result<(T, Option<Flow>)> {
-    let mut pending = Pending::None;
+    // 等待用户审批的调用；下一行就是对它的回答。
+    let mut asked = None;
     let cancelled = loop {
         tokio::select! {
             biased;
-            interrupt = terminal.signals.next() => break Some(match interrupt {
+            interrupt = input.signals.next() => break Some(match interrupt {
                 Interrupt::Cancel => Flow::Continue,
                 Interrupt::Terminate => Flow::Exit(EXIT_CANCELLED),
             }),
             event = run.next() => match event {
-                Some(event) => observed(&mut terminal.next_approval, output, &mut pending, &event),
+                Some(event) => observed(output, &mut asked, &event),
                 None => break None,
             },
-            line = terminal.input.recv(), if terminal.mode == InputMode::Terminal || pending.waiting() => {
-                if let Some(next) = typed(session, terminal, output, &mut pending, line)? {
+            line = input.lines.recv(), if input.mode == InputMode::Terminal || asked.is_some() => {
+                if let Some(next) = typed(session, input, output, &mut asked, line)? {
                     break Some(next);
                 }
             }
@@ -110,32 +58,22 @@ pub(super) async fn drive<T>(
 }
 
 /// 运行的一个事件：显示它，并跟进它宣告或结束的审批。
-fn observed(next_approval: &mut u64, output: &mut Output, pending: &mut Pending, event: &Event) {
+fn observed(output: &mut Output, asked: &mut Option<ApprovalRequest>, event: &Event) {
     output.emit(event);
     if let EventKind::ApprovalRequested(request) = &event.event {
-        let number = *next_approval;
-        *next_approval = number.saturating_add(1);
-        let ticket = Ticket {
-            number,
-            request: request.clone(),
-        };
-        show_approval(output, &ticket);
-        *pending = Pending::Choosing(ticket);
+        show_approval(output, request);
+        *asked = Some(request.clone());
     } else if let EventKind::ApprovalResolved {
         approval_id: Some(ended),
         approval: ApprovalResult::TimedOut | ApprovalResult::Cancelled,
         ..
     } = &event.event
         // 用户回答之前，运行已不再等待。
-        && pending.ticket().is_some_and(|ticket| &ticket.request.approval_id == ended)
-        && let Some(ticket) = pending.take()
+        && asked.take_if(|request| &request.approval_id == ended).is_some()
     {
         output.line(
             Tone::Warn,
-            &format!(
-                "[approval] request {} expired; the task goes on without the call",
-                ticket.number
-            ),
+            "[approval] the request expired; the task goes on without the call",
         );
     }
 }
@@ -144,27 +82,27 @@ fn observed(next_approval: &mut u64, output: &mut Output, pending: &mut Pending,
 /// 返回 REPL 接下来要做的事。
 fn typed(
     session: &Session,
-    terminal: &TerminalInput,
+    input: &TerminalInput,
     output: &mut Output,
-    pending: &mut Pending,
+    asked: &mut Option<ApprovalRequest>,
     line: Received,
 ) -> Result<Option<Flow>> {
     let Some(line) = line else {
         return Ok(Some(Flow::Exit(EXIT_COMPLETED)));
     };
-    let Some(text) = terminal.text(line, output)? else {
+    let Some(text) = input.text(line, output)? else {
         return Ok(None);
     };
     match commands::parse(&text) {
         Command::New => return Ok(Some(Flow::New)),
         Command::Quit => return Ok(Some(Flow::Exit(EXIT_COMPLETED))),
-        _ if pending.waiting() => answer_approval(session, output, pending, text),
+        _ if asked.is_some() => answer_approval(session, output, asked, &text),
         Command::Prompt(text) => {
             session.queues().steer(text);
             output.line(Tone::Dim, "[chat] steering input queued");
         }
         Command::Model(_) => refuse_while_busy(output, "changing models"),
-        Command::Reasoning(_) => refuse_while_busy(output, "changing the reasoning level"),
+        Command::ShowReasoning | Command::SetReasoning(_) => refuse_while_busy(output, "changing the reasoning level"),
         Command::Continue => refuse_while_busy(output, "/continue"),
         Command::Status => refuse_while_busy(output, "/status"),
         Command::Compact => refuse_while_busy(output, "/compact"),
@@ -183,59 +121,28 @@ fn refuse_while_busy(output: &mut Output, what: &str) {
     );
 }
 
-/// 调用等待审批时输入的一行：菜单选项，或不运行调用、改为讨论它的消息。
-fn answer_approval(session: &Session, output: &mut Output, pending: &mut Pending, text: String) {
-    match std::mem::replace(pending, Pending::None) {
-        Pending::None => {}
-        Pending::Discussing(ticket) => {
-            if text.trim().is_empty() {
-                output.line(Tone::Warn, "[approval] enter a message to discuss this call");
-                *pending = Pending::Discussing(ticket);
-            } else {
-                session.queues().steer(text);
-                deny(session, output, &ticket, "user wants to discuss this call");
-            }
-        }
-        Pending::Choosing(ticket) => match approval_choice(&text) {
-            Some(Choice::Once) => answer(session, output, &ticket, ApprovalDecision::AllowOnce),
-            Some(Choice::Session) => answer(session, output, &ticket, ApprovalDecision::AllowSession),
-            Some(Choice::Deny) => deny(session, output, &ticket, "declined by the user"),
-            Some(Choice::Discuss) => {
-                output.line(
-                    Tone::Warn,
-                    "[approval] what would you like to discuss? The call will not run.",
-                );
-                *pending = Pending::Discussing(ticket);
-            }
-            None => {
-                output.line(Tone::Warn, "[approval] choose 1, 2, 3 or 4");
-                *pending = Pending::Choosing(ticket);
-            }
-        },
-    }
-}
-
-/// 把用户的决定交给运行；运行可能已不再等待它。
-fn answer(session: &Session, output: &mut Output, ticket: &Ticket, decision: ApprovalDecision) {
-    if session.resolve_approval(&ticket.request.approval_id, decision).is_err() {
+/// 调用等待审批时输入的一行：菜单选项。
+fn answer_approval(session: &Session, output: &mut Output, asked: &mut Option<ApprovalRequest>, text: &str) {
+    let decision = match text.trim().to_ascii_lowercase().as_str() {
+        "1" | "y" | "yes" => ApprovalDecision::AllowOnce,
+        "2" => ApprovalDecision::AllowSession,
+        "3" | "n" | "no" => ApprovalDecision::Deny("declined by the user".into()),
+        _ => return output.line(Tone::Warn, APPROVAL_PROMPT),
+    };
+    if let Some(request) = asked.take()
+        && session.resolve_approval(&request.approval_id, decision).is_err()
+    {
         // 没有批准任何调用：回答到来之前请求已结束。
-        output.line(Tone::Warn, &format!("[approval] request {} expired", ticket.number));
+        output.line(Tone::Warn, "[approval] the request expired");
     }
 }
 
-fn deny(session: &Session, output: &mut Output, ticket: &Ticket, reason: &str) {
-    answer(session, output, ticket, ApprovalDecision::Deny(reason.into()));
-}
-
-fn show_approval(output: &mut Output, Ticket { number, request }: &Ticket) {
+fn show_approval(output: &mut Output, request: &ApprovalRequest) {
     // 标签着色，调用本身以默认颜色加粗：这是用户必须读的内容。
-    output.terminal.line(&[
-        (Tone::Warn, &format!("[approval {number}]")),
-        (
-            Tone::Strong,
-            &format!(" {}", describe_call(&request.tool_name, &request.args)),
-        ),
-    ]);
+    let call = format!(" {}", describe_call(&request.tool_name, &request.args));
+    output
+        .terminal
+        .line(&[(Tone::Warn, "[approval]"), (Tone::Strong, &call)]);
     for line in describe_arguments(&request.args) {
         output.line(Tone::Plain, &format!("  {line}"));
     }

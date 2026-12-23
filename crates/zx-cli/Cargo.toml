@@ -44,5 +44,6 @@ base64.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "time"] }
 
-[target."cfg(unix)".dependencies]
+[target."cfg(unix)".dev-dependencies]
+# The pseudo-terminal of the tests, and the signals they compare with.
 libc.workspace = true

@@ -1,12 +1,19 @@
 //! 斜杠命令留在 chat 内处理，从不成为模型的输入。
 
+use zx_ai::Reasoning;
+
+/// 把推理级别交给服务端决定的写法。
+pub(super) const SERVER_DEFAULT: &str = "default";
+
 pub(super) enum Command {
     Empty,
     Prompt(String),
     New,
     Model(Option<String>),
-    /// `/reasoning`：显示；`/reasoning <level>`：修改；`/reasoning default`：交给服务端决定。
-    Reasoning(Option<String>),
+    /// `/reasoning`。
+    ShowReasoning,
+    /// `/reasoning <level>`；[`SERVER_DEFAULT`] 时为 `None`。
+    SetReasoning(Option<Reasoning>),
     Compact,
     /// 不带新输入继续。
     Continue,
@@ -29,7 +36,6 @@ pub(super) fn parse(line: &str) -> Command {
     let rest = rest.trim();
     // 带了命令不接受的文本时为无效命令。
     let bare = |command| if rest.is_empty() { command } else { unknown(name) };
-    let text = || (!rest.is_empty()).then(|| rest.to_string());
     match name {
         "/new" => bare(Command::New),
         "/quit" => bare(Command::Quit),
@@ -37,8 +43,12 @@ pub(super) fn parse(line: &str) -> Command {
         "/compact" => bare(Command::Compact),
         "/continue" => bare(Command::Continue),
         "/status" => bare(Command::Status),
-        "/model" => Command::Model(text()),
-        "/reasoning" => Command::Reasoning(text()),
+        "/model" => Command::Model((!rest.is_empty()).then(|| rest.to_string())),
+        "/reasoning" if rest.is_empty() => Command::ShowReasoning,
+        "/reasoning" if rest.eq_ignore_ascii_case(SERVER_DEFAULT) => Command::SetReasoning(None),
+        "/reasoning" => rest
+            .parse()
+            .map_or_else(Command::Invalid, |level| Command::SetReasoning(Some(level))),
         _ => unknown(name),
     }
 }
@@ -78,8 +88,13 @@ mod tests {
         }
         assert!(matches!(parse("/model next"), Command::Model(Some(model)) if model == "next"));
         assert!(matches!(parse("/model"), Command::Model(None)));
-        assert!(matches!(parse("/reasoning high"), Command::Reasoning(Some(level)) if level == "high"));
-        assert!(matches!(parse("/reasoning"), Command::Reasoning(None)));
+        assert!(matches!(parse("/reasoning"), Command::ShowReasoning));
+        assert!(matches!(
+            parse("/reasoning high"),
+            Command::SetReasoning(Some(Reasoning::High))
+        ));
+        assert!(matches!(parse("/reasoning Default"), Command::SetReasoning(None)));
+        assert!(matches!(parse("/reasoning harder"), Command::Invalid(why) if why.contains("harder")));
         assert!(matches!(parse("/status"), Command::Status));
     }
 }

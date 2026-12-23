@@ -15,7 +15,7 @@ use tokio::process::{ChildStdout, Command};
 use zx_ai::{Message, UserMessage};
 use zx_core::compaction::DEFAULT_MAX_SUMMARY_TOKENS;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
-use zx_testing::program::{Home, ended, ended_output, retrying_fake_model_config, write_agent, write_config};
+use zx_testing::program::{self, Home, ended, ended_output, retrying_fake_model_config, write_agent, write_config};
 use zx_testing::{json_lines, signal, stderr, stdout, summary_json, tool_call_answer};
 
 use self::common::zx_agent_in;
@@ -57,6 +57,11 @@ async fn run(server: &MockServer, cwd: &Path, args: &[&str], input: &str) -> Out
 
 fn users(server: &MockServer, index: usize) -> Vec<String> {
     server.requests()[index].user_texts()
+}
+
+/// chat 就 bash 调用问了几次。
+fn bash_approvals(output: &Output) -> usize {
+    stderr(output).matches("[approval] bash:").count()
 }
 
 async fn seed_context(dir: &Path, bytes: usize) -> String {
@@ -423,6 +428,40 @@ async fn new_during_a_summary_says_which_input_it_discards() {
     assert_eq!(server.requests().len(), 1);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_that_can_no_longer_be_written_ends_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "long ".repeat(16 * 1024);
+    let server = MockServer::start(vec![Reply::text("fits"), Reply::text(&long), Reply::text("never")]).await;
+    configure(dir.path(), "", "");
+    // 会话文件长到 32 KiB 就写不进去（`ulimit -f` 以 512 字节计）；忽略 XFSZ，写入才是失败，而不是由信号
+    // 结束进程。
+    let limited = r#"ulimit -f 64; trap '' XFSZ; exec "$0" "$@""#;
+    let mut child = program::command(Path::new("sh"), dir.path(), Home::User(&dir.path().join(".home")))
+        .args(["-c", limited, env!("CARGO_BIN_EXE_zx-agent"), "chat"])
+        .args(["--model", "mock-model", "--tools", "", "--session", "chat.jsonl"])
+        .env("ZX_BASE_URL", &server.base_url)
+        .env(KEY_VAR, KEY)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"first\nsecond\nthird\n").await.unwrap();
+    drop(stdin);
+    let output = ended_output(child).await;
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("cannot persist session"),
+        "{}",
+        stderr(&output)
+    );
+    // 第三行没有发给模型：它的回答也不会有记录。
+    assert_eq!(server.requests().len(), 2);
+}
+
 #[tokio::test]
 async fn model_command_changes_subsequent_requests_without_losing_history() {
     let dir = tempfile::tempdir().unwrap();
@@ -553,7 +592,7 @@ async fn approving_once_allows_the_displayed_shell_call() {
     let output = run(&server, dir.path(), &["--tools", "bash"], "go\n1\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(std::fs::read_to_string(dir.path().join("marker")).unwrap(), "approved");
-    assert!(stderr(&output).contains("[approval 1] bash: printf approved > marker"));
+    assert!(stderr(&output).contains("[approval] bash: printf approved > marker"));
     assert!(stderr(&output).contains(
         "  the agent requires tool approval; not auto-approved: it contains '>', which can change what the shell runs"
     ));
@@ -687,7 +726,7 @@ async fn a_file_write_approval_shows_the_content_as_lines() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = stderr(&output);
     assert!(
-        log.contains("[approval 1] write_file: notes.txt\n  content (2 line(s)):\n      one\n      two\n"),
+        log.contains("[approval] write_file: notes.txt\n  content (2 line(s)):\n      one\n      two\n"),
         "{log}"
     );
     assert!(log.contains("[tool] write_file: notes.txt -> ok"), "{log}");
@@ -714,7 +753,7 @@ async fn an_edit_approval_lists_each_edit_and_its_result_shows_the_patch() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = stderr(&output);
     assert!(
-        log.contains("[approval 1] edit_file: a.txt\n  edits[0].oldText: hello\n  edits[0].newText: bye\n"),
+        log.contains("[approval] edit_file: a.txt\n  edits[0].oldText: hello\n  edits[0].newText: bye\n"),
         "{log}"
     );
     assert!(log.contains("[tool] edit_file: a.txt -> ok"), "{log}");
@@ -835,7 +874,7 @@ async fn a_shell_call_waits_for_an_approval_before_any_side_effect() {
     let mut stdin = child.stdin.take().unwrap();
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
     stdin.write_all(b"go\n").await.unwrap();
-    read_error_until(&mut errors, "[approval] choose 1, 2, 3 or 4:").await;
+    read_error_until(&mut errors, "[approval] choose 1, 2 or 3:").await;
     assert!(!dir.path().join("marker").exists());
     stdin.write_all(b"1\n/quit\n").await.unwrap();
     drop(stdin);
@@ -857,7 +896,7 @@ async fn a_file_write_waits_for_an_approval_by_default() {
     let mut stdin = child.stdin.take().unwrap();
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
     stdin.write_all(b"go\n").await.unwrap();
-    read_error_until(&mut errors, "[approval] choose 1, 2, 3 or 4:").await;
+    read_error_until(&mut errors, "[approval] choose 1, 2 or 3:").await;
     assert!(!dir.path().join("notes.txt").exists());
     stdin.write_all(b"1\n/quit\n").await.unwrap();
     drop(stdin);
@@ -866,33 +905,6 @@ async fn a_file_write_waits_for_an_approval_by_default() {
     assert_eq!(
         std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
         "hello\n"
-    );
-}
-
-#[tokio::test]
-async fn discussing_an_approval_sends_user_input_without_executing_the_call() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::bash("c", "printf no > marker"), Reply::text("explained")]).await;
-    let output = run(
-        &server,
-        dir.path(),
-        &["--tools", "bash"],
-        "go\n4\nWhy is this needed?\n/quit\n",
-    )
-    .await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(!dir.path().join("marker").exists());
-    assert!(stderr(&output).contains("4 discuss"));
-    assert!(stderr(&output).contains("what would you like to discuss?"));
-    assert!(
-        server.requests()[1].body["messages"]
-            .to_string()
-            .contains("Why is this needed?")
-    );
-    assert!(
-        server.requests()[1].body["messages"]
-            .to_string()
-            .contains("user wants to discuss")
     );
 }
 
@@ -909,7 +921,7 @@ async fn session_approval_covers_only_repeated_identical_calls() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(std::fs::read_to_string(dir.path().join("marker")).unwrap(), "xx");
     assert!(stdout(&output).contains("done"));
-    assert!(!stderr(&output).contains("[approval 2]"));
+    assert_eq!(bash_approvals(&output), 1);
 }
 
 #[tokio::test]
@@ -925,7 +937,7 @@ async fn changed_arguments_need_a_new_approval_after_a_session_grant() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(dir.path().join("first").exists());
     assert!(!dir.path().join("second").exists());
-    assert!(stderr(&output).contains("[approval 2]"));
+    assert_eq!(bash_approvals(&output), 2);
     assert_eq!(server.requests().len(), 3);
 }
 
@@ -952,7 +964,7 @@ async fn a_policy_denial_cannot_be_overridden_by_an_approval_command() {
     let output = run(&server, dir.path(), &["--tools", "bash"], "go\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!dir.path().join("marker").exists());
-    assert!(!stderr(&output).contains("[approval 1]"));
+    assert_eq!(bash_approvals(&output), 0);
     assert!(
         server.requests()[1].body["messages"]
             .to_string()
@@ -971,7 +983,7 @@ async fn listed_read_only_commands_run_without_approval() {
     .await;
     let output = run(&server, dir.path(), &["--tools", "bash"], "go\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(!stderr(&output).contains("[approval"), "{}", stderr(&output));
+    assert_eq!(bash_approvals(&output), 0, "{}", stderr(&output));
     assert!(
         server.requests()[1].body["messages"]
             .to_string()
@@ -991,8 +1003,7 @@ async fn listed_commands_still_ask_when_they_mention_secrets_or_redirect() {
     .await;
     let output = run(&server, dir.path(), &["--tools", "bash"], "go\n3\n3\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(stderr(&output).contains("[approval 1]"));
-    assert!(stderr(&output).contains("[approval 2]"));
+    assert_eq!(bash_approvals(&output), 2);
     assert!(!dir.path().join("copy").exists());
 }
 
@@ -1010,10 +1021,9 @@ async fn an_agent_auto_approve_list_replaces_the_one_it_extends() {
     let output = run(&server, dir.path(), &["--tools", "bash"], "go\n3\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(server.requests()[1].body["messages"].to_string().contains("flagged"));
-    // head 不再在列表里，所以它是这次运行的第一个审批请求。
-    assert!(stderr(&output).contains("[approval 1]"));
-    assert!(stderr(&output).contains("head -n 1 app.log"));
-    assert!(!stderr(&output).contains("[approval 2]"));
+    // head 不再在列表里，所以只有它要审批。
+    assert!(stderr(&output).contains("[approval] bash: head -n 1 app.log"));
+    assert_eq!(bash_approvals(&output), 1);
 }
 
 #[tokio::test]
@@ -1033,12 +1043,13 @@ async fn invalid_approval_choices_do_not_authorize_the_current_call() {
     let output = run(&server, dir.path(), &["--tools", "bash"], "go\n9\n3\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!dir.path().join("marker").exists());
-    assert!(stderr(&output).contains("choose 1, 2, 3 or 4"));
+    let asked = stderr(&output).matches("[approval] choose 1, 2 or 3:").count();
+    assert_eq!(asked, 2, "{}", stderr(&output));
     assert_eq!(server.requests().len(), 2);
 }
 
 #[tokio::test]
-async fn new_conversations_drop_grants_and_do_not_reuse_approval_ids() {
+async fn new_conversations_drop_grants() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![
         Reply::bash("c1", "printf x >> marker"),
@@ -1051,7 +1062,7 @@ async fn new_conversations_drop_grants_and_do_not_reuse_approval_ids() {
     let output = run(&server, dir.path(), &["--tools", "bash"], input).await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(std::fs::read_to_string(dir.path().join("marker")).unwrap(), "x");
-    assert!(stderr(&output).contains("[approval 2]"));
+    assert_eq!(bash_approvals(&output), 2);
 }
 
 #[tokio::test]
@@ -1111,7 +1122,7 @@ async fn an_approved_command_is_shown_with_the_request_and_again_with_its_result
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let log = stderr(&output);
     assert_eq!(log.matches("printf example > marker").count(), 2, "{log}");
-    assert!(log.contains("[approval 1] bash: printf example > marker"), "{log}");
+    assert!(log.contains("[approval] bash: printf example > marker"), "{log}");
     assert!(log.contains("[tool] bash: printf example > marker -> ok"), "{log}");
 }
 
@@ -1240,30 +1251,6 @@ async fn a_cancelled_task_is_reported_once_without_a_model_error_line() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn lines_pasted_together_into_a_terminal_are_one_message() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("got it")]).await;
-    let (mut terminal, slave) = pty::open();
-    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl"])
-        .stdin(Stdio::from(slave))
-        .spawn()
-        .unwrap();
-    let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
-    terminal
-        .write_all("第一行：日志\n第二行：ERROR\n请分析\n".as_bytes())
-        .await
-        .unwrap();
-    terminal.flush().await.unwrap();
-    let report = read_event_until(&mut events, |event| event["type"] == "run_end").await;
-    assert_eq!(report["report"]["finalText"], "got it");
-    assert_eq!(users(&server, 0), ["第一行：日志\n第二行：ERROR\n请分析"]);
-    terminal.write_all(b"/quit\n").await.unwrap();
-    terminal.flush().await.unwrap();
-    assert_eq!(ended(&mut child).await.code(), Some(0));
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn a_terminal_separates_answers_with_blank_lines() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("answer")]).await;
@@ -1293,7 +1280,7 @@ async fn a_terminal_separates_answers_with_blank_lines() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn cancelling_an_approval_drops_its_reply_and_allows_a_new_prompt() {
+async fn cancelling_an_approval_drops_the_call_and_allows_a_new_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::bash("c", "printf no > marker"), Reply::text("safe")]).await;
     let mut child = chat(&server, dir.path(), &["--tools", "bash", "--output", "jsonl"])
@@ -1303,11 +1290,11 @@ async fn cancelling_an_approval_drops_its_reply_and_allows_a_new_prompt() {
     let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
     stdin.write_all(b"first\n").await.unwrap();
-    read_error_until(&mut errors, "[approval] choose 1, 2, 3 or 4:").await;
+    read_error_until(&mut errors, "[approval] choose 1, 2 or 3:").await;
     signal(&child, "-INT").await;
     let report = read_event_until(&mut events, |event| event["type"] == "run_end").await;
     assert_eq!(report["report"]["outcome"], "cancelled");
-    stdin.write_all(b"/approve 1 once\nsecond\n/quit\n").await.unwrap();
+    stdin.write_all(b"second\n/quit\n").await.unwrap();
     drop(stdin);
     let report = read_event_until(&mut events, |event| event["type"] == "run_end").await;
     assert_eq!(report["report"]["finalText"], "safe");
@@ -1436,7 +1423,7 @@ async fn an_expired_approval_frees_the_next_scripted_line() {
     let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
     stdin.write_all(b"first\n").await.unwrap();
-    read_error_until(&mut errors, "[approval] choose 1, 2, 3 or 4:").await;
+    read_error_until(&mut errors, "[approval] choose 1, 2 or 3:").await;
     let resolved = read_event_until(&mut events, |event| event["type"] == "approval_resolved").await;
     assert_eq!(resolved["approval"], "timed_out");
     // 任务在没有这次调用的情况下继续，所以现在写入的一行是下一个问题。
@@ -1497,10 +1484,10 @@ async fn an_approval_cancelled_by_the_run_timeout_does_not_authorize_a_later_cal
     let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
     stdin.write_all(b"first\n").await.unwrap();
-    read_error_until(&mut errors, "[approval] choose 1, 2, 3 or 4:").await;
+    read_error_until(&mut errors, "[approval] choose 1, 2 or 3:").await;
     let report = read_event_until(&mut events, |event| event["type"] == "run_end").await;
     assert_eq!(report["report"]["outcome"], "timed_out");
-    stdin.write_all(b"/approve 1 once\nsecond\n/quit\n").await.unwrap();
+    stdin.write_all(b"second\n/quit\n").await.unwrap();
     drop(stdin);
     let report = read_event_until(&mut events, |event| event["type"] == "run_end").await;
     assert_eq!(report["report"]["finalText"], "safe");
@@ -1522,7 +1509,7 @@ async fn quit_during_a_tty_approval_cancels_the_task_and_exits() {
     let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
     terminal.write_all(b"first\n").await.unwrap();
     terminal.flush().await.unwrap();
-    read_error_until(&mut errors, "[approval] choose 1, 2, 3 or 4:").await;
+    read_error_until(&mut errors, "[approval] choose 1, 2 or 3:").await;
     terminal.write_all(b"/quit\n").await.unwrap();
     terminal.flush().await.unwrap();
     assert_eq!(ended(&mut child).await.code(), Some(0));
