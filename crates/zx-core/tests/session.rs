@@ -1,12 +1,11 @@
 //! 对话的共享所有权、取消、提示词返回的运行，以及切换模型。
 
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::FutureExt;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -154,18 +153,16 @@ async fn dropping_a_prompt_cancels_the_provider_and_returns_ownership() {
 }
 
 #[tokio::test]
-async fn panic_during_prompt_conversion_returns_ownership() {
+async fn a_panic_while_the_input_is_converted_leaves_the_session_free() {
     struct PanicPrompt;
 
-    impl From<PanicPrompt> for Input {
+    impl From<PanicPrompt> for PendingInput {
         fn from(_: PanicPrompt) -> Self {
             panic!("host prompt bug")
         }
     }
     let (session, provider, _) = setup([FauxStep::text("done")]).await;
-    let panicked = AssertUnwindSafe(session.prompt(PanicPrompt)).catch_unwind().await;
-    assert!(panicked.is_err());
-    assert!(!session.cancel());
+    assert!(catch_unwind(AssertUnwindSafe(|| session.send(PanicPrompt))).is_err());
     assert!(provider.requests().is_empty());
     assert_eq!(session.prompt("next").await.unwrap().outcome, RunOutcome::Completed);
 }

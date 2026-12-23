@@ -253,18 +253,23 @@ mod tests {
     async fn a_start_must_name_an_unfinished_call_issued_on_the_branch() {
         let mut transcript = transcript();
         transcript
-            .append_message(answer(StopReason::ToolUse, &[("c1", "bash"), ("c2", "bash")]))
+            .append_message(answer(
+                StopReason::ToolUse,
+                &[("c1", "bash"), ("c2", "bash"), ("c3", "bash")],
+            ))
             .await
             .unwrap();
         transcript.append_message(result("c1", "bash")).await.unwrap();
         transcript.append_tool_call_started("c2", "bash").await.unwrap();
         let before = transcript.entries().len();
-        // 未知的调用、另一个工具的名字、已有结果的调用、已经开始的调用。
-        for (id, name) in [("c9", "bash"), ("c2", "read_file"), ("c1", "bash"), ("c2", "bash")] {
-            assert!(
-                transcript.append_tool_call_started(id, name).await.is_err(),
-                "{id} {name}"
-            );
+        for (id, name, refused) in [
+            ("c9", "bash", "is not on this branch"),
+            ("c3", "read_file", "is \"bash\", not \"read_file\""),
+            ("c1", "bash", "already has a result"),
+            ("c2", "bash", "has already started"),
+        ] {
+            let error = transcript.append_tool_call_started(id, name).await.unwrap_err();
+            assert!(error.to_string().contains(refused), "{id} {name}: {error:#}");
         }
         assert_eq!(transcript.entries().len(), before);
     }
