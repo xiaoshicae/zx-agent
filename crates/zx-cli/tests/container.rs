@@ -18,8 +18,7 @@ use tokio_util::sync::CancellationToken;
 use zx_ai::Message;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_app::builtin::executor::{
-    Access, CommandEnd, CommandOutput, ContainerConfig, ContainerExecutor, Executor, Network, ShellCommand,
-    UnusableWorkspace,
+    Access, CommandEnd, CommandOutput, ContainerConfig, ContainerExecutor, Executor, ShellCommand, UnusableWorkspace,
 };
 use zx_app::builtin::tools::{BashTool, ReadFileTool, WriteFileTool};
 use zx_core::events::RunOutcome;
@@ -236,7 +235,7 @@ async fn a_strict_container_is_started_read_only_and_offline() {
     let config = ContainerConfig {
         workspace_access: Access::ReadOnly,
         rootfs_access: Access::ReadOnly,
-        network: Network::None,
+        network: "none".into(),
         ..fake.config()
     };
 
@@ -788,7 +787,7 @@ async fn real_a_strict_container_has_a_read_only_workspace_and_root_and_no_netwo
         user: "65534:65534".into(),
         workspace_access: Access::ReadOnly,
         rootfs_access: Access::ReadOnly,
-        network: Network::None,
+        network: "none".into(),
         ..ContainerConfig::new(&image)
     };
     let executor = ContainerExecutor::start(config, &workspace).await.unwrap();

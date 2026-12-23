@@ -405,7 +405,7 @@ impl ContainerSettings {
             config.pids_limit = limit;
         }
         if let Some(network) = network {
-            config.network = network.parse().map_err(container_error)?;
+            config.network.clone_from(network);
         }
         if let Some(access) = *workspace {
             config.workspace_access = access;

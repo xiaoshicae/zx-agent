@@ -22,9 +22,7 @@ use tokio_util::sync::CancellationToken;
 use zx_core::tools::ExecutionMode;
 
 pub(crate) use self::capture::CAPTURE_MAX_BYTES;
-pub use self::container::{
-    Access, ContainerConfig, ContainerExecutor, InvalidContainerConfig, Network, UnusableWorkspace,
-};
+pub use self::container::{Access, ContainerConfig, ContainerExecutor, InvalidContainerConfig, UnusableWorkspace};
 use self::environment::WORKING_DIRECTORY_LABEL;
 pub use self::local::LocalExecutor;
 

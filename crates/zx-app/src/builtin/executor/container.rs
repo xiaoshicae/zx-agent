@@ -32,7 +32,7 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 use zx_core::tools::ExecutionMode;
 
-pub use self::config::{Access, ContainerConfig, InvalidContainerConfig, Network, UnusableWorkspace};
+pub use self::config::{Access, ContainerConfig, InvalidContainerConfig, UnusableWorkspace};
 use self::config::{Platform, check_workspace, container_section, parse_platform};
 use self::scripts::{
     EXIT_DENIED, EXIT_DIRECTORY, EXIT_INCOMPLETE, EXIT_MISSING, EXIT_NO_DIRECTORY, EXIT_SPECIAL, PROBE, PROBE_MISSING,
@@ -477,7 +477,7 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str) -> Vec<Strin
     ]
     .map(String::from)
     .into();
-    args.extend(["--network".into(), network.to_string()]);
+    args.extend(["--network".into(), network.clone()]);
     if *rootfs_access == Access::ReadOnly {
         args.extend(["--read-only", "--tmpfs", "/tmp"].map(String::from));
     }
@@ -603,7 +603,7 @@ mod tests {
         let strict = ContainerConfig {
             workspace_access: Access::ReadOnly,
             rootfs_access: Access::ReadOnly,
-            network: Network::None,
+            network: "none".into(),
             ..config()
         };
         let joined = run_args(&strict, Path::new(WORK), "zx-agent-x").join(" ");
