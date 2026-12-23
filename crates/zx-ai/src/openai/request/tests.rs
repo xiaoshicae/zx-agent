@@ -392,7 +392,6 @@ fn replay_rejects_unknown_conversion_options() {
         json!({"format": "openai-chat-completions", "version": 2, "systemUpdates": "collapse"}),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "sideways"}),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "collapse", "extra": 1}),
-        json!({"format": "openai-chat-completions", "version": 3}),
         json!({"format": "openai-chat-completions", "version": 3, "systemUpdates": "collapse", "maxTokensField": "max_output_tokens"}),
     ] {
         assert!(replay_body(&request, "p", &options).is_err(), "{options}");

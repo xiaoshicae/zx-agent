@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use zx_ai::openai::{MaxTokensField, ReasoningFormat, SystemUpdates};
+use zx_ai::SystemUpdates;
+use zx_ai::openai::{MaxTokensField, ReasoningFormat};
 
 use super::*;
 use crate::config::provider::{OPENAI, openai_config};
@@ -128,15 +129,15 @@ fn unknown_keys_and_invalid_values_are_errors_that_name_the_file() {
         ("[provider]\napiKeyEnv = 'KEY'", "unknown field `apiKeyEnv`"),
         ("model = ' '", "model must not be empty"),
         ("reasoning = 'hard'", "unknown reasoning level"),
-        ("[provider]\nsystemUpdates = 'merge'", "provider.systemUpdates"),
-        ("[provider]\nreasoningFormat = 'x'", "provider.reasoningFormat"),
+        ("[provider]\nsystemUpdates = 'merge'", "in `systemUpdates`"),
+        ("[provider]\nreasoningFormat = 'x'", "in `reasoningFormat`"),
         (
             "reasoning = 'low'\n[provider]\nextraFields = { reasoning_effort = 'high' }",
             "provider.extraFields.reasoning_effort conflicts with reasoning",
         ),
         (
             "[provider]\nmaxTokensField = 'max_output_tokens'",
-            "provider.maxTokensField",
+            "in `maxTokensField`",
         ),
         ("[provider]\nbaseUrl = ''", "provider.baseUrl must not be empty"),
         ("execution = ' '", "execution must not be empty"),

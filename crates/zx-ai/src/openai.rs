@@ -21,7 +21,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use self::accumulate::Accumulator;
-pub use self::config::{BodyOptions, MaxTokensField, OpenAiConfig, ReasoningFormat, SystemUpdates};
+pub use self::config::{BodyOptions, MaxTokensField, OpenAiConfig, ReasoningFormat};
 use self::failure::failure;
 pub use self::request::replay_body;
 use crate::http::client::provider_client;

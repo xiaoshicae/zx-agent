@@ -81,13 +81,6 @@ pub fn read_text(path: &Path) -> Result<String> {
     read_text_blocking(path, MAX_CONFIG_FILE_BYTES)
 }
 
-/// 按其类型解析的 `value`，错误中以 `key` 称呼它。
-fn parsed<T: std::str::FromStr<Err = String>>(key: &str, value: Option<String>) -> Result<Option<T>> {
-    value
-        .map(|text| text.parse().map_err(|error: String| anyhow::anyhow!("{key}: {error}")))
-        .transpose()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

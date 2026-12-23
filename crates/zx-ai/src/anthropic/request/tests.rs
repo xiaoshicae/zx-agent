@@ -452,7 +452,6 @@ fn replay_refuses_another_conversion_and_options_it_does_not_know() {
         json!({"format": "anthropic-messages", "version": 3, "systemUpdates": "collapse"}),
         json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "sideways"}),
         json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "collapse", "extra": 1}),
-        json!({"format": "anthropic-messages", "version": 2}),
         json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "collapse", "extraFields": {"model": "x"}}),
     ] {
         assert!(replay_body(&request, "p", &options).is_err(), "{options}");

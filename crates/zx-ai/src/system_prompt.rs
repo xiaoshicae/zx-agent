@@ -9,6 +9,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::message::Message;
 
+/// 第一次之后的系统提示词改动如何发送。各 provider 的设置说明每种方式在它的协议里意味着什么。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SystemUpdates {
+    /// 把各版本合并为开头的一份提示词，所有服务端都接受。改动会改写对话的开头，缓存复用得更少。
+    #[default]
+    Collapse,
+    /// 在改动原来的位置作为 system 消息发送，较早的消息仍是前缀。服务端必须接受对话中途的 system 消息。
+    Inline,
+}
+
 /// 最先渲染且不带标签的段落的名字（pi: `preamble`）。
 pub const PREAMBLE: &str = "preamble";
 

@@ -6,13 +6,14 @@ use std::borrow::Cow;
 use serde_json::{Value, json};
 
 use crate::openai::accumulate::REASONING_TEXT_FIELDS;
-use crate::openai::config::{BodyOptions, ReasoningFormat, SystemUpdates};
+use crate::openai::config::{BodyOptions, ReasoningFormat};
 use crate::provider::{
     EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, record_options, recorded_options,
     with_note,
 };
 use crate::{
-    AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, ToolResultMessage, UserMessage,
+    AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, SystemUpdates, ToolResultMessage,
+    UserMessage,
 };
 
 /// 本转换在记录的选项中的名字。
@@ -69,7 +70,7 @@ pub(crate) fn build_body(request: &Request, options: &BodyOptions, provider: &st
         );
     }
     if let Some(max_tokens) = request.max_tokens {
-        body[options.max_tokens_field.to_string().as_str()] = json!(max_tokens);
+        body[options.max_tokens_field.name()] = json!(max_tokens);
     }
     if options.prompt_cache_key
         && let Some(key) = &request.cache_key

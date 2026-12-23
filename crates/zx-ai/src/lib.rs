@@ -58,5 +58,5 @@ pub use self::provider::{ApiKey, ApiKeySource, EventReceiver, Provider};
 pub use self::proxy::{Proxies, Proxy};
 pub use self::request::{Reasoning, Request, ToolDef};
 pub use self::stream::{Delta, StreamEvent};
-pub use self::system_prompt::{PREAMBLE, SectionChange, SystemMessage, SystemPrompt};
+pub use self::system_prompt::{PREAMBLE, SectionChange, SystemMessage, SystemPrompt, SystemUpdates};
 pub use self::usage::Usage;

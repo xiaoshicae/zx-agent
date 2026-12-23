@@ -1,11 +1,9 @@
 //! provider 的设置及其检查：连接到哪里、如何认证、请求如何写。
 
-use serde::de::value::{Error as NameError, StrDeserializer};
-use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::HttpSettings;
+use crate::{HttpSettings, SystemUpdates};
 
 /// 设置的头部没有指定其他版本时请求所用的 API 版本：最新的版本，它相对上一版的改动不涉及本 provider
 /// 发送的任何内容。
@@ -73,9 +71,11 @@ impl AnthropicConfig {
 /// 请求体如何写：会改变请求体的每项设置，不含任何机密。即
 /// [`Provider::provider_options`](crate::Provider::provider_options) 交给会话随每个请求记录的内容。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct BodyOptions {
-    /// 第一次之后的系统提示词改动如何传给模型。
+    /// 第一次之后的系统提示词改动如何传给模型。把 thinking 绑定到对话的模型在提示词合并后会拒绝之前的
+    /// thinking，使请求失败，除非请求的 `thinking.block_binding` 允许 API 丢弃它们。
+    #[serde(skip_serializing_if = "zx_util::default::is_default")]
     pub system_updates: SystemUpdates,
     /// 原样加到每个请求体中的字段，例如 `metadata` 或 `output_config` 的设置。provider
     /// 自己设置的字段在构建 provider 时被拒绝。
@@ -83,7 +83,7 @@ pub struct BodyOptions {
     /// 为请求选定级别时，`thinking.type`、`thinking.display` 与 `output_config.effort`
     /// 只由级别决定，每个级别都是如此，包括 `off`：这里为其中某个字段固定的值不随这个请求发送。
     /// 不带级别的请求原样发送这些字段。
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    #[serde(skip_serializing_if = "Map::is_empty")]
     pub extra_fields: Map<String, Value>,
 }
 
@@ -116,28 +116,6 @@ impl BodyOptions {
     }
 }
 
-/// 第一次之后的系统提示词改动如何发送。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SystemUpdates {
-    /// 把每个版本合并进请求顶层的 `system`，所有模型都接受这种方式。改动会改写对话的开头：
-    /// 缓存复用得更少；把 thinking 绑定到对话的模型会拒绝之前的 thinking，使请求失败，除非请求的
-    /// `thinking.block_binding` 允许 API 丢弃那些 thinking。
-    #[default]
-    Collapse,
-    /// 把每次改动作为对话中的 system 消息发送，紧挨在模型的下一个回答之前，使较早的消息保持为前缀。
-    /// 只有接受对话中途 system 消息的模型才接受这种方式。
-    Inline,
-}
-
-impl std::str::FromStr for SystemUpdates {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        by_name(text)
-    }
-}
-
 /// 哪个头部携带 API key。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -159,22 +137,6 @@ impl ApiKeyHeader {
     }
 }
 
-impl std::str::FromStr for ApiKeyHeader {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        by_name(text)
-    }
-}
-
-/// 按 serde 给各变体的名字解析的设置，与 OpenAI 兼容 provider 中有名字的设置一样：
-/// 忽略大小写与两侧空白，错误会列出所有名字。
-fn by_name<T: DeserializeOwned>(text: &str) -> Result<T, String> {
-    let name = text.trim().to_ascii_lowercase();
-    let name: StrDeserializer<'_, NameError> = name.as_str().into_deserializer();
-    T::deserialize(name).map_err(|error| error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -182,23 +144,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_updates_parse_from_the_names_they_are_recorded_by() {
-        assert_eq!(" Inline ".parse(), Ok(SystemUpdates::Inline));
-        assert_eq!("collapse".parse(), Ok(SystemUpdates::Collapse));
-        let error = "merge".parse::<SystemUpdates>().unwrap_err();
-        assert!(error.contains("`collapse`") && error.contains("`inline`"), "{error}");
-    }
-
-    #[test]
     fn the_key_goes_in_the_header_the_settings_name_and_no_other_header_sets_it() {
-        assert_eq!(" X-API-Key ".parse(), Ok(ApiKeyHeader::XApiKey));
-        assert_eq!("authorization".parse(), Ok(ApiKeyHeader::Authorization));
-        let error = "bearer".parse::<ApiKeyHeader>().unwrap_err();
-        assert!(
-            error.contains("`x-api-key`") && error.contains("`authorization`"),
-            "{error}"
-        );
-
         let with = |api_key_header, name: &str| {
             let mut config = AnthropicConfig {
                 api_key_header,

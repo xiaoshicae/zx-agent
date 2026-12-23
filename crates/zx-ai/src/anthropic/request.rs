@@ -2,14 +2,14 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::anthropic::config::{BodyOptions, REASONING_FIELDS, SystemUpdates};
+use crate::anthropic::config::{BodyOptions, REASONING_FIELDS};
 use crate::provider::{
     EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, api_identifier, record_options,
     recorded_options, with_note,
 };
 use crate::{
-    AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, ToolDef, ToolResultMessage,
-    UserMessage,
+    AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, SystemUpdates, ToolDef,
+    ToolResultMessage, UserMessage,
 };
 
 /// 本转换在记录的选项中的名字。

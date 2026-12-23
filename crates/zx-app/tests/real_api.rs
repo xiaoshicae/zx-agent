@@ -31,8 +31,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use zx_ai::openai::{OpenAiCompatible, OpenAiConfig, SystemUpdates};
-use zx_ai::{Message, Provider, SystemPrompt};
+use zx_ai::openai::{OpenAiCompatible, OpenAiConfig};
+use zx_ai::{Message, Provider, SystemPrompt, SystemUpdates};
 use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::builtin::policy::{AutoApprove, Rule, RuleMatcher, RulePolicy};
 use zx_app::builtin::tools::BashTool;

@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::accumulate::Accumulator;
 use self::config::VERSION_HEADER;
-pub use self::config::{AnthropicConfig, ApiKeyHeader, BodyOptions, DEFAULT_API_VERSION, SystemUpdates};
+pub use self::config::{AnthropicConfig, ApiKeyHeader, BodyOptions, DEFAULT_API_VERSION};
 use self::failure::failure;
 pub use self::request::replay_body;
 use crate::http::client::provider_client;
