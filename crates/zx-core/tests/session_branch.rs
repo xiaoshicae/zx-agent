@@ -10,18 +10,13 @@ use zx_core::events::RunOutcome;
 use zx_core::session::SessionError;
 use zx_core::tools::Tool;
 use zx_core::transcript::EntryKind;
-use zx_testing::{Driven, EchoTool, RunnerSetup, Seed, StoredSession, config, header, summarize};
+use zx_testing::{Driven, EchoTool, Seed, StoredSession, config, driven, driven_in, header, summarize};
 
 /// 存储中的新会话，以 `provider` 与 `tools` 运行；连同它在存储中的位置返回，供测试重新打开。
 async fn stored_session(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> (Driven, StoredSession) {
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config(provider, tools))
-    }
-    .build()
-    .await;
+    let runner = driven_in(config(provider, tools), seed).await;
     (runner, stored)
 }
 
@@ -145,7 +140,7 @@ async fn branching_to_the_root_starts_the_conversation_over_in_the_same_session(
 #[tokio::test]
 async fn an_unknown_entry_is_refused_and_the_position_stays() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("one"), FauxStep::text("two")]));
-    let (session, _) = RunnerSetup::new(config(provider.clone(), vec![])).build().await;
+    let session = driven(config(provider.clone(), vec![])).await;
     session.prompt("first").await.unwrap();
 
     assert_eq!(session.branch(Some("nowhere")), Err(SessionError::EntryNotFound));
@@ -159,7 +154,7 @@ async fn an_unknown_entry_is_refused_and_the_position_stays() {
 #[tokio::test]
 async fn the_conversation_is_leased_while_it_is_inspected() {
     let provider = Arc::new(FauxProvider::new(Vec::<FauxStep>::new()));
-    let (session, _) = RunnerSetup::new(config(provider, vec![])).build().await;
+    let session = driven(config(provider, vec![])).await;
 
     let during = session.with_transcript(|_| session.set_reasoning(None)).unwrap();
 

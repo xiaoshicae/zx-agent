@@ -9,15 +9,15 @@ use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, ModelCost, ModelMeta, PREAMBLE, ProviderErrorKind, SystemPrompt, ToolCall, Usage, UserMessage};
 use zx_app::builtin::continuation::ContinueOnLength;
-use zx_core::RunContext;
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, EVENT_SCHEMA_VERSION, EventKind, RequestKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
 use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::transcript::EntryKind;
+use zx_core::{AgentConfig, RunContext};
 use zx_testing::{
-    EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, request_ids,
+    EchoTool, NotifyingProvider, Seed, Start, config, driven, driven_in, fast_retry, header, read_lines, request_ids,
     summarize, take_queued_inputs,
 };
 
@@ -27,12 +27,12 @@ fn provider(steps: impl IntoIterator<Item = FauxStep>) -> Arc<FauxProvider> {
 
 /// 一个围绕 `provider`、使用测试默认值、不带工具的 runner：被截断的回答自动续写一次，与无人值守的
 /// agent 注册的一样。
-fn setup(provider: &Arc<FauxProvider>) -> RunnerSetup {
+fn setup(provider: &Arc<FauxProvider>) -> AgentConfig {
     let mut config = config(provider.clone(), vec![]);
     config
         .hooks
         .push("continue_on_length", Arc::new(ContinueOnLength::new(1)));
-    RunnerSetup::new(config)
+    config
 }
 
 fn limits(max_model_requests: u32, timeout: Option<Duration>) -> RunLimits {
@@ -54,11 +54,10 @@ async fn default_limits_allow_more_than_thirty_requests() {
         .map(|index| FauxStep::tool_call(&format!("c{index}"), "echo", json!({"text": "ok"})))
         .chain([FauxStep::text("done")]);
     let provider = provider(steps);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: RunLimits::default(),
-        ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
-    }
-    .build()
+        ..config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))])
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -71,11 +70,10 @@ async fn default_limits_allow_more_than_thirty_requests() {
 #[tokio::test]
 async fn default_limits_leave_truncated_answers_for_the_caller() {
     let provider = provider([FauxStep::truncated("part one"), FauxStep::text("part two")]);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: RunLimits::default(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+        ..config(provider.clone(), vec![])
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -88,11 +86,10 @@ async fn default_limits_leave_truncated_answers_for_the_caller() {
 #[tokio::test]
 async fn zero_step_limit_does_not_call_the_provider() {
     let provider = provider([FauxStep::text("must not be requested")]);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: limits(0, None),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -122,13 +119,11 @@ fn token_budget(tokens: u64) -> RunLimits {
 
 /// 带 echo 工具的 runner；每个假回答报告 10 个输入 token 与 5 个输出 token。
 async fn echo_runner(provider: &Arc<FauxProvider>, limits: RunLimits) -> zx_testing::Driven {
-    RunnerSetup {
+    driven(AgentConfig {
         limits,
-        ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
-    }
-    .build()
+        ..config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))])
+    })
     .await
-    .0
 }
 
 #[tokio::test]
@@ -189,16 +184,14 @@ async fn priced_runner(provider: &Arc<FauxProvider>, cost_budget: f64) -> zx_tes
             takes_images: false,
         },
     );
-    RunnerSetup {
+    driven(AgentConfig {
         limits: RunLimits {
             cost_budget: Some(cost_budget),
             ..RunLimits::default()
         },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        ..config
+    })
     .await
-    .0
 }
 
 #[tokio::test]
@@ -274,7 +267,7 @@ async fn calls_a_policy_or_an_approval_denied_are_counted_in_the_report() {
     config
         .policies
         .push("deny_first_ask_second", Arc::new(DenyFirstAskSecond));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
 
     let report = runner.run("go").await;
 
@@ -288,12 +281,11 @@ async fn retries_transient_errors_without_repeating_the_prompt() {
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: service unavailable"),
         FauxStep::text("ok"),
     ]);
-    let (runner, sink) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         limits: RunLimits::default(),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("diagnose").await;
@@ -305,7 +297,7 @@ async fn retries_transient_errors_without_repeating_the_prompt() {
     );
     // 重试请求里提示词只出现一次，也不含失败的那次尝试。
     assert_eq!(summarize(&provider.requests()[1].messages), ["user:diagnose"]);
-    assert!(sink.kinds().contains(&"retry_scheduled"));
+    assert!(runner.kinds().contains(&"retry_scheduled"));
 }
 
 /// 什么都不保存并拒绝上下文修正，像一张由约束拒绝这类修改的表。
@@ -321,20 +313,21 @@ async fn a_retry_whose_edit_cannot_be_recorded_is_neither_counted_nor_announced(
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: service unavailable"),
         FauxStep::text("must not be requested"),
     ]);
-    let (runner, sink) = RunnerSetup {
-        session: Start::with_records(refuse_context_edits),
-        retry: fast_retry(3),
-        limits: RunLimits::default(),
-        ..setup(&provider)
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            retry: fast_retry(3),
+            limits: RunLimits::default(),
+            ..setup(&provider)
+        },
+        Start::with_records(refuse_context_edits),
+    )
     .await;
 
     let report = runner.run("diagnose").await;
 
     assert_eq!(report.outcome, RunOutcome::Failed, "{report:?}");
     assert_eq!(report.retries, 0);
-    assert!(!sink.kinds().contains(&"retry_scheduled"), "{:?}", sink.kinds());
+    assert!(!runner.kinds().contains(&"retry_scheduled"), "{:?}", runner.kinds());
     assert_eq!(provider.requests().len(), 1);
 }
 
@@ -347,11 +340,10 @@ async fn tool_result_details_are_recorded_and_survive_reopening_the_session() {
         FauxStep::tool_call("c1", "echo", json!({"text": "hi", "details": details})),
         FauxStep::text("done"),
     ]);
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
-    }
-    .build()
+    let runner = driven_in(
+        config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]),
+        zx_testing::create_session_file(&path, header()).await.unwrap(),
+    )
     .await;
 
     runner.run("go").await;
@@ -380,13 +372,14 @@ async fn tool_usage_is_reported_by_tool_recorded_in_the_file_and_left_out_of_the
         FauxStep::tool_call("c1", "echo", json!({"text": "hi", "usage": usage})),
         FauxStep::text("done"),
     ]);
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        // 两个 15 token 的假回答放得下；工具的 150 如果计入就放不下了。
-        limits: token_budget(16),
-        ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            // 两个 15 token 的假回答放得下；工具的 150 如果计入就放不下了。
+            limits: token_budget(16),
+            ..config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))])
+        },
+        zx_testing::create_session_file(&path, header()).await.unwrap(),
+    )
     .await;
 
     let report = runner.run("go").await;
@@ -423,12 +416,13 @@ async fn a_retried_failure_stays_in_the_file_but_leaves_the_context() {
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: service unavailable"),
         FauxStep::text("ok"),
     ]);
-    let (runner, _) = RunnerSetup {
-        retry: fast_retry(3),
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        ..setup(&provider)
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            retry: fast_retry(3),
+            ..setup(&provider)
+        },
+        zx_testing::create_session_file(&path, header()).await.unwrap(),
+    )
     .await;
 
     runner.run("diagnose").await;
@@ -464,11 +458,10 @@ async fn permanent_errors_are_not_retried() {
         ProviderErrorKind::AccessDenied,
         "HTTP 401: invalid api key",
     )]);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -480,11 +473,10 @@ async fn permanent_errors_are_not_retried() {
 #[tokio::test]
 async fn retrying_stops_after_max_retries() {
     let provider = provider((0..5).map(|_| FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 502: bad gateway")));
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(2),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -499,12 +491,11 @@ async fn a_retry_needs_request_budget_and_keeps_the_provider_error() {
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: service unavailable"),
         FauxStep::text("never sent"),
     ]);
-    let (runner, sink) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         limits: limits(1, None),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -512,7 +503,7 @@ async fn a_retry_needs_request_budget_and_keeps_the_provider_error() {
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
     assert!(report.error.unwrap_or_default().contains("503"));
     assert_eq!(provider.requests().len(), 1);
-    assert!(!sink.kinds().contains(&"retry_scheduled"));
+    assert!(!runner.kinds().contains(&"retry_scheduled"));
 }
 
 #[tokio::test]
@@ -523,12 +514,11 @@ async fn the_budget_and_the_step_numbers_span_the_attempts_of_a_run() {
         FauxStep::truncated("part one"),
         FauxStep::text("never sent"),
     ]);
-    let (runner, sink) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         limits: limits(2, None),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -539,7 +529,7 @@ async fn the_budget_and_the_step_numbers_span_the_attempts_of_a_run() {
     };
     assert_eq!((report.outcome, report.retries, report.model_requests), (cut_off, 1, 2));
     assert_eq!(provider.requests().len(), 2);
-    let steps: Vec<u32> = sink
+    let steps: Vec<u32> = runner
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -553,11 +543,10 @@ async fn the_budget_and_the_step_numbers_span_the_attempts_of_a_run() {
 #[tokio::test]
 async fn queued_input_waits_when_no_request_budget_is_left() {
     let provider = provider([FauxStep::text("never sent")]);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: limits(0, None),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
     runner.queues().steer("later");
 
@@ -580,11 +569,10 @@ async fn a_retried_failure_is_reported_as_a_context_edit() {
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: service unavailable"),
         FauxStep::text("ok"),
     ]);
-    let (runner, sink) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     runner.run("diagnose").await;
@@ -598,8 +586,8 @@ async fn a_retried_failure_is_reported_as_a_context_edit() {
             _ => None,
         })
         .unwrap();
-    let kinds = sink.kinds();
-    let reported: Vec<String> = sink
+    let kinds = runner.kinds();
+    let reported: Vec<String> = runner
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -646,9 +634,9 @@ impl Hook for HoldMessageEnd {
 #[tokio::test]
 async fn queued_input_is_recorded_once_when_a_run_is_dropped_while_observers_run() {
     let provider = provider([FauxStep::text("answered")]);
-    let mut setup = setup(&provider);
+    let mut agent = setup(&provider);
     let reached = Arc::new(tokio::sync::Notify::new());
-    setup.config.hooks.push_with_timeout(
+    agent.hooks.push_with_timeout(
         "hold_message_end",
         Arc::new(HoldMessageEnd {
             text: "queued",
@@ -657,7 +645,7 @@ async fn queued_input_is_recorded_once_when_a_run_is_dropped_while_observers_run
         }),
         Duration::from_secs(3600),
     );
-    let (runner, _) = setup.build().await;
+    let runner = driven(agent).await;
     runner.queues().steer("queued");
 
     // 第一次运行记录排队的输入，然后在观察者扣住它时被丢弃。
@@ -678,11 +666,10 @@ async fn queued_input_is_recorded_once_when_a_run_is_dropped_while_observers_run
 #[tokio::test]
 async fn a_run_stops_at_the_time_limit() {
     let provider = provider([FauxStep::Hang]);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: limits(10, Some(Duration::from_millis(150))),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -694,11 +681,10 @@ async fn a_run_stops_at_the_time_limit() {
 #[tokio::test]
 async fn the_caller_can_cancel_a_waiting_run() {
     let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang]));
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: RunLimits::default(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+        ..config(provider.clone(), vec![])
+    })
     .await;
     // 请求开始后即取消。
     let (report, ()) = tokio::join!(runner.run("go"), async {
@@ -712,7 +698,7 @@ async fn the_caller_can_cancel_a_waiting_run() {
 #[tokio::test]
 async fn continues_a_truncated_answer_and_joins_the_parts() {
     let provider = provider([FauxStep::truncated("Part one, "), FauxStep::text("part two.")]);
-    let (runner, _) = setup(&provider).build().await;
+    let runner = driven(setup(&provider)).await;
 
     let report = runner.run("go").await;
 
@@ -735,7 +721,7 @@ async fn a_continuation_asks_with_the_prompt_the_host_gives() {
     let mut config = config(provider.clone(), vec![]);
     let hook = ContinueOnLength::new(1).with_prompt("Go on where you stopped.");
     config.hooks.push("continue_on_length", Arc::new(hook));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
 
     let report = runner.run("go").await;
 
@@ -753,7 +739,7 @@ async fn a_continuation_that_repeats_the_cut_line_is_joined_once() {
         FauxStep::truncated("Steps:\n1. Check logs\n2. Add a pre-deploy"),
         FauxStep::text("2. Add a pre-deploy check."),
     ]);
-    let (runner, _) = setup(&provider).build().await;
+    let runner = driven(setup(&provider)).await;
 
     let report = runner.run("go").await;
 
@@ -763,11 +749,10 @@ async fn a_continuation_that_repeats_the_cut_line_is_joined_once() {
 #[tokio::test]
 async fn continuations_count_against_the_step_limit() {
     let provider = provider([FauxStep::truncated("a"), FauxStep::text("b")]);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: limits(1, None),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -788,11 +773,10 @@ async fn continuations_count_against_the_step_limit() {
 async fn a_cut_off_answer_that_the_token_budget_leaves_no_continuation_for_says_both() {
     // 每个假回答报告 15 个 token，正是预算剩下的全部。
     let provider = provider([FauxStep::truncated("part one"), FauxStep::text("never sent")]);
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: token_budget(15),
         ..setup(&provider)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -816,7 +800,7 @@ async fn a_cut_off_answer_that_the_token_budget_leaves_no_continuation_for_says_
 #[tokio::test]
 async fn final_text_ignores_answers_from_earlier_runs() {
     let provider = provider([FauxStep::text("old answer")]);
-    let (runner, _) = setup(&provider).build().await;
+    let runner = driven(setup(&provider)).await;
     runner.run("first").await;
 
     // 在被读取之前取消，因此在它发出任何请求之前。
@@ -835,22 +819,16 @@ async fn resumed_sessions_continue_the_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.jsonl");
     let first = provider([FauxStep::text("nginx is down")]);
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        ..setup(&first)
-    }
-    .build()
+    let runner = driven_in(
+        setup(&first),
+        zx_testing::create_session_file(&path, header()).await.unwrap(),
+    )
     .await;
     runner.run("check nginx").await;
     drop(runner);
 
     let second = provider([FauxStep::text("restart it")]);
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::open_session_file(&path).await.unwrap().into(),
-        ..setup(&second)
-    }
-    .build()
-    .await;
+    let runner = driven_in(setup(&second), zx_testing::open_session_file(&path).await.unwrap()).await;
     let report = runner.run("what now?").await;
 
     assert_eq!(report.final_text, "restart it");
@@ -866,12 +844,7 @@ async fn run_with_environment(session: Seed, started: &str) {
     config.system_prompt = SystemPrompt::default()
         .with_section(PREAMBLE, "Do it.")
         .with_section("environment", started);
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, session).await;
     runner.run("go").await;
 }
 
@@ -899,26 +872,25 @@ async fn resumed_sessions_record_prompt_changes_in_the_file() {
 }
 
 /// 一次运行，先因可重试的错误失败一次，然后作答。
-async fn retried_run() -> (zx_testing::Driven, Arc<zx_testing::Collect>) {
+async fn retried_run() -> zx_testing::Driven {
     let provider = Arc::new(FauxProvider::new([
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: retry"),
         FauxStep::text("done"),
     ]));
-    RunnerSetup {
+    driven(AgentConfig {
         retry: fast_retry(1),
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
+        ..config(provider, vec![])
+    })
     .await
 }
 
 #[tokio::test]
 async fn every_event_of_a_run_carries_its_ids_and_the_next_sequence_number() {
-    let (runner, events) = retried_run().await;
+    let runner = retried_run().await;
 
     runner.run("go").await;
 
-    let envelopes = events.envelopes();
+    let envelopes = runner.envelopes();
     let seqs: Vec<u64> = envelopes.iter().map(|event| event.seq).collect();
     assert_eq!(seqs, (1..=u64::try_from(envelopes.len()).unwrap()).collect::<Vec<_>>());
     let session_id = runner.transcript().header().id.clone();
@@ -928,22 +900,22 @@ async fn every_event_of_a_run_carries_its_ids_and_the_next_sequence_number() {
         assert_eq!(event.session_id, session_id);
     }
     assert!(matches!(&envelopes[0].event, EventKind::RunStart { model, .. } if model == "test-model"));
-    let ends = events.kinds().iter().filter(|kind| **kind == "run_end").count();
+    let ends = runner.kinds().iter().filter(|kind| **kind == "run_end").count();
     assert_eq!(ends, 1, "one run_end, however many attempts");
     let first = envelopes.len();
     runner.run("again").await;
-    let next = &events.envelopes()[first..];
+    let next = &runner.envelopes()[first..];
     assert_ne!(next[0].run_id, envelopes[0].run_id, "each run has its own ID");
     assert_eq!(next[0].seq, 1);
 }
 
 #[tokio::test]
 async fn attempts_and_requests_are_numbered_and_name_their_request_records() {
-    let (runner, events) = retried_run().await;
+    let runner = retried_run().await;
 
     runner.run("go").await;
 
-    let all = events.events();
+    let all = runner.events();
     let attempts: Vec<u32> = all
         .iter()
         .filter_map(|event| match event {
@@ -984,12 +956,12 @@ async fn attempts_and_requests_are_numbered_and_name_their_request_records() {
 
 #[tokio::test]
 async fn each_attempt_reports_how_it_ended() {
-    let (runner, events) = retried_run().await;
+    let runner = retried_run().await;
 
     let report = runner.run("go").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed);
-    let ended: Vec<RunOutcome> = events
+    let ended: Vec<RunOutcome> = runner
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -1018,11 +990,11 @@ async fn messages_and_context_edits_name_their_session_entries() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider, vec![]);
     config.hooks.push("uppercase", Arc::new(Uppercase));
-    let (runner, events) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
 
     runner.run("go").await;
 
-    let reported: Vec<(&'static str, String)> = events
+    let reported: Vec<(&'static str, String)> = runner
         .events()
         .into_iter()
         .filter_map(|event| match event {

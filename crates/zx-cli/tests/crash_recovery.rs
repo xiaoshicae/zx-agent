@@ -27,7 +27,7 @@ use zx_core::transcript::EntryKind;
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{Home, fake_model_config, write_config};
 use zx_testing::{
-    Collect, Driven, EchoTool, RunnerSetup, Seed, config, header, read_lines, stderr, tool_call_answer, tool_call_block,
+    Driven, EchoTool, Seed, config, driven, driven_in, header, read_lines, stderr, tool_call_answer, tool_call_block,
 };
 
 use self::common::zx_agent_in;
@@ -251,11 +251,10 @@ async fn each_start_is_on_disk_before_its_call_runs_and_reads_are_not_recorded()
         probe_in("write", Effects::SideEffects, ExecutionMode::Sequential, &path),
         probe_in("read", Effects::ReadOnly, ExecutionMode::Sequential, &path),
     ];
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        ..RunnerSetup::new(config(provider.clone(), tools))
-    }
-    .build()
+    let runner = driven_in(
+        config(provider.clone(), tools),
+        zx_testing::create_session_file(&path, header()).await.unwrap(),
+    )
     .await;
 
     let report = runner.run("go").await;
@@ -291,11 +290,10 @@ async fn a_parallel_batch_records_every_start_before_any_call_runs() {
         probe("write", Effects::SideEffects, &path),
         probe("read", Effects::ReadOnly, &path),
     ];
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        ..RunnerSetup::new(config(provider.clone(), tools))
-    }
-    .build()
+    let runner = driven_in(
+        config(provider.clone(), tools),
+        zx_testing::create_session_file(&path, header()).await.unwrap(),
+    )
     .await;
 
     let report = runner.run("go").await;
@@ -332,11 +330,10 @@ async fn an_interrupted_batch_gets_results_and_no_call_runs_again() {
     let read = Counted::new("read", Effects::ReadOnly);
     let tools: Vec<Arc<dyn Tool>> = vec![write.clone(), read.clone()];
     let provider = Arc::new(FauxProvider::new([FauxStep::text("checked")]));
-    let (runner, events) = RunnerSetup {
-        session: zx_testing::open_session_file(&path).await.unwrap().into(),
-        ..RunnerSetup::new(config(provider.clone(), tools))
-    }
-    .build()
+    let runner = driven_in(
+        config(provider.clone(), tools),
+        zx_testing::open_session_file(&path).await.unwrap(),
+    )
     .await;
 
     let report = runner.run("continue").await;
@@ -344,7 +341,7 @@ async fn an_interrupted_batch_gets_results_and_no_call_runs_again() {
     assert_eq!(report.outcome, RunOutcome::Completed);
     assert_eq!(write.runs.load(Ordering::SeqCst) + read.runs.load(Ordering::SeqCst), 0);
     assert_eq!(
-        recovered(&events.events()),
+        recovered(&runner.events()),
         [
             ("c2".into(), Interruption::Started),
             ("c3".into(), Interruption::NotStarted),
@@ -403,12 +400,7 @@ async fn calls_of_a_failed_or_cancelled_answer_are_reported_as_not_executed() {
         let read = Counted::new("read", Effects::ReadOnly);
         let tools: Vec<Arc<dyn Tool>> = vec![write.clone(), read.clone()];
         let provider = Arc::new(FauxProvider::new([FauxStep::text("checked")]));
-        let (runner, events) = RunnerSetup {
-            session: seed.into(),
-            ..RunnerSetup::new(config(provider.clone(), tools))
-        }
-        .build()
-        .await;
+        let runner = driven_in(config(provider.clone(), tools), seed).await;
 
         let report = runner.run("continue").await;
 
@@ -416,7 +408,7 @@ async fn calls_of_a_failed_or_cancelled_answer_are_reported_as_not_executed() {
         assert_eq!(write.runs.load(Ordering::SeqCst) + read.runs.load(Ordering::SeqCst), 0);
         // 无论副作用如何，循环都从不执行这种回答中的调用。
         assert_eq!(
-            recovered(&events.events()),
+            recovered(&runner.events()),
             [
                 ("c1".into(), Interruption::NotStarted),
                 ("c2".into(), Interruption::NotStarted)
@@ -439,16 +431,11 @@ async fn the_recovery_event_follows_the_recorded_result() {
     seed.append_message(answer(&[("c1", "write")])).await.unwrap();
     let tools: Vec<Arc<dyn Tool>> = vec![Counted::new("write", Effects::SideEffects)];
     let provider = Arc::new(FauxProvider::new([FauxStep::text("checked")]));
-    let (runner, events) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config(provider, tools))
-    }
-    .build()
-    .await;
+    let runner = driven_in(config(provider, tools), seed).await;
 
     runner.run("continue").await;
 
-    let events = events.events();
+    let events = runner.events();
     let recorded = events
         .iter()
         .position(|event| {
@@ -476,7 +463,7 @@ async fn a_dropped_run_is_recovered_by_the_next_prompt() {
         FauxStep::tool_call("c1", "hang", json!({})),
         FauxStep::text("checked"),
     ]));
-    let (session, _) = RunnerSetup::new(config(provider.clone(), tools)).build().await;
+    let session = driven(config(provider.clone(), tools)).await;
     {
         let mut running = Box::pin(session.prompt("start"));
         tokio::select! {
@@ -513,7 +500,7 @@ async fn result_after_cancelling_a_running_call(effects: Effects) -> (String, bo
     ]));
     let mut config = config(provider.clone(), tools);
     config.hooks.push("unchanged", Arc::new(Unchanged));
-    let (session, events) = RunnerSetup::new(config).build().await;
+    let session = driven(config).await;
     {
         let mut running = Box::pin(session.prompt("start"));
         tokio::select! {
@@ -523,7 +510,7 @@ async fn result_after_cancelling_a_running_call(effects: Effects) -> (String, bo
         session.cancel();
         assert_eq!(running.await.unwrap().outcome, RunOutcome::Cancelled);
     }
-    assert!(!hook_failed(&events.events()), "{:?}", events.events());
+    assert!(!hook_failed(&session.events()), "{:?}", session.events());
     let report = session.prompt("again").await.unwrap();
     assert_eq!(report.outcome, RunOutcome::Completed);
     let results = results(&provider.requests()[1].messages);
@@ -552,7 +539,7 @@ fn hook_failed(events: &[EventKind]) -> bool {
 }
 
 /// 带 `tools` 和一个钩子的会话：其策略对工具 `ask` 询问人，且运行一询问就被取消，没有人回答。
-async fn cancelled_as_it_asks(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> (Driven, Arc<Collect>) {
+async fn cancelled_as_it_asks(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> Driven {
     let mut config = config(provider, tools);
     config.hooks.push("unchanged", Arc::new(Unchanged));
     let rules = vec![
@@ -567,13 +554,8 @@ async fn cancelled_as_it_asks(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn To
     ];
     config.policies.push("rules", Arc::new(RulePolicy::new(rules)));
     config.approval_mode = ApprovalMode::Wait(Duration::from_secs(60));
-    RunnerSetup::new(config)
-        .build_with(|event, session| {
-            if matches!(event.event, EventKind::ApprovalRequested(_)) {
-                session.cancel();
-            }
-        })
-        .await
+    let session = driven(config).await;
+    session.cancelling_at(|event| matches!(event, EventKind::ApprovalRequested(_)))
 }
 
 /// 在运行询问三个调用中的第一个时取消运行（这批调用以 `mode` 执行），然后返回会话中保存的结果。
@@ -590,13 +572,13 @@ async fn results_of_a_batch_cancelled_at_its_first_call(mode: ExecutionMode) -> 
         ("c2", "act", json!({})),
         ("c3", "probe", json!({})),
     ])]));
-    let (session, events) = cancelled_as_it_asks(provider, tools).await;
+    let session = cancelled_as_it_asks(provider, tools).await;
 
     let report = session.run("start").await;
 
     assert_eq!(report.outcome, RunOutcome::Cancelled);
     assert_eq!(act.runs.load(Ordering::SeqCst), 0);
-    assert!(!hook_failed(&events.events()), "{:?}", events.events());
+    assert!(!hook_failed(&session.events()), "{:?}", session.events());
     results(&session.transcript().messages())
 }
 
@@ -629,7 +611,7 @@ async fn a_run_cancelled_while_a_call_waits_for_approval_starts_no_call() {
         ("c2", "ask", json!({})),
     ])]));
     // 没有人回答：运行在询问第二个调用时立即被取消。
-    let (session, events) = cancelled_as_it_asks(provider, tools).await;
+    let session = cancelled_as_it_asks(provider, tools).await;
 
     let report = session.run("start").await;
 
@@ -650,7 +632,7 @@ async fn a_run_cancelled_while_a_call_waits_for_approval_starts_no_call() {
         assert!(content.starts_with("Not executed: the run was cancelled"), "{content}");
         assert!(is_error);
     }
-    assert!(!hook_failed(&events.events()), "{:?}", events.events());
+    assert!(!hook_failed(&session.events()), "{:?}", session.events());
 }
 
 /// 带 bash 对 mock 服务器执行 `zx-agent run`，不重试。

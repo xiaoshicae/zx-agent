@@ -16,7 +16,7 @@ use zx_app::builtin::tools::{EditFileTool, FileMutationQueue, WriteFileTool, exe
 use zx_core::SessionOptions;
 use zx_core::events::{RunOutcome, RunReport};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
-use zx_testing::{RunnerSetup, Start, config, tool_context};
+use zx_testing::{Start, config, driven_in, tool_context};
 
 async fn write(dir: &Path, args: Value) -> Result<ToolOutput, String> {
     WriteFileTool::default().execute(args, &tool_context(dir)).await
@@ -376,12 +376,7 @@ impl Executor for SlowReads {
 async fn edit_in(cwd: &Path, provider: Arc<FauxProvider>, executor: &Arc<dyn Executor>) -> RunReport {
     let names = ["edit_file", "write_file"].map(String::from);
     let tools = executor_tools(&names, Duration::from_secs(5), executor, &Arc::default()).unwrap();
-    let (runner, _) = RunnerSetup {
-        session: Start::New(SessionOptions::new(cwd)),
-        ..RunnerSetup::new(config(provider, tools))
-    }
-    .build()
-    .await;
+    let runner = driven_in(config(provider, tools), Start::New(SessionOptions::new(cwd))).await;
     runner.run("edit").await
 }
 

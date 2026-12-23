@@ -7,10 +7,11 @@ use async_trait::async_trait;
 use serde_json::json;
 use zx_ai::Reasoning;
 use zx_ai::faux::{FauxProvider, FauxStep};
+use zx_core::AgentConfig;
 use zx_core::events::{EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult, RequestPlan, RequestSettings};
 use zx_core::tools::Tool;
-use zx_testing::{EchoTool, RunnerSetup, Seed, config, fast_retry, header, replayed_requests};
+use zx_testing::{EchoTool, Seed, config, driven, driven_in, fast_retry, header, replayed_requests};
 
 /// 只在第一个步骤使用 `model` 与高推理级别，并记录它看到的内容。
 struct FirstStepUpgrade {
@@ -63,12 +64,7 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
     );
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
-    let (runner, events) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(agent_config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(agent_config, seed).await;
 
     let report = runner.run("go").await;
 
@@ -93,7 +89,7 @@ async fn a_hook_changes_the_model_and_reasoning_of_one_request_and_the_audit_rec
         assert_eq!(seen[0].1.model, "test-model");
         assert_eq!(seen[0].2, provider.requests()[0].messages.len());
     }
-    let started: Vec<String> = events
+    let started: Vec<String> = runner
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -119,7 +115,7 @@ async fn hooks_chain_their_changes_in_order() {
         }),
     );
     agent_config.hooks.push("lower", Arc::new(Lower));
-    let (runner, _) = RunnerSetup::new(agent_config).build().await;
+    let runner = driven(agent_config).await;
 
     runner.run("go").await;
 
@@ -162,11 +158,10 @@ async fn a_failing_hook_or_an_empty_model_ends_the_run_before_the_request_withou
         let provider = Arc::new(FauxProvider::new([FauxStep::text("must not be requested")]));
         let mut agent_config = config(provider.clone(), vec![]);
         agent_config.hooks.push("hook", Arc::new(hook));
-        let (runner, _) = RunnerSetup {
+        let runner = driven(AgentConfig {
             retry: fast_retry(3),
-            ..RunnerSetup::new(agent_config)
-        }
-        .build()
+            ..agent_config
+        })
         .await;
 
         let report = runner.run("go").await;
@@ -197,7 +192,7 @@ async fn a_panicking_hook_stops_the_attempt_without_crashing_the_run() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("must not be requested")]));
     let mut agent_config = config(provider.clone(), vec![]);
     agent_config.hooks.push("panics", Arc::new(Panics));
-    let (runner, _) = RunnerSetup::new(agent_config).build().await;
+    let runner = driven(agent_config).await;
 
     let report = runner.run("go").await;
 

@@ -7,14 +7,13 @@ use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::retry::RetryPolicy;
 use zx_ai::{Message, ModelMeta, ProviderErrorKind, StopReason, UserMessage};
+use zx_core::AgentConfig;
 use zx_core::agent::RunLimits;
 use zx_core::compaction::Config;
 use zx_core::events::{EventKind, RunOutcome};
 use zx_core::tools::Tool;
 use zx_core::transcript::{Entry, EntryKind};
-use zx_testing::{
-    Collect, Driven, EchoTool, RunnerSetup, Seed, config, fast_retry, seeded_session, summary_json, test_limits,
-};
+use zx_testing::{Driven, EchoTool, Seed, config, driven_in, fast_retry, seeded_session, summary_json, test_limits};
 
 const OVERFLOW: &str = "HTTP 400: This model's maximum context length is 65536 tokens";
 
@@ -34,31 +33,27 @@ fn compaction() -> Config {
 }
 
 /// 基于 `session`、向 `provider` 请求的 runner，开启自动摘要，不重试。
-async fn runner(provider: &Arc<FauxProvider>, session: Seed, limits: RunLimits) -> (Driven, Arc<Collect>) {
+async fn runner(provider: &Arc<FauxProvider>, session: Seed, limits: RunLimits) -> Driven {
     retrying_runner(provider, session, limits, fast_retry(0)).await
 }
 
 /// 按 `retry` 重试失败响应的 `runner`。
-async fn retrying_runner(
-    provider: &Arc<FauxProvider>,
-    session: Seed,
-    limits: RunLimits,
-    retry: RetryPolicy,
-) -> (Driven, Arc<Collect>) {
+async fn retrying_runner(provider: &Arc<FauxProvider>, session: Seed, limits: RunLimits, retry: RetryPolicy) -> Driven {
     let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(EchoTool::new("echo"))];
-    RunnerSetup {
-        session: session.into(),
-        limits,
-        retry,
-        compaction: compaction(),
-        ..RunnerSetup::new(config(provider.clone(), tools))
-    }
-    .build()
+    driven_in(
+        AgentConfig {
+            limits,
+            retry,
+            compaction: compaction(),
+            ..config(provider.clone(), tools)
+        },
+        session,
+    )
     .await
 }
 
-fn count(events: &Collect, kind: &str) -> usize {
-    events.kinds().iter().filter(|seen| **seen == kind).count()
+fn count(session: &Driven, kind: &str) -> usize {
+    session.kinds().iter().filter(|seen| **seen == kind).count()
 }
 
 fn failed_answers(messages: &[Message]) -> usize {
@@ -76,7 +71,7 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let (runner, events) = runner(&provider, session, test_limits()).await;
+    let runner = runner(&provider, session, test_limits()).await;
 
     let report = runner.run("continue").await;
 
@@ -107,7 +102,7 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
         .count();
     assert_eq!(recorded, 1);
 
-    let kinds = events.kinds();
+    let kinds = runner.kinds();
     let overflow = kinds.iter().position(|kind| *kind == "context_overflow").unwrap();
     assert_eq!(
         kinds[overflow..overflow + 5],
@@ -119,7 +114,7 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
             "compaction_end"
         ]
     );
-    let attempts: Vec<u32> = events
+    let attempts: Vec<u32> = runner
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -129,13 +124,13 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
         .collect();
     assert_eq!(attempts, [1, 2]);
     assert!(
-        events
+        runner
             .events()
             .iter()
             .any(|event| matches!(event, EventKind::CompactionStart { automatic: true, .. }))
     );
     assert!(
-        events
+        runner
             .events()
             .contains(&EventKind::ContextOverflow { error: OVERFLOW.into() })
     );
@@ -150,7 +145,7 @@ async fn a_recovery_starts_an_attempt_but_is_not_a_retry() {
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: busy"),
         FauxStep::text("answer"),
     ]));
-    let (runner, events) = retrying_runner(&provider, session, test_limits(), fast_retry(1)).await;
+    let runner = retrying_runner(&provider, session, test_limits(), fast_retry(1)).await;
 
     let report = runner.run("continue").await;
 
@@ -159,7 +154,7 @@ async fn a_recovery_starts_an_attempt_but_is_not_a_retry() {
         (RunOutcome::Completed, 1),
         "{report:?}"
     );
-    let numbers: Vec<(&str, u32)> = events
+    let numbers: Vec<(&str, u32)> = runner
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -188,22 +183,23 @@ async fn a_window_too_small_for_an_early_summary_still_recovers_from_an_overflow
         takes_images: false,
     };
     config.models.insert("test-model".into(), window);
-    let (runner, events) = RunnerSetup {
-        session: session.into(),
-        compaction: Config {
-            keep_recent_bytes: 4096,
-            ..compaction()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: Config {
+                keep_recent_bytes: 4096,
+                ..compaction()
+            },
+            ..config
         },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        session,
+    )
     .await;
 
     let report = runner.run("continue").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "answer");
-    let kinds = events.kinds();
+    let kinds = runner.kinds();
     let position = |kind: &str| kinds.iter().position(|seen| *seen == kind).unwrap();
     assert!(position("context_overflow") < position("compaction_start"), "{kinds:?}");
 }
@@ -212,12 +208,13 @@ async fn a_window_too_small_for_an_early_summary_still_recovers_from_an_overflow
 async fn without_automatic_compaction_an_overflow_ends_the_run_as_before() {
     let (session, _) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([overflow()]));
-    let (runner, events) = RunnerSetup {
-        session: session.into(),
-        retry: fast_retry(3),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            retry: fast_retry(3),
+            ..config(provider.clone(), vec![])
+        },
+        session,
+    )
     .await;
 
     let report = runner.run("continue").await;
@@ -225,7 +222,7 @@ async fn without_automatic_compaction_an_overflow_ends_the_run_as_before() {
     assert_eq!(report.outcome, RunOutcome::Failed);
     assert_eq!(report.error.as_deref(), Some(OVERFLOW));
     assert_eq!((report.model_requests, report.retries), (1, 0));
-    assert_eq!(count(&events, "context_overflow"), 0);
+    assert_eq!(count(&runner, "context_overflow"), 0);
 }
 
 #[tokio::test]
@@ -237,7 +234,7 @@ async fn an_overflow_right_after_a_recovery_ends_the_run() {
         overflow(),
         FauxStep::text("must not be requested"),
     ]));
-    let (runner, events) = runner(&provider, session, test_limits()).await;
+    let runner = runner(&provider, session, test_limits()).await;
 
     let report = runner.run("continue").await;
 
@@ -246,8 +243,8 @@ async fn an_overflow_right_after_a_recovery_ends_the_run() {
     assert!(error.starts_with(OVERFLOW), "{error}");
     assert!(error.contains("still overflowed after compacting it once"), "{error}");
     assert_eq!(provider.requests().len(), 3);
-    assert_eq!(count(&events, "context_overflow"), 1);
-    assert_eq!(count(&events, "compaction_start"), 1);
+    assert_eq!(count(&runner, "context_overflow"), 1);
+    assert_eq!(count(&runner, "compaction_start"), 1);
 }
 
 #[tokio::test]
@@ -259,14 +256,14 @@ async fn an_answer_after_a_recovery_allows_another_recovery() {
         FauxStep::tool_call("c1", "echo", json!({"text": "hi"})),
         overflow(),
     ]));
-    let (runner, events) = runner(&provider, session, test_limits()).await;
+    let runner = runner(&provider, session, test_limits()).await;
 
     let report = runner.run("continue").await;
 
     // 带工具调用的回答成功了，所以第二次溢出仍会尝试恢复；最新输入之前没有新内容可摘要，
     // 于是恢复失败。
     assert_eq!(report.outcome, RunOutcome::Failed);
-    assert_eq!(count(&events, "context_overflow"), 2);
+    assert_eq!(count(&runner, "context_overflow"), 2);
     let error = report.error.unwrap_or_default();
     assert!(error.contains("compacting the context to recover failed"), "{error}");
     assert!(!error.contains("still overflowed"), "{error}");
@@ -282,7 +279,7 @@ async fn an_overflow_is_recovered_from_while_automatic_compaction_is_paused() {
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let (runner, _) = runner(&provider, session, test_limits()).await;
+    let runner = runner(&provider, session, test_limits()).await;
 
     let first = runner.run("continue").await;
     assert_eq!(first.outcome, RunOutcome::Failed);
@@ -314,14 +311,14 @@ async fn an_overflow_without_request_budget_left_ends_the_run() {
         max_model_requests: Some(1),
         ..test_limits()
     };
-    let (runner, events) = runner(&provider, session, limits).await;
+    let runner = runner(&provider, session, limits).await;
 
     let report = runner.run("continue").await;
 
     assert_eq!(report.outcome, RunOutcome::Failed);
     assert_eq!(report.error.as_deref(), Some(OVERFLOW));
     assert_eq!(provider.requests().len(), 1);
-    assert_eq!(count(&events, "compaction_start"), 0);
+    assert_eq!(count(&runner, "compaction_start"), 0);
 }
 
 #[tokio::test]
@@ -332,7 +329,7 @@ async fn the_run_timeout_also_bounds_the_recovery_summary() {
         timeout: Some(Duration::from_millis(200)),
         ..test_limits()
     };
-    let (runner, _) = runner(&provider, session, limits).await;
+    let runner = runner(&provider, session, limits).await;
 
     let report = runner.run("continue").await;
 

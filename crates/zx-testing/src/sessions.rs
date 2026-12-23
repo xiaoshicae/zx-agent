@@ -31,7 +31,7 @@ pub fn header_in(cwd: &Path) -> TranscriptHeader {
     TranscriptHeader::new(cwd)
 }
 
-/// [`RunnerSetup`](crate::RunnerSetup) 的运行所用的会话。agent 像为宿主那样得到它：创建一个新会话，
+/// [`driven_in`](crate::driven_in) 的运行所用的会话。agent 像为宿主那样得到它：创建一个新会话，
 /// 或打开测试先写好的会话。
 pub enum Start {
     /// 一个新会话，由 agent 以这些选项在它的存储中创建（即设置中的 `config.store`，
@@ -83,8 +83,7 @@ impl From<Seed> for Start {
 }
 
 /// 测试在运行之前通过保存它的存储写入的会话，就像宿主的运行写下的那样。它解引用为自己的
-/// [`Transcript`]，供追加与读取。交给 [`RunnerSetup::session`](crate::RunnerSetup::session)（用
-/// `into()`）时，它释放会话，随后 agent 在那个存储中打开它。
+/// [`Transcript`]，供追加与读取。交给 [`driven_in`](crate::driven_in) 时，它释放会话，随后 agent 在那个存储中打开它。
 pub struct Seed {
     store: Arc<dyn TranscriptStore>,
     transcript: Transcript,

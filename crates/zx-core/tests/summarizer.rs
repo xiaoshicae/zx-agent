@@ -8,11 +8,12 @@ use async_trait::async_trait;
 use tokio::sync::Notify;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, Usage, UserMessage};
+use zx_core::AgentConfig;
 use zx_core::agent::RunLimits;
 use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, Outcome, Summarized, Summarizer, SummarySource};
 use zx_core::events::RunOutcome;
 use zx_core::transcript::{CompactionSummary, EntryKind, SummarizedBy, SummaryFact, Transcript};
-use zx_testing::{Collect, Driven, RunnerSetup, config, refusal, seeded_session};
+use zx_testing::{Driven, config, driven_in, refusal, seeded_session};
 
 /// 编排好的摘要器对一次调用的回答。
 type Answer = dyn Fn(&SummarySource<'_>) -> Result<Summarized, String> + Send + Sync;
@@ -100,28 +101,29 @@ fn budget() -> Config {
 }
 
 /// 一个有一条值得摘要的旧记录的会话：摘要由 `summarizer` 按 `compaction` 的预算生成，模型以 `steps`
-/// 作答。返回会话、其运行的事件、模型，以及旧记录的 ID。
+/// 作答。返回会话、模型，以及旧记录的 ID。
 async fn summarized_by(
     summarizer: Arc<Scripted>,
     compaction: Config,
     steps: Vec<FauxStep>,
-) -> (Driven, Arc<Collect>, Arc<FauxProvider>, String) {
+) -> (Driven, Arc<FauxProvider>, String) {
     let (seed, old) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new(steps));
     let mut config = config(provider.clone(), vec![]);
     config.summarizer = Some(summarizer);
-    let (session, events) = RunnerSetup {
-        session: seed.into(),
-        limits: RunLimits {
-            max_model_requests: Some(2),
-            ..RunLimits::default()
+    let session = driven_in(
+        AgentConfig {
+            limits: RunLimits {
+                max_model_requests: Some(2),
+                ..RunLimits::default()
+            },
+            compaction,
+            ..config
         },
-        compaction,
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        seed,
+    )
     .await;
-    (session, events, provider, old)
+    (session, provider, old)
 }
 
 /// 会话各次摘要的开始记录说由谁生成摘要，以及会话记录了多少个请求。
@@ -142,14 +144,14 @@ fn recorded(transcript: &Transcript) -> (Vec<SummarizedBy>, usize) {
 async fn a_summarizer_makes_the_summary_and_the_model_is_not_asked() {
     let summarizer = Arc::new(Scripted::answering(citing_first));
     let steps = vec![FauxStep::text("finished")];
-    let (session, events, provider, old) = summarized_by(summarizer.clone(), budget(), steps).await;
+    let (session, provider, old) = summarized_by(summarizer.clone(), budget(), steps).await;
 
     let compact = session.compact().await.unwrap();
 
     assert_eq!(compact.outcome, Outcome::Completed, "{compact:?}");
     assert_eq!((compact.requests, compact.usage.total_tokens), (1, 10));
     assert!(compact.output_bytes < compact.input_bytes);
-    assert_eq!(events.kinds(), ["compaction_start", "compaction_end"]);
+    assert_eq!(session.kinds(), ["compaction_start", "compaction_end"]);
     assert!(provider.requests().is_empty(), "the model is not asked for the summary");
     assert_eq!(
         *summarizer.asked.lock().unwrap(),
@@ -179,7 +181,7 @@ async fn an_automatic_summary_by_a_summarizer_counts_as_a_request_and_its_usage_
         ..budget()
     };
     let steps = vec![FauxStep::text("answer")];
-    let (session, events, provider, _) = summarized_by(summarizer, compaction, steps).await;
+    let (session, provider, _) = summarized_by(summarizer, compaction, steps).await;
 
     let report = session.prompt("continue").await.unwrap();
 
@@ -188,7 +190,7 @@ async fn an_automatic_summary_by_a_summarizer_counts_as_a_request_and_its_usage_
     assert_eq!(report.model_requests, 2);
     assert_eq!(report.usage.total_tokens, 10 + 15);
     assert_eq!(provider.requests().len(), 1);
-    let kinds = events.kinds();
+    let kinds = session.kinds();
     let start = kinds.iter().position(|kind| *kind == "compaction_start").unwrap();
     assert_eq!(kinds[start..start + 2], ["compaction_start", "compaction_end"]);
 }
@@ -196,7 +198,7 @@ async fn an_automatic_summary_by_a_summarizer_counts_as_a_request_and_its_usage_
 #[tokio::test]
 async fn a_summarizer_that_fails_fails_the_compaction_and_the_session_records_why() {
     let summarizer = Arc::new(Scripted::answering(|_| Err("no capacity".into())));
-    let (session, events, _, _) = summarized_by(summarizer, budget(), Vec::new()).await;
+    let (session, _, _) = summarized_by(summarizer, budget(), Vec::new()).await;
     let before = session.with_transcript(Transcript::messages).unwrap();
 
     let compact = session.compact().await.unwrap();
@@ -204,7 +206,7 @@ async fn a_summarizer_that_fails_fails_the_compaction_and_the_session_records_wh
     assert_eq!(compact.outcome, Outcome::Failed);
     assert_eq!(compact.error.as_deref(), Some("summarizer notes failed: no capacity"));
     assert_eq!((compact.requests, compact.output_bytes), (1, compact.input_bytes));
-    assert_eq!(events.kinds(), ["compaction_start", "compaction_failed"]);
+    assert_eq!(session.kinds(), ["compaction_start", "compaction_failed"]);
     let (failure, messages) = session
         .with_transcript(|transcript| {
             let failure = transcript.entries().iter().find_map(|entry| match &entry.kind {
@@ -221,7 +223,7 @@ async fn a_summarizer_that_fails_fails_the_compaction_and_the_session_records_wh
 #[tokio::test]
 async fn a_summary_that_cites_a_record_the_compaction_did_not_read_is_refused() {
     let summarizer = Arc::new(Scripted::answering(|_| Ok(citing("invented"))));
-    let (session, _, _, _) = summarized_by(summarizer, budget(), Vec::new()).await;
+    let (session, _, _) = summarized_by(summarizer, budget(), Vec::new()).await;
 
     let compact = session.compact().await.unwrap();
 
@@ -238,7 +240,7 @@ async fn a_summarizer_that_does_not_answer_is_given_up_after_the_compaction_time
         timeout: Duration::from_millis(20),
         ..budget()
     };
-    let (session, _, _, _) = summarized_by(Arc::new(Scripted::hanging()), compaction, Vec::new()).await;
+    let (session, _, _) = summarized_by(Arc::new(Scripted::hanging()), compaction, Vec::new()).await;
 
     let compact = session.compact().await.unwrap();
 
@@ -249,7 +251,7 @@ async fn a_summarizer_that_does_not_answer_is_given_up_after_the_compaction_time
 #[tokio::test]
 async fn cancelling_the_run_stops_waiting_for_the_summarizer() {
     let summarizer = Arc::new(Scripted::hanging());
-    let (session, _, _, _) = summarized_by(summarizer.clone(), budget(), Vec::new()).await;
+    let (session, _, _) = summarized_by(summarizer.clone(), budget(), Vec::new()).await;
 
     let cancel_once_asked = async {
         summarizer.began.notified().await;
@@ -265,7 +267,7 @@ async fn cancelling_the_run_stops_waiting_for_the_summarizer() {
 #[tokio::test]
 async fn a_summarizer_that_panics_fails_the_compaction_and_not_the_process() {
     let summarizer = Arc::new(Scripted::answering(|_| panic!("summarizer bug")));
-    let (session, _, _, _) = summarized_by(summarizer, budget(), Vec::new()).await;
+    let (session, _, _) = summarized_by(summarizer, budget(), Vec::new()).await;
 
     let compact = session.compact().await.unwrap();
 

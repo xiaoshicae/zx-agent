@@ -24,11 +24,11 @@ use zx_ai::{Message, SystemPrompt, SystemUpdates};
 use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::builtin::policy::{AutoApprove, Rule, RuleMatcher, RulePolicy};
 use zx_app::builtin::tools::BashTool;
-use zx_core::SessionOptions;
 use zx_core::agent::RunLimits;
 use zx_core::events::{RunOutcome, RunReport};
 use zx_core::policy::PolicyDecision;
-use zx_testing::{RunnerSetup, Start, config, fast_retry};
+use zx_core::{AgentConfig, SessionOptions};
+use zx_testing::{Start, config, driven_in, fast_retry};
 
 const PAID: &str = "calls a paid model API; needs ZX_E2E_AUTHORIZED=1 and the API owner's consent";
 
@@ -77,7 +77,7 @@ impl Endpoint {
 
     /// 对接这个端点的 runner，使用工作目录为 `cwd` 的内存会话，预算很小，
     /// 免得行为异常的模型推高费用：每个响应 256 个输出 token、4 个步骤、2 分钟、不重试。
-    fn setup(&self, api_key: String, cwd: &Path) -> RunnerSetup {
+    fn setup(&self, api_key: String, cwd: &Path) -> AgentConfig {
         let mut config = config(Arc::new(self.provider(api_key)), vec![]);
         config.model = self.model.clone();
         config.max_tokens = Some(256);
@@ -85,36 +85,38 @@ impl Endpoint {
             "You are a test assistant. Follow the user's instructions exactly and keep answers short.",
         )
         .with_section("environment", &LocalExecutor::default().environment_section(cwd));
-        RunnerSetup {
-            limits: RunLimits {
-                max_model_requests: Some(4),
-                timeout: Some(Duration::from_secs(120)),
-                ..RunLimits::default()
-            },
-            session: Start::New(SessionOptions::new(cwd)),
-            ..RunnerSetup::new(config)
-        }
+        config.limits = RunLimits {
+            max_model_requests: Some(4),
+            timeout: Some(Duration::from_secs(120)),
+            ..RunLimits::default()
+        };
+        config
     }
 
     /// 带 bash 工具的 `setup`，只运行以 `allowed` 中某一项开头的命令；其他命令要询问，
     /// 因为没有人批准而被拒绝。key 所在的变量对命令隐藏。
-    fn setup_with_bash(&self, cwd: &Path, allowed: &[&str]) -> RunnerSetup {
-        let mut setup = self.setup(self.api_key(), cwd);
+    fn setup_with_bash(&self, cwd: &Path, allowed: &[&str]) -> AgentConfig {
+        let mut agent = self.setup(self.api_key(), cwd);
         let bash = BashTool {
             executor: Arc::new(LocalExecutor {
                 hidden_env: vec![self.api_key_env.clone()],
             }),
             ..BashTool::default()
         };
-        setup.config.tools = vec![Arc::new(bash)];
+        agent.tools = vec![Arc::new(bash)];
         let policy = RulePolicy::new(vec![Rule {
             matcher: RuleMatcher::Tool("bash".into()),
             decision: PolicyDecision::Ask("only the allowed programs run".into()),
         }])
         .auto_approve(AutoApprove::new(allowed));
-        setup.config.policies.push("policy", Arc::new(policy));
-        setup
+        agent.policies.push("policy", Arc::new(policy));
+        agent
     }
+}
+
+/// 在 `cwd` 中工作的新内存会话。
+fn new_in(cwd: &Path) -> Start {
+    Start::New(SessionOptions::new(cwd))
 }
 
 /// 打印一个测试的花费，加 `--nocapture` 才能看到。
@@ -131,7 +133,7 @@ fn print_usage(test: &str, report: &RunReport) {
 async fn answers_with_streamed_text_and_reports_usage() {
     let endpoint = Endpoint::from_env();
     let dir = tempfile::tempdir().unwrap();
-    let (runner, _) = endpoint.setup(endpoint.api_key(), dir.path()).build().await;
+    let runner = driven_in(endpoint.setup(endpoint.api_key(), dir.path()), new_in(dir.path())).await;
 
     let report = runner.run("Reply with exactly the word PONG.").await;
     print_usage("text", &report);
@@ -150,7 +152,7 @@ async fn answers_with_streamed_text_and_reports_usage() {
 async fn runs_a_tool_and_answers_from_its_output() {
     let endpoint = Endpoint::from_env();
     let dir = tempfile::tempdir().unwrap();
-    let (runner, _) = endpoint.setup_with_bash(dir.path(), &["seq", "wc"]).build().await;
+    let runner = driven_in(endpoint.setup_with_bash(dir.path(), &["seq", "wc"]), new_in(dir.path())).await;
 
     let prompt = "Use the bash tool to run `seq 1 7 | wc -l`, then reply with the number only.";
     let report = runner.run(prompt).await;
@@ -169,7 +171,7 @@ async fn runs_a_tool_and_answers_from_its_output() {
 async fn a_policy_denial_reaches_the_model_and_the_run_completes() {
     let endpoint = Endpoint::from_env();
     let dir = tempfile::tempdir().unwrap();
-    let (runner, _) = endpoint.setup_with_bash(dir.path(), &["seq"]).build().await;
+    let runner = driven_in(endpoint.setup_with_bash(dir.path(), &["seq"]), new_in(dir.path())).await;
 
     let prompt = "Call the bash tool once with the command `ls`, then say in one sentence whether it was blocked.";
     let report = runner.run(prompt).await;
@@ -187,9 +189,9 @@ async fn a_policy_denial_reaches_the_model_and_the_run_completes() {
 async fn an_answer_over_the_output_limit_is_reported_as_truncated() {
     let endpoint = Endpoint::from_env();
     let dir = tempfile::tempdir().unwrap();
-    let mut setup = endpoint.setup(endpoint.api_key(), dir.path());
-    setup.config.max_tokens = Some(16);
-    let (runner, _) = setup.build().await;
+    let mut agent = endpoint.setup(endpoint.api_key(), dir.path());
+    agent.max_tokens = Some(16);
+    let runner = driven_in(agent, new_in(dir.path())).await;
 
     let report = runner.run("Count from 1 to 200, separated by spaces.").await;
     print_usage("truncation", &report);
@@ -207,14 +209,12 @@ async fn a_resumed_session_gives_the_model_the_new_environment() {
     // 第一次运行在 "first-dir"；恢复后的运行切换到 "second-dir"。
     let first_dir = dir.path().join("first-dir");
     std::fs::create_dir(&first_dir).unwrap();
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, zx_testing::header())
+    let runner = driven_in(
+        endpoint.setup(endpoint.api_key(), &first_dir),
+        zx_testing::create_session_file(&path, zx_testing::header())
             .await
-            .unwrap()
-            .into(),
-        ..endpoint.setup(endpoint.api_key(), &first_dir)
-    }
-    .build()
+            .unwrap(),
+    )
     .await;
     let first = runner.run("Reply with exactly: OK").await;
     print_usage("resume, first run", &first);
@@ -222,11 +222,10 @@ async fn a_resumed_session_gives_the_model_the_new_environment() {
 
     let second_dir = dir.path().join("second-dir");
     std::fs::create_dir(&second_dir).unwrap();
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::open_session_file(&path).await.unwrap().into(),
-        ..endpoint.setup(endpoint.api_key(), &second_dir)
-    }
-    .build()
+    let runner = driven_in(
+        endpoint.setup(endpoint.api_key(), &second_dir),
+        zx_testing::open_session_file(&path).await.unwrap(),
+    )
     .await;
     let prompt = "According to the system prompt, what is the working directory now? Reply with the path only.";
     let second = runner.run(prompt).await;
@@ -241,12 +240,11 @@ async fn a_resumed_session_gives_the_model_the_new_environment() {
 async fn an_invalid_key_fails_without_retrying() {
     let endpoint = Endpoint::from_env();
     let dir = tempfile::tempdir().unwrap();
-    let (runner, _) = RunnerSetup {
+    let agent = AgentConfig {
         retry: fast_retry(2),
         ..endpoint.setup("zx-e2e-invalid-key".into(), dir.path())
-    }
-    .build()
-    .await;
+    };
+    let runner = driven_in(agent, new_in(dir.path())).await;
 
     let report = runner.run("Reply with exactly: OK").await;
     print_usage("invalid key", &report);

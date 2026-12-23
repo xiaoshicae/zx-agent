@@ -22,8 +22,7 @@ use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, Tool, ToolContext, ToolOutput};
 use zx_core::{AgentConfig, RunContext};
 use zx_testing::{
-    Collect, Driven, EchoTool, RunnerSetup, config, run_prompt, run_prompt_with, summarize, take_queued_inputs,
-    tool_call_block,
+    Driven, EchoTool, config, driven, run_prompt, run_prompt_with, summarize, take_queued_inputs, tool_call_block,
 };
 
 fn provider(steps: impl IntoIterator<Item = FauxStep>) -> Arc<FauxProvider> {
@@ -41,20 +40,19 @@ fn with_policy(mut config: AgentConfig, policy: Arc<dyn ToolPolicy>) -> AgentCon
 
 /// 使用 `provider`、最多发 `max_model_requests` 个请求的会话；调用要求时，它的 `echo`
 /// 工具会往会话自己的队列里放入消息。
-async fn fed(provider: Arc<FauxProvider>, max_model_requests: u32) -> (Driven, Arc<Collect>) {
+async fn fed(provider: Arc<FauxProvider>, max_model_requests: u32) -> Driven {
     let echo = echo();
     let limits = RunLimits {
         max_model_requests: Some(max_model_requests),
         ..RunLimits::default()
     };
-    let (runner, events) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits,
-        ..RunnerSetup::new(config(provider, vec![echo.clone()]))
-    }
-    .build()
+        ..config(provider, vec![echo.clone()])
+    })
     .await;
     echo.feeds(runner.queues());
-    (runner, events)
+    runner
 }
 
 /// 统计它被问到如何运行、改变什么的次数。
@@ -93,7 +91,7 @@ impl Tool for Described {
 async fn a_run_goes_by_what_its_tools_declared_when_the_session_was_made() {
     let provider = provider([FauxStep::tool_call("c1", "inspect", json!({})), FauxStep::text("done")]);
     let tool = Arc::new(Described(std::sync::atomic::AtomicUsize::new(0)));
-    let (runner, _) = RunnerSetup::new(config(provider, vec![tool.clone()])).build().await;
+    let runner = driven(config(provider, vec![tool.clone()])).await;
     let declared = tool.0.load(Ordering::SeqCst);
 
     let report = runner.run("go").await;
@@ -350,7 +348,7 @@ async fn cancellation_interrupts_a_waiting_policy() {
         config(provider, vec![tool.clone()]),
         Arc::new(WaitingPolicy(entered.clone())),
     );
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     let mut running = Box::pin(runner.run("go"));
     tokio::select! {
         () = entered.notified() => {}
@@ -482,7 +480,7 @@ async fn steering_enters_after_the_step_and_follow_ups_after_the_answer() {
         FauxStep::text("disk fine"),
         FauxStep::text("summary"),
     ]);
-    let (runner, _) = fed(provider, 10).await;
+    let runner = fed(provider, 10).await;
 
     let result = runner.run("go").await;
 
@@ -508,7 +506,7 @@ async fn a_withdrawn_follow_up_is_never_taken() {
         FauxStep::text("done"),
         FauxStep::text("stopped"),
     ]);
-    let (runner, _) = fed(provider, 10).await;
+    let runner = fed(provider, 10).await;
     runner.queues().follow_up("then summarize");
     runner.queues().follow_up("and then stop");
 
@@ -536,12 +534,12 @@ async fn a_spent_budget_starts_no_new_step_and_leaves_queued_input_queued() {
         "echo",
         json!({"text": "ok", "steer": "also check disk"}),
     )]);
-    let (runner, events) = fed(provider, 1).await;
+    let runner = fed(provider, 1).await;
 
     let result = runner.run("go").await;
 
     assert_eq!(
-        (result.outcome, events.steps(), result.model_requests),
+        (result.outcome, runner.steps(), result.model_requests),
         (
             RunOutcome::BudgetExhausted {
                 budget: Budget::ModelRequests,
@@ -556,7 +554,7 @@ async fn a_spent_budget_starts_no_new_step_and_leaves_queued_input_queued() {
         ["user:go", "assistant:calls[c1]", "tool:c1=ok"]
     );
     assert_eq!(take_queued_inputs(&runner).unwrap(), [Input::from("also check disk")]);
-    let steps: Vec<_> = events
+    let steps: Vec<_> = runner
         .kinds()
         .into_iter()
         .filter(|kind| kind.starts_with("step_"))
@@ -867,8 +865,9 @@ async fn the_tool_gets_the_call_id_and_progress_after_the_call_is_dropped() {
     assert!(!sink.kinds().contains(&"tool_execution_update"));
 }
 
-fn end_details(sink: &Collect) -> Vec<Option<Value>> {
-    sink.events()
+fn end_details(session: &Driven) -> Vec<Option<Value>> {
+    session
+        .events()
         .into_iter()
         .filter_map(|event| match event {
             EventKind::ToolExecutionEnd { details, .. } => Some(details),
@@ -899,8 +898,9 @@ async fn details_reach_the_end_event_and_the_result_message() {
 
 /// 每个 `ToolExecutionEnd` 事件报告的用量，读法与 [`end_details`] 读取详情相同；
 /// 两者合成一个函数就得把字段作为回调传入。
-fn end_usages(sink: &Collect) -> Vec<Option<Usage>> {
-    sink.events()
+fn end_usages(session: &Driven) -> Vec<Option<Usage>> {
+    session
+        .events()
         .into_iter()
         .filter_map(|event| match event {
             EventKind::ToolExecutionEnd { usage, .. } => Some(usage),

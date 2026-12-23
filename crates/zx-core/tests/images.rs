@@ -12,7 +12,7 @@ use zx_core::events::RunOutcome;
 use zx_core::input::Input;
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_core::transcript::Transcript;
-use zx_testing::{RunnerSetup, config};
+use zx_testing::{config, driven};
 
 /// 一张图片，数据用替身代替，内核不读取图片数据。
 fn png() -> Image {
@@ -72,7 +72,7 @@ fn asked_with_a_picture() -> Input {
 #[tokio::test]
 async fn a_persons_images_reach_the_model_and_are_recorded_with_the_question() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("a cat")]));
-    let (session, _) = RunnerSetup::new(role(&provider, true)).build().await;
+    let session = driven(role(&provider, true)).await;
 
     let report = session.run(asked_with_a_picture()).await;
 
@@ -98,7 +98,7 @@ async fn a_tools_images_reach_the_model_in_its_result() {
         FauxStep::tool_call("c1", "screenshot", json!({})),
         FauxStep::text("done"),
     ]));
-    let (session, _) = RunnerSetup::new(role(&provider, true)).build().await;
+    let session = driven(role(&provider, true)).await;
 
     let report = session.run("look at the screen").await;
 
@@ -114,7 +114,7 @@ async fn a_tools_images_reach_the_model_in_its_result() {
 #[tokio::test]
 async fn a_model_that_takes_no_images_is_asked_so_and_the_session_keeps_them() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("cannot see it")]));
-    let (session, _) = RunnerSetup::new(role(&provider, false)).build().await;
+    let session = driven(role(&provider, false)).await;
 
     session.run(asked_with_a_picture()).await;
 

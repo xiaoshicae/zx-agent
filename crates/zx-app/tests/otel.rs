@@ -10,7 +10,7 @@ use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_app::otel::{Telemetry, TraceParent};
 use zx_core::events::RunOutcome;
-use zx_testing::{EchoTool, RunnerSetup, config};
+use zx_testing::{EchoTool, config, driven};
 use zx_util::sync::lock;
 
 /// 保留每个导出的 span，收尾之后也保留；SDK 的内存导出器在收尾时会清空它们。
@@ -46,7 +46,7 @@ async fn a_run_exports_one_trace_with_a_span_per_request_and_tool_call() {
     ]));
     let mut config = config(provider, vec![Arc::new(EchoTool::new("echo"))]);
     config.hooks.push("telemetry", Arc::new(telemetry.hook()));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
 
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Completed);
@@ -85,7 +85,7 @@ async fn a_run_continues_the_callers_trace_through_hook_under() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider, Vec::new());
     config.hooks.push("telemetry", Arc::new(telemetry.hook_under(&parent)));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
 
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Completed);

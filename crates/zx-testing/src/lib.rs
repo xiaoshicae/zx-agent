@@ -15,9 +15,9 @@
 //!   [`refuse_every_record`]；测试读回存储中的会话（[`StoredSession`]）；以及会话文件（feature
 //!   `jsonl` 下的 `create_session_file`、`open_session_file`，与 [`read_session_file`]）和头部
 //!   （[`header`]、[`header_in`]）
-//! - `runner`（sessions）：驱动会话：带默认值（[`config`]、[`test_limits`]、[`fast_retry`]）的
-//!   [`RunnerSetup`] 给出 [`Driven`]，它把每次运行读到结束、收集事件（[`Collect`]），并由
-//!   [`Approver`] 回答运行的审批请求；简写 [`run_prompt`]、[`run_prompt_with`]、
+//! - `runner`（sessions）：驱动会话：[`driven`]、[`driven_in`]、[`driven_by`] 由带默认值的角色
+//!   （[`config`]、[`test_limits`]、[`fast_retry`]）给出 [`Driven`]，它把每次运行读到结束、收集事件，
+//!   并由 [`Approver`] 回答运行的审批请求；简写 [`run_prompt`]、[`run_prompt_with`]、
 //!   [`run_approved`]；以及 [`refusal`]、[`take_queued_inputs`]
 //!
 //! 以下模块由测试按路径引用，因为它们之间有重名：
@@ -64,8 +64,8 @@ pub use self::records::{
     summary_json, summary_of_the_source, tool_call, tool_call_answer, tool_call_block,
 };
 pub use self::runner::{
-    Approver, Collect, Driven, RunnerSetup, config, fast_retry, refusal, run_approved, run_prompt, run_prompt_with,
-    take_queued_inputs, test_limits,
+    Approver, Driven, config, driven, driven_by, driven_in, fast_retry, refusal, run_approved, run_prompt,
+    run_prompt_with, take_queued_inputs, test_limits,
 };
 pub use self::sessions::{
     Seed, Start, StoredSession, TestStore, header, header_in, read_session_file, refuse_every_record, seeded_session,

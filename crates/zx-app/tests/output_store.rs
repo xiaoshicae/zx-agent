@@ -16,7 +16,7 @@ use zx_core::events::RunOutcome;
 use zx_core::hooks::Hook;
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::{Session, SessionOptions};
-use zx_testing::{RunnerSetup, Start, config, header_in, tool_call, tool_context};
+use zx_testing::{Start, config, driven_in, header_in, tool_call, tool_context};
 
 /// 这些测试的存储在给定目录下保存结果的位置。
 const OUTPUTS: &str = "store/outputs";
@@ -367,12 +367,7 @@ async fn cancellation_skips_writes_and_reads() {
     ]));
     let mut config = config(provider.clone(), vec![tool.clone()]);
     config.hooks.push("hook", Arc::new(hook));
-    let (runner, _) = RunnerSetup {
-        session: Start::New(SessionOptions::new(dir.path())),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, Start::New(SessionOptions::new(dir.path()))).await;
     assert!(tool.0.set(Session::clone(&runner)).is_ok());
 
     let report = runner.run("go").await;
@@ -444,14 +439,12 @@ async fn redaction_precedes_both_output_file_and_session_persistence() {
         .push("redact_secrets", Arc::new(RedactSecrets::new([secret.into()])));
     config.hooks.push("spill_outputs", Arc::new(spill));
     let audit = dir.path().join("session.jsonl");
-    let (runner, _) = RunnerSetup {
-        session: zx_testing::create_session_file(&audit, header_in(dir.path()))
+    let runner = driven_in(
+        config,
+        zx_testing::create_session_file(&audit, header_in(dir.path()))
             .await
-            .unwrap()
-            .into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
+            .unwrap(),
+    )
     .await;
     assert_eq!(runner.run("read it").await.outcome, RunOutcome::Completed);
     let requests = provider.requests();
@@ -544,12 +537,7 @@ async fn a_storage_error_keeps_the_redacted_result_inline_and_the_run_continues(
         vec![Arc::new(ReadFileTool::default()), Arc::new(reader)],
     );
     config.hooks.push("spill_outputs", Arc::new(spill));
-    let (runner, _) = RunnerSetup {
-        session: Start::New(SessionOptions::new(dir.path())),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, Start::New(SessionOptions::new(dir.path()))).await;
     let report = runner.run("go").await;
     // 落盘只是一种优化：钩子在脱敏之后运行，所以落盘失败时保留已脱敏、已截短的结果在原处，
     // 而不是把它藏起来。

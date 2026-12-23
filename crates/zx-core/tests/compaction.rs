@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{ContentBlock, Message, Provider, ProviderErrorKind, StopReason, ToolResultMessage, Usage, UserMessage};
+use zx_core::AgentConfig;
 use zx_core::agent::RunLimits;
 use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, MAX_SOURCE_BYTES, Outcome, Report};
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
@@ -14,8 +15,8 @@ use zx_core::hooks::{ContextEdit, Hook, HookContext};
 use zx_core::session::SessionError;
 use zx_core::transcript::{Entry, EntryKind};
 use zx_testing::{
-    EchoTool, EditingProvider, NotifyingProvider, RunnerSetup, Seed, config, fast_retry, header, replayed_requests,
-    seeded_session, summarize, summary_json,
+    EchoTool, EditingProvider, NotifyingProvider, Seed, config, driven, driven_in, fast_retry, header,
+    replayed_requests, seeded_session, summarize, summary_json,
 };
 
 fn budget() -> Config {
@@ -24,6 +25,21 @@ fn budget() -> Config {
         timeout: Duration::from_secs(1),
         ..Config::default()
     }
+}
+
+/// `provider` 的 agent，按 [`budget`] 摘要，只在被要求时。
+fn manual(provider: Arc<dyn Provider>) -> AgentConfig {
+    AgentConfig {
+        compaction: budget(),
+        ..config(provider, vec![])
+    }
+}
+
+/// `provider` 的 agent，上下文超过 256 个 token 时按 [`budget`] 自动摘要。
+fn automatic(provider: Arc<dyn Provider>) -> AgentConfig {
+    let mut agent = manual(provider);
+    agent.compaction.trigger_tokens = Some(256);
+    agent
 }
 
 /// 像 `provider` 那样作答，但不报告用量，上下文因此始终由字节估算。脚本里的用量固定为几个 token：
@@ -42,19 +58,13 @@ async fn manual_compaction_is_a_bounded_tool_free_request_and_survives_reuse() {
         FauxStep::text(summary_json(&old)),
         FauxStep::text("finished"),
     ]));
-    let (session, events) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let session = driven_in(manual(provider.clone()), seed).await;
     let compact = session.compact().await.unwrap();
     assert_eq!(compact.outcome, Outcome::Completed, "{compact:?}");
     assert_eq!(compact.requests, 1);
     assert_eq!(compact.usage.total_tokens, 15);
     assert!(compact.output_bytes < compact.input_bytes);
-    assert_eq!(events.kinds(), ["compaction_start", "request_start", "compaction_end"]);
+    assert_eq!(session.kinds(), ["compaction_start", "request_start", "compaction_end"]);
     let report = session.prompt("continue now").await.unwrap();
     assert_eq!(report.outcome, RunOutcome::Completed);
     assert_eq!(report.model_requests, 1);
@@ -83,19 +93,16 @@ async fn automatic_compaction_counts_against_task_request_budget_and_usage() {
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let (runner, events) = RunnerSetup {
-        session: seed.into(),
-        limits: RunLimits {
-            max_model_requests: Some(2),
-            ..RunLimits::default()
+    let runner = driven_in(
+        AgentConfig {
+            limits: RunLimits {
+                max_model_requests: Some(2),
+                ..RunLimits::default()
+            },
+            ..automatic(provider.clone())
         },
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+        seed,
+    )
     .await;
     let report = runner.run("continue").await;
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
@@ -105,7 +112,7 @@ async fn automatic_compaction_counts_against_task_request_budget_and_usage() {
     let messages = runner.transcript().messages();
     assert_eq!(provider.requests()[1].messages, messages[..messages.len() - 1]);
     // 摘要请求计入预算，但只有任务请求算一个步骤。
-    let steps: Vec<_> = events
+    let steps: Vec<_> = runner
         .events()
         .iter()
         .filter_map(|event| match event {
@@ -114,7 +121,7 @@ async fn automatic_compaction_counts_against_task_request_budget_and_usage() {
         })
         .collect();
     assert_eq!(steps, [1, 1]);
-    let kinds = events.kinds();
+    let kinds = runner.kinds();
     let summary = kinds.iter().position(|kind| *kind == "compaction_start").unwrap();
     assert_eq!(
         kinds[summary..summary + 3],
@@ -140,18 +147,9 @@ async fn steering_received_during_a_summary_is_persisted_before_the_next_task_re
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let mut config = config(provider.clone(), vec![]);
+    let mut config = automatic(provider.clone());
     config.hooks.push("steer_after_summary", Arc::new(SteerAfterSummary));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, seed).await;
     let report = runner.run("continue").await;
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert!(
@@ -183,16 +181,13 @@ async fn a_summary_that_spends_the_budget_leaves_no_task_request() {
             FauxStep::text(summary_json(&old)),
             FauxStep::text("must not be sent"),
         ]));
-        let (runner, _) = RunnerSetup {
-            session: seed.into(),
-            limits,
-            compaction: Config {
-                trigger_tokens: Some(256),
-                ..budget()
+        let runner = driven_in(
+            AgentConfig {
+                limits,
+                ..automatic(provider.clone())
             },
-            ..RunnerSetup::new(config(provider.clone(), vec![]))
-        }
-        .build()
+            seed,
+        )
         .await;
         let report = runner.run("continue").await;
         assert_eq!(
@@ -213,12 +208,7 @@ async fn a_summary_that_spends_the_budget_leaves_no_task_request() {
 async fn sdk_defaults_do_not_make_summary_requests() {
     let (seed, _) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::text("normal task answer")]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(config(provider.clone(), vec![]), seed).await;
     assert_eq!(runner.run("go").await.outcome, RunOutcome::Completed);
     assert_eq!(provider.requests().len(), 1);
     // 请求检查点总会写入；不能出现摘要记录。
@@ -255,13 +245,7 @@ async fn summary_requests_and_context_sizes_leave_tool_result_details_out() {
     seed.append_message(Message::ToolResult(result)).await.unwrap();
     seed.append_message(Message::user("most recent input")).await.unwrap();
     let provider = Arc::new(FauxProvider::new([FauxStep::text(summary_json(&old))]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider.clone()), seed).await;
 
     let report = runner.compact().await.unwrap();
 
@@ -280,13 +264,7 @@ async fn a_repeated_compaction_reads_the_previous_summary_and_what_followed_it()
         FauxStep::text("new observation ".repeat(200)),
         FauxStep::text(summary_json(&old)),
     ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider.clone()), seed).await;
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Noop);
     runner.run("new task").await;
@@ -310,27 +288,13 @@ async fn the_latest_summary_covers_a_boundary_before_its_own_when_an_edit_omits_
     seed.append_message(Message::user("next task")).await.unwrap();
     let boundary = seed.append_message(Message::user("follow-up")).await.unwrap();
     let provider = Arc::new(FauxProvider::new([FauxStep::text(summary_json(&old))]));
-    let setup = || RunnerSetup {
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    };
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        ..setup()
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider.clone()), seed).await;
     assert_eq!(runner.compact().await.unwrap().outcome, Outcome::Completed);
     drop(runner);
     // 钩子可以省略任何消息，包括摘要保留下来的那条。
     let mut seed = stored.open().await.unwrap();
     seed.append_context_edit(&boundary, None).await.unwrap();
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        ..setup()
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider.clone()), seed).await;
 
     // "next task" 之前的内容已经由摘要代表。
     let report = runner.compact().await.unwrap();
@@ -351,16 +315,13 @@ async fn a_failed_automatic_summary_leaves_the_context_and_the_run_goes_on_witho
         let (seed, _) = seeded_session().await;
         let before = seed.raw_projection();
         let provider = Arc::new(FauxProvider::new([step, FauxStep::text("answered")]));
-        let (runner, _) = RunnerSetup {
-            session: seed.into(),
-            retry: fast_retry(3),
-            compaction: Config {
-                trigger_tokens: Some(256),
-                ..budget()
+        let runner = driven_in(
+            AgentConfig {
+                retry: fast_retry(3),
+                ..automatic(provider.clone())
             },
-            ..RunnerSetup::new(config(provider.clone(), vec![]))
-        }
-        .build()
+            seed,
+        )
         .await;
         let report = runner.run("continue").await;
         // 摘要既不重试，也不当作任务的回答：摘要之后接着发任务请求，上下文保持原样。
@@ -389,15 +350,13 @@ async fn a_run_whose_summary_failed_does_not_summarize_before_its_later_requests
         FauxStep::tool_call("c1", "echo", json!({"text": "hi"})),
         FauxStep::text("answered"),
     ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
+    let runner = driven_in(
+        AgentConfig {
+            tools: vec![Arc::new(EchoTool::new("echo"))],
+            ..automatic(unmetered(&provider))
         },
-        ..RunnerSetup::new(config(unmetered(&provider), vec![Arc::new(EchoTool::new("echo"))]))
-    }
-    .build()
+        seed,
+    )
     .await;
 
     let report = runner.run("continue").await;
@@ -412,13 +371,7 @@ async fn a_run_whose_summary_failed_does_not_summarize_before_its_later_requests
 async fn a_summary_citing_a_record_it_did_not_read_fails_as_an_invalid_answer() {
     let (seed, _) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::text(summary_json("unknown"))]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider), seed).await;
 
     let report = runner.compact().await.unwrap();
 
@@ -440,13 +393,7 @@ async fn a_fact_citing_a_record_it_read_drops_a_mistyped_reference_beside_it() {
         "plans": ["Continue"],
     });
     let provider = Arc::new(FauxProvider::new([FauxStep::text(answer.to_string())]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider), seed).await;
 
     let report = runner.compact().await.unwrap();
 
@@ -465,16 +412,7 @@ async fn an_automatic_summary_that_got_no_answer_is_tried_again_on_the_next_prom
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answered"),
     ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(automatic(unmetered(&provider)), seed).await;
     let first = runner.run("continue").await;
     assert_eq!(first.final_text, "first answer", "{first:?}");
 
@@ -507,20 +445,11 @@ async fn the_pause_survives_a_run_whose_future_is_dropped() {
         FauxStep::text("third answer"),
     ]));
     let waiting = Arc::new(tokio::sync::Notify::new());
-    let mut config = config(unmetered(&provider), vec![]);
+    let mut config = automatic(unmetered(&provider));
     config
         .hooks
         .push_with_timeout("hold", Arc::new(Hold(waiting.clone())), Duration::from_secs(3600));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, seed).await;
     let first = runner.run("continue").await;
     assert_eq!(first.final_text, "first answer", "{first:?}");
     {
@@ -552,16 +481,7 @@ async fn a_successful_manual_summary_resumes_automatic_summaries() {
         FauxStep::text("not JSON"),
         FauxStep::text("last answer"),
     ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(automatic(unmetered(&provider)), seed).await;
     assert_eq!(runner.run("continue").await.final_text, "first answer");
     let compact = runner.compact().await.unwrap();
     assert_eq!(compact.outcome, Outcome::Completed, "{compact:?}");
@@ -585,16 +505,7 @@ async fn a_paused_automatic_summary_is_tried_again_once_the_context_has_grown() 
         FauxStep::text(summary_json(&old)),
         FauxStep::text("last answer"),
     ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(automatic(unmetered(&provider)), seed).await;
     assert_eq!(runner.run("continue").await.final_text, "first answer");
     let paused = runner.run("next").await;
     assert_eq!(paused.outcome, RunOutcome::Completed, "{paused:?}");
@@ -610,15 +521,7 @@ async fn a_paused_automatic_summary_is_tried_again_once_the_context_has_grown() 
 #[tokio::test]
 async fn an_input_over_the_trigger_with_nothing_to_summarize_goes_to_the_model_whole() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answered")]));
-    let (runner, _) = RunnerSetup {
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven(automatic(provider.clone())).await;
     let input = "界".repeat(1000);
     let report = runner.run(input.as_str()).await;
     // 没有哪个摘要能让它降到触发值以下；只有模型能判断它是否太长。
@@ -659,18 +562,9 @@ async fn context_hooks_are_persisted_before_a_summary_sees_the_source() {
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let mut config = config(provider.clone(), vec![]);
+    let mut config = automatic(provider.clone());
     config.hooks.push("correct", Arc::new(Correct));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, seed).await;
     assert_eq!(runner.run("go").await.outcome, RunOutcome::Completed);
     let source = serde_json::to_string(&provider.requests()[0].messages).unwrap();
     assert!(source.contains("corrected corrected"));
@@ -717,20 +611,11 @@ async fn a_context_plan_that_edits_a_summary_is_rejected_before_any_edit_is_writ
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let mut config = config(provider.clone(), vec![]);
+    let mut config = automatic(provider.clone());
     config
         .hooks
         .push("edit_input_then_summary", Arc::new(EditInputThenSummary));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, seed).await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Failed);
     // 这是校验计划时作出的钩子拒绝，不是会话写入失败。
@@ -751,16 +636,10 @@ async fn a_context_plan_that_edits_a_summary_is_rejected_before_any_edit_is_writ
 async fn pending_compaction_shares_busy_cancel_and_drop_reuse_with_prompt() {
     let (seed, _) = seeded_session().await;
     let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang, FauxStep::text("reused")]));
-    let (session, events) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let session = driven_in(manual(provider.clone()), seed).await;
     let mut compact = Box::pin(session.compact());
     provider.wait_for_start(&mut compact).await;
-    assert!(events.kinds().contains(&"compaction_start"));
+    assert!(session.kinds().contains(&"compaction_start"));
     assert!(matches!(session.prompt("busy").await, Err(SessionError::Busy)));
     assert!(matches!(session.compact().await, Err(SessionError::Busy)));
     assert_eq!(session.set_model(provider.clone(), "other"), Err(SessionError::Busy));
@@ -772,13 +651,7 @@ async fn pending_compaction_shares_busy_cancel_and_drop_reuse_with_prompt() {
 async fn cancelling_compaction_records_failure_and_the_session_is_immediately_reusable() {
     let (seed, _) = seeded_session().await;
     let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang, FauxStep::text("reused")]));
-    let (session, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let session = driven_in(manual(provider.clone()), seed).await;
     let mut compact = Box::pin(session.compact());
     provider.wait_for_start(&mut compact).await;
     assert!(session.cancel());
@@ -791,15 +664,16 @@ async fn compaction_timeout_is_bounded_and_keeps_original_context() {
     let (seed, _) = seeded_session().await;
     let before = seed.messages();
     let provider = Arc::new(FauxProvider::new([FauxStep::Hang]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            timeout: Duration::from_millis(10),
-            ..budget()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: Config {
+                timeout: Duration::from_millis(10),
+                ..budget()
+            },
+            ..config(provider, vec![])
         },
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
+        seed,
+    )
     .await;
     let report = runner.compact().await.unwrap();
     assert_eq!(report.outcome, Outcome::Failed);
@@ -822,13 +696,7 @@ async fn a_source_over_its_byte_limit_is_not_sent() {
         .unwrap();
     seed.append_message(Message::user("latest")).await.unwrap();
     let provider = Arc::new(FauxProvider::new([FauxStep::text("should not be sent")]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider.clone()), seed).await;
     let report = runner.compact().await.unwrap();
     assert_eq!(report.outcome, Outcome::Failed);
     assert!(report.error.unwrap().contains("source exceeds"));
@@ -839,13 +707,7 @@ async fn a_source_over_its_byte_limit_is_not_sent() {
 async fn a_summary_over_its_byte_limit_is_not_kept() {
     let (seed, _) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::text("x".repeat(65 * 1024))]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider), seed).await;
     let report = runner.compact().await.unwrap();
     assert_eq!(report.outcome, Outcome::Failed);
     assert!(report.error.unwrap().contains("exceeds 65536"));
@@ -860,13 +722,7 @@ async fn compact_answering(answer: impl FnOnce(&str) -> Vec<ContentBlock>) -> (R
         blocks: answer(&old),
         stop: StopReason::Stop,
     }]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: budget(),
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
-    .await;
+    let runner = driven_in(manual(provider), seed).await;
     let report = runner.compact().await.unwrap();
     let summarized = runner.transcript().latest_compaction().is_some();
     (report, summarized)
@@ -941,19 +797,16 @@ async fn reasoning_over_its_own_limit_fails_the_summary() {
 async fn the_run_timeout_also_bounds_automatic_compaction() {
     let (seed, _) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::Hang]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        limits: RunLimits {
-            timeout: Some(Duration::from_millis(10)),
-            ..RunLimits::default()
+    let runner = driven_in(
+        AgentConfig {
+            limits: RunLimits {
+                timeout: Some(Duration::from_millis(10)),
+                ..RunLimits::default()
+            },
+            ..automatic(provider.clone())
         },
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+        seed,
+    )
     .await;
     let report = runner.run("continue").await;
     assert_eq!(report.outcome, RunOutcome::TimedOut);
@@ -978,21 +831,20 @@ async fn one_prompt_whose_tool_calls_pass_the_trigger_is_compacted_within_its_tu
         FauxStep::compute(|request| FauxStep::text(zx_testing::summary_of_the_source(request))),
         FauxStep::text("done"),
     ]));
-    let (runner, events) = RunnerSetup {
+    let runner = driven(AgentConfig {
         compaction: Config {
             trigger_tokens: Some(450),
             ..budget()
         },
-        ..RunnerSetup::new(config(unmetered(&provider), vec![Arc::new(EchoTool::new("echo"))]))
-    }
-    .build()
+        ..config(unmetered(&provider), vec![Arc::new(EchoTool::new("echo"))])
+    })
     .await;
 
     let report = runner.run("go").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.final_text, "done");
-    assert!(events.kinds().contains(&"compaction_end"), "{:?}", events.kinds());
+    assert!(runner.kinds().contains(&"compaction_end"), "{:?}", runner.kinds());
     let requests = provider.requests();
     assert!(requests[2].tools.is_empty(), "the third request is the summary's");
     // 摘要之后向模型提问的内容：按发送时的样子的提示词、本回合之前所做之事的摘要，
@@ -1019,15 +871,16 @@ async fn a_single_large_old_message_does_not_force_the_entire_history_to_be_kept
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(64 * 1024),
-            ..Config::default()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: Config {
+                trigger_tokens: Some(64 * 1024),
+                ..Config::default()
+            },
+            ..config(provider, vec![])
         },
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
+        seed,
+    )
     .await;
     let report = runner.run("continue").await;
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");

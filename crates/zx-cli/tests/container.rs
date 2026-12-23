@@ -26,7 +26,7 @@ use zx_core::tools::{ExecutionMode, Tool};
 use zx_testing::fake_mcp::{Era, FakeMcp, tool};
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{AgentHome, Home, ended, ended_output};
-use zx_testing::{RunnerSetup, config, read_session_file, stderr, tool_context};
+use zx_testing::{config, driven, read_session_file, stderr, tool_context};
 
 use self::common::zx_agent_in;
 
@@ -509,7 +509,7 @@ async fn a_call_queued_behind_a_running_command_is_recorded_as_not_executed_when
         ]),
         FauxStep::text("done"),
     ]));
-    let (runner, _events) = RunnerSetup::new(config(provider, vec![Arc::new(bash)])).build().await;
+    let runner = driven(config(provider, vec![Arc::new(bash)])).await;
 
     let cancelling = async {
         assert!(eventually(Duration::from_secs(5), || fake.execs("zx-agent-run").len() == 1).await);

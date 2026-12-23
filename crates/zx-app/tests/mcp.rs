@@ -13,7 +13,7 @@ use zx_app::builtin::tools::truncate::MAX_BYTES;
 use zx_core::events::RunOutcome;
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_testing::fake_mcp::{Era, FakeMcp, Reply, SESSION, tool};
-use zx_testing::{RunnerSetup, config, run_prompt, summarize, tool_context};
+use zx_testing::{config, driven, run_prompt, summarize, tool_context};
 
 const TOKEN: &str = "mcp-token-1234";
 
@@ -304,7 +304,7 @@ async fn cancelling_a_run_gives_up_the_call_it_was_waiting_for() {
             json!({"q": "up"}),
         )]));
         let config = config(provider, server.tools());
-        let (runner, _) = RunnerSetup::new(config).build().await;
+        let runner = driven(config).await;
 
         let report = {
             let run = runner.run("is it up?");

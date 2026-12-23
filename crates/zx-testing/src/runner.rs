@@ -1,7 +1,7 @@
-//! 驱动会话：带测试默认值的构建器 [`RunnerSetup`] 给出 [`Driven`]，它解引用为 `Session`；它的
-//! `run`、`prompt`、`continue_run` 与 `compact` 把一次运行读到结束，把事件收集进 [`Collect`]，并用
-//! [`Approver`] 回答审批请求；`session()` 复制一份记录。测试 `Run` 本身的测试调用 `Session::send`，
-//! 并用会话自己的 `cancel()` 取消。
+//! 驱动会话：[`driven`] 由带测试默认值的 [`config`] 给出 [`Driven`]，它解引用为 `Session`。它的
+//! `run`、`prompt`、`continue_run` 与 `compact` 把一次运行读到结束，收集其事件，并用 [`Approver`]
+//! 回答审批请求；`events`、`kinds` 等给出收集到的事件，`transcript` 复制一份会话记录。
+//! 测试 `Run` 本身的测试调用 `Session::send`，并用会话自己的 `cancel()` 取消。
 
 use std::future::Future;
 use std::ops::Deref;
@@ -23,11 +23,13 @@ use zx_core::{Agent, AgentConfig, Run, Session, compaction};
 
 use crate::sessions::{Seed, Start, header};
 
-/// 测试 agent 的角色：`provider` 的模型 `test-model`，带 `tools`。它没有系统提示词，
-/// 所以它的运行不会添加 system 消息；系统提示词的测试自己设置。
+/// 测试 agent 的角色：`provider` 的模型 `test-model`，带 `tools`，不重试，上限为 [`test_limits`]。
+/// 它没有系统提示词，所以它的运行不会添加 system 消息；系统提示词的测试自己设置。
 pub fn config(provider: Arc<dyn Provider>, tools: Vec<Arc<dyn Tool>>) -> AgentConfig {
     AgentConfig {
         tools,
+        retry: fast_retry(0),
+        limits: test_limits(),
         ..AgentConfig::new(provider, "test-model")
     }
 }
@@ -53,75 +55,34 @@ pub fn fast_retry(max_retries: u32) -> RetryPolicy {
     }
 }
 
-/// 测试会话的构成，带测试默认值：不重试、无人值守预设的上限、内存中的新会话、没有摘要设置、
-/// 没有人回答审批。用结构体更新语法覆盖字段，然后 `build`。由这份设置构造的 agent 创建或打开会话，
-/// 与宿主的 agent 一样；会话在其头部指明的目录中工作。
-pub struct RunnerSetup {
-    /// agent 的角色。不使用其中的 `retry`、`limits` 与 `compaction`：由下面的字段给出，
-    /// 这样测试只在一处设置每一项。它的 `store` 保存新会话；测试写好的会话在测试写入的地方打开。
-    pub config: AgentConfig,
-    /// 失败的响应如何重试；默认不重试。
-    pub retry: RetryPolicy,
-    /// 每次运行的上限：默认为 [`test_limits`]。
-    pub limits: RunLimits,
-    /// 何时以及如何摘要会话的上下文；默认从不自动摘要。
-    pub compaction: compaction::Config,
-    /// 运行所用的会话：默认为新会话。
-    pub session: Start,
-    /// 由谁回答运行的审批请求。设置了时，会话会等待回答，除非 `config.approval_mode` 另行指定，
-    /// 等待两分钟。
-    pub approver: Option<Arc<dyn Approver>>,
+/// 角色为 `config` 的 agent 在内存中的一个新会话。无法构造出会话时 panic；[`refusal`] 则给出原因。
+pub async fn driven(config: AgentConfig) -> Driven {
+    driven_in(config, Start::default()).await
 }
 
-impl RunnerSetup {
-    /// 围绕角色 `config` 的测试默认值。
-    pub fn new(config: AgentConfig) -> Self {
-        Self {
-            config,
-            retry: fast_retry(0),
-            limits: test_limits(),
-            compaction: compaction::Config::default(),
-            session: Start::default(),
-            approver: None,
-        }
+/// 同 [`driven`]，会话是 `start` 指明的那个，例如测试写好的 [`Seed`]。
+pub async fn driven_in(config: AgentConfig, start: impl Into<Start>) -> Driven {
+    let session = session_of(config, start.into())
+        .await
+        .unwrap_or_else(|error| panic!("the test's session cannot be made: {error:#}"));
+    Driven {
+        session,
+        read: Arc::default(),
+        cancel_at: None,
+        approver: None,
     }
+}
 
-    /// 会话，以及其运行的事件。对无法构造出会话的设置 panic；[`refusal`] 则给出原因。
-    pub async fn build(self) -> (Driven, Arc<Collect>) {
-        self.watched(None).await
+/// 同 [`driven`]，运行的审批请求由 `approver` 回答：会话等待回答两分钟，除非 `config.approval_mode`
+/// 指定了别的时长。
+pub async fn driven_by(mut config: AgentConfig, approver: Arc<dyn Approver>) -> Driven {
+    if config.approval_mode == ApprovalMode::Deny {
+        config.approval_mode = ApprovalMode::Wait(APPROVAL_TIMEOUT);
     }
-
-    /// 会话及其运行的事件；每读到一个事件就连同会话调用 `watch`，`watch` 可以取消会话。
-    pub async fn build_with(self, watch: impl Fn(&Event, &Session) + Send + Sync + 'static) -> (Driven, Arc<Collect>) {
-        self.watched(Some(Arc::new(watch))).await
-    }
-
-    async fn watched(self, watch: Option<Watch>) -> (Driven, Arc<Collect>) {
-        let Self {
-            mut config,
-            retry,
-            limits,
-            compaction,
-            session,
-            approver,
-        } = self;
-        if approver.is_some() && config.approval_mode == ApprovalMode::Deny {
-            config.approval_mode = ApprovalMode::Wait(APPROVAL_TIMEOUT);
-        }
-        config.retry = retry;
-        config.limits = limits;
-        config.compaction = compaction;
-        let session = session_of(config, session)
-            .await
-            .unwrap_or_else(|error| panic!("the test's session cannot be made: {error:#}"));
-        let events = Arc::new(Collect::default());
-        let driven = Driven {
-            session,
-            events: events.clone(),
-            watch,
-            approver,
-        };
-        (driven, events)
+    let approver = Some(approver);
+    Driven {
+        approver,
+        ..driven(config).await
     }
 }
 
@@ -157,8 +118,8 @@ pub trait Approver: Send + Sync {
 /// 因此预期没有回答的测试应当不设审批者。
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 测试在读到运行的每个事件时对它做什么；同时也拿到会话。
-type Watch = Arc<dyn Fn(&Event, &Session) + Send + Sync>;
+/// 读到哪个事件时取消会话。
+type CancelAt = fn(&EventKind) -> bool;
 
 /// 一个会话，测试用一次调用启动它的运行，并把运行读到结束、收集事件、回答审批请求。
 /// 其余一切都属于它解引用到的 [`Session`]：测试用 `cancel()` 取消运行，用 `send`
@@ -166,8 +127,9 @@ type Watch = Arc<dyn Fn(&Event, &Session) + Send + Sync>;
 #[derive(Clone)]
 pub struct Driven {
     session: Session,
-    events: Arc<Collect>,
-    watch: Option<Watch>,
+    /// 已读到的事件，按读取的顺序。
+    read: Arc<Mutex<Vec<Event>>>,
+    cancel_at: Option<CancelAt>,
     approver: Option<Arc<dyn Approver>>,
 }
 
@@ -183,6 +145,12 @@ impl Deref for Driven {
 }
 
 impl Driven {
+    /// 读到 `at` 认出的事件时取消会话，这样取消落在运行中确定的一处。
+    pub fn cancelling_at(self, at: CancelAt) -> Self {
+        let cancel_at = Some(at);
+        Self { cancel_at, ..self }
+    }
+
     /// 把 `message` 运行到结束。会话不接受这次运行（例如另一次运行正在进行）时 panic；
     /// [`Self::prompt`] 则返回那次拒绝。
     pub async fn run(&self, message: impl Into<Input>) -> RunReport {
@@ -192,17 +160,17 @@ impl Driven {
     /// 把 `message` 运行到结束。会话已在运行时返回忙碌。
     pub async fn prompt(&self, message: impl Into<Input>) -> Result<RunReport, SessionError> {
         let message: Input = message.into();
-        Ok(self.read(self.session.send(message)?).await)
+        Ok(self.drain(self.session.send(message)?).await)
     }
 
     /// 不带新输入继续对话，直到结束。
     pub async fn continue_run(&self) -> Result<RunReport, SessionError> {
-        Ok(self.read(self.session.continue_run()?).await)
+        Ok(self.drain(self.session.continue_run()?).await)
     }
 
     /// 摘要对话中较早的前缀。
     pub async fn compact(&self) -> Result<compaction::Report, SessionError> {
-        Ok(self.read(self.session.compact()?).await)
+        Ok(self.drain(self.session.compact()?).await)
     }
 
     /// 会话记录当前状态的一份副本，供读取。
@@ -220,8 +188,28 @@ impl Driven {
         }
     }
 
+    /// 到目前为止读到的事件，带信封。
+    pub fn envelopes(&self) -> Vec<Event> {
+        self.read.lock().unwrap().clone()
+    }
+
+    /// 不带信封的事件。
+    pub fn events(&self) -> Vec<EventKind> {
+        self.envelopes().into_iter().map(|event| event.event).collect()
+    }
+
+    /// 每个事件的种类，例如 `step_start`。
+    pub fn kinds(&self) -> Vec<&'static str> {
+        self.events().iter().map(EventKind::kind).collect()
+    }
+
+    /// 开始的任务步骤：`step_start` 事件。
+    pub fn steps(&self) -> usize {
+        self.kinds().iter().filter(|kind| **kind == "step_start").count()
+    }
+
     /// 把 `run` 读到结束，收集其事件并回答其审批请求。
-    async fn read<T>(&self, mut run: Run<T>) -> T {
+    async fn drain<T>(&self, mut run: Run<T>) -> T {
         // 审批者正在给出的回答；运行一次只请求一个审批。
         let mut answering: Option<Answering> = None;
         loop {
@@ -236,9 +224,9 @@ impl Driven {
                 }
                 event = run.next() => match event {
                     Some(event) => {
-                        self.events.emit(&event);
-                        if let Some(watch) = &self.watch {
-                            watch(&event, &self.session);
+                        self.read.lock().unwrap().push(event.clone());
+                        if self.cancel_at.is_some_and(|at| at(&event.event)) {
+                            self.session.cancel();
                         }
                         if let Some(asked) = self.ask(&event) {
                             answering = Some(asked);
@@ -296,40 +284,10 @@ pub fn take_queued_inputs(session: &Session) -> Result<Vec<Input>, SessionError>
         .map(|queued| queued.into_iter().map(PendingInput::into_input).collect())
 }
 
-/// 测试驱动的各次运行的事件，按读取的顺序排列。
-#[derive(Default)]
-pub struct Collect(Mutex<Vec<Event>>);
-
-impl Collect {
-    fn emit(&self, event: &Event) {
-        self.0.lock().unwrap().push(event.clone());
-    }
-
-    /// 带信封的事件。
-    pub fn envelopes(&self) -> Vec<Event> {
-        self.0.lock().unwrap().clone()
-    }
-
-    /// 不带信封的事件。
-    pub fn events(&self) -> Vec<EventKind> {
-        self.envelopes().into_iter().map(|event| event.event).collect()
-    }
-
-    /// 每个事件的种类，例如 `step_start`。
-    pub fn kinds(&self) -> Vec<&'static str> {
-        self.events().iter().map(EventKind::kind).collect()
-    }
-
-    /// 开始的任务步骤：`step_start` 事件。
-    pub fn steps(&self) -> usize {
-        self.kinds().iter().filter(|kind| **kind == "step_start").count()
-    }
-}
-
 /// 在 `context` 的消息之后运行一条用户 `prompt`，预算为 10 个请求、不重试，
 /// 这是大多数循环测试需要的默认值。运行使用一个以 `context` 开头的内存会话；结束后 `context`
-/// 变为该会话的投影。返回报告与事件。
-pub async fn run_prompt(config: AgentConfig, context: &mut Vec<Message>, prompt: &str) -> (RunReport, Arc<Collect>) {
+/// 变为该会话的投影。返回报告与会话，事件从会话读。
+pub async fn run_prompt(config: AgentConfig, context: &mut Vec<Message>, prompt: &str) -> (RunReport, Driven) {
     run_prompt_with(config, context, prompt, 10).await
 }
 
@@ -339,7 +297,7 @@ pub async fn run_prompt_with(
     context: &mut Vec<Message>,
     prompt: &str,
     max_model_requests: u32,
-) -> (RunReport, Arc<Collect>) {
+) -> (RunReport, Driven) {
     let mut session = Seed::in_memory(header()).await;
     for message in context.iter() {
         session.append_message(message.clone()).await.unwrap();
@@ -348,26 +306,16 @@ pub async fn run_prompt_with(
         max_model_requests: Some(max_model_requests),
         ..RunLimits::default()
     };
-    let (runner, sink) = RunnerSetup {
-        limits,
-        session: session.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(AgentConfig { limits, ..config }, session).await;
     let report = runner.run(prompt).await;
     *context = runner.transcript().messages();
-    (report, sink)
+    (report, runner)
 }
 
-/// 在一个新的内存会话上运行一条用户 `prompt`，其审批请求由 `approver` 回答。返回报告与事件。
-pub async fn run_approved(config: AgentConfig, approver: Arc<dyn Approver>, prompt: &str) -> (RunReport, Arc<Collect>) {
-    let (runner, events) = RunnerSetup {
-        approver: Some(approver),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+/// 在一个新的内存会话上运行一条用户 `prompt`，其审批请求由 `approver` 回答。返回报告与会话，
+/// 事件从会话读。
+pub async fn run_approved(config: AgentConfig, approver: Arc<dyn Approver>, prompt: &str) -> (RunReport, Driven) {
+    let runner = driven_by(config, approver).await;
     let report = runner.run(prompt).await;
-    (report, events)
+    (report, runner)
 }

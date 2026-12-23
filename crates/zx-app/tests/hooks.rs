@@ -25,8 +25,8 @@ use zx_core::tools::{Tool, ToolOutput};
 use zx_core::transcript::EntryKind;
 use zx_core::{AgentConfig, CancelSignal, RunContext, SessionOptions};
 use zx_testing::{
-    EchoTool, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, refusal, run_approved, run_prompt,
-    summarize, take_queued_inputs, tool_call, tool_context,
+    EchoTool, Seed, Start, config, driven, driven_by, driven_in, fast_retry, header, read_lines, refusal, run_approved,
+    run_prompt, summarize, take_queued_inputs, tool_call, tool_context,
 };
 
 struct Decides(PolicyDecision);
@@ -117,12 +117,7 @@ async fn session_grants_require_exact_arguments_and_never_override_deny() {
     });
     let mut config = config(provider, vec![tool.clone()]);
     config.policies.push("switch", Arc::new(SwitchPolicy(denied.clone())));
-    let (runner, _) = RunnerSetup {
-        approver: Some(host.clone()),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_by(config, host.clone()).await;
     for _ in 0..3 {
         assert_eq!(runner.run("go").await.outcome, RunOutcome::Completed);
     }
@@ -262,12 +257,7 @@ async fn input_and_context_changes_are_persisted_before_the_model_request() {
     let mut config = config(probe, vec![]);
     config.hooks.push("rewrite_input", Arc::new(RewriteInput));
     config.hooks.push("project", Arc::new(Project));
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, session).await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Completed);
     assert_eq!(report.final_text, "done");
@@ -304,7 +294,7 @@ async fn an_invalid_edit_plan_is_rejected_before_any_partial_edit_or_request() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("never")]));
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("invalid_plan", Arc::new(InvalidPlan));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Failed);
     assert!(report.error.unwrap().contains("out of bounds"));
@@ -333,11 +323,10 @@ async fn rejected_input_is_logged_and_omitted_without_retrying_the_model() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("never")]));
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("reject_input", Arc::new(RejectInput));
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        ..config
+    })
     .await;
     let report = runner.run("go").await;
     assert_eq!(
@@ -366,7 +355,7 @@ async fn steering_queued_after_a_rejected_message_stays_queued_for_the_next_run(
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("reject_marked", Arc::new(RejectMarked));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     runner.queues().steer("reject-me");
     runner.queues().steer("keep-me");
     let first = runner.run("hello").await;
@@ -399,12 +388,7 @@ async fn omitting_prior_runs_does_not_lose_the_current_answer_or_usage() {
     }
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("omit_earlier", Arc::new(OmitEarlier));
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, session).await;
     let report = runner.run("go").await;
     assert_eq!(report.final_text, "current");
     assert_eq!(report.usage.total_tokens, 15);
@@ -463,13 +447,13 @@ async fn failed_output_hooks_withhold_raw_results_from_events_and_persistence() 
         config
             .hooks
             .push_with_timeout("bad_output", Arc::new(hook), Duration::ZERO);
-        let (runner, events) = RunnerSetup::new(config).build().await;
+        let runner = driven(config).await;
         let report = runner.run("go").await;
         assert_eq!(report.outcome, RunOutcome::Completed);
         let serialized = serde_json::to_string(runner.transcript().entries()).unwrap();
         assert!(!serialized.contains("raw-tool-secret"));
         assert!(
-            !serde_json::to_string(&events.events())
+            !serde_json::to_string(&runner.events())
                 .unwrap()
                 .contains("raw-tool-secret")
         );
@@ -508,15 +492,14 @@ async fn observer_failures_are_diagnostic_and_retry_events_are_observed_once() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut config = config(provider, vec![]);
     config.hooks.push("observer", Arc::new(Observer { seen: seen.clone() }));
-    let (runner, events) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(1),
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        ..config
+    })
     .await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Completed);
-    let kinds = events.kinds();
+    let kinds = runner.kinds();
     let regular: Vec<_> = kinds.iter().copied().filter(|kind| *kind != "hook_failed").collect();
     assert_eq!(*seen.lock().unwrap(), regular);
     assert_eq!(
@@ -547,7 +530,7 @@ async fn custom_continuation_wording_still_joins_answer_parts() {
     ]));
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("custom_continue", Arc::new(CustomContinue));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     let report = runner.run("go").await;
     assert_eq!(report.final_text, "第一部分，第二部分。");
     assert!(
@@ -567,12 +550,11 @@ async fn continuation_budget_is_not_reset_after_a_provider_retry() {
     config
         .hooks
         .push("continue_on_length", Arc::new(ContinueOnLength::new(1)));
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(1),
         limits: RunLimits::default(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        ..config
+    })
     .await;
     let report = runner.run("go").await;
     assert_eq!(
@@ -805,14 +787,13 @@ async fn a_hook_follow_up_obeys_the_model_request_limit() {
     config
         .hooks
         .push("next_step", Arc::new(NextStep(StepDecision::FollowUp("next".into()))));
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits: RunLimits {
             max_model_requests: Some(1),
             ..RunLimits::default()
         },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        ..config
+    })
     .await;
     let report = runner.run("go").await;
     assert_eq!(
@@ -846,7 +827,7 @@ async fn stopping_from_a_hook_preserves_queued_user_input() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider, vec![]);
     config.hooks.push("stop_and_queue", Arc::new(StopAndQueue));
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     let result = runner.run("go").await;
     assert_eq!(result.outcome, RunOutcome::Completed);
     assert_eq!(
@@ -869,11 +850,10 @@ async fn a_finish_hook_error_never_triggers_provider_retry() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer"), FauxStep::text("never")]));
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("finish_failure", Arc::new(FinishFailure));
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        ..config
+    })
     .await;
     let report = runner.run("go").await;
     assert_eq!(
@@ -920,7 +900,7 @@ impl Hook for HoldInput {
     }
 }
 
-async fn holding_runner(provider: Arc<FauxProvider>) -> (zx_testing::Driven, Arc<zx_testing::Collect>, HoldInput) {
+async fn holding_runner(provider: Arc<FauxProvider>) -> (zx_testing::Driven, HoldInput) {
     let holding = Arc::new(tokio::sync::Notify::new());
     let released = Arc::new(AtomicBool::new(false));
     let mut config = config(provider, vec![]);
@@ -931,8 +911,8 @@ async fn holding_runner(provider: Arc<FauxProvider>) -> (zx_testing::Driven, Arc
             released: released.clone(),
         }),
     );
-    let (runner, events) = RunnerSetup::new(config).build().await;
-    (runner, events, HoldInput { holding, released })
+    let runner = driven(config).await;
+    (runner, HoldInput { holding, released })
 }
 
 fn mentions(messages: &[Message], text: &str) -> usize {
@@ -945,7 +925,7 @@ fn mentions(messages: &[Message], text: &str) -> usize {
 #[tokio::test]
 async fn input_whose_hook_was_cancelled_is_not_recorded() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
-    let (runner, events, hold) = holding_runner(provider.clone()).await;
+    let (runner, hold) = holding_runner(provider.clone()).await;
 
     let (report, ()) = tokio::join!(runner.run("hold: rotate the logs"), async {
         hold.holding.notified().await;
@@ -954,7 +934,7 @@ async fn input_whose_hook_was_cancelled_is_not_recorded() {
 
     assert_eq!(report.outcome, RunOutcome::Cancelled);
     assert!(
-        !events.kinds().contains(&"hook_failed"),
+        !runner.kinds().contains(&"hook_failed"),
         "a cancelled hook did not fail"
     );
     assert_eq!(mentions(&runner.transcript().messages(), "rotate the logs"), 0);
@@ -966,7 +946,7 @@ async fn input_whose_hook_was_cancelled_is_not_recorded() {
 #[tokio::test]
 async fn queued_input_whose_run_was_dropped_stays_queued_and_unrecorded() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
-    let (runner, _, hold) = holding_runner(provider.clone()).await;
+    let (runner, hold) = holding_runner(provider.clone()).await;
     runner.queues().steer("hold: check the disk");
 
     tokio::select! {
@@ -985,8 +965,8 @@ async fn queued_input_whose_run_was_dropped_stays_queued_and_unrecorded() {
 }
 
 /// 一次运行中的策略决定与审批，按顺序排列，形如 `(call, what)` 对。
-fn approvals(events: &zx_testing::Collect) -> Vec<(String, String)> {
-    events
+fn approvals(session: &zx_testing::Driven) -> Vec<(String, String)> {
+    session
         .events()
         .into_iter()
         .filter_map(|event| match event {
@@ -1166,12 +1146,7 @@ async fn an_approval_interrupted_by_cancellation_is_reported_as_cancelled() {
     let entered = Arc::new(tokio::sync::Notify::new());
     let tool = Arc::new(EchoTool::new("echo"));
     let config = asking(provider, tool.clone());
-    let (runner, events) = RunnerSetup {
-        approver: Some(Arc::new(WaitingHost(entered.clone()))),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_by(config, Arc::new(WaitingHost(entered.clone()))).await;
 
     let (report, ()) = tokio::join!(runner.run("go"), async {
         entered.notified().await;
@@ -1180,7 +1155,7 @@ async fn an_approval_interrupted_by_cancellation_is_reported_as_cancelled() {
 
     assert_eq!(report.outcome, RunOutcome::Cancelled);
     assert_eq!(
-        approvals(&events),
+        approvals(&runner),
         pairs(&[("c", r#"Ask("review")"#), ("c", "requested"), ("c", "Cancelled")])
     );
     assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
@@ -1294,17 +1269,12 @@ async fn every_hook_method_knows_the_session_run_and_working_directory() {
     let probe = ContextProbe::default();
     let mut config = config(provider, vec![Arc::new(EchoTool::new("echo"))]);
     config.hooks.push("probe", Arc::new(probe.clone()));
-    let (runner, events) = RunnerSetup {
-        session: Start::New(SessionOptions::new("/srv/work")),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, Start::New(SessionOptions::new("/srv/work"))).await;
 
     runner.run("go").await;
 
     let session_id = runner.transcript().header().id.clone();
-    let run_id = events.envelopes()[0].run_id.clone();
+    let run_id = runner.envelopes()[0].run_id.clone();
     let seen = probe.seen.lock().unwrap().clone();
     let mut methods: Vec<&str> = seen.iter().map(|(method, ..)| *method).collect();
     methods.sort_unstable();
@@ -1336,11 +1306,11 @@ async fn a_named_hook_is_reported_under_its_name() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider, vec![]);
     config.hooks.push("trace-exporter", Arc::new(FailingObserver));
-    let (runner, events) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
 
     runner.run("go").await;
 
-    let hooks: Vec<String> = events
+    let hooks: Vec<String> = runner
         .events()
         .into_iter()
         .filter_map(|event| match event {

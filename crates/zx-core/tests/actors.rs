@@ -14,7 +14,7 @@ use zx_core::input::Input;
 use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::ToolOutput;
 use zx_core::transcript::{CustomMessage, EntryKind, Transcript, TranscriptHeader};
-use zx_testing::{Driven, EchoTool, RunnerSetup, Seed, Start, config, custom_type, header};
+use zx_testing::{Driven, EchoTool, Seed, Start, config, custom_type, driven_in, header};
 
 /// 策略或钩子得知的关于运行的信息：标签与 actor。
 type Told = (BTreeMap<String, String>, Option<String>);
@@ -75,12 +75,7 @@ async fn observed(session: Start, runs: usize) -> (Driven, Arc<ContextRecordingP
     let mut config = config(provider, vec![Arc::new(EchoTool::new("echo"))]);
     config.policies.push("recording", policy.clone());
     config.hooks.push("hook", Arc::new(hook.clone()));
-    let (runner, _) = RunnerSetup {
-        session,
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, session).await;
     (runner, policy, hook)
 }
 
