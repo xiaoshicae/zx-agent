@@ -94,7 +94,6 @@ impl OpenAiCompatible {
         if !response.status().is_success() || answers_json(&response) {
             return Err(failure(ErrorReport::read(response, http).await?));
         }
-        send_event(tx, StreamEvent::Start).await?;
         let mut events = SseEvents::new(response, http);
         while let Some(data) = events.next().await? {
             if handle_data(&data, acc, tx).await? {

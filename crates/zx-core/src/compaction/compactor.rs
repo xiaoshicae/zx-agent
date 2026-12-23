@@ -356,7 +356,6 @@ impl Compactor<'_> {
                     event = stream.next() => event,
                 };
                 match event {
-                    Some(StreamEvent::Start) => {}
                     Some(StreamEvent::Delta(delta)) => streamed.add(&delta)?,
                     Some(StreamEvent::End(mut message)) => {
                         // 也约束不经增量、直接给出内容的 provider。

@@ -149,7 +149,6 @@ async fn play(
 ) -> Result<StopReason, Failure> {
     match step {
         Some(FauxStep::Respond { blocks, stop }) => {
-            send_event(tx, StreamEvent::Start).await?;
             for delta in blocks.iter().flat_map(deltas_for) {
                 send_event(tx, StreamEvent::Delta(delta)).await?;
             }
@@ -223,7 +222,7 @@ mod tests {
         let events = events(&provider).await;
         assert!(matches!(
             events.as_slice(),
-            [StreamEvent::Start, StreamEvent::Delta(Delta::Text { .. }), StreamEvent::End(message)]
+            [StreamEvent::Delta(Delta::Text { .. }), StreamEvent::End(message)]
                 if message.text() == "hi"
         ));
         assert_eq!(provider.requests().len(), 1);
@@ -285,7 +284,6 @@ mod tests {
                     assert_eq!(message.stop_reason, StopReason::Stop, "{message:?}");
                     final_text = Some(message.text());
                 }
-                StreamEvent::Start => {}
             }
             tokio::task::yield_now().await;
         }
