@@ -247,7 +247,7 @@ impl Application {
         name: &str,
         model: &str,
         place: &SessionPlace,
-        approvals: Approvals<'_>,
+        approvals: Approvals,
     ) -> Result<ConfiguredAgent> {
         ConfiguredAgent::build(self, name, model, place, approvals)
     }

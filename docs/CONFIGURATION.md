@@ -188,7 +188,7 @@ noProxy = ["localhost", "127.0.0.1", ".svc.cluster.local", "10.0.0.0/8"]
 |---|---|---|
 | 说明 | 没有人值守：只用工具收集证据，最后给出结果 | 和人对话，审批由人回答 |
 | 工具 | `bash`、`read_file`、`read_skill` | `bash`、`read_file`、`edit_file`、`write_file`、`grep`、`find`、`ls`、`read_skill`、`read_output` |
-| 权限 | 没有 `[permissions]`：bash 命令除内置的拒绝规则外都直接执行 | bash、`edit_file`、`write_file` 要审批；`grep`、`head`、`tail`、`wc`、`jq` 开头的命令直接执行（`allowExcept = ["secret"]`） |
+| 权限 | 没有 `[permissions]`：没有人回答审批时，bash 命令除内置的拒绝规则外都直接执行 | bash、`edit_file`、`write_file` 要审批；`grep`、`head`、`tail`、`wc`、`jq` 开头的命令直接执行（`allowExcept = ["secret"]`） |
 | 上限 | 30 次模型请求、900 秒 | 不限 |
 | 截断后续写（`continueOnLength`） | 1 次 | 不续写 |
 | 项目 `AGENTS.md`（`context.discover`） | 不加载 | 加载 |
@@ -257,7 +257,7 @@ shortFlags = ["A"]
 
 | 键 | 语义 |
 |---|---|
-| `ask` | 要审批的工具名，不能写 `bash(...)`。run 没有人审批而拒绝，chat 在终端询问，zx-im 发审批卡片，acp 交给客户端 |
+| `ask` | 要审批的工具名，不能写 `bash(...)`。run 没有人审批而拒绝，chat 在终端询问，zx-im 发审批卡片，acp 交给客户端。有人审批时（后三者），bash 不写在这里也要审批 |
 | `allow` | `bash(<前缀>)`：以该前缀开头的命令不经审批直接执行，只在 bash 需要审批时起作用，匹配规则见 [SECURITY.md](SECURITY.md#自动放行)。MCP 工具名：该工具直接执行（MCP 工具默认都要审批）。写内置工具名，或同一工具同时在 `ask` 与 `allow` 中，报错 |
 | `allowExcept` | 命令中出现其中的字词（不分大小写）时，`allow` 放行的命令仍要审批 |
 | `allowOptions.<程序>` | 该程序的命令不经审批时可以带的选项：`long`（不带 `--` 的长选项名）、`shortWithValue`（带值的单字母选项，如 `-oyaml`）、`shortFlags`（不带值、须单独出现，如 `-A`）。其他选项一律审批，没有列出的程序不限选项。程序须是 `allow` 中某条 `bash(...)` 的第一个词，否则以 2 报错 |
@@ -411,4 +411,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.64 · 2026年12月
+CONFIGURATION.md · v0.65 · 2026年12月

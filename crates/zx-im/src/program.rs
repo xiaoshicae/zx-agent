@@ -342,7 +342,7 @@ async fn conversations_agent(app: &Application, place: &SessionPlace, name: &str
 /// 对话所用的 agent `name`，会话与 chat 子命令的一样存在 `place`，审批在对话里进行：
 /// 服务端为每个请求发一张卡片，审批人点击后解决该请求。
 fn build_agent(app: &Application, name: &str, place: &SessionPlace) -> Result<ConfiguredAgent> {
-    let approvals = Approvals::Person("shell commands require approval in the chat");
+    let approvals = Approvals::Person;
     app.build(name, app.model(), place, approvals)
 }
 

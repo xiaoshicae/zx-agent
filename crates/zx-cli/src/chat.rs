@@ -79,7 +79,7 @@ impl Chat {
     /// 唯一的会话，即 `resume` 指明的会话或一个新会话。
     async fn build(&self, model: &str, place: &SessionPlace, resume: Option<&str>) -> Result<Built> {
         // 由终端前的用户回答；`drive_turn` 把回答传下去。
-        let approvals = Approvals::Person("shell commands require interactive approval");
+        let approvals = Approvals::Person;
         let agent = self.app.build(Builtin::Assistant.name(), model, place, approvals)?;
         let session = open_or_create(&agent, resume).await?;
         let about = About::of(&agent, &session, place.path_of(session.id()).await?)?;

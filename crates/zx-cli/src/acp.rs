@@ -289,7 +289,7 @@ async fn serve(args: AcpArgs, traces: Option<TraceHook>) -> Result<u8> {
         SessionPlace::home()?
     };
     // 由客户端回答：每个审批请求变成一个 `session/request_permission`。
-    let approvals = Approvals::Person("the client must approve shell commands");
+    let approvals = Approvals::Person;
     let configured = app.build(Builtin::Assistant.name(), app.model(), &place, approvals)?;
     let models = Arc::new(Models::new(app.models()));
     let stop = CancellationToken::new();

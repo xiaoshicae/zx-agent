@@ -26,9 +26,8 @@ use super::setup::{self, PerSession, SPILL_OUTPUTS};
 use super::skills::ReadSkillTool;
 use super::{Application, Asking, Overrides, SessionPlace, resolve_cwd};
 use crate::builtin::continuation::ContinueOnLength;
-use crate::builtin::policy::{AutoApprove, CommandPolicy, Rule, RuleMatcher, RulePolicy};
+use crate::builtin::policy::{CommandPolicy, Rule, RuleMatcher, RulePolicy};
 use crate::builtin::redact::RedactSecrets;
-use crate::builtin::tools::BASH;
 use crate::config::{
     AgentDefinition, Credentials, HostTools, ModelRequestLimit, Permissions, READ_SKILL, RawLimits, Skill,
     Unexpandable, env_value, expand, known_tool, variables,
@@ -41,23 +40,20 @@ const REDACT_SECRETS: &str = "redact_secrets";
 const TRACE_EXPORT: &str = "trace_export";
 const COMMAND_POLICY: &str = "command_policy";
 const AGENT_PERMISSIONS: &str = "agent_permissions";
-const BASH_APPROVAL: &str = "bash_approval";
 /// 装配的钩子的名字，包括每个会话的长结果存储所用的那个：宿主的钩子不能使用这些名字。
 const BUILT_IN_HOOKS: [&str; 4] = [CONTINUE_ON_LENGTH, REDACT_SECRETS, TRACE_EXPORT, SPILL_OUTPUTS];
 /// 装配的策略的名字：宿主的策略不能使用这些名字。
-const BUILT_IN_POLICIES: [&str; 3] = [COMMAND_POLICY, AGENT_PERMISSIONS, BASH_APPROVAL];
+const BUILT_IN_POLICIES: [&str; 2] = [COMMAND_POLICY, AGENT_PERMISSIONS];
 
 /// agent 会话中的工具调用需要审批时由谁回答。
-#[derive(Clone, Copy)]
-pub enum Approvals<'a> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Approvals {
     /// 没有人，用于无人值守的运行：策略要求询问的调用被拒绝。
     Nobody,
     /// 一个人，在 config.toml 的审批超时内回答。每条 bash 命令都先询问，agent 自动批准的除外；agent
     /// 批准所有调用或宿主跳过审批（[`Asking::Never`]）时一条也不询问，此时其他调用也都不询问；
-    /// 其他工具按 agent 的权限处理。文本是 bash
-    /// 命令的审批请求向回答者给出的理由（`approval_requested` 的 `reason`），例如 "shell commands
-    /// require approval in the chat"；对 agent 的自动批准未覆盖的命令，请求还会说明未覆盖之处。
-    Person(&'a str),
+    /// 其他工具按 agent 的权限处理。
+    Person,
 }
 
 /// 由 config.toml 与 agent 文件配置、叠加了宿主设定的 agent，以及存放其会话的 [`SessionPlace`]；
@@ -89,7 +85,7 @@ impl ConfiguredAgent {
         name: &str,
         model: &str,
         place: &SessionPlace,
-        approvals: Approvals<'_>,
+        approvals: Approvals,
     ) -> Result<Self> {
         let config = &app.settings.config;
         let host = host_tools(app);
@@ -120,11 +116,11 @@ impl ConfiguredAgent {
             session: &host.session,
             mcp: &app.mcp_tools,
         };
-        let asked = Asked::new(app.overrides.asking, &permissions, &offered);
+        let asked = Asked::new(app.overrides.asking, &permissions, &offered, approvals);
         let approvals_section = asked.section(approvals, &auto_approve_commands);
         let isolates_commands = executor_factory.isolates();
-        let notices = asked.notices(approvals, &permissions, executor_factory.as_ref());
-        let (policies, approval_mode) = policies(app, &permissions, &asked, approvals);
+        let notices = asked.notices(&enabled, &permissions, executor_factory.as_ref());
+        let policies = policies(app, &permissions, &asked);
         let hooks = hooks(app, max_continuations, &credentials);
         let skills = skills_tool(skills, &enabled);
         let role = AgentConfig {
@@ -134,7 +130,10 @@ impl ConfiguredAgent {
             reasoning: config.reasoning,
             hooks,
             policies,
-            approval_mode,
+            approval_mode: match approvals {
+                Approvals::Nobody => ApprovalMode::Deny,
+                Approvals::Person => ApprovalMode::Wait(config.approval_timeout()),
+            },
             models,
             limits,
             retry: config.provider.retry.clone(),
@@ -162,7 +161,7 @@ impl ConfiguredAgent {
             name,
             auto_approve_commands: match asked {
                 Asked::Nothing => None,
-                Asked::Tools { .. } => Some(auto_approve_commands),
+                Asked::Tools(_) => Some(auto_approve_commands),
             },
             isolates_commands,
             hidden_env: credentials.variables,
@@ -418,46 +417,16 @@ fn skills_tool(skills: Vec<Skill>, enabled: &[String]) -> Option<(Arc<dyn Tool>,
 }
 
 /// agent 的每个会话依次征询的策略：命令策略、agent 的 `permissions` 连同要询问的工具 `asked`
-/// 构成的策略、宿主自己的策略，以及在有人回答时，执行 bash 命令前询问的策略。
-/// 所有调用都已批准时（[`Asked::Nothing`]）什么都不询问。另外返回由谁回答。
-///
-/// 每个对 bash 询问的策略都拿到自动批准的命令：所有策略中最严的结论胜出，所以只要有一个仍然询问，
-/// 其他策略的自动批准就会失效。
-fn policies(
-    app: &Application,
-    permissions: &Permissions,
-    asked: &Asked,
-    approvals: Approvals<'_>,
-) -> (PolicyChain, ApprovalMode) {
+/// 构成的策略，以及宿主自己的策略。
+fn policies(app: &Application, permissions: &Permissions, asked: &Asked) -> PolicyChain {
     let mut policies = PolicyChain::new();
     let commands = CommandPolicy::new().deny_also(permissions.denied_commands());
     policies.push(COMMAND_POLICY, Arc::new(commands));
-    let auto_approve = permissions.auto_approval();
-    if let Some(rules) = rules_policy(permissions, asked, auto_approve.clone()) {
-        policies.push(AGENT_PERMISSIONS, Arc::new(rules));
-    }
+    policies.push(AGENT_PERMISSIONS, Arc::new(rules_policy(permissions, asked)));
     for (name, policy) in &app.policies {
         policies.push(name.as_str(), Arc::clone(policy));
     }
-    let reason = match approvals {
-        Approvals::Nobody => return (policies, ApprovalMode::Deny),
-        Approvals::Person(reason) => reason,
-    };
-    if let Asked::Tools { .. } = asked {
-        let bash = RulePolicy::new(vec![
-            Rule {
-                matcher: RuleMatcher::Tool(BASH.into()),
-                decision: PolicyDecision::Ask(reason.into()),
-            },
-            Rule {
-                matcher: RuleMatcher::Any,
-                decision: PolicyDecision::Allow,
-            },
-        ])
-        .auto_approve(auto_approve);
-        policies.push(BASH_APPROVAL, Arc::new(bash));
-    }
-    (policies, ApprovalMode::Wait(app.settings.config.approval_timeout()))
+    policies
 }
 
 /// agent 的所有会话共用的钩子：对最多 `max_continuations` 个被截断的回复续写、对 `credentials`、
@@ -498,38 +467,25 @@ fn credentials(app: &Application, key_credentials: Credentials) -> Credentials {
     credentials
 }
 
-/// 把 agent 的 `permissions` 中被拒绝的工具与要询问的工具 `asked`（包括其列表中的与 MCP 服务器的）
-/// 合成一个策略，允许其余调用；两者都没有时不生成策略。要询问的工具从 `asked` 读取，
-/// 与提示词段落的读法相同。
-fn rules_policy(permissions: &Permissions, asked: &Asked, auto_approve: AutoApprove) -> Option<RulePolicy> {
-    let (agent_ask, mcp_ask): (&[String], &[String]) = match asked {
-        Asked::Nothing => (&[], &[]),
-        // 有人回答时 bash 命令如何处理，由策略 `BASH_APPROVAL` 决定。
-        Asked::Tools { agent, mcp, bash: _ } => (agent, mcp),
+/// 拒绝 agent 的 `permissions` 所拒绝的工具，询问 `asked` 中的工具，允许其余调用。
+fn rules_policy(permissions: &Permissions, asked: &Asked) -> RulePolicy {
+    let rule = |tool: &str, decision| Rule {
+        matcher: RuleMatcher::Tool(tool.into()),
+        decision,
     };
-    let denied = permissions.denied_tools().into_iter().map(|tool| Rule {
-        matcher: RuleMatcher::Tool(tool),
-        decision: PolicyDecision::Deny("tool denied by the agent".into()),
-    });
-    let asked = agent_ask.iter().map(|tool| Rule {
-        matcher: RuleMatcher::Tool(tool.clone()),
-        decision: PolicyDecision::Ask("the agent requires tool approval".into()),
-    });
-    // MCP 服务器的工具要询问，除非 permissions.allow 列出它们：注解只是提示，
-    // 配置所信任的服务器给出的只读注解除外。
-    let mcp = mcp_ask.iter().map(|tool| Rule {
-        matcher: RuleMatcher::Tool(tool.clone()),
-        decision: PolicyDecision::Ask("this tool requires approval (not in permissions.allow)".into()),
-    });
-    let mut rules: Vec<Rule> = denied.chain(asked).chain(mcp).collect();
-    if rules.is_empty() {
-        return None;
-    }
-    rules.push(Rule {
+    let denied = permissions
+        .denied_tools()
+        .into_iter()
+        .map(|tool| rule(&tool, PolicyDecision::Deny("tool denied by the agent".into())));
+    let asking = asked
+        .tools()
+        .iter()
+        .map(|(tool, reason)| rule(tool, PolicyDecision::Ask((*reason).into())));
+    let others = Rule {
         matcher: RuleMatcher::Any,
         decision: PolicyDecision::Allow,
-    });
-    Some(RulePolicy::new(rules).auto_approve(auto_approve))
+    };
+    RulePolicy::new(denied.chain(asking).chain([others]).collect()).auto_approve(permissions.auto_approval())
 }
 
 #[cfg(test)]
@@ -553,9 +509,9 @@ mod tests {
             session: &session,
             mcp: &[],
         };
-        let asked = Asked::new(Asking::AsConfigured, &permissions, &offered);
+        let asked = Asked::new(Asking::AsConfigured, &permissions, &offered, Approvals::Nobody);
 
-        let policy = rules_policy(&permissions, &asked, permissions.auto_approval()).unwrap();
+        let policy = rules_policy(&permissions, &asked);
 
         assert_eq!(
             asked.section(Approvals::Nobody, &[]),
