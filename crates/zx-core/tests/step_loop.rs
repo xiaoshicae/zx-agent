@@ -108,7 +108,7 @@ async fn a_run_goes_by_what_its_tools_declared_when_the_session_was_made() {
         .transcript()
         .entries()
         .iter()
-        .filter(|entry| entry.kind() == "tool_call_started")
+        .filter(|entry| entry.kind.name() == "tool_call_started")
         .count();
     assert_eq!(started, 1, "declared with side effects, the call's start is recorded");
 }

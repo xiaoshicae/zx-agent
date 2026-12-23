@@ -145,9 +145,6 @@ pub enum SummarizedBy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactionStartedEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     /// 边界：摘要保留的第一条记录。结果记录不再重复它。
     pub first_kept_entry_id: String,
     /// 边界落在最新输入之后的内容中间时，边界之前的最新输入。摘要像读边界之前的每条记录一样读它；
@@ -169,9 +166,6 @@ pub struct CompactionStartedEntry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactionEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     /// 这条结果所对应的 [`CompactionStartedEntry`] 的 ID。
     pub compaction_id: String,
     pub summary: CompactionSummary,
@@ -182,9 +176,6 @@ pub struct CompactionEntry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactionFailedEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub compaction_id: String,
     pub error: String,
     pub usage: Usage,

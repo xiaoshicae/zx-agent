@@ -15,7 +15,7 @@ use zx_core::events::{Budget, EVENT_SCHEMA_VERSION, EventKind, RequestKind, RunO
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
 use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
-use zx_core::transcript::{Entry, LoadedTranscript};
+use zx_core::transcript::{EntryKind, LoadedTranscript};
 use zx_testing::{
     EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, TestStore, config, fast_retry, header, read_lines,
     request_ids, summarize, take_queued_inputs,
@@ -676,8 +676,8 @@ async fn a_retried_failure_is_reported_as_a_context_edit() {
         .transcript()
         .entries()
         .iter()
-        .find_map(|entry| match entry {
-            Entry::ContextEdit(edit) => Some(edit.id.clone()),
+        .find_map(|entry| match &entry.kind {
+            EntryKind::ContextEdit(_) => Some(entry.id.clone()),
             _ => None,
         })
         .unwrap();
@@ -1205,8 +1205,8 @@ async fn messages_and_context_edits_name_their_session_entries() {
         .transcript()
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Message(_) | Entry::ContextEdit(_)))
-        .map(|entry| (entry.kind(), entry.id().to_string()))
+        .filter(|entry| matches!(entry.kind, EntryKind::Message(_) | EntryKind::ContextEdit(_)))
+        .map(|entry| (entry.kind.name(), entry.id.clone()))
         .collect();
     assert_eq!(reported, recorded);
     assert_eq!(reported.len(), 3, "the input, its rewrite and the answer");

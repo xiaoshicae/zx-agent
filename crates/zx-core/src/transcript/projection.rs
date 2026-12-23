@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::{CompactionEntry, CompactionStartedEntry, Entry, Transcript};
+use super::{CompactionEntry, CompactionStartedEntry, Entry, EntryKind, Transcript};
 use crate::ai::{ContentBlock, Image, Message, ToolResultMessage, Usage, UserMessage};
 
 /// 模型可见的一条消息，以及它来自的条目。
@@ -173,16 +173,15 @@ pub(crate) fn replace_text(message: &mut Message, text: &str) {
 /// 同一目标上，后来的修正生效，包括对摘要旁保留的消息的修正。
 fn edits_on<'a>(path: &[&'a Entry]) -> HashMap<&'a str, &'a Option<String>> {
     path.iter()
-        .filter_map(|entry| match entry {
-            Entry::ContextEdit(edit) => Some((edit.target_id.as_str(), &edit.replacement)),
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::ContextEdit(edit) => Some((edit.target_id.as_str(), &edit.replacement)),
             _ => None,
         })
         .collect()
 }
 
 fn project(entry: &Entry, edits: &HashMap<&str, &Option<String>>) -> Option<ProjectedMessage> {
-    let id = entry.id();
-    let replacement = match edits.get(id) {
+    let replacement = match edits.get(entry.id.as_str()) {
         Some(None) => return None,
         Some(Some(text)) => Some(text),
         None => None,
@@ -192,7 +191,7 @@ fn project(entry: &Entry, edits: &HashMap<&str, &Option<String>>) -> Option<Proj
         replace_text(&mut message, text);
     }
     Some(ProjectedMessage {
-        entry_id: id.to_string(),
+        entry_id: entry.id.clone(),
         message,
     })
 }
@@ -212,7 +211,7 @@ impl Transcript {
         let added: HashSet<&str> = self.entries[from..]
             .iter()
             .filter(|entry| entry.projected().is_some())
-            .map(Entry::id)
+            .map(|entry| entry.id.as_str())
             .collect();
         self.projection()
             .into_iter()
@@ -240,11 +239,11 @@ impl Transcript {
     /// 到 `leaf` 为止的分支上模型可见的消息，以及它们的来源条目。
     pub(super) fn projection_at(&self, leaf: Option<&str>) -> Vec<ProjectedMessage> {
         let path = self.branch_path_from(leaf);
-        let Some((compaction, started)) = Self::compaction_in_effect_on(&path) else {
+        let Some((compaction, done, started)) = Self::compaction_in_effect_on(&path) else {
             return Self::raw_projection_from(&path);
         };
         // 边界按记录顺序确定，即使后来的修正省略了那条消息。
-        let Some(cut) = path.iter().position(|entry| entry.id() == started.first_kept_entry_id) else {
+        let Some(cut) = path.iter().position(|entry| entry.id == started.first_kept_entry_id) else {
             return Self::raw_projection_from(&path);
         };
         let edits = edits_on(&path);
@@ -253,14 +252,14 @@ impl Transcript {
         let mut projected: Vec<_> = path[..cut]
             .iter()
             .filter(|entry| {
-                Some(entry.id()) == kept_input_id
-                    || matches!(entry, Entry::Message(message) if matches!(message.message, Message::System(_)))
+                Some(entry.id.as_str()) == kept_input_id
+                    || matches!(&entry.kind, EntryKind::Message(message) if matches!(message.message, Message::System(_)))
             })
             .filter_map(|entry| project(entry, &edits))
             .collect();
         projected.push(ProjectedMessage {
             entry_id: compaction.id.clone(),
-            message: compaction.summary.message(compaction.timestamp),
+            message: done.summary.message(compaction.timestamp),
         });
         projected.extend(path[cut..].iter().filter_map(|entry| project(entry, &edits)));
         projected
@@ -268,39 +267,42 @@ impl Transcript {
 
     /// 当前分支上最近一次成功且仍然有效的摘要。
     pub fn latest_compaction(&self) -> Option<&CompactionEntry> {
-        Self::compaction_in_effect_on(&self.branch_path()).map(|(compaction, _)| compaction)
+        Self::compaction_in_effect_on(&self.branch_path()).map(|(_, done, _)| done)
     }
 
     /// [`Self::latest_compaction`] 的边界：它保留的第一个条目的 ID，记在它的开始记录里。
     /// 没有这样的摘要时为 `None`。
     pub(crate) fn latest_compaction_boundary(&self) -> Option<&str> {
-        Self::compaction_in_effect_on(&self.branch_path()).map(|(_, started)| started.first_kept_entry_id.as_str())
+        Self::compaction_in_effect_on(&self.branch_path()).map(|(_, _, started)| started.first_kept_entry_id.as_str())
     }
 
-    /// `path` 上最近一次成功且仍然有效的摘要，以及它的开始记录。
+    /// `path` 上最近一次成功且仍然有效的摘要：它的条目、结果与开始记录。
     /// 无效或不完整的控制记录从不遮住原始依据；更正了摘要依据的修正会让这份摘要整体失效：
     /// 投影退回到原始记录。
-    fn compaction_in_effect_on<'s>(path: &[&'s Entry]) -> Option<(&'s CompactionEntry, &'s CompactionStartedEntry)> {
-        let (position, compaction) = path.iter().enumerate().rev().find_map(|(index, entry)| {
-            if let Entry::Compaction(entry) = entry {
-                Some((index, entry))
-            } else {
-                None
-            }
-        })?;
+    fn compaction_in_effect_on<'s>(
+        path: &[&'s Entry],
+    ) -> Option<(&'s Entry, &'s CompactionEntry, &'s CompactionStartedEntry)> {
+        let (position, done) = path
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, entry)| match &entry.kind {
+                EntryKind::Compaction(done) => Some((index, done)),
+                _ => None,
+            })?;
         // 在同一分支上，开始记录不在它之前的结果，就是这样的无效记录。
-        let (_, started) = Self::compaction_start_on(&path[..position], &compaction.compaction_id).ok()?;
+        let (_, started) = Self::compaction_start_on(&path[..position], &done.compaction_id).ok()?;
         if Self::corrected_source(&path[position + 1..], &started.source_entry_ids).is_some() {
             return None;
         }
-        Some((compaction, started))
+        Some((path[position], done, started))
     }
 
     /// `sources` 中第一条被 `path` 上的上下文修正指向的记录，按修正的顺序：
     /// 读过它的摘要已不再描述这条分支。
     pub(super) fn corrected_source<'p>(path: &[&'p Entry], sources: &[String]) -> Option<&'p str> {
-        path.iter().find_map(|entry| match entry {
-            Entry::ContextEdit(edit) if sources.contains(&edit.target_id) => Some(edit.target_id.as_str()),
+        path.iter().find_map(|entry| match &entry.kind {
+            EntryKind::ContextEdit(edit) if sources.contains(&edit.target_id) => Some(edit.target_id.as_str()),
             _ => None,
         })
     }
@@ -338,27 +340,27 @@ impl Transcript {
         // 收到的消息此后已被修正改过。
         let mut edited_from = usize::MAX;
         for entry in self.ancestors(self.leaf.as_deref()) {
-            match entry {
+            match &entry.kind {
                 // 更早的每个回答收到的都是这次摘要替换掉的内容。
-                Entry::Compaction(_) => return None,
+                EntryKind::Compaction(_) => return None,
                 // 修正的目标在它的分支上。找不到的目标算作第一个条目，这样就不信任任何回答。
-                Entry::ContextEdit(edit) => edited_from = edited_from.min(position(&edit.target_id).unwrap_or(0)),
-                Entry::Message(recorded) => {
+                EntryKind::ContextEdit(edit) => edited_from = edited_from.min(position(&edit.target_id).unwrap_or(0)),
+                EntryKind::Message(recorded) => {
                     if let Message::Assistant(answer) = &recorded.message
                         && answer.reports_usage()
-                        && position(&recorded.id).is_some_and(|at| at < edited_from)
+                        && position(&entry.id).is_some_and(|at| at < edited_from)
                     {
-                        return Some((&recorded.id, &answer.usage));
+                        return Some((&entry.id, &answer.usage));
                     }
                 }
-                Entry::CompactionStarted(_)
-                | Entry::CompactionFailed(_)
-                | Entry::RequestConfig(_)
-                | Entry::RequestStarted(_)
-                | Entry::ToolCallStarted(_)
-                | Entry::Custom(_)
-                | Entry::CustomMessage(_)
-                | Entry::Name(_) => {}
+                EntryKind::CompactionStarted(_)
+                | EntryKind::CompactionFailed(_)
+                | EntryKind::RequestConfig(_)
+                | EntryKind::RequestStarted(_)
+                | EntryKind::ToolCallStarted(_)
+                | EntryKind::Custom(_)
+                | EntryKind::CustomMessage(_)
+                | EntryKind::Name(_) => {}
             }
         }
         None

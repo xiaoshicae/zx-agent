@@ -210,7 +210,7 @@ impl Compactor<'_> {
         // 按记录顺序：之后的修正可能省略最近摘要边界处的消息。
         if let Some(previous) = transcript.latest_compaction_boundary() {
             let path = transcript.branch_path();
-            let position = |id: &str| path.iter().position(|entry| entry.id() == id);
+            let position = |id: &str| path.iter().position(|entry| entry.id == id);
             if position(&raw[cut].entry_id) <= position(previous) {
                 return Ok(None);
             }

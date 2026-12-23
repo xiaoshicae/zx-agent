@@ -44,7 +44,8 @@ pub use self::compaction::{
 };
 pub(crate) use self::compaction::{CompactionPlan, summary_input, summary_messages};
 pub use self::entry::{
-    ContextEditEntry, CustomEntry, CustomMessage, CustomMessageEntry, CustomType, Entry, MessageEntry, TranscriptHeader,
+    ContextEditEntry, CustomEntry, CustomMessage, CustomMessageEntry, CustomType, Entry, EntryKind, MessageEntry,
+    TranscriptHeader,
 };
 pub use self::memory::MemoryStore;
 pub use self::name::{NameEntry, TranscriptName};
@@ -267,120 +268,100 @@ impl Transcript {
     /// 像 [`Self::append_message`] 一样追加 `message`，并带上 `actor`：发送它的人，
     /// 按宿主对其用户的称呼。只有人的输入有发送者：其他消息带发送者是错误，什么都不写入。
     pub async fn append_message_from(&mut self, message: Message, actor: Option<String>) -> Result<String> {
-        let entry = Entry::Message(MessageEntry {
-            id: self.new_id(),
-            parent_id: self.leaf.clone(),
-            timestamp: now_ms(),
-            message,
-            actor,
-        });
-        self.append(entry).await
+        self.append(EntryKind::Message(MessageEntry { message, actor })).await
     }
 
     /// 当前分支最新输入的发送者：与最后一条提示一起记下的发送者，提示即人发来的消息或钩子要求的消
     /// 息。那条消息没有写明发送者时，以及分支上没有提示时，为 `None`。
     pub fn latest_actor(&self) -> Option<&str> {
-        self.ancestors(self.leaf.as_deref()).find_map(|entry| match entry {
-            Entry::Message(entry) if is_prompt(&entry.message) => Some(entry.actor.as_deref()),
-            _ => None,
-        })?
+        self.ancestors(self.leaf.as_deref())
+            .find_map(|entry| match &entry.kind {
+                EntryKind::Message(entry) if is_prompt(&entry.message) => Some(entry.actor.as_deref()),
+                _ => None,
+            })?
     }
 
     /// 省略（`None`）或替换当前分支上一条消息的文本，只影响以后的模型上下文。
     /// 目标在存储里保留原始内容。不能直接修正 system 消息和合成的摘要消息。修正一条被摘要读过的记
     /// 录，等于更正了它的依据：这份摘要随即整体失效，原始记录重新投影。
     pub async fn append_context_edit(&mut self, target_id: &str, replacement: Option<String>) -> Result<String> {
-        let entry = Entry::ContextEdit(ContextEditEntry {
-            id: self.new_id(),
-            parent_id: self.leaf.clone(),
-            timestamp: now_ms(),
+        self.append(EntryKind::ContextEdit(ContextEditEntry {
             target_id: target_id.to_string(),
             replacement,
-        });
-        self.append(entry).await
+        }))
+        .await
     }
 
     /// 记录扩展的状态，它不会到达模型（pi: `appendEntry`）。
     pub async fn append_custom_entry(&mut self, custom_type: CustomType, data: serde_json::Value) -> Result<String> {
-        let entry = Entry::Custom(CustomEntry {
-            id: self.new_id(),
-            parent_id: self.leaf.clone(),
-            timestamp: now_ms(),
-            custom_type,
-            data,
-        });
-        self.append(entry).await
+        self.append(EntryKind::Custom(CustomEntry { custom_type, data })).await
     }
 
     /// 记录一条来自扩展的消息，模型从此把它当作用户消息看到（pi: `sendMessage`）。
     pub async fn append_custom_message(&mut self, message: CustomMessage) -> Result<String> {
-        let entry = Entry::CustomMessage(CustomMessageEntry {
-            id: self.new_id(),
-            parent_id: self.leaf.clone(),
-            timestamp: now_ms(),
-            message,
-        });
-        self.append(entry).await
+        self.append(EntryKind::CustomMessage(CustomMessageEntry { message }))
+            .await
     }
 
     /// 每条记录在追加时与加载会话记录时都遵守的规则。
     fn validate_entry(&self, entry: &Entry) -> Result<()> {
-        ensure!(!entry.id().is_empty(), "an entry has an empty ID");
-        ensure!(
-            !self.index.contains_key(entry.id()),
-            "duplicate entry ID {:?}",
-            entry.id()
-        );
-        if let Some(parent) = entry.parent_id() {
+        let Entry {
+            id,
+            parent_id,
+            timestamp: _,
+            kind,
+        } = entry;
+        ensure!(!id.is_empty(), "an entry has an empty ID");
+        ensure!(!self.index.contains_key(id), "duplicate entry ID {id:?}");
+        let parent = parent_id.as_deref();
+        if let Some(parent) = parent {
             ensure!(self.index.contains_key(parent), "entry parent {parent:?} not found");
         }
-        match entry {
-            Entry::Message(message) => ensure!(
+        match kind {
+            EntryKind::Message(message) => ensure!(
                 message.actor.is_none() || is_prompt(&message.message),
-                "entry {}: only a person's input names an actor",
-                message.id
+                "entry {id}: only a person's input names an actor"
             ),
             // 名称与自定义类型由各自的类型保证有效，无论是追加的还是加载的。
-            Entry::Name(_) | Entry::Custom(_) | Entry::CustomMessage(_) => {}
-            Entry::ContextEdit(edit) => self.validate_context_edit(edit)?,
-            Entry::CompactionStarted(started) => self.validate_compaction_start(started)?,
-            Entry::Compaction(done) => self.validate_compaction(done)?,
-            Entry::CompactionFailed(failed) => self.validate_compaction_failure(failed)?,
-            Entry::RequestConfig(config) => Self::validate_request_config(config)?,
-            Entry::RequestStarted(started) => self.validate_request_start(started)?,
-            Entry::ToolCallStarted(start) => self.validate_tool_call_start(start)?,
+            EntryKind::Name(_) | EntryKind::Custom(_) | EntryKind::CustomMessage(_) => {}
+            EntryKind::ContextEdit(edit) => self.validate_context_edit(parent, edit)?,
+            EntryKind::CompactionStarted(started) => self.validate_compaction_start(id, parent, started)?,
+            EntryKind::Compaction(done) => self.validate_compaction(parent, done)?,
+            EntryKind::CompactionFailed(failed) => self.validate_compaction_failure(parent, failed)?,
+            EntryKind::RequestConfig(config) => Self::validate_request_config(id, config)?,
+            EntryKind::RequestStarted(started) => self.validate_request_start(parent, started)?,
+            EntryKind::ToolCallStarted(start) => self.validate_tool_call_start(parent, start)?,
         }
         Ok(())
     }
 
     /// 修正在追加时与加载会话记录时遵守的规则：它指向自己分支上更早的一条消息，
     /// 并且这条消息允许修正（[`context_edit_refusal`]）。
-    fn validate_context_edit(&self, edit: &ContextEditEntry) -> Result<()> {
+    fn validate_context_edit(&self, parent: Option<&str>, edit: &ContextEditEntry) -> Result<()> {
         let target = edit.target_id.as_str();
-        match self.get(target) {
-            Some(Entry::Message(entry)) => {
+        match self.get(target).map(|entry| &entry.kind) {
+            Some(EntryKind::Message(entry)) => {
                 if let Some(reason) = context_edit_refusal(&entry.message, edit.replacement.as_deref()) {
                     bail!("entry {target} {reason}");
                 }
             }
             // 自定义消息对模型来说是一条用户消息，修正方式也与用户消息相同。
-            Some(Entry::CustomMessage(_)) => {}
+            Some(EntryKind::CustomMessage(_)) => {}
             Some(
-                Entry::ContextEdit(_)
-                | Entry::CompactionStarted(_)
-                | Entry::Compaction(_)
-                | Entry::CompactionFailed(_)
-                | Entry::RequestConfig(_)
-                | Entry::RequestStarted(_)
-                | Entry::ToolCallStarted(_)
-                | Entry::Custom(_)
-                | Entry::Name(_),
+                EntryKind::ContextEdit(_)
+                | EntryKind::CompactionStarted(_)
+                | EntryKind::Compaction(_)
+                | EntryKind::CompactionFailed(_)
+                | EntryKind::RequestConfig(_)
+                | EntryKind::RequestStarted(_)
+                | EntryKind::ToolCallStarted(_)
+                | EntryKind::Custom(_)
+                | EntryKind::Name(_),
             ) => bail!("entry {target} is not a message"),
             None => bail!("entry {target} not found"),
         }
         ensure!(
-            self.ancestors(edit.parent_id.as_deref())
-                .any(|entry| entry.id() == target),
+            self.ancestors(parent).any(|entry| entry.id == target),
             "entry {target} is not on the edit's branch"
         );
         Ok(())
@@ -426,7 +407,7 @@ impl Transcript {
         }
         let path = source.branch_path_from(Some(leaf));
         for entry in &path {
-            self.append((*entry).clone()).await?;
+            self.append_entry((*entry).clone()).await?;
         }
         // 同样的调用、同样的顺序、属于同样的条目：两份会话记录只在各自对调用开始的了解上可能不同。
         let known = source.interrupted_tool_calls_at(Some(leaf));
@@ -454,11 +435,22 @@ impl Transcript {
     /// 以 `leaf` 结尾的分支，向上遍历：`leaf` 在前，根在最后。
     fn ancestors(&self, leaf: Option<&str>) -> impl Iterator<Item = &Entry> {
         std::iter::successors(leaf.and_then(|id| self.get(id)), |entry| {
-            entry.parent_id().and_then(|id| self.get(id))
+            entry.parent_id.as_deref().and_then(|id| self.get(id))
         })
     }
 
-    async fn append(&mut self, entry: Entry) -> Result<String> {
+    /// 把 `kind` 作为叶子的子条目追加，并让它成为叶子。返回它的 ID。
+    async fn append(&mut self, kind: EntryKind) -> Result<String> {
+        self.append_entry(Entry {
+            id: self.new_id(),
+            parent_id: self.leaf.clone(),
+            timestamp: now_ms(),
+            kind,
+        })
+        .await
+    }
+
+    async fn append_entry(&mut self, entry: Entry) -> Result<String> {
         self.validate_entry(&entry)?;
         if let Some(reason) = &self.stopped {
             // 在半条记录之后追加，会把下一个条目粘在它后面，
@@ -487,23 +479,24 @@ impl Transcript {
                 }
             }
         }
-        let id = entry.id().to_string();
+        let id = entry.id.clone();
         self.insert(entry);
         Ok(id)
     }
 
     fn insert(&mut self, entry: Entry) {
         // 请求配置从它自己的条目起生效；其他条目继承父条目的。
-        let request_config = if matches!(entry, Entry::RequestConfig(_)) {
+        let request_config = if matches!(entry.kind, EntryKind::RequestConfig(_)) {
             Some(self.entries.len())
         } else {
             entry
-                .parent_id()
+                .parent_id
+                .as_ref()
                 .and_then(|id| self.index.get(id))
                 .and_then(|&parent| self.request_configs[parent])
         };
         self.request_configs.push(request_config);
-        let id = entry.id().to_string();
+        let id = entry.id.clone();
         self.index.insert(id.clone(), self.entries.len());
         self.entries.push(entry);
         self.leaf = Some(id);

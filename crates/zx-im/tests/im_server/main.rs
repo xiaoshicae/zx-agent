@@ -54,8 +54,8 @@ use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::policy::{ApprovalMode, PolicyDecision};
 use zx_core::tools::Tool;
 use zx_core::transcript::{
-    CompactionSummary, Entry, LoadedTranscript, MemoryStore, SummaryFact, Transcript, TranscriptHeader, TranscriptList,
-    TranscriptQuery, TranscriptStore,
+    CompactionSummary, EntryKind, LoadedTranscript, MemoryStore, SummaryFact, Transcript, TranscriptHeader,
+    TranscriptList, TranscriptQuery, TranscriptStore,
 };
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,

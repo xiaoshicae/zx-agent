@@ -10,7 +10,7 @@ use zx_ai::{Message, PREAMBLE, ProviderErrorKind, Request, SystemPrompt};
 use zx_core::compaction::{Config, Outcome};
 use zx_core::events::RunOutcome;
 use zx_core::tools::Tool;
-use zx_core::transcript::{Entry, RequestSource, Transcript};
+use zx_core::transcript::{EntryKind, RequestSource, Transcript};
 use zx_testing::{EchoTool, RunnerSetup, Seed, StoredSession, config, header, replayed_requests, request_ids};
 
 /// 重建出的 `transcript` 中每个已记录的请求：与 provider 无关的请求，以及它在两种 system
@@ -151,7 +151,7 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_its_com
     let reopened = stored.snapshot().await;
     let ids = request_ids(&reopened);
     assert_eq!(ids.len(), 1);
-    let Some(Entry::RequestStarted(started)) = reopened.get(&ids[0]) else {
+    let Some(EntryKind::RequestStarted(started)) = reopened.get(&ids[0]).map(|entry| &entry.kind) else {
         panic!("not a request checkpoint");
     };
     assert!(matches!(started.source, RequestSource::Summary { .. }));

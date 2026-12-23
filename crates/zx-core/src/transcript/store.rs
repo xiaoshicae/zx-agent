@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 
-use super::{Entry, Transcript, TranscriptHeader, TranscriptName};
+use super::{Transcript, TranscriptHeader, TranscriptName};
 use crate::ai::{Message, UserMessage, UserMessageKind};
 
 /// 会话记录存在哪里，各按 ID 存放：内存（[`MemoryStore`](super::MemoryStore)）、
@@ -216,7 +216,10 @@ impl ListedTranscript {
             id: header.id.clone(),
             cwd: header.cwd.clone(),
             started_ms: header.timestamp,
-            last_activity_ms: transcript.entries().last().map_or(header.timestamp, Entry::timestamp),
+            last_activity_ms: transcript
+                .entries()
+                .last()
+                .map_or(header.timestamp, |entry| entry.timestamp),
             message_count: transcript
                 .messages()
                 .iter()

@@ -5,8 +5,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, Transcript};
-use crate::time::now_ms;
+use super::{EntryKind, Transcript};
 
 /// 会话记录的叫法：一行文字，首尾没有空白，不为空。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,9 +58,6 @@ impl From<TranscriptName> for String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NameEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub name: TranscriptName,
 }
 
@@ -69,19 +65,13 @@ impl Transcript {
     /// 给会话记录命名。与每条记录一样，它是叶子的子条目，所以复制分支时会一起带走；
     /// 它从不到达模型。返回条目的 ID。
     pub async fn append_name(&mut self, name: TranscriptName) -> Result<String> {
-        let entry = Entry::Name(NameEntry {
-            id: self.new_id(),
-            parent_id: self.leaf.clone(),
-            timestamp: now_ms(),
-            name,
-        });
-        self.append(entry).await
+        self.append(EntryKind::Name(NameEntry { name })).await
     }
 
     /// 会话记录的名称：最近记录的那个，在任一分支上；给出名称之前为 `None`。
     pub fn name(&self) -> Option<&TranscriptName> {
         self.entries.iter().rev().find_map(|entry| {
-            if let Entry::Name(NameEntry { name, .. }) = entry {
+            if let EntryKind::Name(NameEntry { name }) = &entry.kind {
                 Some(name)
             } else {
                 None
@@ -123,7 +113,7 @@ mod tests {
         let question = transcript.append_message(Message::user("q")).await.unwrap();
         let answer = transcript.append_message(assistant("a")).await.unwrap();
         let first = transcript.append_name(name("first")).await.unwrap();
-        assert_eq!(transcript.get(&first).and_then(Entry::parent_id), Some(answer.as_str()));
+        assert_eq!(transcript.get(&first).unwrap().parent_id, Some(answer));
         // 在另一条分支上重新命名，再回到第一条分支。
         transcript.branch(Some(&question)).unwrap();
         transcript.append_name(name("second")).await.unwrap();
@@ -149,7 +139,7 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                r#"{{"type":"name","id":"{id}","parentId":"{question}","timestamp":{timestamp},"name":"排查 nginx 502"}}"#
+                r#"{{"id":"{id}","parentId":"{question}","timestamp":{timestamp},"type":"name","name":"排查 nginx 502"}}"#
             )
         );
         let reopened = Transcript::open(store, &header.id).await.unwrap();

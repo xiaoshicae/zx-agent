@@ -22,7 +22,7 @@ use zx_core::hooks::{ContextEdit, FinishedStep, Hook, HookContext, HookResult, H
 use zx_core::input::Input;
 use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyContext, PolicyDecision, ToolPolicy};
 use zx_core::tools::{Tool, ToolOutput};
-use zx_core::transcript::Entry;
+use zx_core::transcript::EntryKind;
 use zx_core::{CancelSignal, SessionOptions};
 use zx_testing::{
     Asked, EchoTool, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, refusal, run_approved,
@@ -363,7 +363,7 @@ async fn an_invalid_edit_plan_is_rejected_before_any_partial_edit_or_request() {
             .transcript()
             .entries()
             .iter()
-            .any(|entry| matches!(entry, Entry::ContextEdit(_)))
+            .any(|entry| matches!(entry.kind, EntryKind::ContextEdit(_)))
     );
 }
 

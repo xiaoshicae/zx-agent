@@ -3,7 +3,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
-use zx_core::transcript::{Entry, MessageEntry, TRANSCRIPT_VERSION};
+use zx_core::transcript::{Entry, EntryKind, MessageEntry, TRANSCRIPT_VERSION};
 
 use super::test_support::{create_file, header, open_file, texts};
 use super::*;
@@ -20,13 +20,15 @@ fn header_of(id: &str, cwd: &str, timestamp: u64) -> TranscriptHeader {
 
 /// 提示词 `prompt` 的记录，是时间为 `timestamp` 的根条目，与会话记录写出的一样。
 fn prompt_record(timestamp: u64, prompt: &str) -> String {
-    let entry = Entry::Message(MessageEntry {
+    let entry = Entry {
         id: "e1".into(),
         parent_id: None,
         timestamp,
-        message: Message::user(prompt),
-        actor: None,
-    });
+        kind: EntryKind::Message(MessageEntry {
+            message: Message::user(prompt),
+            actor: None,
+        }),
+    };
     serde_json::to_string(&entry).unwrap()
 }
 

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use zx_ai::{AssistantMessage, ContentBlock, Message, Request, StopReason, ToolCall, Usage, UserMessage};
-use zx_core::transcript::{CustomMessage, CustomType, Entry, Transcript};
+use zx_core::transcript::{CustomMessage, CustomType, EntryKind, Transcript};
 
 /// 以 `arguments` 调用 `tool` 的调用 `id`，与回答中的写法一样。
 pub fn tool_call_block(id: &str, tool: &str, arguments: Value) -> ContentBlock {
@@ -91,8 +91,8 @@ pub fn request_ids(transcript: &Transcript) -> Vec<String> {
     transcript
         .entries()
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::RequestStarted(started) => Some(started.id.clone()),
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::RequestStarted(_) => Some(entry.id.clone()),
             _ => None,
         })
         .collect()

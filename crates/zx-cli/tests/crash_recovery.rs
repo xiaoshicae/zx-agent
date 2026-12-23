@@ -23,7 +23,7 @@ use zx_core::events::{EventKind, Interruption, RunOutcome};
 use zx_core::hooks::Hook;
 use zx_core::policy::{ApprovalMode, PolicyDecision};
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
-use zx_core::transcript::Entry;
+use zx_core::transcript::EntryKind;
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{Home, fake_model_config, write_config};
 use zx_testing::{
@@ -641,7 +641,7 @@ async fn a_run_cancelled_while_a_call_waits_for_approval_starts_no_call() {
     let started = transcript
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::ToolCallStarted(_)))
+        .filter(|entry| matches!(entry.kind, EntryKind::ToolCallStarted(_)))
         .count();
     assert_eq!(started, 0);
     let results = results(&transcript.messages());

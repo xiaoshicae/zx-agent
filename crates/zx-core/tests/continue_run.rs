@@ -11,7 +11,7 @@ use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, QueueMode};
 use zx_core::session::SessionError;
 use zx_core::tools::Tool;
-use zx_core::transcript::{CustomMessage, Entry};
+use zx_core::transcript::{CustomMessage, EntryKind};
 use zx_testing::{
     Collect, Driven, EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, config, custom_type, header,
     replayed_requests, summarize, take_queued_inputs, tool_call_answer, tool_call_block,
@@ -139,7 +139,7 @@ async fn a_failed_answer_at_the_end_is_omitted_and_answered_again() {
         .transcript()
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Message(m) if matches!(&m.message, Message::Assistant(a) if a.stop_reason == StopReason::Error)))
+        .filter(|entry| matches!(&entry.kind, EntryKind::Message(m) if matches!(&m.message, Message::Assistant(a) if a.stop_reason == StopReason::Error)))
         .count();
     assert_eq!(failed_answers, 1);
     assert!(events.kinds().contains(&"context_edited"));

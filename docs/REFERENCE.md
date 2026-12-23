@@ -272,8 +272,8 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ```json
 {"type":"session","version":18,"id":"…","timestamp":1761700000000,"cwd":"/srv"}
-{"type":"message","id":"a1b2c3d4","parentId":"f0e1d2c3","timestamp":…,"message":{"role":"user","content":"…","timestamp":…}}
-{"type":"context_edit","id":"c3d4e5f6","parentId":"b2c3d4e5","timestamp":…,"targetId":"b2c3d4e5","replacement":null}
+{"id":"a1b2c3d4","parentId":"f0e1d2c3","timestamp":…,"type":"message","message":{"role":"user","content":"…","timestamp":…}}
+{"id":"c3d4e5f6","parentId":"b2c3d4e5","timestamp":…,"type":"context_edit","targetId":"b2c3d4e5","replacement":null}
 ```
 
 - 只追加：修正上下文靠追加 `context_edit`，原始记录保留；`context_edit` 不能指向 system 或摘要消息。
@@ -289,4 +289,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.61 · 2026年12月
+REFERENCE.md · v0.62 · 2026年12月

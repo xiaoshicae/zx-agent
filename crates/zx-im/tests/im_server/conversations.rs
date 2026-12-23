@@ -134,8 +134,8 @@ async fn the_session_records_the_sender_of_each_message_it_answers_as_its_actor(
     let actors: Vec<Option<&str>> = stored
         .entries()
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::Message(entry) if matches!(entry.message, Message::User(_)) => Some(entry.actor.as_deref()),
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::Message(entry) if matches!(entry.message, Message::User(_)) => Some(entry.actor.as_deref()),
             _ => None,
         })
         .collect();

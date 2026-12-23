@@ -1,5 +1,7 @@
 //! 上下文的更新，以及它们在会话中的有序记录。
 
+use std::borrow::Cow;
+
 use anyhow::{Context, Result, anyhow};
 
 use super::{Halt, StepLoop};
@@ -53,9 +55,8 @@ impl StepLoop<'_, '_> {
             .await
             .context(PERSIST_FAILED)
             .map_err(Halt::Unrecorded)?;
-        let projected = match transcript.get(&id) {
-            Some(Entry::CustomMessage(entry)) => entry.projected(),
-            _ => return Err(Halt::Unrecorded(anyhow!("custom message {id} was not recorded"))),
+        let Some(projected) = transcript.get(&id).and_then(Entry::projected).map(Cow::into_owned) else {
+            return Err(Halt::Unrecorded(anyhow!("custom message {id} was not recorded")));
         };
         if let Some((queue, original)) = queued {
             self.scope.config.queues.remove_front(queue, &original);

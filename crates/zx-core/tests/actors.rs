@@ -12,7 +12,7 @@ use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
 use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
 use zx_core::tools::ToolOutput;
-use zx_core::transcript::{CustomMessage, Entry, Transcript, TranscriptHeader};
+use zx_core::transcript::{CustomMessage, EntryKind, Transcript, TranscriptHeader};
 use zx_testing::{Driven, EchoTool, RunnerSetup, Seed, Start, config, custom_type, header};
 
 /// 策略或钩子得知的关于运行的信息：标签与 actor。
@@ -88,8 +88,8 @@ fn recorded_actors(transcript: &Transcript) -> Vec<Option<String>> {
     transcript
         .entries()
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::Message(entry) if matches!(entry.message, Message::User(_)) => Some(entry.actor.clone()),
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::Message(entry) if matches!(entry.message, Message::User(_)) => Some(entry.actor.clone()),
             _ => None,
         })
         .collect()

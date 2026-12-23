@@ -15,7 +15,7 @@ use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, MAX_SOURCE_BYTES, 
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_core::hooks::{ContextEdit, Hook, HookContext};
 use zx_core::session::SessionError;
-use zx_core::transcript::Entry;
+use zx_core::transcript::{Entry, EntryKind};
 use zx_testing::summary_eval::{PLANTED, Planted, ROUNDS, evaluate, round, text_of};
 use zx_testing::{
     EchoTool, EditingProvider, NotifyingProvider, RunnerSetup, Seed, config, fast_retry, header, replayed_requests,
@@ -249,8 +249,8 @@ async fn sdk_defaults_do_not_make_summary_requests() {
     assert_eq!(provider.requests().len(), 1);
     // 请求检查点总会写入；不能出现摘要记录。
     assert!(runner.transcript().entries().iter().all(|entry| matches!(
-        entry,
-        Entry::Message(_) | Entry::RequestConfig(_) | Entry::RequestStarted(_)
+        entry.kind,
+        EntryKind::Message(_) | EntryKind::RequestConfig(_) | EntryKind::RequestStarted(_)
     )));
 }
 
@@ -402,7 +402,7 @@ async fn a_failed_automatic_summary_leaves_the_context_and_the_run_goes_on_witho
                 .transcript()
                 .entries()
                 .iter()
-                .any(|entry| matches!(entry, Entry::CompactionFailed(_)))
+                .any(|entry| matches!(entry.kind, EntryKind::CompactionFailed(_)))
         );
     }
 }
@@ -728,8 +728,8 @@ async fn context_hooks_are_persisted_before_a_summary_sees_the_source() {
     assert!(source.contains("corrected corrected"));
     assert!(!source.contains("observed observed"));
     let entries = runner.transcript().entries().to_vec();
-    assert!(matches!(entries[3], Entry::ContextEdit(_)));
-    assert!(matches!(entries[4], Entry::CompactionStarted(_)));
+    assert!(matches!(entries[3].kind, EntryKind::ContextEdit(_)));
+    assert!(matches!(entries[4].kind, EntryKind::CompactionStarted(_)));
 }
 
 #[tokio::test]
@@ -792,7 +792,9 @@ async fn a_context_plan_that_edits_a_summary_is_rejected_before_any_edit_is_writ
     assert_eq!(provider.requests().len(), 1, "only the summary request was sent");
     let entries = runner.transcript().entries().to_vec();
     assert!(
-        !entries.iter().any(|entry| matches!(entry, Entry::ContextEdit(_))),
+        !entries
+            .iter()
+            .any(|entry| matches!(entry.kind, EntryKind::ContextEdit(_))),
         "no edit of the rejected plan may be written"
     );
 }
@@ -857,7 +859,10 @@ async fn compaction_timeout_is_bounded_and_keeps_original_context() {
     assert_eq!(runner.transcript().messages(), before);
     assert!(matches!(
         runner.transcript().entries().last(),
-        Some(Entry::CompactionFailed(_))
+        Some(Entry {
+            kind: EntryKind::CompactionFailed(_),
+            ..
+        })
     ));
 }
 
@@ -1032,7 +1037,10 @@ async fn the_run_timeout_also_bounds_automatic_compaction() {
     assert_eq!(provider.requests().len(), 1);
     assert!(matches!(
         runner.transcript().entries().last(),
-        Some(Entry::CompactionFailed(_))
+        Some(Entry {
+            kind: EntryKind::CompactionFailed(_),
+            ..
+        })
     ));
 }
 

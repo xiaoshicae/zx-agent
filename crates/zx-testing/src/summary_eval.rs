@@ -13,7 +13,7 @@ use zx_ai::{
     AssistantMessage, ContentBlock, Message, Provider, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
 };
 use zx_core::compaction::{Config, Outcome};
-use zx_core::transcript::{Entry, RequestSource, Transcript};
+use zx_core::transcript::{EntryKind, RequestSource, Transcript};
 use zx_util::time::now_ms;
 
 use crate::{RunnerSetup, Seed, config};
@@ -867,8 +867,8 @@ pub async fn evaluate(provider: Arc<dyn Provider>, model: &str, budget: Config, 
             Some(id) => input_bytes(transcript, id),
             None => 0,
         };
-        let summary = transcript.entries().iter().rev().find_map(|entry| match entry {
-            Entry::Compaction(done) => Some(done),
+        let summary = transcript.entries().iter().rev().find_map(|entry| match &entry.kind {
+            EntryKind::Compaction(done) => Some(done),
             _ => None,
         });
         facts = summary.map_or_else(Vec::new, |done| {
@@ -899,9 +899,9 @@ fn summary_requests(transcript: &Transcript) -> Vec<&str> {
     transcript
         .entries()
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::RequestStarted(started) if matches!(started.source, RequestSource::Summary { .. }) => {
-                Some(started.id.as_str())
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::RequestStarted(started) if matches!(started.source, RequestSource::Summary { .. }) => {
+                Some(entry.id.as_str())
             }
             _ => None,
         })

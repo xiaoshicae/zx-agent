@@ -67,9 +67,6 @@ impl TranscriptHeader {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub message: Message,
     /// 消息的发送者：消息是人的输入、
     /// 且宿主写明了这个人时才有（[`Input::User`](crate::input::Input::User)）；否则没有。
@@ -81,9 +78,6 @@ pub struct MessageEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextEditEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub target_id: String,
     /// `None` 从模型上下文中省略目标；`Some` 替换它的文本内容。
     pub replacement: Option<String>,
@@ -141,9 +135,6 @@ pub struct CustomMessage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub custom_type: CustomType,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub data: serde_json::Value,
@@ -153,29 +144,40 @@ pub struct CustomEntry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomMessageEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     #[serde(flatten)]
     pub message: CustomMessage,
 }
 
 impl CustomMessageEntry {
-    /// 模型看到的这条消息。
-    pub(crate) fn projected(&self) -> Message {
+    /// 模型看到的这条消息，在 `timestamp` 追加。
+    pub(crate) fn projected(&self, timestamp: u64) -> Message {
         Message::User(UserMessage {
             content: self.message.content.clone(),
             images: Vec::new(),
-            timestamp: self.timestamp,
+            timestamp,
             kind: UserMessageKind::Custom,
         })
     }
 }
 
-/// 会话记录中头部之后的一条记录：会话文件的一行。
+/// 会话记录中头部之后的一条记录：会话文件的一行。在 JSON 中，每条记录都有的字段与各自的字段在同一个对象里，
+/// `type` 写明是哪一种。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: String,
+    /// 父条目的 ID；根条目为 `None`。
+    pub parent_id: Option<String>,
+    /// 追加的时间，自 Unix 纪元起的毫秒数。
+    pub timestamp: u64,
+    #[serde(flatten)]
+    pub kind: EntryKind,
+}
+
+/// 一条记录记下的内容。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Entry {
+pub enum EntryKind {
     Message(MessageEntry),
     ContextEdit(ContextEditEntry),
     CompactionStarted(CompactionStartedEntry),
@@ -189,43 +191,9 @@ pub enum Entry {
     Name(NameEntry),
 }
 
-impl Entry {
-    /// 条目的 ID。
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Message(entry) => &entry.id,
-            Self::ContextEdit(entry) => &entry.id,
-            Self::CompactionStarted(entry) => &entry.id,
-            Self::Compaction(entry) => &entry.id,
-            Self::CompactionFailed(entry) => &entry.id,
-            Self::RequestConfig(entry) => &entry.id,
-            Self::RequestStarted(entry) => &entry.id,
-            Self::ToolCallStarted(entry) => &entry.id,
-            Self::Custom(entry) => &entry.id,
-            Self::CustomMessage(entry) => &entry.id,
-            Self::Name(entry) => &entry.id,
-        }
-    }
-
-    /// 父条目的 ID；根条目为 `None`。
-    pub fn parent_id(&self) -> Option<&str> {
-        match self {
-            Self::Message(entry) => entry.parent_id.as_deref(),
-            Self::ContextEdit(entry) => entry.parent_id.as_deref(),
-            Self::CompactionStarted(entry) => entry.parent_id.as_deref(),
-            Self::Compaction(entry) => entry.parent_id.as_deref(),
-            Self::CompactionFailed(entry) => entry.parent_id.as_deref(),
-            Self::RequestConfig(entry) => entry.parent_id.as_deref(),
-            Self::RequestStarted(entry) => entry.parent_id.as_deref(),
-            Self::ToolCallStarted(entry) => entry.parent_id.as_deref(),
-            Self::Custom(entry) => entry.parent_id.as_deref(),
-            Self::CustomMessage(entry) => entry.parent_id.as_deref(),
-            Self::Name(entry) => entry.parent_id.as_deref(),
-        }
-    }
-
+impl EntryKind {
     /// 序列化后的 `type`，例如 `context_edit`。
-    pub fn kind(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Message(_) => "message",
             Self::ContextEdit(_) => "context_edit",
@@ -240,39 +208,24 @@ impl Entry {
             Self::Name(_) => "name",
         }
     }
+}
 
+impl Entry {
     /// 条目在上下文修正之前对模型上下文贡献的消息：存储的消息原样贡献，
     /// 扩展的消息作为用户消息贡献。不是消息的记录为 `None`。
     pub(crate) fn projected(&self) -> Option<Cow<'_, Message>> {
-        match self {
-            Self::Message(entry) => Some(Cow::Borrowed(&entry.message)),
-            Self::CustomMessage(entry) => Some(Cow::Owned(entry.projected())),
-            Self::ContextEdit(_)
-            | Self::CompactionStarted(_)
-            | Self::Compaction(_)
-            | Self::CompactionFailed(_)
-            | Self::RequestConfig(_)
-            | Self::RequestStarted(_)
-            | Self::ToolCallStarted(_)
-            | Self::Custom(_)
-            | Self::Name(_) => None,
-        }
-    }
-
-    /// 条目追加的时间，自 Unix 纪元起的毫秒数。
-    pub fn timestamp(&self) -> u64 {
-        match self {
-            Self::Message(entry) => entry.timestamp,
-            Self::ContextEdit(entry) => entry.timestamp,
-            Self::CompactionStarted(entry) => entry.timestamp,
-            Self::Compaction(entry) => entry.timestamp,
-            Self::CompactionFailed(entry) => entry.timestamp,
-            Self::RequestConfig(entry) => entry.timestamp,
-            Self::RequestStarted(entry) => entry.timestamp,
-            Self::ToolCallStarted(entry) => entry.timestamp,
-            Self::Custom(entry) => entry.timestamp,
-            Self::CustomMessage(entry) => entry.timestamp,
-            Self::Name(entry) => entry.timestamp,
+        match &self.kind {
+            EntryKind::Message(entry) => Some(Cow::Borrowed(&entry.message)),
+            EntryKind::CustomMessage(entry) => Some(Cow::Owned(entry.projected(self.timestamp))),
+            EntryKind::ContextEdit(_)
+            | EntryKind::CompactionStarted(_)
+            | EntryKind::Compaction(_)
+            | EntryKind::CompactionFailed(_)
+            | EntryKind::RequestConfig(_)
+            | EntryKind::RequestStarted(_)
+            | EntryKind::ToolCallStarted(_)
+            | EntryKind::Custom(_)
+            | EntryKind::Name(_) => None,
         }
     }
 }

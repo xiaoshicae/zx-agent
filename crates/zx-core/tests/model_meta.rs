@@ -11,7 +11,7 @@ use zx_core::compaction;
 use zx_core::compaction::Config;
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
-use zx_core::transcript::{Entry, Transcript, TranscriptHeader};
+use zx_core::transcript::{EntryKind, Transcript, TranscriptHeader};
 use zx_testing::{
     EchoTool, EditingProvider, RunnerSetup, Seed, answer_reporting, config, header, seeded_session, summary_json,
 };
@@ -218,10 +218,14 @@ async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept()
         "the summary request, then the task request"
     );
     assert!(runner.transcript().latest_compaction().is_none());
-    let failed = runner.transcript().entries().iter().find_map(|entry| match entry {
-        Entry::CompactionFailed(failed) => Some(failed.error.clone()),
-        _ => None,
-    });
+    let failed = runner
+        .transcript()
+        .entries()
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            EntryKind::CompactionFailed(failed) => Some(failed.error.clone()),
+            _ => None,
+        });
     assert!(
         failed
             .as_deref()
@@ -433,8 +437,8 @@ async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
         .transcript()
         .entries()
         .iter()
-        .find_map(|entry| match entry {
-            Entry::RequestStarted(started) => Some(runner.transcript().replay_request(&started.id).unwrap().1),
+        .find_map(|entry| match &entry.kind {
+            EntryKind::RequestStarted(_) => Some(runner.transcript().replay_request(&entry.id).unwrap().1),
             _ => None,
         })
         .unwrap();
