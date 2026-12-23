@@ -42,12 +42,9 @@ const EXTENSION: &str = "jsonl";
 pub struct JsonlStore {
     /// 与做文件操作的阻塞线程共享。
     layout: Arc<Layout>,
-    /// 本存储正在写入的会话文件，按 ID 索引，每个文件都锁定到 `close` 释放它为止。
-    ///
-    /// 追加要等待文件的写入线程，而文件在此期间留在这里，仍然锁定，`close` 也能在这里找到它。
-    /// 表的锁不能跨这次等待持有（它是 std 的 mutex），而把文件按值借出去，
-    /// 在追加被丢弃时就会连同它的锁一起丢失；所以每个文件都放在自己的锁下与它的追加共享。
-    writing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<JsonlFile>>>>,
+    /// 本存储正在写入的会话文件，按 ID 索引，每个都锁定到 `close` 丢弃它为止。追加把文件拿去写，
+    /// 写完放回来：`None` 表示有一次追加还没结束，或者被丢弃或失败了，文件不再接受记录。
+    writing: Mutex<HashMap<String, Option<JsonlFile>>>,
 }
 
 /// 会话文件在哪里。
@@ -110,8 +107,22 @@ impl JsonlStore {
             !writing.contains_key(&id),
             "session {id} is in use: this store has it open for writing"
         );
-        writing.insert(id, Arc::new(tokio::sync::Mutex::new(file)));
+        writing.insert(id, Some(file));
         Ok(())
+    }
+
+    /// 取出会话 `id` 的文件去写记录 `seq`。会话不在写入中、`seq` 不是下一条记录的编号，或者先前的追加
+    /// 还没有交还文件时失败。
+    fn take(&self, id: &str, seq: u64) -> Result<JsonlFile> {
+        let mut writing = lock(&self.writing);
+        let held = writing
+            .get_mut(id)
+            .ok_or_else(|| anyhow!("session {id} is not open for writing in this store"))?;
+        if let Some(file) = held {
+            file.check_seq(seq)?;
+        }
+        held.take()
+            .ok_or_else(|| anyhow!("an earlier append to session {id} failed or has not finished"))
     }
 }
 
@@ -132,20 +143,16 @@ impl TranscriptStore for JsonlStore {
     }
 
     async fn append(&self, id: &str, seq: u64, json: &str) -> Result<()> {
-        let file = lock(&self.writing)
-            .get(id)
-            .cloned()
-            .ok_or_else(|| anyhow!("session {id} is not open for writing in this store"))?;
-        // 它唯一的写入者一次追加一条记录。
-        let mut file = file
-            .try_lock()
-            .map_err(|_| anyhow!("an earlier append to session {id} has not finished"))?;
-        file.append(seq, json).await
+        let file = self.take(id, seq)?.append(json).await?;
+        if let Some(held) = lock(&self.writing).get_mut(id) {
+            *held = Some(file);
+        }
+        Ok(())
     }
 
     fn close(&self, id: &str) {
         let file = lock(&self.writing).remove(id);
-        // 不持有表的锁：丢弃文件要等待它空闲的写入线程。
+        // 不持有表的锁：关闭文件可能要等待它的卷。
         drop(file);
     }
 

@@ -1,19 +1,18 @@
 //! 一个 JSONL 会话文件：一行头部，然后每行一条记录。
 //!
 //! 其中的函数会阻塞在文件系统上：存储在阻塞线程上运行它们（`JsonlStore::blocking`），
-//! 记录则在独立的写入线程上写进文件。
+//! 记录则在独立的线程上写进文件（[`JsonlFile::append`]）。
 //!
 //! - `tests`，只在测试时编译：文件的锁、读取、修复结尾与追加
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::thread;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -47,129 +46,15 @@ fn cannot_read(path: &Path) -> String {
     format!("cannot read session file {}", path.display())
 }
 
-/// 以追加方式打开的会话文件。在 Unix 上它持有排他的 `flock(2)` 锁，直到被丢弃或写入失败，
-/// 所以在它能写入期间，第二个写入者无论在本进程还是其他进程都无法打开同一个文件。
+/// 以追加方式打开的会话文件。在 Unix 上它持有排他的 `flock(2)` 锁，直到被丢弃，所以在它能写入期间，
+/// 第二个写入者无论在本进程还是其他进程都无法打开同一个文件。
 pub(super) struct JsonlFile {
     path: PathBuf,
-    target: Target,
+    file: File,
+    /// 第一条记录之前要做的修复：打开不改动文件，此时会话的其他记录都已检查过。
+    repair: Repair,
     /// 下一条记录必须具有的 `seq`。
     next_seq: u64,
-}
-
-/// 已打开文件的记录写到哪里。
-enum Target {
-    /// 找到时的文件：已读取并锁定，尚未改动。
-    Unrepaired(Unrepaired),
-    Writer(Writer),
-    /// 追加失败了：写入者的线程无法启动，或者写入可能留下了半行，下一条记录会粘在后面。
-    /// 文件不再接受记录；再次打开会话时会修复它的结尾。
-    Unusable,
-}
-
-impl Target {
-    /// 文件的写入者，在第一条记录时启动。写这条记录之前，它的线程先修复文件的结尾：
-    /// 此时会话已经加载，其他每条记录都已检查过，而且等待文件的是这个线程而不是运行时。
-    fn writer(&mut self) -> Result<&mut Writer> {
-        *self = match std::mem::replace(self, Self::Unusable) {
-            Self::Unrepaired(unrepaired) => Self::Writer(Writer::spawn(move || unrepaired.repair())?),
-            ready @ (Self::Writer(_) | Self::Unusable) => ready,
-        };
-        match self {
-            Self::Writer(writer) => Ok(writer),
-            Self::Unrepaired(_) | Self::Unusable => {
-                bail!("an earlier write of the session file failed, so it takes no more records")
-            }
-        }
-    }
-}
-
-/// 记录在独立的线程上写进文件。写入不再响应的卷会阻塞在内核里；放在这个线程上，它既不会卡住运行时，
-/// 也不会卡住会话记录的追加超时，也不会阻止进程退出。
-struct Writer {
-    lines: Option<mpsc::SyncSender<Line>>,
-    thread: Option<thread::JoinHandle<()>>,
-    /// 是否已发出一行而尚未收到其结果。
-    pending: bool,
-}
-
-/// 一条记录的行，以及写入结果送往何处。
-struct Line {
-    text: String,
-    written: oneshot::Sender<Result<()>>,
-}
-
-impl Writer {
-    /// 启动写入各行的线程。第一行到来时，线程从 `open` 取得写入目标，例如修复好结尾的文件；
-    /// 取得失败时，第一行报告原因，什么都不写。从未收到行的写入者永远不会调用它。
-    fn spawn(open: impl FnOnce() -> Result<Box<dyn Write + Send>> + Send + 'static) -> Result<Self> {
-        // 一次一行：会话记录等每次追加完成后才发下一次。
-        let (lines, received) = mpsc::sync_channel::<Line>(1);
-        let thread = thread::Builder::new()
-            .name("zx-session-writer".into())
-            .spawn(move || {
-                let Ok(first) = received.recv() else {
-                    return;
-                };
-                let mut destination = match open() {
-                    Ok(destination) => destination,
-                    Err(error) => {
-                        // 会话记录可能已经不再等待这次写入；那样就没有人需要它的结果。
-                        let _ = first.written.send(Err(error));
-                        return;
-                    }
-                };
-                for line in std::iter::once(first).chain(received) {
-                    let result = destination
-                        .write_all(line.text.as_bytes())
-                        .and_then(|()| destination.flush());
-                    // 同上：会话记录可能已经不再等待。
-                    let _ = line.written.send(result.map_err(anyhow::Error::from));
-                }
-            })
-            .context("cannot start the session writer thread")?;
-        Ok(Self {
-            lines: Some(lines),
-            thread: Some(thread),
-            pending: false,
-        })
-    }
-
-    async fn write(&mut self, text: String) -> Result<()> {
-        // 没有待完成的写入时通道是空的，所以通道拒收一行就说明线程已经不在了。
-        ensure!(!self.pending, "an earlier write of the session file has not finished");
-        let stopped = || anyhow!("the session writer has stopped");
-        let lines = self.lines.as_ref().ok_or_else(stopped)?;
-        let (written, result) = oneshot::channel();
-        lines.try_send(Line { text, written }).map_err(|_| stopped())?;
-        self.pending = true;
-        let result = result
-            .await
-            .map_err(|_| anyhow!("the session writer stopped before the write finished"))?;
-        self.pending = false;
-        result
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        // 没有发送端后，线程写完收到的内容就结束。
-        drop(self.lines.take());
-        // 空闲的线程立即结束，在这里返回之前关闭文件并释放它的锁。卡在写入中的线程留给它自己完成。
-        if !self.pending
-            && let Some(thread) = self.thread.take()
-        {
-            // 那个线程上的 panic 已经让它的写入失败了；没有什么要再报告的。
-            let _ = thread.join();
-        }
-    }
-}
-
-/// 已锁定、已读取但尚未改动的会话文件。先检查它的记录；只有在写入者线程上运行的
-/// [`Unrepaired::repair`] 会改动文件。
-struct Unrepaired {
-    path: PathBuf,
-    file: File,
-    repair: Repair,
 }
 
 /// 第一次追加之前文件需要做什么。
@@ -205,7 +90,8 @@ impl JsonlFile {
             .with_context(|| format!("cannot write the header of {}", path.display()))?;
         Ok(Self {
             path: path.to_path_buf(),
-            target: Target::Writer(Writer::spawn(move || Ok(Box::new(file)))?),
+            file,
+            repair: Repair::Nothing,
             next_seq: 1,
         })
     }
@@ -230,41 +116,53 @@ impl JsonlFile {
         };
         let opened = Self {
             path: path.to_path_buf(),
-            target: Target::Unrepaired(Unrepaired {
-                path: path.to_path_buf(),
-                file,
-                repair,
-            }),
+            file,
+            repair,
             next_seq: u64::try_from(loaded.records.len())? + 1,
         };
         Ok((loaded, opened))
     }
 
-    /// 把 JSON 为 `json` 的记录 `seq` 作为一行追加，文件写入后才返回。`seq`
-    /// 不是下一条记录的编号时失败，写入失败过之后也失败。
-    pub(super) async fn append(&mut self, seq: u64, json: &str) -> Result<()> {
-        check_seq(seq, self.next_seq).with_context(|| format!("session file {}", self.path.display()))?;
-        // 这一行能挺过本进程的崩溃，但挺不过机器的崩溃：没有 fsync。
-        let mut line = String::with_capacity(json.len() + 1);
-        line.push_str(json);
-        line.push('\n');
-        let written = self.target.writer()?.write(line).await;
-        if let Err(error) = written {
-            self.target = Target::Unusable;
-            return Err(error.context(format!("cannot write session file {}", self.path.display())));
-        }
-        self.next_seq += 1;
-        Ok(())
+    /// `seq` 不是下一条记录的编号时失败。
+    pub(super) fn check_seq(&self, seq: u64) -> Result<()> {
+        check_seq(seq, self.next_seq).with_context(|| format!("session file {}", self.path.display()))
     }
 
-    /// `path` 处文件的记录交给 `writer`，让测试能制造写入失败。不写头部。
-    #[cfg(test)]
-    pub(super) fn with_writer(path: &Path, writer: Box<dyn Write + Send + Sync>) -> Self {
-        Self {
-            path: path.to_path_buf(),
-            target: Target::Writer(Writer::spawn(move || Ok(writer)).expect("tests can start a thread")),
-            next_seq: 1,
+    /// 把 JSON 为 `json` 的下一条记录作为一行写进文件，写入后才交还文件。写入失败时关闭它：可能留下了
+    /// 半行，下一条记录会粘在后面；再次打开会话时会修复它的结尾。
+    ///
+    /// 写入在独立的线程上进行：写入不再响应的卷会阻塞在内核里，在那里它既不会卡住运行时与会话记录的
+    /// 追加超时，也不会阻止进程退出。这个 future 被丢弃时，线程写完后关闭文件。
+    pub(super) async fn append(mut self, json: &str) -> Result<Self> {
+        // 这一行能挺过本进程的崩溃，但挺不过机器的崩溃：没有 fsync。
+        let line = format!("{json}\n");
+        let (written, result) = oneshot::channel();
+        thread::Builder::new()
+            .name("zx-session-writer".into())
+            .spawn(move || {
+                let result = self
+                    .write(&line)
+                    .with_context(|| format!("cannot write session file {}", self.path.display()));
+                // 会话记录可能已经不再等待这次写入；那样就没有人需要它的结果。
+                let _ = written.send(result.map(|()| self));
+            })
+            .context("cannot start the session writer thread")?;
+        result
+            .await
+            .context("the session writer stopped before the write finished")?
+    }
+
+    /// 写入一条记录的 `line`；第一条之前截掉不完整的最后一条记录，或给缺少换行符的完整记录补上换行，
+    /// 让它从新的一行开始。
+    fn write(&mut self, line: &str) -> std::io::Result<()> {
+        match std::mem::replace(&mut self.repair, Repair::Nothing) {
+            Repair::Truncate(length) => self.file.set_len(length)?,
+            Repair::Terminate => self.file.write_all(b"\n")?,
+            Repair::Nothing => {}
         }
+        self.file.write_all(line.as_bytes())?;
+        self.next_seq += 1;
+        Ok(())
     }
 }
 
@@ -318,21 +216,6 @@ fn parse(content: &[u8], path: &Path) -> Result<LoadedTranscript> {
         records,
         incomplete_tail_bytes: incomplete.map_or(0, |start| content.len() - start),
     })
-}
-
-impl Unrepaired {
-    /// 截掉不完整的最后一条记录，或给缺少换行符的完整记录补上换行，让下一条记录从新的一行开始。
-    /// 返回该文件。
-    fn repair(self) -> Result<Box<dyn Write + Send>> {
-        let Self { path, file, repair } = self;
-        match repair {
-            Repair::Truncate(length) => file.set_len(length),
-            Repair::Terminate => (&file).write_all(b"\n"),
-            Repair::Nothing => Ok(()),
-        }
-        .with_context(|| format!("cannot repair session file {}", path.display()))?;
-        Ok(Box::new(file))
-    }
 }
 
 /// 另一个描述符持有锁时，打开会持续尝试多久才报告文件正在使用。

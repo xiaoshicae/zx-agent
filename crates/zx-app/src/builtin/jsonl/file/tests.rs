@@ -2,10 +2,11 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use zx_core::transcript::{TRANSCRIPT_VERSION, Transcript};
+use zx_core::transcript::{TRANSCRIPT_VERSION, Transcript, TranscriptStore};
 
 use super::*;
 use crate::builtin::ai::Message;
+use crate::builtin::jsonl::JsonlStore;
 use crate::builtin::jsonl::test_support::{assistant, create_file, header, open_file, texts};
 
 /// 文件 `path` 中会话的快照。
@@ -301,4 +302,62 @@ async fn creating_never_overwrites_a_session_file() {
     drop(create_file(&path).await.unwrap());
 
     assert!(create_file(&path).await.is_err());
+}
+
+/// 记录写进 `file` 的会话文件 `path`。
+fn writing_to(path: &Path, file: File) -> JsonlFile {
+    JsonlFile {
+        path: path.to_path_buf(),
+        file,
+        repair: Repair::Nothing,
+        next_seq: 1,
+    }
+}
+
+/// 写入不再响应的卷由写满的管道代替：没有人读，写入就一直等待。
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_write_that_blocks_times_out_without_stalling_the_runtime() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fifo");
+    crate::builtin::test_support::make_fifo(&path);
+    let reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap();
+    let store = JsonlStore::file(&path);
+    let file = writing_to(&path, OpenOptions::new().append(true).open(&path).unwrap());
+    store.hold("s".into(), file).unwrap();
+    let record = "x".repeat(4 * 1024 * 1024);
+
+    let written = tokio::time::timeout(Duration::from_millis(50), store.append("s", 1, &record)).await;
+
+    assert!(written.is_err(), "the append waited for the stuck write");
+    let error = store.append("s", 1, &record).await.unwrap_err();
+    assert!(error.to_string().contains("an earlier append"), "{error}");
+    store.close("s");
+    // 让还在等待的线程结束。
+    drop(reader);
+}
+
+#[tokio::test]
+async fn a_failed_write_names_the_session_file_and_is_its_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let store = JsonlStore::file(&path);
+    // 只以读方式打开，所以写不进去。
+    store
+        .hold("s".into(), writing_to(&path, File::open(&path).unwrap()))
+        .unwrap();
+
+    let error = format!("{:#}", store.append("s", 1, "{}").await.unwrap_err());
+    let retried = store.append("s", 1, "{}").await.unwrap_err();
+
+    let expected = format!("cannot write session file {}: ", path.display());
+    assert!(error.starts_with(&expected), "{error}");
+    assert!(retried.to_string().contains("an earlier append"), "{retried}");
 }
