@@ -119,14 +119,6 @@ impl Fallback<'_> {
             (_, Self::Required) => Err(Unexpandable::Unset(name.to_string())),
         }
     }
-
-    /// 默认值；没有时为空。
-    fn default(&self) -> &str {
-        match self {
-            Self::Required => "",
-            Self::IfUnsetOrEmpty(default) | Self::IfUnset(default) => default,
-        }
-    }
 }
 
 /// `text` 的各个片段，`$$` 表示一个 `$`。变量名前的 `$` 被拒绝。
@@ -149,7 +141,7 @@ fn parts(text: &str) -> Result<Vec<Part<'_>>, Unexpandable> {
                 placeholder(within).ok_or_else(|| Unexpandable::Malformed(format!("${{{within}}}")))?;
             parts.push(Part::Variable(name, fallback));
             rest = &inside[end + 1..];
-        } else if let Some(name) = unbraced_name(after) {
+        } else if let Some((name, _)) = leading_name(after) {
             return Err(Unexpandable::Unbraced(name.to_string()));
         } else {
             parts.push(Part::Text("$"));
@@ -162,11 +154,11 @@ fn parts(text: &str) -> Result<Vec<Part<'_>>, Unexpandable> {
 
 /// 占位符 `${within}` 的变量与默认值（如果它是占位符）。
 fn placeholder(within: &str) -> Option<(&str, Fallback<'_>)> {
-    let name_end = within
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-        // 只有变量名。
-        .unwrap_or(within.len());
-    let (name, rest) = within.split_at(name_end);
+    let (name, rest) = leading_name(within)?;
+    // 默认值中的 `$` 看起来像其中的占位符，而它并不会展开。
+    if rest.contains('$') {
+        return None;
+    }
     let fallback = if rest.is_empty() {
         Fallback::Required
     } else if let Some(default) = rest.strip_prefix(":-") {
@@ -174,30 +166,17 @@ fn placeholder(within: &str) -> Option<(&str, Fallback<'_>)> {
     } else {
         Fallback::IfUnset(rest.strip_prefix('-')?)
     };
-    // 默认值中的 `$` 看起来像其中的占位符，而它并不会展开。
-    (is_name(name) && !fallback.default().contains('$')).then_some((name, fallback))
+    Some((name, fallback))
 }
 
-/// `after`（`$` 之后的内容）开头的变量名，与 shell 读取 `$NAME` 的方式相同：一个字母或 `_`，
+/// `text` 开头的变量名与其后的文本，与 shell 读取 `$NAME` 的方式相同：一个字母或 `_`，
 /// 之后是字母、数字与 `_`。
-fn unbraced_name(after: &str) -> Option<&str> {
-    let first = after.chars().next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return None;
-    }
-    let end = after
+fn leading_name(text: &str) -> Option<(&str, &str)> {
+    let end = text
         .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-        .unwrap_or(after.len());
-    Some(&after[..end])
-}
-
-/// `name` 在这里能否作为环境变量名：由字母、数字与 `_` 组成，不以数字开头。
-fn is_name(name: &str) -> bool {
-    let mut characters = name.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+        .unwrap_or(text.len());
+    let (name, rest) = text.split_at(end);
+    (!name.is_empty() && !name.starts_with(|first: char| first.is_ascii_digit())).then_some((name, rest))
 }
 
 #[cfg(test)]
