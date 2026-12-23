@@ -146,7 +146,7 @@ async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) ->
     if let Some(report) = ErrorReport::in_body(&event) {
         return Err(failure(report));
     }
-    for delta in acc.apply(&event) {
+    if let Some(delta) = acc.apply(&event) {
         send_event(tx, StreamEvent::Delta(delta)).await?;
     }
     Ok(event["type"] == "message_stop")
