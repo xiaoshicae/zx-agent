@@ -22,7 +22,6 @@ use zx_core::transcript::{
 };
 
 use self::file::JsonlFile;
-use crate::builtin::calendar::civil_from_days;
 use crate::builtin::sync::lock;
 
 /// 会话文件的扩展名。
@@ -378,16 +377,13 @@ fn file_name(header: &TranscriptHeader) -> Result<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
         "session ID {id:?} cannot name a session file: use ASCII letters, digits, `-` and `_`"
     );
-    Ok(format!("{}_{id}.{EXTENSION}", utc_time(header.timestamp)))
-}
-
-/// 把自 Unix 纪元以来的 `ms` 毫秒写成 `2025-11-04T23-46-40-123Z`：UTC，文件名不能含 `:` 的地方用
-/// `-`。
-fn utc_time(ms: u64) -> String {
-    const MS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
-    let (days, ms_of_day) = (ms / MS_PER_DAY, ms % MS_PER_DAY);
-    let (hour, minute) = (ms_of_day / 3_600_000, ms_of_day / 60_000 % 60);
-    let (second, milli) = (ms_of_day / 1000 % 60, ms_of_day % 1000);
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}-{milli:03}Z")
+    let started = i64::try_from(header.timestamp)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .with_context(|| format!("session {id} starts at an impossible time"))?;
+    // 文件名不能含 `:` 的地方用 `-`。
+    Ok(format!(
+        "{}_{id}.{EXTENSION}",
+        started.strftime("%Y-%m-%dT%H-%M-%S-%3fZ")
+    ))
 }

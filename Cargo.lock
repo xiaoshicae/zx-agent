@@ -3886,6 +3886,7 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "image",
+ "jiff 1.1.0",
  "libc",
  "opentelemetry",
  "opentelemetry-otlp",

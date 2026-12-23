@@ -11,15 +11,13 @@
 //! - [`images`]：在进入对话之前调整到符合模型 API 上限的图片
 //! - `files`：普通文件的有界读取，从不等待 FIFO，供本机执行环境、工具分页读取的文件、脱敏与
 //!   配置文件使用；不属于 API
-//! - `calendar`：公历日期，用于文件名与提示词里显示的时间
 //! - [`mcp`]：外部 MCP 服务器的工具
 //! - `test_support`，只在 Unix 上测试时编译：测试放在需要文件之处的 FIFO
 
 // 各模块通过这些路径称呼模型层与共用的辅助。
 use zx_ai as ai;
-use zx_util::{fs, sync, text, time};
+use zx_util::{fs, sync, text};
 
-mod calendar;
 pub mod continuation;
 pub mod executor;
 pub(crate) mod files;

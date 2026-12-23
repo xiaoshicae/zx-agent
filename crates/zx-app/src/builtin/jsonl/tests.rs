@@ -106,18 +106,10 @@ async fn headers_read_no_records_and_leave_out_what_cannot_be_opened() {
 }
 
 #[test]
-fn a_time_is_written_as_utc_without_colons() {
-    for (ms, expected) in [
-        (0, "1970-01-01T00-00-00-000Z"),
-        (946_684_799_999, "1999-12-31T23-59-59-999Z"),
-        (951_782_400_000, "2000-02-29T00-00-00-000Z"),
-        (1_709_251_199_000, "2024-02-29T23-59-59-000Z"),
-        (1_709_251_200_000, "2024-03-01T00-00-00-000Z"),
-        (1_762_300_000_123, "2025-11-04T23-46-40-123Z"),
-        (4_102_444_800_000, "2100-01-01T00-00-00-000Z"),
-    ] {
-        assert_eq!(utc_time(ms), expected, "{ms}");
-    }
+fn a_file_name_gives_the_start_as_utc_without_colons() {
+    let named = |ms| file_name(&header_of("0b7c", "/w", ms));
+    assert_eq!(named(1_762_300_000_123).unwrap(), "2025-11-04T23-46-40-123Z_0b7c.jsonl");
+    assert!(named(u64::MAX).is_err());
 }
 
 #[cfg(unix)]
