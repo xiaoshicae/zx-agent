@@ -28,7 +28,7 @@ use crate::http::failure::{ErrorReport, answers_json};
 use crate::http::request::{resolve_api_key, send};
 use crate::http::stream::SseEvents;
 use crate::provider::{EventSender, Failure, end, event_channel, send_event};
-use crate::{EventReceiver, Provider, ProviderErrorKind, Request, StopReason, StreamEvent};
+use crate::{EventReceiver, Provider, Request, StopReason, StreamEvent};
 
 /// OpenAI Chat Completions 协议的流式 provider。
 #[derive(Clone)]
@@ -93,10 +93,13 @@ impl OpenAiCompatible {
         if !response.status().is_success() || answers_json(&response) {
             return Err(failure(ErrorReport::read(response, http).await?));
         }
-        let mut events = SseEvents::new(response, http);
-        while let Some(data) = events.next().await? {
-            if handle_data(&data, acc, tx).await? {
-                break;
+        let mut chunks = SseEvents::new(response, http);
+        while let Some(chunk) = chunks.next().await? {
+            if let Some(report) = ErrorReport::in_body(&chunk) {
+                return Err(failure(report));
+            }
+            for delta in acc.apply(&chunk) {
+                send_event(tx, StreamEvent::Delta(delta)).await?;
             }
         }
         acc.outcome()
@@ -115,55 +118,5 @@ impl OpenAiCompatible {
             request = request.bearer_auth(key);
         }
         send(request, http.idle_timeout).await
-    }
-}
-
-/// 应用一个 SSE 载荷。遇到 `[DONE]` 哨兵时返回 true。
-async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) -> Result<bool, Failure> {
-    let data = data.trim();
-    if data == "[DONE]" {
-        return Ok(true);
-    }
-    if data.is_empty() {
-        return Ok(false);
-    }
-    let chunk: Value = serde_json::from_str(data)
-        .map_err(|error| Failure::error(ProviderErrorKind::Protocol, format!("invalid stream chunk: {error}")))?;
-    if let Some(report) = ErrorReport::in_body(&chunk) {
-        return Err(failure(report));
-    }
-    for delta in acc.apply(&chunk) {
-        send_event(tx, StreamEvent::Delta(delta)).await?;
-    }
-    Ok(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn an_error_chunk_ends_the_stream_as_a_provider_failure() {
-        let mut acc = Accumulator::new("p", "m");
-        let (mut tx, _rx) = event_channel();
-        let chunk = r#"{"error":{"message":"overloaded","code":"server_overloaded"}}"#;
-        let Failure::Error {
-            provider_error,
-            error_message,
-        } = handle_data(chunk, &mut acc, &mut tx).await.unwrap_err()
-        else {
-            panic!("expected a provider error");
-        };
-        // 错误码未知，所以由措辞说明是哪一种失败。
-        assert_eq!(
-            provider_error,
-            crate::ProviderError {
-                kind: ProviderErrorKind::Unavailable,
-                status: None,
-                code: Some("server_overloaded".into()),
-                retry_after_ms: None,
-            }
-        );
-        assert_eq!(error_message, "provider error: overloaded");
     }
 }

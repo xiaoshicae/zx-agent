@@ -28,7 +28,7 @@ use crate::http::failure::{ErrorReport, answers_json};
 use crate::http::request::{resolve_api_key, send};
 use crate::http::stream::SseEvents;
 use crate::provider::{EventSender, Failure, end, event_channel, send_event};
-use crate::{EventReceiver, Provider, ProviderErrorKind, Request, StopReason, StreamEvent};
+use crate::{EventReceiver, Provider, Request, StopReason, StreamEvent};
 
 /// Anthropic Messages API 的流式 provider。
 #[derive(Clone)]
@@ -94,8 +94,14 @@ impl AnthropicMessages {
             return Err(failure(ErrorReport::read(response, http).await?));
         }
         let mut events = SseEvents::new(response, http);
-        while let Some(data) = events.next().await? {
-            if handle_data(&data, acc, tx).await? {
+        while let Some(event) = events.next().await? {
+            if let Some(report) = ErrorReport::in_body(&event) {
+                return Err(failure(report));
+            }
+            if let Some(delta) = acc.apply(&event) {
+                send_event(tx, StreamEvent::Delta(delta)).await?;
+            }
+            if event["type"] == "message_stop" {
                 break;
             }
         }
@@ -127,25 +133,4 @@ impl AnthropicMessages {
         }
         send(request, http.idle_timeout).await
     }
-}
-
-/// 应用一个 SSE 载荷。遇到 `message_stop`（响应的结束）或某些同协议服务端用来结尾的 `[DONE]` 时返回
-/// true。
-async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) -> Result<bool, Failure> {
-    let data = data.trim();
-    if data == "[DONE]" {
-        return Ok(true);
-    }
-    if data.is_empty() {
-        return Ok(false);
-    }
-    let event: Value = serde_json::from_str(data)
-        .map_err(|error| Failure::error(ProviderErrorKind::Protocol, format!("invalid stream event: {error}")))?;
-    if let Some(report) = ErrorReport::in_body(&event) {
-        return Err(failure(report));
-    }
-    if let Some(delta) = acc.apply(&event) {
-        send_event(tx, StreamEvent::Delta(delta)).await?;
-    }
-    Ok(event["type"] == "message_stop")
 }
