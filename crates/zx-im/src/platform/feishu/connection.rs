@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use super::FeishuChannel;
 use super::frame::Frame;
-use crate::platform::{Keepalive, MAX_INTERVAL, Socket, next_message, open_socket};
+use crate::platform::socket::{Keepalive, MAX_INTERVAL, Socket, next_message, open_socket};
 use crate::{ImError, Inlet};
 
 /// 长连接所有错误的前缀。

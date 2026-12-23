@@ -32,9 +32,11 @@ use zx_util::sync::lock;
 use self::api::CallError;
 use self::connection::{ClientConfig, PREFIX};
 use self::events::{button, card, card_request, markdown, resolution, text_content};
+use super::rate_limit::Pacer;
+use super::socket::Backoff;
 use super::{
-    ApiBase, Backoff, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, FEISHU, MAX_TEXT_CHARS, Pacer, PlatformFactory,
-    PlatformInput, address, expanded_section, http_client, split_text,
+    ApiBase, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, FEISHU, MAX_TEXT_CHARS, PlatformFactory, PlatformInput, address,
+    expanded_section, http_client, split_text,
 };
 use crate::{
     Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet, MessageId, MessageRef, Post,

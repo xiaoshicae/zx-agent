@@ -7,7 +7,7 @@ use tokio_tungstenite::tungstenite::{self, Bytes, Message};
 
 use super::SlackChannel;
 use super::events::{Me, decisions, message};
-use crate::platform::{Keepalive, Socket, next_message, open_socket};
+use crate::platform::socket::{Keepalive, Socket, next_message, open_socket};
 use crate::{ImError, Inlet};
 
 impl SlackChannel {

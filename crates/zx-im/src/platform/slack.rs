@@ -23,9 +23,11 @@ use zx_ai::Proxy;
 
 use self::api::CallError;
 use self::events::{Me, button, card_request, escape, history, resolution, section, split};
+use super::rate_limit::{Pacer, RATE_LIMIT_RETRIES};
+use super::socket::Backoff;
 use super::{
-    ApiBase, Backoff, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, MAX_TEXT_CHARS, Pacer, PlatformFactory, PlatformInput,
-    RATE_LIMIT_RETRIES, SLACK, body_within, content_type_is, expanded_section, http_client,
+    ApiBase, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, MAX_TEXT_CHARS, PlatformFactory, PlatformInput, SLACK, body_within,
+    content_type_is, expanded_section, http_client,
 };
 use crate::{
     Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet, MessageRef, Post,

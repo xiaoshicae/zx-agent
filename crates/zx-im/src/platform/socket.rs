@@ -1,19 +1,26 @@
-//! 打开平台投递事件所用的 WebSocket：直连，或者在给定的代理把它的地址路由到某个 HTTP 代理时，
-//! 经该代理用 `CONNECT`（RFC 9110，第 9.3.6 节）打开的隧道。`wss://` 的 TLS 在隧道内运行，
-//! 与平台端到端加密。环境中的代理是给 HTTP 客户端用的：没有自己的代理时，WebSocket 一如既往地直连。
+//! 平台投递事件所用的 WebSocket：打开它（[`open_socket`]）；读取它，用 ping 保活，静默太久就算断开
+//! （[`next_message`]）；连不上时等多久再试（[`Backoff`]）。
+//!
+//! 连接直接打开；给定的代理把地址路由到某个 HTTP 代理时，经该代理用 `CONNECT`（RFC 9110，第 9.3.6 节）
+//! 打开隧道，`wss://` 的 TLS 在隧道内运行，与平台端到端加密。环境中的代理是给 HTTP 客户端用的：
+//! 没有自己的代理时，WebSocket 一如既往地直连。
 
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::{Request, Response};
-use tokio_tungstenite::tungstenite::{self, Error};
+use tokio_tungstenite::tungstenite::{self, Error, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use zx_ai::{Proxies, Proxy};
 
-use super::Socket;
+/// 平台投递事件所用的连接：WebSocket，`wss://` 时带 TLS。
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// 代理对 `CONNECT` 回应的最大字节数：一个状态行加几个头部。
 const MAX_ANSWER_BYTES: usize = 8 * 1024;
@@ -156,6 +163,103 @@ fn not_opened(reason: impl Into<String>) -> Error {
     tungstenite::Error::Io(std::io::Error::other(reason.into()))
 }
 
+/// 连接平台失败后的等待：从一秒到一分钟，每次失败都让下一次加倍。
+pub(super) struct Backoff(Duration);
+
+impl Backoff {
+    const MIN: Duration = Duration::from_secs(1);
+    const MAX: Duration = Duration::from_secs(60);
+
+    /// 这次失败后的等待。
+    pub(super) fn next(&mut self) -> Duration {
+        let next = (self.0 * 2).min(Self::MAX);
+        std::mem::replace(&mut self.0, next)
+    }
+}
+
+impl Default for Backoff {
+    /// 连接成功之后也重新从这里开始。
+    fn default() -> Self {
+        Self(Self::MIN)
+    }
+}
+
+/// 接受的 ping 间隔以及服务端给出的重连间隔的上限，使错误的值既不能停掉 ping、
+/// 让断开的连接隐藏几小时，也不能把重连推迟好几天。
+pub(super) const MAX_INTERVAL: Duration = Duration::from_secs(3600);
+
+/// 连接的保活：隔多久 ping 一次，静默多久就放弃它。两者都由间隔推出，所以平台在连接期间改了间隔，
+/// 两者一起跟着变。
+pub(super) struct Keepalive {
+    /// 两次 ping 之间的时长，不超过 [`MAX_INTERVAL`]，所以由它推出的时间不会溢出。
+    pub(super) interval: Duration,
+    /// 上一次 ping 的时间；第一次立即进行，在那之前为 `None`。
+    pinged: Option<Instant>,
+    /// 上一帧到达的时间。
+    heard: Instant,
+}
+
+impl Keepalive {
+    /// 加在两倍 ping 间隔上的余量：回应可能晚到几秒。最多等于间隔本身，这样短间隔（如测试所用）
+    /// 不会为断开的连接等上好几秒。
+    const MARGIN: Duration = Duration::from_secs(5);
+
+    /// 每隔 `interval` ping 一次，第一次立即进行；连接此刻算作存活。
+    pub(super) fn new(interval: Duration) -> Self {
+        Self {
+            interval: interval.min(MAX_INTERVAL),
+            pinged: None,
+            heard: Instant::now(),
+        }
+    }
+
+    /// 下次 ping 的时间。
+    fn next_ping(&self) -> Instant {
+        self.pinged.map_or(self.heard, |pinged| pinged + self.interval)
+    }
+
+    /// 静默多久算连接已断。
+    fn silence(&self) -> Duration {
+        self.interval * 2 + Self::MARGIN.min(self.interval)
+    }
+
+    /// 连接算作已断的时间，除非在此之前收到一帧。
+    fn given_up(&self) -> Instant {
+        self.heard + self.silence()
+    }
+}
+
+/// `socket` 上的下一条消息（由 `keepalive` 维持连接）：数据、控制帧或平台的关闭帧。每当 `keepalive`
+/// 要求时就发出 `ping`；任何消息都算存活的迹象。
+///
+/// `Err` 说明连接为什么断了：它失败、没有关闭帧就结束、ping 发不出去，或者静默太久，连 ping 的回应也没有。
+/// 每次 ping 都克隆 `ping`；其负载是共享的，不会复制。
+pub(super) async fn next_message(
+    socket: &mut Socket,
+    keepalive: &mut Keepalive,
+    ping: &Message,
+) -> Result<Message, String> {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(keepalive.next_ping()) => {
+                let sent = socket.send(ping.clone()).await;
+                sent.map_err(|error| format!("cannot send a ping: {error}"))?;
+                keepalive.pinged = Some(Instant::now());
+            }
+            () = tokio::time::sleep_until(keepalive.given_up()) => {
+                return Err(format!("silent for {:?}", keepalive.silence()));
+            }
+            message = socket.next() => {
+                keepalive.heard = Instant::now();
+                return match message {
+                    Some(message) => message.map_err(|error| format!("cannot read: {error}")),
+                    None => Err("it ended without a close frame".into()),
+                };
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::net::TcpListener;
@@ -226,5 +330,47 @@ mod tests {
         // 后面没有两个十六进制数字的 `%` 代表它自己。
         assert_eq!(unescaped("100%+1%2"), b"100%+1%2");
         assert_eq!(unescaped("p%40ss%2F"), b"p@ss/");
+    }
+
+    #[test]
+    fn a_backoff_doubles_up_to_the_longest_wait() {
+        let mut backoff = Backoff::default();
+        let waits: Vec<u64> = (0..8).map(|_| backoff.next().as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
+    }
+
+    #[test]
+    fn a_keepalive_pings_at_once() {
+        let before = Instant::now();
+        let keepalive = Keepalive::new(Duration::from_secs(10));
+        assert!(keepalive.next_ping() <= Instant::now());
+        assert!(keepalive.given_up() >= before + Duration::from_secs(25));
+    }
+
+    #[test]
+    fn a_new_ping_interval_counts_from_the_last_ping_and_moves_when_the_connection_is_given_up() {
+        let now = Instant::now();
+        let mut keepalive = Keepalive {
+            interval: Duration::from_secs(10),
+            pinged: Some(now),
+            heard: now,
+        };
+        keepalive.interval = Duration::from_secs(120);
+        assert_eq!(keepalive.next_ping(), now + Duration::from_secs(120));
+        // 晚于下次 ping：否则平台还没机会回应，好连接就被当成断开。
+        assert_eq!(keepalive.given_up(), now + Duration::from_secs(245));
+    }
+
+    #[test]
+    fn the_silence_margin_shrinks_to_a_short_interval() {
+        assert_eq!(Keepalive::new(Duration::from_secs(3)).silence(), Duration::from_secs(9));
+    }
+
+    #[test]
+    fn a_ping_interval_is_capped() {
+        assert_eq!(
+            Keepalive::new(Duration::MAX).silence(),
+            MAX_INTERVAL * 2 + Keepalive::MARGIN
+        );
     }
 }

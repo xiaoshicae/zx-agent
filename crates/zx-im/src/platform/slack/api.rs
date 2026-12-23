@@ -5,7 +5,8 @@ use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use serde_json::{Value, json};
 
 use super::{HISTORY_PAGE_MESSAGES, SETUP_ERRORS, SlackChannel};
-use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, UPLOAD_TIMEOUT, asked_wait};
+use crate::platform::UPLOAD_TIMEOUT;
+use crate::platform::rate_limit::{RATE_LIMIT_RETRIES, RateLimitWaits, asked_wait};
 use crate::{Attachment, Destination, ImError, MessageId, MessageRef, ThreadId};
 
 impl SlackChannel {
