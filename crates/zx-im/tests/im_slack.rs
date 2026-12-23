@@ -12,7 +12,7 @@ use zx_ai::{Proxies, Proxy};
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, ImChannel, ImError, ImageRef,
-    Inbound, MessageId, MessageRef, Post, Replacement, Said, SlackChannel, SlackConfig, UserId,
+    Inbound, MessageId, MessageRef, Post, Replacement, Said, SenderKind, SlackChannel, SlackConfig, UserId,
 };
 use zx_testing::WAIT;
 use zx_testing::fake_proxy::FakeProxy;
@@ -93,6 +93,21 @@ fn said(ts: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, te
         chat_kind,
         addressee,
         sender: UserId("U1".into()),
+        sender_kind: SenderKind::Person,
+        text: text.into(),
+        images: Vec::new(),
+    }
+}
+
+/// 机器人 `sender` 在频道 C1 的 `at` 发出的消息 `ts`，发给 `addressee`。
+fn said_by_bot(sender: &str, ts: &str, at: Destination, addressee: Addressee, text: &str) -> Inbound {
+    Inbound::Message {
+        id: MessageId(ts.into()),
+        at,
+        chat_kind: ChatKind::Group,
+        addressee,
+        sender: UserId(sender.into()),
+        sender_kind: SenderKind::Bot,
         text: text.into(),
         images: Vec::new(),
     }
@@ -408,6 +423,39 @@ async fn long_text_continues_in_the_thread_of_its_first_part() {
     for call in &calls[1..] {
         assert_eq!(call.body["thread_ts"], json!(posted.id.0));
     }
+}
+
+#[tokio::test]
+async fn a_mentioned_user_is_named_first_and_the_text_mentions_nobody_else() {
+    let slack = FakeSlack::start().await;
+    let channel = channel(&slack);
+    channel
+        .mention(&at("C1", Some("6.1")), &UserId("U2".into()), "ask <@U3> if a < b")
+        .await
+        .unwrap();
+    let posts = slack.calls("chat.postMessage");
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(
+        posts[0].body,
+        json!({"channel": "C1", "thread_ts": "6.1", "text": "<@U2> ask &lt;@U3&gt; if a &lt; b"})
+    );
+}
+
+#[tokio::test]
+async fn a_long_text_mentions_the_user_only_in_its_last_message() {
+    let slack = FakeSlack::start().await;
+    let channel = channel(&slack);
+    channel
+        .mention(&at("C1", Some("6.1")), &UserId("U2".into()), &"x".repeat(4000 + 10))
+        .await
+        .unwrap();
+    let posts = slack.calls("chat.postMessage");
+    let texts: Vec<&str> = posts.iter().map(|call| call.body["text"].as_str().unwrap()).collect();
+    assert_eq!(texts.len(), 2);
+    let last = texts[1].strip_prefix("<@U2> ").expect(texts[1]);
+    assert_eq!(texts[0].len() + last.len(), 4000 + 10);
+    assert!(!texts[0].contains('@') && texts.iter().all(|text| text.len() <= 4000));
+    assert!(posts.iter().all(|call| call.body["thread_ts"] == json!("6.1")));
 }
 
 #[tokio::test]
@@ -739,7 +787,7 @@ async fn a_thread_reply_also_sent_to_the_channel_is_passed_on() {
 }
 
 #[tokio::test]
-async fn another_bots_reply_in_a_thread_is_heard_and_starts_nothing() {
+async fn what_another_bot_writes_in_a_channel_is_passed_on_as_a_bots() {
     let mut slack = FakeSlack::start().await;
     let mut running = run_channel(channel(&slack), WAIT);
     let mut socket = slack.socket().await;
@@ -751,10 +799,10 @@ async fn another_bots_reply_in_a_thread_is_heard_and_starts_nothing() {
         event(&message)
     };
     let frames = [
-        // 集成发的消息没有用户，可能提到机器人：它会被听到，但不回答。
+        // 集成发的消息没有用户，以它的机器人 ID 称呼。
         by_bot(
             "9.1",
-            json!({"subtype": "bot_message", "bot_id": "B9", "text": "<@UBOT> resolved", "thread_ts": "9.0"}),
+            json!({"subtype": "bot_message", "bot_id": "B9", "text": "resolved", "thread_ts": "9.0"}),
         ),
         // 机器人自己发的消息，按 Slack 发回的样子，带用户与不带用户的都有。
         by_bot(
@@ -765,12 +813,17 @@ async fn another_bots_reply_in_a_thread_is_heard_and_starts_nothing() {
             "9.3",
             json!({"user": "UBOT", "bot_id": "BBOT", "text": "mine too", "thread_ts": "9.0"}),
         ),
-        // 在线程之外，机器人发的消息不会开始对话，即使 @ 了也不会，私聊里也不会。
+        // 应用的机器人有用户，它 @ 本机器人与人 @ 一样；私聊里不接收机器人的消息。
         event(
-            &json!({"type": "app_mention", "user": "UB9", "bot_id": "B9", "text": "<@UBOT> wake up", "ts": "9.4", "channel": "C1"}),
+            &json!({"type": "app_mention", "user": "UB9", "bot_id": "B9", "text": "<@UBOT> please review", "ts": "9.4", "thread_ts": "9.0", "channel": "C1"}),
         ),
         direct("9.5", json!({"bot_id": "B9"})),
-        channel_message("9.6", Some("9.0"), "anyone?"),
+        // 没有 `app_mention` 事件时，从正文认出 @。
+        by_bot(
+            "9.6",
+            json!({"user": "UB9", "bot_id": "B9", "text": "<@UBOT> and the tests", "thread_ts": "9.0"}),
+        ),
+        channel_message("9.7", Some("9.0"), "anyone?"),
     ];
     for (n, frame) in frames.iter().enumerate() {
         socket.send(envelope(&format!("e{n}"), "events_api", frame)).await;
@@ -778,19 +831,19 @@ async fn another_bots_reply_in_a_thread_is_heard_and_starts_nothing() {
     let at = at("C1", Some("9.0"));
     assert_eq!(
         running.next().await,
-        Inbound::Message {
-            id: MessageId("9.1".into()),
-            at: at.clone(),
-            chat_kind: ChatKind::Group,
-            addressee: Addressee::Others,
-            sender: UserId("B9".into()),
-            text: "resolved".into(),
-            images: Vec::new(),
-        }
+        said_by_bot("B9", "9.1", at.clone(), Addressee::Nobody, "resolved")
     );
     assert_eq!(
         running.next().await,
-        said("9.6", at, ChatKind::Group, Addressee::Nobody, "anyone?")
+        said_by_bot("UB9", "9.4", at.clone(), Addressee::Bot, "please review")
+    );
+    assert_eq!(
+        running.next().await,
+        said_by_bot("UB9", "9.6", at.clone(), Addressee::Bot, "and the tests")
+    );
+    assert_eq!(
+        running.next().await,
+        said("9.7", at, ChatKind::Group, Addressee::Nobody, "anyone?")
     );
     running.stop().await.unwrap();
 }

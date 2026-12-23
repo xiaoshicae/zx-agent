@@ -7,12 +7,14 @@
 //! 作为下一次回答的上下文。
 //!
 //! - `input`：有界的消息接纳，以及记录听到的上下文
+//! - `turn`：下一次运行回答什么：人的消息，或者同伴的一条，以及同伴往来的上限
 //! - `commands`：`/cancel`、`/new` 与 `/compact`
 //! - `cards`：审批卡片，从发出到关闭
 
 mod cards;
 mod commands;
 mod input;
+mod turn;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -28,13 +30,16 @@ use zx_core::transcript::CustomMessage;
 
 use self::cards::Card;
 pub(super) use self::commands::Command;
+use self::turn::Turn;
 use super::admission::{InputBudget, InputPermit};
-use super::outlet::{Asked, Finished, Opened, Outlet, Status};
+use super::outlet::{Finished, Opened, Outlet, Status};
+use super::peers::Asker;
 use super::progress::RunUpdate;
 use super::received::Receipt;
 use super::render::{Ending, ending_of};
+use super::talk::Asked;
 use super::{ServerEvent, SessionKey, Shared};
-use crate::{Addressee, ApprovalId, Choice, ImChannel, ImageRef, MessageRef, UserId};
+use crate::{Addressee, ApprovalId, Choice, ImChannel, ImageRef, MessageRef, SenderKind, UserId};
 
 /// 等待 worker 处理的运行更新；为什么很少有更新需要等待，见
 /// [`RunEvents`](super::progress::RunEvents)。
@@ -45,6 +50,8 @@ pub(super) struct Incoming {
     /// 消息发在哪里，用于确认。
     pub(super) message: MessageRef,
     pub(super) sender: UserId,
+    pub(super) sender_kind: SenderKind,
+    /// 机器人发的消息中，只有同伴 @ 了本机器人的才算发给它。
     pub(super) addressee: Addressee,
     pub(super) text: String,
     /// 附带的图片，只在机器人回答时才下载。
@@ -120,7 +127,7 @@ pub(super) async fn run(setup: WorkerSetup) {
             // 正在收尾的对话等收件箱关闭，而不是等空闲时间。
             step = step(&mut worker.phase, worker.out.shared.idle, worker.lifecycle) => match step {
                 Step::Slot(slot, waiting) => worker.slot(slot, waiting).await,
-                Step::Ended(ended, running) => worker.ended(ended, running).await,
+                Step::Ended(ended, running) => worker.ended(ended, *running).await,
                 Step::Idle => worker.retire().await,
             },
         }
@@ -187,8 +194,10 @@ struct Running {
     status: Status,
     open: Opened,
     after: AfterRun,
-    /// `/cancel` 或 `/new` 停止运行之后的提问（运行不再接收输入）：它接下来运行，方式由 `after`
-    /// 决定。
+    /// 运行回答的是同伴的提问时，提问的同伴：回答要 @ 它。
+    asker: Option<Asker>,
+    /// 这次运行不接收、接下来运行的提问，方式由 `after` 决定：同伴的消息，以及 `/cancel` 或 `/new`
+    /// 停止运行之后的提问。
     asked: Vec<Asked>,
     /// 工作开始的时间，用于这次运行的记录。
     started: Instant,
@@ -224,8 +233,8 @@ impl Phase {
 enum Step {
     /// 等待中的输入拿到了运行名额，或名额已关闭。
     Slot(Result<OwnedSemaphorePermit, AcquireError>, Waiting),
-    /// 工作结束了：结果如何，或它为什么没有给出结果。
-    Ended(Result<Finished, String>, Running),
+    /// 工作结束了：结果如何，或它为什么没有给出结果。装箱：运行持有的比等待名额时多得多。
+    Ended(Result<Finished, String>, Box<Running>),
     Idle,
 }
 
@@ -259,7 +268,7 @@ async fn step(phase: &mut Phase, idle: Duration, lifecycle: Lifecycle) -> Step {
             let Phase::Running(running) = phase.take() else {
                 unreachable!("the phase that ran the work is still there");
             };
-            Step::Ended(ended, running)
+            Step::Ended(ended, Box::new(running))
         }
     }
 }
@@ -285,7 +294,7 @@ struct Worker {
     lifecycle: Lifecycle,
     phase: Phase,
     cards: Vec<Card>,
-    /// 机器人最近接下其消息的人，前提是此后没有别人说话：这个人的下一条消息即使不 @
+    /// 机器人最近接下其消息的人，前提是此后没有别人说话，同伴不算：这个人的下一条消息即使不 @
     /// 也是发给机器人的。
     answering: Option<UserId>,
     /// 没有回答、也还没写进会话的消息，运行期间由运行代为持有。
@@ -388,13 +397,12 @@ impl Worker {
             }
             Err(OpenFailure::Failed(error)) => return self.out.cannot_open(&error).await,
         };
-        if asked.is_empty() {
+        let Some(Turn { prompt, asker, later }) = Turn::next(&self.out, &open.session, asked).await else {
             self.phase = Phase::idle(Some(open));
             return;
-        }
-        let prompt = Asked::joined(asked);
+        };
         let run = self.out.run(&open.session, prompt, &self.updates, self.stop.clone());
-        self.start(open, slot, run).await;
+        self.start(open, slot, run, asker, later).await;
     }
 
     /// 写入了听到的内容的对话会话；若 `open` 仍持有它则不重新打开。打开要等多久，取决于它等的东西：
@@ -412,12 +420,14 @@ impl Worker {
     }
 
     /// 发出工作已开始的消息，然后在单独的任务里做 `work`（一次提问的运行或 `/compact`），
-    /// 该任务持有会话与运行名额直到结束。
+    /// 该任务持有会话与运行名额直到结束。`asker` 是在等它的回答的同伴，`asked` 在它之后运行。
     async fn start(
         &mut self,
         open: Opened,
         slot: OwnedSemaphorePermit,
         work: impl Future<Output = Result<Finished, SessionError>> + Send + 'static,
+        asker: Option<Asker>,
+        asked: Vec<Asked>,
     ) {
         let status = self.out.post_status().await;
         self.phase = Phase::Running(Running {
@@ -426,7 +436,8 @@ impl Worker {
             status,
             open,
             after: AfterRun::Continue,
-            asked: Vec::new(),
+            asker,
+            asked,
             started: Instant::now(),
         });
     }
@@ -439,14 +450,14 @@ impl Worker {
     }
 
     /// 用 `answer` 替换状态消息：它是模型在运行转去处理插话之前完成的回答；
-    /// 然后为接下来的工作发一条新的状态消息。
+    /// 然后为接下来的工作发一条新的状态消息。提问的同伴等的是运行结束时的回答，这里不 @ 它。
     async fn answered(&mut self, answer: String) {
         // 更新在发出它的运行结束之前就会读到，所以运行仍在继续。
         let Phase::Running(running) = &mut self.phase else {
             return;
         };
         let status = std::mem::replace(&mut running.status, Status::Missing);
-        self.out.end(Ending::Answer(answer), status).await;
+        self.out.end(Ending::Answer(answer), status, None).await;
         running.status = self.out.post_status().await;
     }
 
@@ -476,6 +487,7 @@ impl Worker {
             status,
             open,
             after,
+            asker,
             asked,
             started,
             ..
@@ -495,7 +507,10 @@ impl Worker {
         } else {
             ending_of(ended, self.out.replies())
         };
-        self.out.end(ending, status).await;
+        let asker = asker.filter(|asker| !asker.mentioned_in(&open.session));
+        self.out
+            .end(ending, status, asker.as_ref().map(|asker| &asker.user))
+            .await;
         let (open, leftover) = self.leftover(open);
         if self.lifecycle.closing() {
             // 正在停机的服务器不再写入：没写入的提问或听到的内容留在 backlog 里，等下次启动。
@@ -514,7 +529,7 @@ impl Worker {
                 (open, Vec::new())
             }
         };
-        // 运行停止期间的提问，在它留下的内容之后运行。
+        // 运行不接收的提问，在它留下的内容之后运行。
         let asked: Vec<Asked> = leftover.into_iter().chain(asked).collect();
         if asked.is_empty() {
             self.phase = Phase::idle(open);

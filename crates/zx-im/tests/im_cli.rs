@@ -1,6 +1,7 @@
 //! 程序 `zx-im`：配置错误、开始服务前连接的 MCP 服务器，以及对接假 Slack 与假模型的完整流程：@
 //! 机器人、审批卡片及其点击、隐藏与脱敏的 Slack token、会话文件、操作日志、停机、
-//! 被杀后的重启（状态消息被替换，尚未处理的消息得到回答），以及聊天自己的 agent。
+//! 被杀后的重启（状态消息被替换，尚未处理的消息得到回答）、聊天自己的 agent，
+//! 以及两个进程的 agent 在一个线程里互相移交工作。
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use zx_testing::fake_mcp::{Era, FakeMcp, tool};
-use zx_testing::fake_slack::{Answer, FakeSlack};
+use zx_testing::fake_slack::{Answer, ApiCall, FakeSlack, Socket};
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{self, Home, fake_model_config, write_agent};
 use zx_testing::{json_lines, stderr, stdout};
@@ -440,6 +441,127 @@ async fn a_chat_with_an_agent_of_its_own_is_answered_by_that_agent() {
     assert!(!system(0).contains(PROD_INSTRUCTIONS), "{}", system(0));
     assert!(system(1).contains(PROD_INSTRUCTIONS), "{}", system(1));
     child.kill().await.unwrap();
+}
+
+/// 一个 agent 自己的 `zx-im` 进程，在 Slack 上是用户 `user`；测试代替 Slack，在两个这样的进程之间转交消息。
+struct AgentProcess {
+    user: &'static str,
+    slack: FakeSlack,
+    socket: Socket,
+    model: MockServer,
+    /// 随它一起结束的进程与它的目录。
+    _child: tokio::process::Child,
+    _dir: tempfile::TempDir,
+}
+
+/// 两个 agent 所在的线程，由人的第一条消息开始。
+const SHARED_THREAD: &str = "1700000001.000100";
+
+impl AgentProcess {
+    /// 以 `user` 的身份服务 C1、同伴是用户为 `peer` 的 `name`、模型按 `replies` 回答的进程。
+    async fn start(user: &'static str, (peer, name): (&str, &str), replies: Vec<Reply>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let model = MockServer::start(replies).await;
+        let mut slack = FakeSlack::start().await;
+        slack.script(
+            "auth.test",
+            vec![Answer::Json(
+                json!({"ok": true, "user_id": user, "bot_id": format!("B{user}")}),
+            )],
+        );
+        let served = VALID.replace("[slack]\n", &format!("[slack]\napiBase = \"{}\"\n", slack.api_base));
+        let peers = format!(
+            "\n[[peers]]\nuser = \"slack:{peer}\"\nname = \"{name}\"\ndescription = \"the work of the {name}\"\n"
+        );
+        let config = write_im_config(dir.path(), &format!("{served}{peers}"));
+        let child = im(dir.path(), &config, &model.base_url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let socket = slack.socket().await;
+        Self {
+            user,
+            slack,
+            socket,
+            model,
+            _child: child,
+            _dir: dir,
+        }
+    }
+
+    /// 线程里的消息 `ts` @ 了它：`event` 给出发送者与正文。
+    async fn mentioned(&mut self, ts: &str, mut event: Value) {
+        event["type"] = json!("app_mention");
+        event["channel"] = json!("C1");
+        event["ts"] = json!(ts);
+        if ts != SHARED_THREAD {
+            event["thread_ts"] = json!(SHARED_THREAD);
+        }
+        let payload = json!({"type": "event_callback", "event_id": format!("Ev{ts}"), "event": event});
+        self.socket
+            .send(json!({"envelope_id": ts, "type": "events_api", "payload": payload}))
+            .await;
+        assert_eq!(self.socket.receive().await, json!({"envelope_id": ts}));
+    }
+
+    /// 它发出的第 `count` 条消息的正文，发在共同的线程里。
+    async fn posted(&self, count: usize) -> String {
+        let posts: Vec<ApiCall> = self.slack.wait_for("chat.postMessage", count).await;
+        let body = &posts[count - 1].body;
+        assert_eq!(body["thread_ts"], json!(SHARED_THREAD));
+        body["text"].as_str().unwrap().to_string()
+    }
+
+    /// 它的模型收到的第 `count` 个请求中最后一条用户消息。
+    async fn last_asked(&self, count: usize) -> String {
+        self.model.wait_for_requests(count).await;
+        self.model.requests()[count - 1].user_texts().pop().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn two_agents_hand_work_over_and_back_in_a_thread() {
+    let request = json!({"agent": "reviewer", "message": "please review the branch fix-login"});
+    let mut coder = AgentProcess::start(
+        "UCODER",
+        ("UREVIEWER", "reviewer"),
+        vec![
+            Reply::tool_call("c1", "mention_agent", &request),
+            Reply::text("asked the reviewer"),
+            Reply::text("limited the retries, on fix-login"),
+        ],
+    )
+    .await;
+    let mut reviewer = AgentProcess::start(
+        "UREVIEWER",
+        ("UCODER", "coder"),
+        vec![Reply::text("the retries have no limit")],
+    )
+    .await;
+
+    // 每次运行的第一条消息是状态，之后的才是说给人或对方的。
+    let asked = json!({"user": "U1", "text": "<@UCODER> fix the login, then have it reviewed"});
+    coder.mentioned(SHARED_THREAD, asked).await;
+    let handed_over = coder.posted(2).await;
+    assert_eq!(handed_over, "<@UREVIEWER> please review the branch fix-login");
+    assert_eq!(coder.posted(3).await, "asked the reviewer");
+
+    let by_coder = json!({"user": coder.user, "bot_id": "BUCODER", "text": handed_over});
+    reviewer.mentioned("1700000002.000100", by_coder).await;
+    assert_eq!(
+        reviewer.last_asked(1).await,
+        "coder: please review the branch fix-login"
+    );
+    let handed_back = reviewer.posted(2).await;
+    assert_eq!(handed_back, "<@UCODER> the retries have no limit");
+
+    // 答复之后是给人的结论，不再 @ 对方。
+    let by_reviewer = json!({"user": reviewer.user, "bot_id": "BUREVIEWER", "text": handed_back});
+    coder.mentioned("1700000003.000100", by_reviewer).await;
+    assert_eq!(coder.last_asked(3).await, "reviewer: the retries have no limit");
+    assert_eq!(coder.posted(5).await, "limited the retries, on fix-login");
 }
 
 /// 操作日志 `log` 中下一行 `type` 为 `kind` 的记录。

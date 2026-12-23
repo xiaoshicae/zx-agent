@@ -7,7 +7,7 @@
 //! - `log`：stdout 上的操作日志
 //! - `reload`：收到 SIGHUP 时重读 im.toml 的名单（仅 Unix）
 //! - `scheduler`：im.toml 的定时任务，各自向服务端请求开始它的对话
-//! - `send_file`：每个会话里把文件发到其对话中的工具
+//! - `session_tools`：每个对话的会话自己的工具：把文件发到对话中，以及 @ 其他 agent
 //! - `stores`：会话与程序的各存储放在哪里，一个目录或 Postgres
 
 mod args;
@@ -16,7 +16,7 @@ mod log;
 #[cfg(unix)]
 mod reload;
 mod scheduler;
-mod send_file;
+mod session_tools;
 mod stores;
 
 use std::collections::{HashMap, HashSet};
@@ -40,7 +40,7 @@ use zx_util::stdio::eprint_line;
 pub(crate) use self::args::Args;
 use self::config_file::{ConfigFile, OwnChat, ServerSections, read_file, server_config};
 use self::log::{Log, failure_log};
-use self::send_file::SendFiles;
+use self::session_tools::ConversationTools;
 use self::stores::{LeadLost, Leadership, Stores};
 use crate::platform::{PlatformFactory, PlatformInput};
 use crate::server::{CONVERSATION, CONVERSATION_SECTION};
@@ -153,6 +153,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         served_chats,
         approvers,
         chats,
+        peers,
         daily,
         schedules,
         sessions,
@@ -182,7 +183,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 customizations,
                 credentials,
                 telemetry.map(Telemetry::hook),
-                &channels,
+                ConversationTools::new(&channels, peers.clone()),
             );
             priced_for_daily_cost(&app, daily, &chats)?;
             // 一个对话的会话是存放处中带着它的标签的那些。聊天自己的设置在这里构建进服务端，
@@ -194,6 +195,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 backlog,
                 usage_store,
                 chats: built_chats,
+                peers,
                 daily,
                 ..server_config(&file.limits, file.replies, served_chats, approvers)
             };
@@ -232,13 +234,13 @@ async fn connect(overrides: Overrides) -> Result<Application> {
 
 /// 加上宿主部件（由 `customizations` 按顺序给出）、再加上程序自己部件的 `app`：平台与 im.toml 的
 /// `credentials`，与宿主的凭据一样被隐藏和脱敏；`traces` 导出；说明回答如何送达人的提示词段落；
-/// 以及每个会话里的 `send_file`，它发到 `channels` 中该对话所在的通道上。
+/// 以及每个对话的会话自己的工具 `tools`。
 fn assemble(
     app: Application,
     customizations: Vec<Customization>,
     credentials: Credentials,
     traces: Option<TraceHook>,
-    channels: &[Arc<dyn ImChannel>],
+    tools: ConversationTools,
 ) -> Application {
     customizations
         .into_iter()
@@ -246,7 +248,7 @@ fn assemble(
         .add_credentials(credentials)
         .set_traces(traces)
         .add_prompt_section(CONVERSATION_SECTION, CONVERSATION)
-        .add_session_tools(Arc::new(SendFiles::new(channels)))
+        .add_session_tools(Arc::new(tools))
 }
 
 /// `error`；没有给出模型时，改为说明给出模型的方式：`--model` 优先于应用读取的 `ZX_MODEL`，

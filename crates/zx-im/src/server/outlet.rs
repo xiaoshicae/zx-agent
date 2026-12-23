@@ -1,4 +1,4 @@
-//! 对话往哪里发消息和报告、服务期间持有的会话，以及模型如何读取人们在那里说的话。
+//! 对话往哪里发消息和报告，以及服务期间持有的会话。
 
 use std::sync::Arc;
 
@@ -10,19 +10,18 @@ use zx_app::shutdown::next_event;
 use zx_core::events::{RunOutcome, RunReport};
 use zx_core::input::{Input, PendingInput};
 use zx_core::session::SessionError;
-use zx_core::transcript::{CustomMessage, CustomType, TranscriptQuery};
+use zx_core::transcript::{CustomMessage, TranscriptQuery};
 use zx_core::{Agent, Session, SessionOptions, compaction};
 
 use super::progress::{RunEvents, RunUpdate};
 use super::render::Ending;
+use super::talk::{Asked, said, unusable};
 use super::{Replies, RunEnd, RunRecord, SessionKey, Shared, timed};
 use crate::{Addressee, Attachment, Destination, ImChannel, ImageRef, MessageRef, Post, Replacement, Said, UserId};
 
 /// 对话第一次回答之前读取的消息数，来自机器人第一次被 @ 的线程，或它被 @ 的聊天：足以跟上讨论，
 /// 又少到不会挤占上下文。
 const HISTORY_MESSAGES: usize = 50;
-/// 记录人们所说、机器人未回答的内容的自定义消息的类型。
-const SAID_TYPE: &str = "im_message";
 /// 太长、不适合以消息阅读的回答所发出的文件名。
 const ANSWER_FILE: &str = "answer.md";
 /// 模型能看到的单条消息中的图片最多几张：几张截图，同时携带它们的请求（每张图片最大 4.5 MiB）
@@ -80,40 +79,6 @@ impl Opened {
                 Input::Custom(_) => None,
             })
             .collect()
-    }
-}
-
-/// 一个人问机器人的内容：模型读到的文本，以及发送人。
-pub(super) struct Asked(pub(super) PendingInput);
-
-impl Asked {
-    /// 把几条消息合成一个提示词，带上所有图片，并持有每条消息原本持有的东西，直到会话记录下它；
-    /// 回答是给最后一条消息的发送人的。
-    pub(super) fn joined(asked: Vec<Self>) -> PendingInput {
-        let mut texts = Vec::with_capacity(asked.len());
-        let mut images = Vec::new();
-        let mut actor = None;
-        let mut holds = Vec::with_capacity(asked.len());
-        for Asked(pending) in asked {
-            let (input, hold) = pending.into_parts();
-            if let Input::User {
-                text,
-                images: sent,
-                actor: sender,
-            } = input
-            {
-                texts.push(text);
-                images.extend(sent);
-                actor = sender;
-            }
-            holds.extend(hold);
-        }
-        let prompt = Input::User {
-            text: texts.join("\n\n"),
-            images,
-            actor,
-        };
-        PendingInput::held(prompt, holds)
     }
 }
 
@@ -259,7 +224,7 @@ impl Outlet {
         };
         let opened = self.create().await?;
         for content in earlier {
-            if let Err(error) = opened.session.append_custom_message(said(content)).await {
+            if let Err(error) = opened.session.append_custom_message(said(content, None)).await {
                 self.failed(format!("cannot record the thread: {error}"));
                 break;
             }
@@ -384,24 +349,41 @@ impl Outlet {
         }
     }
 
-    /// 把 `ending` 放到状态所在的位置；若是回答且状态已被卡片盖住，则放到卡片下面；
-    /// 没有发过状态时单独发出。
-    pub(super) async fn end(&self, ending: Ending, status: Status) {
+    /// 把 `ending` 放到状态所在的位置；若是回答，且状态已被卡片盖住，或对话里可能有同伴，
+    /// 则另发在下面：同伴听不到对消息的改动。没有发过状态时单独发出。
+    ///
+    /// 回答同伴 `asker` 的提问时 @ 它，不管多长都以文本发出，因为它打不开附件。
+    pub(super) async fn end(&self, ending: Ending, status: Status, asker: Option<&UserId>) {
+        let long = |answer: &str| answer.chars().count() > self.shared.long_answer_chars.get();
         let ending = match ending {
-            Ending::Answer(answer) if answer.chars().count() > self.shared.long_answer_chars.get() => {
-                self.attach(answer).await
-            }
+            Ending::Answer(answer) if asker.is_none() && long(&answer) => self.attach(answer).await,
             ending => ending,
         };
+        let below = asker.is_some() || self.among_peers() || matches!(status, Status::Covered(_));
         match (ending, status) {
-            (Ending::Answer(answer), Status::Covered(posted)) => self.answer_below(answer, posted).await,
+            (Ending::Answer(answer), Status::Latest(posted) | Status::Covered(posted)) if below => {
+                self.answer_below(answer, posted, asker).await;
+            }
             (Ending::Answer(text) | Ending::Notice(text), Status::Latest(posted) | Status::Covered(posted)) => {
                 self.replace_status(text, posted).await;
             }
-            (Ending::Answer(text) | Ending::Notice(text), Status::Missing) => {
+            (Ending::Answer(answer), Status::Missing) => {
+                self.post_answer(&answer, asker).await;
+            }
+            (Ending::Notice(text), Status::Missing) => {
                 self.post(text).await;
             }
         }
+    }
+
+    /// 对话里可能有同伴：它是一个线程，所在的平台上有同伴。
+    fn among_peers(&self) -> bool {
+        self.key.thread.is_some() && self.shared.has_peers(&self.key.platform)
+    }
+
+    /// `user` 是不是本对话所在平台上的同伴。
+    pub(super) fn is_peer(&self, user: &str) -> bool {
+        self.shared.is_peer(&self.key.platform, user)
     }
 
     /// 把太长、不适合以消息阅读的 `answer` 以 Markdown 文件发出：
@@ -434,24 +416,38 @@ impl Outlet {
         }
     }
 
-    /// 把 `answer` 发在盖住状态 `posted` 的内容下面，并让状态说明这一点。回答发不出时改为替换状态。
-    async fn answer_below(&self, answer: String, posted: MessageRef) {
+    /// 把 `answer` 另发在状态 `posted` 与其后的内容下面，并让状态说明这一点。回答发不出时改为替换状态。
+    async fn answer_below(&self, answer: String, posted: MessageRef, asker: Option<&UserId>) {
         // 先忘掉，同 `replace_status`。
         self.shared.forget_status(&self.key, &posted).await;
-        let message = Post::Text(answer);
-        let text = if self.send(&message).await.is_some() {
+        let text = if self.post_answer(&answer, asker).await {
             self.replies().answer_below.clone()
-        } else if let Post::Text(answer) = message {
+        } else {
             // 没发出：回答占据状态的位置，在卡片上面，总比哪里都没有好。
             answer
-        } else {
-            unreachable!("the answer is posted as text");
         };
         self.replace(&posted, &Replacement::Text(text)).await;
     }
 
+    /// 单独发出 `answer`，回答同伴 `asker` 的提问时 @ 它；没有发出时为 false。失败会报告给运维人员。
+    async fn post_answer(&self, answer: &str, asker: Option<&UserId>) -> bool {
+        let Some(asker) = asker else {
+            return self.post(answer.to_string()).await.is_some();
+        };
+        let act = format!("mention {asker}");
+        let mention = self.channel.mention(&self.to, asker, answer);
+        self.shared.bounded(Some(&self.key), &act, mention).await.is_some()
+    }
+
     pub(super) fn failed(&self, error: String) {
         self.shared.failed(Some(&self.key), error);
+    }
+
+    /// 把听到的 `message` 写进 `session`；写不进时告诉运维人员。
+    pub(super) async fn record(&self, session: &Session, message: CustomMessage) {
+        if let Err(error) = session.append_custom_message(message).await {
+            self.failed(format!("cannot record a message: {error}"));
+        }
     }
 
     /// 模型读到的 `text`：在群里前面加上发送人的名字，因为那里有好几个人说话。
@@ -551,37 +547,4 @@ fn since_last_mention(mut history: Vec<Said>) -> Vec<Said> {
         history.drain(..=last);
     }
     history
-}
-
-/// 模型看不到 `image` 时读到的关于它的内容，以及原因。
-fn unusable(image: &ImageRef, reason: &str) -> String {
-    format!("[image {} could not be used: {reason}]", image.name)
-}
-
-/// 模型读到的关于 `image` 的内容，该图片附在机器人不回答的消息上，这类消息的图片不取回。
-pub(super) fn unshown(image: &ImageRef) -> String {
-    format!("[image {} not shown]", image.name)
-}
-
-/// `text` 后接 `notes`，每条一行。
-pub(super) fn with_notes(text: &str, notes: &[String]) -> String {
-    if notes.is_empty() {
-        return text.to_string();
-    }
-    let notes = notes.join("\n");
-    if text.is_empty() {
-        notes
-    } else {
-        format!("{text}\n{notes}")
-    }
-}
-
-/// 有人说了话而机器人没有回答，按会话记录的形式：模型在下一个提示词时读到它。
-pub(super) fn said(content: String) -> CustomMessage {
-    CustomMessage {
-        custom_type: CustomType::new(SAID_TYPE).expect("the constant is not blank"),
-        content,
-        display: true,
-        details: None,
-    }
 }

@@ -68,14 +68,14 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 | 要做的事 | 用什么 |
 |---|---|
-| 接入别的聊天平台 | 实现 `ImChannel` 与从 `im.toml` 的段建出它的 `PlatformFactory`，经 `Program::register_platform(名字, factory)` 登记：以这个名字为段名的段交给它，`platform()` 须等于这个名字。段的占位符用 `zx_app::config::expand_table` 展开，凭据经 `BuiltChannel::credentials` 报告 |
+| 接入别的聊天平台 | 实现 `ImChannel` 与从 `im.toml` 的段建出它的 `PlatformFactory`，经 `Program::register_platform(名字, factory)` 登记：以这个名字为段名的段交给它，`platform()` 须等于这个名字。段的占位符用 `zx_app::config::expand_table` 展开，凭据经 `BuiltChannel::credentials` 报告。能与其他机器人往来的平台另实现 `talks_to_bots` 与 `mention` |
 | 给 agent 加工具、钩子、策略、provider 或执行环境 | `Program::customize`：闭包拿到 `Application`，动词同上 |
 | 不等人发消息就开始对话 | `Program::on_triggers` 给出的 `Triggers`：`start(Trigger { .. })` |
 | 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage_store`（`UsageStore`） |
 | 统计运行 | `Server::new` 的 `ServerSink`：每次运行结束收到 `ServerEvent::Ran`（`RunRecord`） |
 
-直接用库的 `Server` 时：`ServerConfig::chats` 给聊天自己的 agent 与审批人（其中的 agent 要把会话存在服务的 agent 的存储里），`Server::new` 核对它并返回 `Result`；每天的上限用 `DailyLimit::new` 构造；换名单用 `Server::access` 给出的 `Access::replace`；触发用 `Server::triggers`。服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
+直接用库的 `Server` 时：`ServerConfig::chats` 给聊天自己的 agent 与审批人（其中的 agent 要把会话存在服务的 agent 的存储里），`Server::new` 核对它并返回 `Result`；`ServerConfig::peers` 给出可以互相 @ 的其他 agent，主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`；每天的上限用 `DailyLimit::new` 构造；换名单用 `Server::access` 给出的 `Access::replace`；触发用 `Server::triggers`。服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
 
 ---
 
-LIBRARY.md · v0.54 · 2026年12月
+LIBRARY.md · v0.55 · 2026年12月

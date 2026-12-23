@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use zx_util::sync::lock;
 
 pub(crate) use self::files::BacklogFiles;
-use crate::{Addressee, ChatId, ChatKind, Destination, ImageRef, Inbound, MessageId, ThreadId, UserId};
+use crate::{Addressee, ChatId, ChatKind, Destination, ImageRef, Inbound, MessageId, SenderKind, ThreadId, UserId};
 
 /// [`MemoryBacklog`] 记住的已处理消息数，用来在它们再次投递时认出来：平台只在很短的时间内重新投递，
 /// 而这个数目远超这段时间里到达的消息。
@@ -153,6 +153,9 @@ struct Record {
     chat_kind: ChatKind,
     addressee: Addressee,
     sender: String,
+    /// 只写出机器人：绝大多数消息是人发的。
+    #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
+    sender_kind: SenderKind,
     text: String,
     /// 附带的图片，存的是平台对它们的称呼而非字节；回答这条消息时由通道去取字节。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -169,6 +172,7 @@ pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, Str
             chat_kind,
             addressee,
             sender,
+            sender_kind,
             text,
             images,
         } => {
@@ -182,6 +186,7 @@ pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, Str
                 chat_kind: *chat_kind,
                 addressee: *addressee,
                 sender: sender.0.clone(),
+                sender_kind: *sender_kind,
                 text: text.clone(),
                 images: images.clone(),
             };
@@ -205,6 +210,7 @@ pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Inbound, String>
         chat_kind: record.chat_kind,
         addressee: record.addressee,
         sender: UserId(record.sender),
+        sender_kind: record.sender_kind,
         text: record.text,
         images: record.images,
     })
@@ -256,6 +262,7 @@ mod tests {
             chat_kind: ChatKind::Group,
             addressee: Addressee::Others,
             sender: UserId("U1".into()),
+            sender_kind: SenderKind::Bot,
             text: "多字节 \"quoted\"".into(),
             images: vec![ImageRef {
                 key: "https://files.slack.com/files-pri/T1-F1/shot.png".into(),
@@ -271,6 +278,7 @@ mod tests {
                 "chatKind": "group",
                 "addressee": "others",
                 "sender": "U1",
+                "senderKind": "bot",
                 "text": "多字节 \"quoted\"",
                 "images": [{"key": "https://files.slack.com/files-pri/T1-F1/shot.png", "name": "shot.png"}],
             })
@@ -284,11 +292,23 @@ mod tests {
     }
 
     #[test]
-    fn a_record_kept_before_images_were_is_a_message_without_any() {
+    fn the_record_of_a_person_s_message_without_images_names_neither() {
+        // 早先的版本写的就是这样的记录。
         let record = r#"{"thread":null,"chatKind":"direct","addressee":"bot","sender":"U1","text":"hi"}"#;
-        let Ok(Inbound::Message { images, text, .. }) = message(&key("m1"), record) else {
+        let event = message(&key("m1"), record).unwrap();
+        let Inbound::Message {
+            images,
+            sender_kind,
+            text,
+            ..
+        } = &event
+        else {
             panic!("the record is a message");
         };
-        assert_eq!((text.as_str(), images.len()), ("hi", 0));
+        assert_eq!(
+            (text.as_str(), images.len(), *sender_kind),
+            ("hi", 0, SenderKind::Person)
+        );
+        assert_eq!(super::record("slack", &event), Some((key("m1"), record.to_string())));
     }
 }

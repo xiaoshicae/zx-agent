@@ -1,7 +1,5 @@
-//! `send_file`：每个 IM 会话里把文件发到其对话中的工具，就像人发附件一样。每个会话有自己的一个，
-//! 对应其标签指定的对话。
+//! `send_file`：把文件发到会话所在对话中的工具，就像人发附件一样。
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,58 +8,21 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zx_ai::ToolDef;
-use zx_app::SessionTools;
 use zx_app::builtin::tools::{parse_args, unless_cancelled};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
-use zx_core::transcript::TranscriptHeader;
 
-use crate::{Attachment, Destination, ImChannel, SessionKey};
+use crate::{Attachment, Destination, ImChannel};
 
-const SEND_FILE: &str = "send_file";
+pub(super) const SEND_FILE: &str = "send_file";
 /// 发出的文件的最大大小：在两个平台都接受的范围内（飞书：每个文件 30 MB）。
 const MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
 /// 一次发送最多用多久，包括上传：大文件走慢速链路的情况。
 const POST_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 为某个通道上对话的每个会话制作 `send_file`，按平台区分。
-pub(super) struct SendFiles {
-    channels: HashMap<String, Arc<dyn ImChannel>>,
-}
-
-impl SendFiles {
-    pub(super) fn new(channels: &[Arc<dyn ImChannel>]) -> Self {
-        let channels = channels
-            .iter()
-            .map(|channel| (channel.platform().to_string(), Arc::clone(channel)))
-            .collect();
-        Self { channels }
-    }
-}
-
-impl SessionTools for SendFiles {
-    fn names(&self) -> Vec<String> {
-        vec![SEND_FILE.into()]
-    }
-
-    /// 某个通道上对话的会话所用的 `send_file`；其他会话没有。
-    fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
-        let Some(key) = SessionKey::of_labels(&header.labels) else {
-            return Vec::new();
-        };
-        let Some(channel) = self.channels.get(&key.platform) else {
-            return Vec::new();
-        };
-        vec![Arc::new(SendFile {
-            channel: Arc::clone(channel),
-            to: key.destination(),
-        })]
-    }
-}
-
 /// 把文件发到 `channel` 上的对话 `to` 中。
-struct SendFile {
-    channel: Arc<dyn ImChannel>,
-    to: Destination,
+pub(super) struct SendFile {
+    pub(super) channel: Arc<dyn ImChannel>,
+    pub(super) to: Destination,
 }
 
 #[derive(Deserialize)]
@@ -203,57 +164,13 @@ fn within_size(bytes: usize) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use tokio_util::sync::CancellationToken;
 
+    use super::super::test_support::{Posting, thread};
     use super::*;
-    use crate::{ChatId, ImError, Inlet, MessageRef, Post, Replacement, ThreadId};
-
-    /// 一个把发来的文件保存下来，或以 `refusal` 拒绝它们的通道。
-    #[derive(Default)]
-    struct Files {
-        posted: Mutex<Vec<(Destination, Attachment)>>,
-        refusal: Option<String>,
-    }
-
-    #[async_trait]
-    impl ImChannel for Files {
-        fn platform(&self) -> &str {
-            "slack"
-        }
-
-        async fn run(&self, _inlet: Inlet, _cancel: &CancellationToken) -> Result<(), ImError> {
-            Ok(())
-        }
-
-        async fn send(&self, _to: &Destination, _message: &Post) -> Result<MessageRef, ImError> {
-            Err(ImError::Transport("no text here".into()))
-        }
-
-        async fn update(&self, _posted: &MessageRef, _replacement: &Replacement) -> Result<(), ImError> {
-            Ok(())
-        }
-
-        async fn send_file(&self, to: &Destination, file: &Attachment) -> Result<(), ImError> {
-            if let Some(refusal) = &self.refusal {
-                return Err(ImError::Transport(refusal.clone()));
-            }
-            self.posted.lock().unwrap().push((to.clone(), file.clone()));
-            Ok(())
-        }
-    }
-
-    /// slack:C1 的线程 t1。
-    fn thread() -> Destination {
-        Destination {
-            chat: ChatId("C1".into()),
-            thread: Some(ThreadId("t1".into())),
-        }
-    }
 
     /// `channel` 上 slack:C1 线程 t1 中会话的 `send_file`。
-    fn tool(channel: &Arc<Files>) -> SendFile {
+    fn tool(channel: &Arc<Posting>) -> SendFile {
         let channel: Arc<dyn ImChannel> = channel.clone();
         SendFile { channel, to: thread() }
     }
@@ -265,7 +182,7 @@ mod tests {
 
     #[tokio::test]
     async fn text_it_writes_is_posted_in_the_conversation_under_its_name() {
-        let channel = Arc::new(Files::default());
+        let channel = Arc::new(Posting::default());
         let dir = tempfile::tempdir().unwrap();
         let output = call(
             &tool(&channel),
@@ -275,7 +192,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(output.content, "Posted report.md (8 bytes) in the conversation.");
-        let posted = channel.posted.lock().unwrap();
+        let posted = channel.files.lock().unwrap();
         assert_eq!(
             posted.as_slice(),
             [(
@@ -290,7 +207,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_of_the_working_directory_is_posted_as_it_is_and_no_other() {
-        let channel = Arc::new(Files::default());
+        let channel = Arc::new(Posting::default());
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("work");
         std::fs::create_dir_all(cwd.join("out")).unwrap();
@@ -300,7 +217,7 @@ mod tests {
         call(&sender, json!({"path": "out/chart.png"}), &cwd).await.unwrap();
         let outside = call(&sender, json!({"path": "../secret.txt"}), &cwd).await.unwrap_err();
         assert!(outside.contains("is not under the working directory"), "{outside}");
-        let posted = channel.posted.lock().unwrap();
+        let posted = channel.files.lock().unwrap();
         assert_eq!(posted.len(), 1);
         assert_eq!(posted[0].1.name, "chart.png");
         assert_eq!(posted[0].1.bytes, [0x89, b'P', b'N', b'G']);
@@ -310,7 +227,7 @@ mod tests {
     async fn what_cannot_be_posted_is_said_to_the_model() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
-        let channel = Arc::new(Files::default());
+        let channel = Arc::new(Posting::default());
         let sender = tool(&channel);
         let cases = [
             (json!({"name": "a.md"}), "give content (with name) or path"),
@@ -325,11 +242,11 @@ mod tests {
             let error = call(&sender, args.clone(), dir.path()).await.unwrap_err();
             assert!(error.contains(expected), "{args}: {error}");
         }
-        assert!(channel.posted.lock().unwrap().is_empty());
+        assert!(channel.files.lock().unwrap().is_empty());
 
-        let refusing = Arc::new(Files {
+        let refusing = Arc::new(Posting {
             refusal: Some("slack files.getUploadURLExternal: missing_scope".into()),
-            ..Files::default()
+            ..Posting::default()
         });
         let error = call(&tool(&refusing), json!({"name": "a.md", "content": "x"}), dir.path())
             .await
@@ -338,27 +255,5 @@ mod tests {
             error,
             "cannot post a.md: slack files.getUploadURLExternal: missing_scope"
         );
-    }
-
-    #[test]
-    fn each_session_of_a_conversation_gets_the_tool_and_no_other_session_does() {
-        let channel: Arc<dyn ImChannel> = Arc::new(Files::default());
-        let tools = SendFiles::new(&[channel]);
-        let mut header = TranscriptHeader::new(Path::new("/w"));
-        assert!(tools.tools(&header).is_empty());
-        let key = SessionKey {
-            platform: "slack".into(),
-            chat: ChatId("C1".into()),
-            thread: Some(ThreadId("t1".into())),
-        };
-        header.labels = key.labels();
-        assert_eq!(tools.tools(&header).len(), 1);
-        header.labels = SessionKey {
-            platform: "teams".into(),
-            ..key
-        }
-        .labels();
-        assert!(tools.tools(&header).is_empty());
-        assert_eq!(tools.names(), ["send_file"]);
     }
 }

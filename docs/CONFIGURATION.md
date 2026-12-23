@@ -334,7 +334,7 @@ agent 启用 `read_output` 时，超过阈值的工具结果在脱敏之后写�
 
 ## im.toml
 
-`zx-im --config <im.toml>` 读取的 IM 服务配置，与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段必须写。服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`）以外，每个段配置以段名注册的平台：内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
+`zx-im --config <im.toml>` 读取的 IM 服务配置，与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段必须写。服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`、`[[peers]]`）以外，每个段配置以段名注册的平台：内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
 
 ```toml
 [slack]
@@ -358,6 +358,7 @@ maxRunning = 4               # 同时运行的会话数，默认 4，其余排�
 maxConversations = 128       # 同时服务的会话数：运行的、排队的与空闲而会话尚未释放的，默认 128
 maxPendingMessages = 32      # 每个会话已取入但尚未处理的消息数，默认 32
 maxPendingBytes = 262144     # 上述消息的 UTF-8 文本总字节数与单条入站消息上限，默认 256 KiB
+maxPeerTurns = 6             # 没有人说话时，一个线程里连续接下多少条同伴的消息，默认 6
 idleSecs = 1800              # 会话空闲多少秒后释放（关闭会话文件），默认 1800
 longAnswerChars = 8000       # 比这更长的回答作为 Markdown 文件 answer.md 发出，默认 8000 字符
 # dailyTokens = 2000000      # 整个服务每天（UTC）的输入加输出 token，默认不限
@@ -382,6 +383,12 @@ agent = "prod-readonly"            # 主目录的 agents/prod-readonly.md；不�
 approvers = ["slack:U0123456789"]  # 替换 access.approvers，只能是这个聊天所在平台的用户
 # dailyCost = 1.0                  # 这个聊天每天的花费，在 [limits] 的上限之内另算
 
+# 可选：可以与本 agent 互相 @ 的其他 agent（同伴），可以写多个
+[[peers]]
+user = "slack:U0222222222"         # 它的应用的用户 ID，不能重复
+name = "reviewer"                  # 模型对它的称呼，不能重复
+description = "审代码，只读：告诉它分支名和要重点看什么。"   # 它负责什么，写给模型看
+
 # 可选：替换默认的英文文案，全部字段与中文译文见仓库的 deploy/kubernetes/im/im.example.toml
 [replies]
 working = "处理中…"
@@ -390,11 +397,12 @@ allowed = "已批准"
 ```
 
 - 平台段里的地址（`apiBase`，`[feishu]` 还有 `tokenUrl`）须是 `http://` 或 `https://` 的 URL，`apiBase` 不带查询串与片段，否则以 2 报错并写明段与键（不写地址本身）。
-- `[limits]` 中的四个上限与 `longAnswerChars` 须为正整数；`dailyTokens` 须为正整数，`dailyCost` 须为正数。写了 `dailyCost`（`[limits]` 或任一 `[[chats]]`）时，模型要在 `config.toml` 的 `[[models]]` 中有单价，否则以 2 报错。
+- `[limits]` 中的各个 `max*` 与 `longAnswerChars` 须为正整数；`dailyTokens` 须为正整数，`dailyCost` 须为正数。写了 `dailyCost`（`[limits]` 或任一 `[[chats]]`）时，模型要在 `config.toml` 的 `[[models]]` 中有单价，否则以 2 报错。
 - `[sessions]` 写 `dir` 与 `postgresUrl` 之一。`dir` 是本机磁盘或持久卷上的目录，供一个进程使用。`postgresUrl` 是 Postgres 的连接串（凭据），如 `postgres://zx:<密码>@db.example.com:5432/zx?sslmode=require`：账号要能在库的默认 schema 中建表与函数（如库的所有者）；`sslmode` 只有 `disable`、`prefer`（默认）与 `require`，用 TLS 时按系统的根证书校验证书与主机名，跨网络连接写 `require`；连不上库或表的版本不是这个程序的时以 2 结束。存在 Postgres 时可以用同一个 `im.toml` 运行几个副本（见 [REFERENCE.md](REFERENCE.md#崩溃重启与多副本)）。Postgres 在默认开启的 cargo feature `postgres` 后。
 - `[[chats]]` 让一个进程服务的聊天各有自己的角色，例如生产群用只读的 agent、只让值班的人审批。每项至少写 `agent`、`approvers`、`dailyTokens`、`dailyCost` 之一；工具、权限、上限与说明都随 agent 文件。每个 agent 启动时各装配一次、试开一个会话，有误时以 2 结束；MCP 连接、`[sessions]` 与 `[limits]` 由所有聊天共用。聊天换了 agent 后，已有的对话在原会话里继续，按新 agent 的设置。
+- `[[peers]]` 写对方，不写自己；对方也要把本 agent 写进它的名单。三个键都必填，不能为空。所在平台要能与其他机器人往来，否则以 2 结束：内置的平台里目前只有 Slack 可以。接入步骤见 [IM_SETUP.md](IM_SETUP.md#两个-agent-协作)，行为见 [REFERENCE.md](REFERENCE.md#agent-之间)。
 - 改了 `[access]` 不必重启，发 SIGHUP 让 `zx-im` 重读；其他段的改动重启后生效，规则见 [REFERENCE.md](REFERENCE.md#名单与重读)。
 
 ---
 
-CONFIGURATION.md · v0.62 · 2026年12月
+CONFIGURATION.md · v0.63 · 2026年12月

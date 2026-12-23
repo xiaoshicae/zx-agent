@@ -21,15 +21,17 @@ use crate::backlog::{Backlog, Kept};
 ///   因为平台会重发几秒内没有确认的投递；存不进的消息不确认投递，留给平台再次投递；
 /// - 之后才把投递中的事件转交出去（[`Inlet::pass`]），确认发送失败时也照样转交，但 backlog
 ///   里已有的消息不转交：再次投递的消息会被认出来，所以第一次投递是它到达服务的唯一途径；
-/// - 转交私聊消息、群里 @ 机器人的消息和群里线程中的回复，各自带上 [`ChatKind`] 与 [`Addressee`]；
-///   从不转交机器人自己的消息，也不转交直接发在群里、没有 @ 机器人的消息。回答哪些由服务决定；
+/// - 转交私聊消息、群里 @ 机器人的消息和群里线程中的回复，各自带上 [`ChatKind`]、[`Addressee`] 与
+///   [`SenderKind`]；从不转交机器人自己的消息，也不转交直接发在群里、没有 @
+///   机器人的消息。回答哪些由服务决定；
 /// - 把消息附带的图片以 [`ImageRef`] 转交，只限 PNG、JPEG、GIF 与 WebP，
 ///   在服务要时才去取（[`image`](Self::image)）：只在那时取，backlog 的记录就能保持很小；
 /// - 把发送排队，不超出平台的限频。
 ///
 /// [`thread_history`](Self::thread_history)、[`chat_history`](Self::chat_history)、
-/// [`display_name`](Self::display_name)、[`acknowledge`](Self::acknowledge)、[`image`](Self::image)
-/// 与 [`send_file`](Self::send_file) 的默认实现什么也不做，供做不到这些的平台或缺少权限的应用使用。
+/// [`display_name`](Self::display_name)、[`acknowledge`](Self::acknowledge)、[`image`](Self::image)、
+/// [`send_file`](Self::send_file) 与 [`mention`](Self::mention)
+/// 的默认实现什么也不做，供做不到这些的平台或缺少权限的应用使用。
 #[async_trait]
 pub trait ImChannel: Send + Sync {
     /// 在配置与日志、其对话所属会话的标签（[`SessionKey::labels`](crate::SessionKey::labels)）
@@ -56,6 +58,23 @@ pub trait ImChannel: Send + Sync {
         Err(ImError::Transport(format!(
             "cannot post {}: {} posts no files",
             file.name,
+            self.platform()
+        )))
+    }
+
+    /// 通道能否与其他机器人往来：把它们 @ 本机器人的消息如实转交（[`Addressee::Bot`]），也能 @
+    /// 它们（[`mention`](Self::mention)）。同伴（[`ServerConfig::peers`](crate::ServerConfig::peers)）
+    /// 只能在这样的平台上。默认不能。
+    fn talks_to_bots(&self) -> bool {
+        false
+    }
+
+    /// 把 `text` 发到 `to`，并 @ `user`，使对方收到它。`text` 与 [`send`](Self::send) 的一样是文本，
+    /// 其中写的 @ 不生效。超过一条平台消息长度的文本拆成多条，@ 在最后一条里：对方被叫到时，
+    /// 全文都已经在那里。默认实现什么也不发，并说明平台做不到。
+    async fn mention(&self, _to: &Destination, user: &UserId, _text: &str) -> Result<(), ImError> {
+        Err(ImError::Transport(format!(
+            "cannot mention {user}: {} mentions nobody",
             self.platform()
         )))
     }
@@ -219,6 +238,17 @@ pub enum Addressee {
     Nobody,
 }
 
+/// 消息是人发的还是机器人发的。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SenderKind {
+    /// 一个人。
+    #[default]
+    Person,
+    /// 另一个机器人：一个集成，或另一个 agent。
+    Bot,
+}
+
 /// 别人早先发的一条消息，由 [`ImChannel::thread_history`] 与 [`ImChannel::chat_history`] 读出。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
@@ -250,6 +280,7 @@ pub enum Inbound {
         chat_kind: ChatKind,
         addressee: Addressee,
         sender: UserId,
+        sender_kind: SenderKind,
         text: String,
         /// 附带的图片，按发出的顺序排列。
         images: Vec<ImageRef>,

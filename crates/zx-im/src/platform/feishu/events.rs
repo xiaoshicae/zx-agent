@@ -9,7 +9,7 @@ use super::connection::PREFIX;
 use crate::platform::report;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImError, ImageRef, Inbound,
-    MessageId, ThreadId, UserId,
+    MessageId, SenderKind, ThreadId, UserId,
 };
 
 impl FeishuChannel {
@@ -91,6 +91,8 @@ fn message(event: &Value) -> Option<Inbound> {
         chat_kind,
         addressee,
         sender: UserId(event["sender"]["sender_id"]["open_id"].as_str()?.into()),
+        // 机器人发的在上面就不转交了。
+        sender_kind: SenderKind::Person,
         text,
         images,
     })

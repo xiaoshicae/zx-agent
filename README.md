@@ -89,7 +89,7 @@ echo "exit code: $?"
 
 ### IM 服务
 
-`zx-im` 作为常驻进程接入 Slack（Socket Mode）与飞书（长连接），都只需出网：私聊整段是一个会话，频道里一个线程一个会话，自动放行之外的调用在 IM 里审批。⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台] 该平台的使用 Subject to Legal/Export Compliance approval。别的平台可以在宿主自己的程序里加入（见[作为库使用](docs/LIBRARY.md#im-平台)）。
+`zx-im` 作为常驻进程接入 Slack（Socket Mode）与飞书（长连接），都只需出网：私聊整段是一个会话，频道里一个线程一个会话，自动放行之外的调用在 IM 里审批；几个 agent 可以在 Slack 的一个线程里互相 @、交接工作。⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台] 该平台的使用 Subject to Legal/Export Compliance approval。别的平台可以在宿主自己的程序里加入（见[作为库使用](docs/LIBRARY.md#im-平台)）。
 
 ```bash
 export SLACK_APP_TOKEN=xapp-...   # app-level token，用于 Socket Mode

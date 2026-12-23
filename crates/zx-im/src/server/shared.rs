@@ -16,6 +16,7 @@ use zx_core::transcript::TranscriptQuery;
 use zx_util::sync::lock;
 
 use super::access::Access;
+use super::peers::Peer;
 use super::usage::{ChatUsage, DayUsage, UsageStore, today};
 use super::{ChatConfig, DailyLimit, Replies, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore};
 use crate::platform::RATE_LIMIT_BUDGET;
@@ -40,6 +41,8 @@ pub(super) struct Shared {
     access: Access,
     /// 聊天自己的设置，按平台与聊天区分。
     chats: HashMap<String, HashMap<ChatId, OwnSettings>>,
+    peers: Vec<Peer>,
+    pub(super) max_peer_turns: NonZeroUsize,
     pub(super) replies: Replies,
     pub(super) max_conversations: NonZeroUsize,
     pub(super) max_pending_messages: NonZeroUsize,
@@ -53,8 +56,8 @@ pub(super) struct Shared {
     used: Mutex<DayUsage>,
     usage_store: Option<Arc<dyn UsageStore>>,
     statuses: Option<Arc<dyn StatusStore>>,
-    /// 到目前为止查到的用户名字，按平台区分；平台没给名字时用用户的 ID 代替。
-    /// 数量与给机器人写消息的人数相同。
+    /// 同伴的名字，以及到目前为止查到的用户名字，按平台区分；平台没给名字时用用户的 ID 代替。
+    /// 数量与同伴和给机器人写消息的人数相同。
     names: Mutex<HashMap<(String, UserId), String>>,
     /// 机器人参与过的每个对话继续所在的会话：它最新的会话。启动时从存储的头部读一次，
     /// 之后随服务端创建会话更新；只有本进程为这些对话创建会话。数量与机器人参与过的对话数相同。
@@ -77,6 +80,8 @@ impl Shared {
             served_chats: _,
             approvers: _,
             chats,
+            peers,
+            max_peer_turns,
             max_running,
             max_conversations,
             max_pending_messages,
@@ -90,12 +95,18 @@ impl Shared {
             // 归通道与回执使用，经由 router。
             backlog: _,
         } = config;
+        let names = peers
+            .iter()
+            .map(|peer| ((peer.platform.clone(), peer.user.clone()), peer.name.clone()))
+            .collect();
         Self {
             agent,
             cwd,
             sink,
             access,
             chats: own_settings(chats),
+            peers,
+            max_peer_turns,
             replies,
             idle,
             long_answer_chars,
@@ -107,7 +118,7 @@ impl Shared {
             max_pending_messages,
             max_pending_bytes,
             statuses,
-            names: Mutex::default(),
+            names: Mutex::new(names),
             sessions: Mutex::default(),
         }
     }
@@ -183,6 +194,18 @@ impl Shared {
     /// 服务端是否在 `platform` 上的聊天 `chat` 里回答。
     pub(super) fn serves(&self, platform: &str, chat: &ChatId) -> bool {
         self.access.serves(platform, chat)
+    }
+
+    /// `platform` 上的 `user` 是不是同伴。
+    pub(super) fn is_peer(&self, platform: &str, user: &str) -> bool {
+        self.peers
+            .iter()
+            .any(|peer| peer.platform == platform && peer.user.0 == user)
+    }
+
+    /// `platform` 上有没有同伴。
+    pub(super) fn has_peers(&self, platform: &str) -> bool {
+        self.peers.iter().any(|peer| peer.platform == platform)
     }
 
     /// 对话 `key` 所在聊天自己的设置，如果有的话。
@@ -276,7 +299,7 @@ impl Shared {
 /// 在出站超时内执行 `operation`，每个服务端都有这个超时：用于对通道除 `run` 以外的每次调用、
 /// 对状态存储、对用量存储，以及对 backlog 除 `keep` 以外的每次调用。错误说明什么没做成：
 /// `cannot <act>: <error>`，或 `cannot <act>: took longer than <timeout>`。
-pub(super) async fn timed<T, E: Display>(
+pub(crate) async fn timed<T, E: Display>(
     act: &str,
     operation: impl Future<Output = Result<T, E>>,
 ) -> Result<T, String> {

@@ -17,7 +17,8 @@ pub(crate) const CONVERSATION: &str = "You talk with people through a chat platf
 pub struct Replies {
     /// 运行开始时发出，运行在一个回答之后继续时再次发出；由随后的回答或运行的结束方式替换。
     pub working: String,
-    /// 在 [`working`](Self::working) 之后发了审批卡片时替换它：此时回答发在卡片下面，这样最后读到。
+    /// 回答另发在下面时替换 [`working`](Self::working)：在它之后发了审批卡片，这样回答最后读到；
+    /// 或者是平台上有同伴的线程，它们听不到对消息的改动（[`ServerConfig::peers`](super::ServerConfig::peers)）。
     pub answer_below: String,
     /// 代替太长、不适合以消息阅读的回答，
     /// 该回答以文件发出（[`ServerConfig::long_answer_chars`](super::ServerConfig::long_answer_chars)）。
@@ -45,6 +46,9 @@ pub struct Replies {
     /// 当天用量已用完时，对会开始工作的消息或 `/compact`
     /// 的回答（[`ServerConfig::daily`](super::ServerConfig::daily)）。
     pub daily_limit: String,
+    /// 没有人说话时接下的同伴消息已到上限，对下一条的回答：它没有得到处理，对话在等人
+    /// （[`ServerConfig::max_peer_turns`](super::ServerConfig::max_peer_turns)）。
+    pub peer_limit: String,
     /// 没有文本就完成的运行。
     pub no_answer: String,
     /// 附在因输出上限被截断的回答后面。
@@ -87,6 +91,9 @@ impl Default for Replies {
             nothing_to_compact: "Nothing to summarize yet.".into(),
             busy: "A task is running; send this again once it has ended.".into(),
             daily_limit: "Today's usage limit is reached; please ask again after 00:00 UTC.".into(),
+            peer_limit: "Paused: agents have gone back and forth here as often as allowed with nobody else speaking. \
+                         Mention me to go on."
+                .into(),
             no_answer: "(no answer)".into(),
             truncated: "(the answer reached the output limit and was cut off)".into(),
             model_request_limit: "(the model request limit was reached; the task is not finished)".into(),

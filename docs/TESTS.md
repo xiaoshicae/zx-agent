@@ -80,11 +80,11 @@ ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgre
 
 | 文件 | 内容 |
 |---|---|
-| `crates/zx-im/tests/im_server/` | IM 服务，线束在 `main.rs`，测试按主题分在 `conversations`、`commands`、`approvals`、`runs`、`lifecycle`、`statuses`、`images`、`triggers`、`chats`、`daily`、`access`、`files` |
-| `crates/zx-im/tests/im_slack.rs` | Slack channel 对假 Slack：地址检查、限流、代理、backlog 与确认、其他机器人的消息、读线程与频道、图片、发文件 |
+| `crates/zx-im/tests/im_server/` | IM 服务，线束在 `main.rs`，测试按主题分在 `conversations`、`commands`、`approvals`、`runs`、`lifecycle`、`statuses`、`images`、`triggers`、`chats`、`daily`、`access`、`files`、`peers` |
+| `crates/zx-im/tests/im_slack.rs` | Slack channel 对假 Slack：地址检查、限流、代理、backlog 与确认、其他机器人的消息与 @ 它们、读线程与频道、图片、发文件 |
 | `crates/zx-im/tests/im_feishu.rs` | 飞书 channel 对假开放平台：地址检查、限流、backlog 与确认、图片与富文本、读群与话题、发文件 |
-| `crates/zx-im/tests/im_cli.rs` | 程序 `zx-im`：日志、配置错误、开始服务前的检查与 MCP、完整流程、名单外的 @、SIGKILL 后再启动、`[[chats]]` 的 agent、SIGHUP 重读名单、会话存在 Postgres 与两个副本的主备 |
+| `crates/zx-im/tests/im_cli.rs` | 程序 `zx-im`：日志、配置错误、开始服务前的检查与 MCP、完整流程、名单外的 @、SIGKILL 后再启动、`[[chats]]` 的 agent、两个进程的 agent 互相交接、SIGHUP 重读名单、会话存在 Postgres 与两个副本的主备 |
 
 ---
 
-TESTS.md · v0.55 · 2026年12月
+TESTS.md · v0.56 · 2026年12月
