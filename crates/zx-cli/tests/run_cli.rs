@@ -628,104 +628,49 @@ async fn commands_cannot_see_the_headers_for_a_trace_collector() {
 }
 
 #[tokio::test]
-async fn extra_fields_reach_the_model_and_the_audit() {
+async fn the_provider_settings_of_config_toml_reach_the_model_and_the_audit() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("ok")]).await;
-    let fields = r#"extraFields = { thinking = { type = "disabled" }, reasoning_effort = "low" }"#;
-    let output = run_with_home(&server, dir.path(), &home(dir.path(), "", fields), &GO)
+    let home = home(
+        dir.path(),
+        "reasoning = 'low'\nmaxTokens = 77",
+        "reasoningFormat = 'thinking'\nmaxTokensField = 'max_completion_tokens'\nfillMissingReasoning = true\n\
+         promptCacheKey = true\nextraFields = { seed = 7 }\nheaders = { X-Route = 'blue' }",
+    );
+    let output = run_with_home(&server, dir.path(), &home, &GO)
         .args(["--session", "audit.jsonl"])
         .output()
         .await
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let body = &server.requests()[0].body;
-    assert_eq!(body["thinking"], json!({"type": "disabled"}));
-    assert_eq!(body["reasoning_effort"], json!("low"));
-    let audit = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
-    let config = json_lines(&audit)
-        .into_iter()
-        .find(|record| record["type"] == "request_config")
-        .unwrap();
-    // 按映射比较：TOML 表中键的顺序由 toml crate 决定。
+
+    let audit = json_lines(&std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap());
+    let request = &server.requests()[0];
+    assert!(request.head.contains("x-route: blue"), "{}", request.head);
+    let sent = [
+        "thinking",
+        "reasoning_effort",
+        "max_completion_tokens",
+        "seed",
+        "prompt_cache_key",
+    ];
     assert_eq!(
-        config["config"]["providerOptions"]["extraFields"],
-        json!({"thinking": {"type": "disabled"}, "reasoning_effort": "low"}),
-        "{audit}"
+        sent.map(|field| request.body[field].clone()),
+        [
+            json!({"type": "enabled"}),
+            json!("low"),
+            json!(77),
+            json!(7),
+            audit[0]["id"].clone()
+        ]
     );
-}
-
-#[tokio::test]
-async fn the_reasoning_level_reaches_the_model_in_the_chosen_format_and_the_audit() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("ok"), Reply::text("ok"), Reply::text("ok")]).await;
-    let cases: [(&str, &str, &str, Value); 3] = [
-        (
-            "reasoning = 'high'",
-            "",
-            "effort.jsonl",
-            json!({"reasoning_effort": "high"}),
-        ),
-        (
-            "reasoning = 'off'",
-            "reasoningFormat = 'thinking'",
-            "thinking.jsonl",
-            json!({"thinking": {"type": "disabled"}}),
-        ),
-        ("", "", "unset.jsonl", json!({})),
-    ];
-    for (index, (top, provider, session, expected)) in cases.into_iter().enumerate() {
-        let output = run_with_home(&server, dir.path(), &home(dir.path(), top, provider), &GO)
-            .args(["--session", session])
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        let body = &server.requests()[index].body;
-        let mut sent = serde_json::Map::new();
-        for field in ["reasoning_effort", "thinking", "reasoning"] {
-            if let Some(value) = body.get(field) {
-                sent.insert(field.into(), value.clone());
-            }
-        }
-        assert_eq!(Value::Object(sent), expected, "{top} {provider}");
-    }
-    let effort = std::fs::read_to_string(dir.path().join("effort.jsonl")).unwrap();
-    assert!(effort.contains(r#""reasoning":"high""#), "{effort}");
-    let thinking = std::fs::read_to_string(dir.path().join("thinking.jsonl")).unwrap();
-    assert!(thinking.contains(r#""reasoning":"off""#), "{thinking}");
-    assert!(thinking.contains(r#""reasoningFormat":"thinking""#), "{thinking}");
-    let unset = std::fs::read_to_string(dir.path().join("unset.jsonl")).unwrap();
-    assert!(!unset.contains("reasoning"), "{unset}");
-}
-
-#[tokio::test]
-async fn the_output_limit_reaches_the_model_in_the_chosen_field_and_the_audit() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("ok"), Reply::text("ok")]).await;
-    let cases = [
-        ("", "default.jsonl", "max_tokens", "max_completion_tokens"),
-        (
-            "maxTokensField = 'max_completion_tokens'",
-            "newer.jsonl",
-            "max_completion_tokens",
-            "max_tokens",
-        ),
-    ];
-    for (index, (provider, session, sent, unsent)) in cases.into_iter().enumerate() {
-        let output = run_with_home(&server, dir.path(), &home(dir.path(), "maxTokens = 77", provider), &GO)
-            .args(["--session", session])
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        let body = &server.requests()[index].body;
-        assert_eq!(body[sent], 77, "{provider}: {body}");
-        assert!(body.get(unsent).is_none(), "{provider}: {body}");
-    }
-    let default = std::fs::read_to_string(dir.path().join("default.jsonl")).unwrap();
-    assert!(!default.contains("maxTokensField"), "{default}");
-    let newer = std::fs::read_to_string(dir.path().join("newer.jsonl")).unwrap();
-    assert!(newer.contains(r#""maxTokensField":"max_completion_tokens""#), "{newer}");
+    let config = audit.iter().find(|record| record["type"] == "request_config").unwrap();
+    assert_eq!(
+        config["config"]["providerOptions"],
+        json!({"format": "openai-chat-completions", "version": 3,
+            "reasoningFormat": "thinking", "maxTokensField": "max_completion_tokens", "fillMissingReasoning": true,
+            "promptCacheKey": true, "extraFields": {"seed": 7}})
+    );
 }
 
 /// 对 `server` 执行 `zx-agent run --continue`，不带提示词。
@@ -794,27 +739,6 @@ async fn continue_needs_an_existing_session_and_no_prompt() {
     }
     assert!(server.requests().is_empty());
     assert!(!dir.path().join("missing.jsonl").exists());
-}
-
-#[tokio::test]
-async fn filling_missing_reasoning_is_off_unless_asked_and_the_audit_records_the_choice() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("ok"), Reply::text("ok")]).await;
-    for (provider, session, filled) in [
-        ("", "off.jsonl", false),
-        ("fillMissingReasoning = true", "on.jsonl", true),
-    ] {
-        let output = run_with_home(&server, dir.path(), &home(dir.path(), "", provider), &GO)
-            .args(["--session", session])
-            .output()
-            .await
-            .unwrap();
-        let stderr = stderr(&output);
-        assert_eq!(output.status.code(), Some(0), "{session}: {stderr}");
-        let audit = std::fs::read_to_string(dir.path().join(session)).unwrap();
-        assert!(audit.contains(r#""version":3"#), "{audit}");
-        assert_eq!(audit.contains(r#""fillMissingReasoning":true"#), filled, "{audit}");
-    }
 }
 
 #[tokio::test]

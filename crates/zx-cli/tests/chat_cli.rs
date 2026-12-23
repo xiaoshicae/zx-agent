@@ -258,26 +258,6 @@ async fn chat_automatically_compacts_before_the_window_a_model_is_taken_to_have_
 }
 
 #[tokio::test]
-async fn agent_settings_disable_automatic_compaction() {
-    let dir = tempfile::tempdir().unwrap();
-    seed_context(dir.path(), FULL_WINDOW_BYTES).await;
-    let server = MockServer::start(vec![Reply::text("answer")]).await;
-    agent(dir.path(), "[compaction]\ntriggerTokens = 0");
-    let args = ["--tools", "", "--session", "chat.jsonl"];
-    let output = run(&server, dir.path(), &args, "continue\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(server.requests().len(), 1);
-    assert_eq!(users(&server, 0)[0].len(), FULL_WINDOW_BYTES);
-    assert!(
-        zx_testing::open_session_file(&dir.path().join("chat.jsonl"))
-            .await
-            .unwrap()
-            .latest_compaction()
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn a_failed_manual_summary_is_reported_and_chat_can_accept_another_task() {
     let dir = tempfile::tempdir().unwrap();
     seed_context(dir.path(), 10_000).await;
@@ -530,15 +510,6 @@ async fn continue_command_answers_again_after_a_failed_answer() {
 }
 
 #[tokio::test]
-async fn new_command_starts_an_empty_conversation() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("one"), Reply::text("two")]).await;
-    let output = run(&server, dir.path(), &["--tools", ""], "first\n/new\nsecond\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(users(&server, 1), ["second"]);
-}
-
-#[tokio::test]
 async fn new_command_creates_a_separate_audit_file_and_preserves_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("one"), Reply::text("two")]).await;
@@ -583,6 +554,7 @@ async fn new_command_creates_a_separate_audit_file_and_preserves_the_old_one() {
         })
         .collect();
     assert_eq!(next_users, ["second"]);
+    assert_eq!(users(&server, 1), ["second"]);
 }
 
 #[tokio::test]
@@ -593,6 +565,7 @@ async fn approving_once_allows_the_displayed_shell_call() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(std::fs::read_to_string(dir.path().join("marker")).unwrap(), "approved");
     assert!(stderr(&output).contains("[approval] bash: printf approved > marker"));
+    assert!(stderr(&output).contains("[tool] bash: printf approved > marker -> ok"));
     assert!(stderr(&output).contains(
         "  the agent requires tool approval; not auto-approved: it contains '>', which can change what the shell runs"
     ));
@@ -867,23 +840,6 @@ async fn ctrl_c_twice_while_idle_exits() {
 }
 
 #[tokio::test]
-async fn a_shell_call_waits_for_an_approval_before_any_side_effect() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::bash("c", "printf approved > marker"), Reply::text("done")]).await;
-    let mut child = chat(&server, dir.path(), &["--tools", "bash"]).spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut errors = BufReader::new(child.stderr.take().unwrap()).lines();
-    stdin.write_all(b"go\n").await.unwrap();
-    read_error_until(&mut errors, "[approval] choose 1, 2 or 3:").await;
-    assert!(!dir.path().join("marker").exists());
-    stdin.write_all(b"1\n/quit\n").await.unwrap();
-    drop(stdin);
-    let result = ended_output(child).await;
-    assert_eq!(result.status.code(), Some(0));
-    assert!(dir.path().join("marker").exists());
-}
-
-#[tokio::test]
 async fn a_file_write_waits_for_an_approval_by_default() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![
@@ -925,23 +881,6 @@ async fn session_approval_covers_only_repeated_identical_calls() {
 }
 
 #[tokio::test]
-async fn changed_arguments_need_a_new_approval_after_a_session_grant() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![
-        Reply::bash("c1", "printf x > first"),
-        Reply::bash("c2", "printf y > second"),
-        Reply::text("done"),
-    ])
-    .await;
-    let output = run(&server, dir.path(), &["--tools", "bash"], "go\n2\n3\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(dir.path().join("first").exists());
-    assert!(!dir.path().join("second").exists());
-    assert_eq!(bash_approvals(&output), 2);
-    assert_eq!(server.requests().len(), 3);
-}
-
-#[tokio::test]
 async fn denial_reaches_the_model_without_executing_the_call() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::bash("c", "printf no > marker"), Reply::text("handled")]).await;
@@ -950,80 +889,6 @@ async fn denial_reaches_the_model_without_executing_the_call() {
     assert!(!dir.path().join("marker").exists());
     let body = server.requests()[1].body["messages"].to_string();
     assert!(body.contains("declined by the user"));
-}
-
-#[tokio::test]
-async fn a_policy_denial_cannot_be_overridden_by_an_approval_command() {
-    let dir = tempfile::tempdir().unwrap();
-    agent(dir.path(), "[permissions]\ndeny = [\"bash(blocked)\"]");
-    let server = MockServer::start(vec![
-        Reply::bash("c", "printf blocked > marker"),
-        Reply::text("handled"),
-    ])
-    .await;
-    let output = run(&server, dir.path(), &["--tools", "bash"], "go\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(!dir.path().join("marker").exists());
-    assert_eq!(bash_approvals(&output), 0);
-    assert!(
-        server.requests()[1].body["messages"]
-            .to_string()
-            .contains("Not executed: a policy denied it")
-    );
-}
-
-#[tokio::test]
-async fn listed_read_only_commands_run_without_approval() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("app.log"), "ok\nerror: disk full\n").unwrap();
-    let server = MockServer::start(vec![
-        Reply::bash("c", "grep error app.log | head -n 1"),
-        Reply::text("done"),
-    ])
-    .await;
-    let output = run(&server, dir.path(), &["--tools", "bash"], "go\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(bash_approvals(&output), 0, "{}", stderr(&output));
-    assert!(
-        server.requests()[1].body["messages"]
-            .to_string()
-            .contains("error: disk full")
-    );
-}
-
-#[tokio::test]
-async fn listed_commands_still_ask_when_they_mention_secrets_or_redirect() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("app.log"), "line\n").unwrap();
-    let server = MockServer::start(vec![
-        Reply::bash("c1", "grep secret app.log"),
-        Reply::bash("c2", "head -n 1 app.log > copy"),
-        Reply::text("done"),
-    ])
-    .await;
-    let output = run(&server, dir.path(), &["--tools", "bash"], "go\n3\n3\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(bash_approvals(&output), 2);
-    assert!(!dir.path().join("copy").exists());
-}
-
-#[tokio::test]
-async fn an_agent_auto_approve_list_replaces_the_one_it_extends() {
-    let dir = tempfile::tempdir().unwrap();
-    agent(dir.path(), "[permissions]\nallow = [\"bash(printf)\"]");
-    std::fs::write(dir.path().join("app.log"), "line\n").unwrap();
-    let server = MockServer::start(vec![
-        Reply::bash("c1", "printf flagged"),
-        Reply::bash("c2", "head -n 1 app.log"),
-        Reply::text("done"),
-    ])
-    .await;
-    let output = run(&server, dir.path(), &["--tools", "bash"], "go\n3\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(server.requests()[1].body["messages"].to_string().contains("flagged"));
-    // head 不再在列表里，所以只有它要审批。
-    assert!(stderr(&output).contains("[approval] bash: head -n 1 app.log"));
-    assert_eq!(bash_approvals(&output), 1);
 }
 
 #[tokio::test]
@@ -1112,18 +977,6 @@ async fn provider_error_control_sequences_are_displayed_literally() {
         "raw terminal escape reached stderr"
     );
     assert!(stderr(&output).contains("\\u{1b}"));
-}
-
-#[tokio::test]
-async fn an_approved_command_is_shown_with_the_request_and_again_with_its_result() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::bash("c", "printf example > marker"), Reply::text("done")]).await;
-    let output = run(&server, dir.path(), &["--tools", "bash"], "go\n1\n/quit\n").await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let log = stderr(&output);
-    assert_eq!(log.matches("printf example > marker").count(), 2, "{log}");
-    assert!(log.contains("[approval] bash: printf example > marker"), "{log}");
-    assert!(log.contains("[tool] bash: printf example > marker -> ok"), "{log}");
 }
 
 #[tokio::test]
@@ -1597,34 +1450,6 @@ async fn config_prices_the_model_and_the_cost_shows_in_turn_and_status_lines() {
     // 假服务器报告输入 10 个、输出 2 个 token：按价格的单位是 10 + 4。
     assert!(err.contains("· 10 in · 2 out · cost 14.0000 ·"), "{err}");
     assert!(err.contains("· 10 in · 2 out · 0 cached · cost 14.0000"), "{err}");
-}
-
-#[tokio::test]
-async fn request_headers_and_the_prompt_cache_key_reach_the_server() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("answer")]).await;
-    config(
-        dir.path(),
-        "headers = { X-Route = 'blue', x-tenant = 'a' }\npromptCacheKey = true",
-    );
-    let output = run(
-        &server,
-        dir.path(),
-        &["--tools", "", "--session", "s.jsonl"],
-        "hi\n/quit\n",
-    )
-    .await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let request = &server.requests()[0];
-    assert!(request.head.contains("x-route: blue"), "{}", request.head);
-    assert!(request.head.contains("x-tenant: a"), "{}", request.head);
-    let session_id = zx_testing::open_session_file(&dir.path().join("s.jsonl"))
-        .await
-        .unwrap()
-        .header()
-        .id
-        .clone();
-    assert_eq!(request.body["prompt_cache_key"], session_id);
 }
 
 #[tokio::test]

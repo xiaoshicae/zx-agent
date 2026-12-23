@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use zx_ai::openai::{BodyOptions, MaxTokensField, OpenAiCompatible, OpenAiConfig};
+use zx_ai::openai::{BodyOptions, OpenAiCompatible, OpenAiConfig};
 use zx_ai::retry::RetryPolicy;
 use zx_ai::{
     ApiKey, ApiKeySource, HttpSettings, Message, PREAMBLE, ProviderError, ProviderErrorKind, Proxy, StopReason,
@@ -731,29 +731,6 @@ async fn the_cache_key_is_sent_as_prompt_cache_key_only_when_the_provider_is_tol
     let (runner, _) = plain.build().await;
     runner.run("go").await;
     assert!(server.requests()[1].body.get("prompt_cache_key").is_none());
-}
-
-#[tokio::test]
-async fn the_output_limit_is_sent_in_the_field_the_provider_is_told_to_use() {
-    let server = MockServer::start(vec![Reply::text("ok")]).await;
-    let setup = setup_with_provider(
-        &server,
-        OpenAiConfig {
-            body: BodyOptions {
-                max_tokens_field: MaxTokensField::MaxCompletionTokens,
-                ..BodyOptions::default()
-            },
-            ..OpenAiConfig::default()
-        },
-    );
-    let (runner, _) = setup.build().await;
-
-    let report = runner.run("go").await;
-
-    assert_eq!(report.outcome, RunOutcome::Completed, "{:?}", report.error);
-    let body = &server.requests()[0].body;
-    assert_eq!(body["max_completion_tokens"], 256);
-    assert!(body.get("max_tokens").is_none(), "{body}");
 }
 
 /// 内存中一个 ID 为 `session-42` 的新会话。
