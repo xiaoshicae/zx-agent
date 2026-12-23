@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{Halt, StepLoop};
 use crate::ai::{Message, ToolCall, ToolResultMessage};
-use crate::events::{ApprovalResult, EventKind};
+use crate::events::{ApprovalRequest, ApprovalResult, EventKind};
 use crate::policy::{ApprovalDecision, ApprovalEnd, ApprovalMode, NO_HUMAN, PolicyDecision, new_approval_id};
 use crate::time::{duration_ms, now_ms};
 use crate::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, MAX_QUEUED_PROGRESS, Tool, ToolContext, ToolOutput};
@@ -153,13 +153,13 @@ impl StepLoop<'_, '_> {
         let approval_id = waiting
             .as_ref()
             .map_or_else(new_approval_id, |(request, _)| request.id().to_string());
-        self.emit(EventKind::ApprovalRequested {
+        self.emit(EventKind::ApprovalRequested(ApprovalRequest {
             approval_id: approval_id.clone(),
             tool_call_id: call.id.clone(),
             tool_name: call.name.clone(),
             args: call.arguments.clone(),
             reason,
-        })
+        }))
         .await;
         let asked = Instant::now();
         let answer = match waiting {

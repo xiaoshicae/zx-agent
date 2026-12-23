@@ -153,8 +153,8 @@ impl Spans {
                 let attributes = vec![KeyValue::new("zx.decision", decision.name())];
                 now.note(Some(tool_call_id), "decision", attributes);
             }
-            EventKind::ApprovalRequested { tool_call_id, .. } => {
-                now.note(Some(tool_call_id), "approval_requested", Vec::new());
+            EventKind::ApprovalRequested(request) => {
+                now.note(Some(&request.tool_call_id), "approval_requested", Vec::new());
             }
             EventKind::ApprovalResolved {
                 tool_call_id,

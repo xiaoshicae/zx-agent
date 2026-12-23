@@ -87,21 +87,7 @@ impl Turn {
             {
                 usage::after_answer(self.updates.cx(), self.updates.session_id(), answer, &self.models);
             }
-            if let EventKind::ApprovalRequested {
-                approval_id,
-                tool_call_id,
-                tool_name,
-                args,
-                reason,
-            } = event.event
-            {
-                let request = permissions::Request {
-                    approval_id,
-                    tool_call_id,
-                    tool_name,
-                    args,
-                    reason,
-                };
+            if let EventKind::ApprovalRequested(request) = event.event {
                 permissions::ask(self.updates.cx(), self.updates.session_id(), &self.session, request)?;
             }
         }

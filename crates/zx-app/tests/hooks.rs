@@ -17,7 +17,7 @@ use zx_app::builtin::continuation::ContinueOnLength;
 use zx_app::builtin::redact::{RedactSecrets, check_secret_files};
 use zx_app::builtin::tools::BashTool;
 use zx_core::agent::RunLimits;
-use zx_core::events::{ApprovalResult, Budget, Event, EventKind, RunOutcome};
+use zx_core::events::{ApprovalRequest, ApprovalResult, Budget, Event, EventKind, RunOutcome};
 use zx_core::hooks::{ContextEdit, FinishedStep, Hook, HookContext, HookResult, HookStage, StepDecision};
 use zx_core::input::Input;
 use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyDecision, ToolPolicy};
@@ -25,8 +25,8 @@ use zx_core::tools::{Tool, ToolOutput};
 use zx_core::transcript::EntryKind;
 use zx_core::{CancelSignal, RunContext, SessionOptions};
 use zx_testing::{
-    Asked, EchoTool, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, refusal, run_approved,
-    run_prompt, summarize, take_queued_inputs, tool_call, tool_context,
+    EchoTool, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, refusal, run_approved, run_prompt,
+    summarize, take_queued_inputs, tool_call, tool_context,
 };
 
 struct Decides(PolicyDecision);
@@ -68,7 +68,7 @@ struct CountingApprover {
 
 #[async_trait]
 impl zx_testing::Approver for CountingApprover {
-    async fn confirm(&self, request: &Asked) -> Option<ApprovalDecision> {
+    async fn confirm(&self, request: &ApprovalRequest) -> Option<ApprovalDecision> {
         assert_eq!(request.reason, "review");
         self.calls.fetch_add(1, Ordering::SeqCst);
         Some(self.approval.clone())
@@ -160,7 +160,7 @@ struct WaitingHost(Arc<tokio::sync::Notify>);
 
 #[async_trait]
 impl zx_testing::Approver for WaitingHost {
-    async fn confirm(&self, _request: &Asked) -> Option<ApprovalDecision> {
+    async fn confirm(&self, _request: &ApprovalRequest) -> Option<ApprovalDecision> {
         self.0.notify_one();
         std::future::pending().await
     }
@@ -1056,7 +1056,7 @@ fn approvals(events: &zx_testing::Collect) -> Vec<(String, String)> {
             EventKind::ToolDecision {
                 tool_call_id, decision, ..
             } => Some((tool_call_id, format!("{decision:?}"))),
-            EventKind::ApprovalRequested { tool_call_id, .. } => Some((tool_call_id, "requested".into())),
+            EventKind::ApprovalRequested(request) => Some((request.tool_call_id, "requested".into())),
             EventKind::ApprovalResolved {
                 tool_call_id, approval, ..
             } => Some((tool_call_id, format!("{approval:?}"))),
@@ -1160,7 +1160,7 @@ struct SlowApprover(Duration);
 
 #[async_trait]
 impl zx_testing::Approver for SlowApprover {
-    async fn confirm(&self, _request: &Asked) -> Option<ApprovalDecision> {
+    async fn confirm(&self, _request: &ApprovalRequest) -> Option<ApprovalDecision> {
         tokio::time::sleep(self.0).await;
         Some(ApprovalDecision::AllowOnce)
     }

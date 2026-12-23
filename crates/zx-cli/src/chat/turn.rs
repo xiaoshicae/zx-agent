@@ -6,9 +6,8 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use serde_json::Value;
 use zx_app::shutdown::{Interrupt, Signals};
-use zx_core::events::{ApprovalResult, Event, EventKind, RunReport};
+use zx_core::events::{ApprovalRequest, ApprovalResult, Event, EventKind, RunReport};
 use zx_core::input::{Input, PendingInput};
 use zx_core::policy::ApprovalDecision;
 use zx_core::session::SessionError;
@@ -102,11 +101,7 @@ enum Choice {
 struct Ticket {
     /// 请求显示时用的编号。
     number: u64,
-    /// 请求在运行中的 ID，回答里会指明它。
-    approval_id: String,
-    tool_name: String,
-    args: Value,
-    reason: String,
+    request: ApprovalRequest,
 }
 
 /// 用户决定期间，调用所等待的审批。
@@ -196,22 +191,12 @@ pub(super) async fn drive_turn(session: &Session, operation: Operation, io: &mut
 /// 操作的一个事件：显示它，并跟进它宣告或结束的审批。
 fn observed(io: &mut TurnIo<'_>, pending: &mut Pending, event: &Event) {
     io.output.emit(event);
-    if let EventKind::ApprovalRequested {
-        approval_id,
-        tool_name,
-        args,
-        reason,
-        ..
-    } = &event.event
-    {
+    if let EventKind::ApprovalRequested(request) = &event.event {
         let number = *io.next_approval;
         *io.next_approval = number.saturating_add(1);
         let ticket = Ticket {
             number,
-            approval_id: approval_id.clone(),
-            tool_name: tool_name.clone(),
-            args: args.clone(),
-            reason: reason.clone(),
+            request: request.clone(),
         };
         show_approval(io.output, &ticket);
         *pending = Pending::Choosing(ticket);
@@ -221,7 +206,7 @@ fn observed(io: &mut TurnIo<'_>, pending: &mut Pending, event: &Event) {
         ..
     } = &event.event
         // 用户回答之前，运行已不再等待。
-        && pending.ticket().is_some_and(|ticket| &ticket.approval_id == ended)
+        && pending.ticket().is_some_and(|ticket| &ticket.request.approval_id == ended)
         && let Some(ticket) = pending.take()
     {
         io.output.line(
@@ -416,7 +401,7 @@ fn answer_approval(session: &Session, output: &Output, pending: &mut Pending, te
 
 /// 把用户的决定交给运行；运行可能已不再等待它。
 fn answer(session: &Session, output: &Output, ticket: &Ticket, decision: ApprovalDecision) {
-    if session.resolve_approval(&ticket.approval_id, decision).is_err() {
+    if session.resolve_approval(&ticket.request.approval_id, decision).is_err() {
         // 没有批准任何调用：回答到来之前请求已结束。
         output.line(Tone::Warn, &format!("[approval] request {} expired", ticket.number));
     }
@@ -449,20 +434,21 @@ fn describe_queued(message: &Input) -> String {
 }
 
 fn show_approval(output: &Output, ticket: &Ticket) {
+    let Ticket { number, request } = ticket;
     let style = output.style();
     // 标签着色，调用本身以默认颜色加粗：这是用户必须读的内容。
     output.line(
         Tone::Plain,
         &format!(
             "{} {}",
-            style.paint(Tone::Warn, &format!("[approval {}]", ticket.number)),
-            style.paint(Tone::Strong, &describe_call(&ticket.tool_name, &ticket.args))
+            style.paint(Tone::Warn, &format!("[approval {number}]")),
+            style.paint(Tone::Strong, &describe_call(&request.tool_name, &request.args))
         ),
     );
-    for line in describe_arguments(&ticket.args) {
+    for line in describe_arguments(&request.args) {
         output.line(Tone::Plain, &format!("  {line}"));
     }
-    output.line(Tone::Dim, &format!("  {}", visible(&ticket.reason)));
+    output.line(Tone::Dim, &format!("  {}", visible(&request.reason)));
     output.line(Tone::Dim, &format!("  {APPROVAL_MENU}"));
     output.line(Tone::Warn, APPROVAL_PROMPT);
 }

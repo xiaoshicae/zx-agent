@@ -36,18 +36,12 @@ pub(super) enum ApprovalUpdate {
 /// `event` 告诉 worker 的审批情况；与审批无关时为 `None`。
 pub(super) fn approval_update(event: &Event) -> Option<ApprovalUpdate> {
     match &event.event {
-        EventKind::ApprovalRequested {
-            approval_id,
-            tool_name,
-            args,
-            reason,
-            ..
-        } => Some(ApprovalUpdate::Requested {
-            id: ApprovalId(approval_id.clone()),
+        EventKind::ApprovalRequested(request) => Some(ApprovalUpdate::Requested {
+            id: ApprovalId(request.approval_id.clone()),
             card: ApprovalCard {
-                tool: tool_name.clone(),
-                summary: summarize(args),
-                reason: reason.clone(),
+                tool: request.tool_name.clone(),
+                summary: summarize(&request.args),
+                reason: request.reason.clone(),
             },
         }),
         EventKind::ApprovalResolved {

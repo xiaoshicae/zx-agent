@@ -7,8 +7,8 @@ use agent_client_protocol::v1::schema::{
     ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use agent_client_protocol::{Client, Error};
-use serde_json::Value;
 use zx_core::Session;
+use zx_core::events::ApprovalRequest;
 use zx_core::policy::ApprovalDecision;
 
 use super::tool_kind;
@@ -19,18 +19,6 @@ const ALLOW_ONCE: &str = "allow-once";
 const ALLOW_SESSION: &str = "allow-session";
 const REJECT_ONCE: &str = "reject-once";
 
-/// 等待审批的调用，即运行所宣告的那个。
-pub(super) struct Request {
-    /// 请求在运行中的 ID，回答里会指明它。
-    pub(super) approval_id: String,
-    pub(super) tool_call_id: String,
-    pub(super) tool_name: String,
-    /// 调用将要使用的参数。
-    pub(super) args: Value,
-    /// 调用为什么要询问，例如是什么让一条命令不能自动批准。
-    pub(super) reason: String,
-}
-
 /// 请客户端审批会话 `session_id` 的 `request`，以询问的原因作为调用的内容，调用结束后由其结果替换。
 /// 客户端的回答不论何时到来，都由一个单独的任务交给 `session`：在此期间回合继续被读取，
 /// 所以它的超时与取消立即生效。运行已不再等待的请求，回答了也不会改变什么。
@@ -38,7 +26,7 @@ pub(super) fn ask(
     cx: &ConnectionTo<Client>,
     session_id: &SessionId,
     session: &Session,
-    request: Request,
+    request: ApprovalRequest,
 ) -> Result<(), Error> {
     let fields = ToolCallUpdateFields::new()
         .title(call_label(&request.tool_name, &request.args))

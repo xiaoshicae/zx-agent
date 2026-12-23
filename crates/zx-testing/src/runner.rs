@@ -10,11 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde_json::Value;
 use zx_ai::retry::RetryPolicy;
 use zx_ai::{Message, Provider, ProviderError};
 use zx_core::agent::RunLimits;
-use zx_core::events::{Event, EventKind, RunReport};
+use zx_core::events::{ApprovalRequest, Event, EventKind, RunReport};
 use zx_core::input::{Input, PendingInput};
 use zx_core::policy::{ApprovalDecision, ApprovalMode};
 use zx_core::session::SessionError;
@@ -146,24 +145,12 @@ pub fn refusal(config: AgentConfig) -> String {
     }
 }
 
-/// 一个等待审批的调用，以运行宣布时的样子表示。
-pub struct Asked {
-    /// 调用的 ID。
-    pub tool_call_id: String,
-    /// 它调用的工具的名字。
-    pub tool: String,
-    /// 调用执行时会用的参数。
-    pub args: Value,
-    /// 策略为什么询问。
-    pub reason: String,
-}
-
 /// 回答测试运行的审批请求，就像坐在前端的人那样：它作决定期间，运行继续被读取，
 /// 所以运行的超时与取消仍然生效。
 #[async_trait]
 pub trait Approver: Send + Sync {
     /// 对 `request` 的回答；`None` 表示不回答。
-    async fn confirm(&self, request: &Asked) -> Option<ApprovalDecision>;
+    async fn confirm(&self, request: &ApprovalRequest) -> Option<ApprovalDecision>;
 }
 
 /// 测试的运行等待其 [`Approver`] 的时长：足够长，保证审批者总是先回答；
@@ -266,25 +253,14 @@ impl Driven {
 
     /// 审批者对 `event` 所宣布请求的回答，前提是它宣布了请求且有人回答。
     fn ask(&self, event: &Event) -> Option<Answering> {
-        let EventKind::ApprovalRequested {
-            approval_id,
-            tool_call_id,
-            tool_name,
-            args,
-            reason,
-        } = &event.event
-        else {
+        let EventKind::ApprovalRequested(request) = &event.event else {
             return None;
         };
-        let approver = self.approver.clone()?;
-        let approval_id = approval_id.clone();
-        let asked = Asked {
-            tool_call_id: tool_call_id.clone(),
-            tool: tool_name.clone(),
-            args: args.clone(),
-            reason: reason.clone(),
-        };
-        Some(Box::pin(async move { (approval_id, approver.confirm(&asked).await) }))
+        let (request, approver) = (request.clone(), self.approver.clone()?);
+        Some(Box::pin(async move {
+            let decision = approver.confirm(&request).await;
+            (request.approval_id, decision)
+        }))
     }
 }
 

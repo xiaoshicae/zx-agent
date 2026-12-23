@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Reasoning, Request, ToolDef};
-use zx_core::events::{Event, EventKind, RunOutcome};
+use zx_core::events::{ApprovalRequest, Event, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, PendingInput};
 use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyDecision, ToolPolicy};
@@ -581,7 +581,7 @@ struct CountingApprover(AtomicUsize);
 
 #[async_trait]
 impl zx_testing::Approver for CountingApprover {
-    async fn confirm(&self, _request: &zx_testing::Asked) -> Option<ApprovalDecision> {
+    async fn confirm(&self, _request: &ApprovalRequest) -> Option<ApprovalDecision> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Some(ApprovalDecision::AllowSession)
     }
@@ -633,27 +633,20 @@ async fn an_approval_is_answered_through_the_session_with_the_id_its_event_gives
     let mut run = session.send("go").unwrap();
     let mut asked = Vec::new();
     while let Some(event) = run.next().await {
-        if let EventKind::ApprovalRequested {
-            approval_id,
-            tool_call_id,
-            tool_name,
-            args,
-            reason,
-        } = event.event
-        {
+        if let EventKind::ApprovalRequested(request) = event.event {
             assert_eq!(
                 session.resolve_approval("another", ApprovalDecision::AllowOnce),
                 Err(SessionError::UnknownApproval)
             );
             session
-                .resolve_approval(&approval_id, ApprovalDecision::AllowOnce)
+                .resolve_approval(&request.approval_id, ApprovalDecision::AllowOnce)
                 .unwrap();
             assert_eq!(
-                session.resolve_approval(&approval_id, ApprovalDecision::AllowOnce),
+                session.resolve_approval(&request.approval_id, ApprovalDecision::AllowOnce),
                 Err(SessionError::UnknownApproval),
                 "a request is answered once"
             );
-            asked.push((tool_call_id, tool_name, args, reason));
+            asked.push((request.tool_call_id, request.tool_name, request.args, request.reason));
         }
     }
 
@@ -681,7 +674,7 @@ async fn an_answer_that_comes_after_the_request_timed_out_reaches_no_call() {
     let mut run = session.send("go").unwrap();
     let mut requests = Vec::new();
     while let Some(event) = run.next().await {
-        if let EventKind::ApprovalRequested { approval_id, .. } = event.event {
+        if let EventKind::ApprovalRequested(ApprovalRequest { approval_id, .. }) = event.event {
             requests.push(approval_id);
         }
     }
@@ -702,7 +695,7 @@ struct HoldTheRequest(Notify);
 #[async_trait]
 impl Hook for HoldTheRequest {
     async fn on_event(&self, event: &Event, _ctx: &HookContext) -> HookResult<()> {
-        if matches!(event.event, EventKind::ApprovalRequested { .. }) {
+        if matches!(event.event, EventKind::ApprovalRequested(_)) {
             self.0.notified().await;
         }
         Ok(())
@@ -726,7 +719,7 @@ async fn without_a_person_to_ask_a_request_takes_no_answer() {
     let mut run = session.send("go").unwrap();
     let mut answers = Vec::new();
     while let Some(event) = run.next().await {
-        if let EventKind::ApprovalRequested { approval_id, .. } = event.event {
+        if let EventKind::ApprovalRequested(ApprovalRequest { approval_id, .. }) = event.event {
             // 运行在请求被裁决之前停在这个事件里等待。
             answers.push(session.resolve_approval(&approval_id, ApprovalDecision::AllowOnce));
             hold.0.notify_one();
