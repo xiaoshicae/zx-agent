@@ -2,10 +2,10 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use zx_ai::Message;
 use zx_core::transcript::{TRANSCRIPT_VERSION, Transcript, TranscriptStore};
 
 use super::*;
-use crate::builtin::ai::Message;
 use crate::builtin::jsonl::JsonlStore;
 use crate::builtin::jsonl::test_support::{assistant, create_file, header, open_file, texts};
 

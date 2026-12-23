@@ -6,12 +6,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use zx_ai::ToolDef;
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::edit_text::{add_patch, split_bom};
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
 use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_cancelled};
-use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Executor, LocalExecutor};
 
 /// 创建或覆盖文件，并创建缺少的上级目录。替换文本文件时，结果详情中存放改动的补丁，与

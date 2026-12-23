@@ -1,11 +1,11 @@
 //! `bash` 工具的命令策略：拒绝的模式与程序。
 
 use async_trait::async_trait;
+use zx_ai::ToolCall;
 use zx_core::RunContext;
 use zx_core::policy::{PolicyDecision, ToolPolicy};
 
 use super::{BashCall, bash_call, non_empty, normalize};
-use crate::builtin::ai::ToolCall;
 
 /// 对每条 `bash` 命令都拒绝的模式，在转小写、合并空白后按子串比较。有意绕过很容易：
 /// 黑名单只拦得住最直白的写法，所以绝不能运行的命令需要一条询问的规则，或者靠隔离。`rm -rf /` 和

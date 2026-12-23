@@ -5,10 +5,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zx_ai::ToolDef;
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::{Wording, finish, first_lines, limit_or, quote, search, search_path};
-use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Executor, LocalExecutor};
 use crate::builtin::tools::parse_args;
 

@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use zx_core::tools::{ToolContext, ToolOutput};
+use zx_util::text::{prefix_noted, prefix_within};
 
 pub use self::find::FindTool;
 pub use self::grep::GrepTool;
@@ -23,7 +24,6 @@ pub use self::ls::LsTool;
 use super::path_text;
 use super::truncate::{MAX_BYTES, MAX_LINES, head_within, truncate_head_noted};
 use crate::builtin::executor::{CAPTURE_MAX_BYTES, CommandEnd, Executor, ShellCommand};
-use crate::builtin::text::{prefix_noted, prefix_within};
 
 /// 一次搜索最长的等待时间：耗时更长的搜索与其等待，不如缩小范围，错误信息也会这样说。
 const TIMEOUT: Duration = Duration::from_secs(60);

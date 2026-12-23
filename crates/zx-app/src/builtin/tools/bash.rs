@@ -6,11 +6,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zx_ai::ToolDef;
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::parse_args;
 use super::truncate::{MAX_BYTES, MAX_LINES, tail_within};
-use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Captured, CommandEnd, Executor, LocalExecutor, ShellCommand};
 
 /// 调用没有设置超时时使用的超时，除非宿主另行配置。

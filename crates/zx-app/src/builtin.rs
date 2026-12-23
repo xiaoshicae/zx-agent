@@ -14,10 +14,6 @@
 //! - [`mcp`]：外部 MCP 服务器的工具
 //! - `test_support`，只在 Unix 上测试时编译：测试放在需要文件之处的 FIFO
 
-// 各模块通过这些路径称呼模型层与共用的辅助。
-use zx_ai as ai;
-use zx_util::{fs, sync, text};
-
 pub mod continuation;
 pub mod executor;
 pub(crate) mod files;

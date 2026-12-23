@@ -5,11 +5,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+use zx_ai::{AssistantMessage, ContentBlock, Message, StopReason, UserMessage};
 use zx_core::transcript::{Transcript, TranscriptHeader};
 
 use super::JsonlStore;
 use super::file::read_header;
-use crate::builtin::ai::{AssistantMessage, ContentBlock, Message, StopReason, UserMessage};
 
 pub(super) fn header() -> TranscriptHeader {
     TranscriptHeader::new(Path::new("/tmp"))

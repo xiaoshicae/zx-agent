@@ -6,11 +6,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zx_ai::ToolDef;
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::truncate::{MAX_BYTES, MAX_LINES, head_within};
 use super::{DEFAULT_MAX_FILE_BYTES, READ_CANCELLED, looks_binary, parse_args, path_text, resolve, unless_cancelled};
-use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Executor, LocalExecutor};
 use crate::builtin::images;
 

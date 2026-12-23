@@ -1,7 +1,7 @@
 //! 输出截断（pi: truncateHead / truncateTail）。工具必须限制返回内容的大小，
 //! 否则大输出会撑爆模型的上下文。
 
-use crate::builtin::text::prefix_within;
+use zx_util::text::prefix_within;
 
 /// 工具输出的默认行数上限（pi: DEFAULT_MAX_LINES）。
 pub const MAX_LINES: usize = 2000;

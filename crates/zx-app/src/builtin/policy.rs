@@ -14,13 +14,13 @@ mod rules;
 mod test_support;
 
 use serde_json::Value;
+use zx_ai::ToolCall;
 
 pub use self::auto_approve::{AutoApprove, ProgramOptions};
 pub use self::command::{
     CommandPolicy, DEFAULT_DATA_ARGUMENT_PROGRAMS, DEFAULT_DENIED_PATTERNS, DEFAULT_DENIED_PROGRAMS,
 };
 pub use self::rules::{Rule, RuleMatcher, RulePolicy};
-use crate::builtin::ai::ToolCall;
 use crate::builtin::tools::BASH;
 
 /// 读取 bash 命令的策略眼中的工具调用。

@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::OwnedMutexGuard;
 use zx_core::tools::ToolContext;
+use zx_util::sync::lock;
 
 use crate::builtin::executor::Executor;
-use crate::builtin::sync::lock;
 
 /// 在共用它的工具之间串行化对每个文件的改动，例如一个进程的所有会话：宿主把同一个队列交给它们全部。
 /// 对不同文件的改动同时进行。

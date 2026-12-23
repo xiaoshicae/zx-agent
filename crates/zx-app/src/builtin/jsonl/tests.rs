@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use zx_ai::Message;
 use zx_core::transcript::{Entry, EntryKind, MessageEntry, TRANSCRIPT_VERSION};
 
 use super::test_support::{header, texts};
 use super::*;
-use crate::builtin::ai::Message;
 
 /// 在 `cwd` 中于 `timestamp` 开始、ID 为 `id` 的会话的头部。
 fn header_of(id: &str, cwd: &str, timestamp: u64) -> TranscriptHeader {

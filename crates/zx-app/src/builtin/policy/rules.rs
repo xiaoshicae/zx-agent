@@ -3,12 +3,12 @@
 use std::path::Path;
 
 use async_trait::async_trait;
+use zx_ai::ToolCall;
 use zx_core::RunContext;
 use zx_core::policy::{PolicyDecision, ToolPolicy};
 
 use super::auto_approve::AutoApprove;
 use super::{BashCall, bash_call};
-use crate::builtin::ai::ToolCall;
 
 /// 规则匹配的调用。区分 bash 命令靠 [`AutoApprove`]，不靠规则。
 #[derive(Clone, Debug, PartialEq, Eq)]

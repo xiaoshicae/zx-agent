@@ -18,7 +18,7 @@ paths:
 - **anyhow 的错误**在写进报告、事件或输出的那一处按 `{:#}` 格式化一次：`{}` 只有最外层的 context。
 - **转换错误时保留原因**：写 `.map_err(|e| format!("cannot read {}: {e}", path.display()))`，不写 `.map_err(|_| "read failed")`。
 - **错误信息**写明操作对象（路径、URL、条目 id），不写入密钥。`Display` 小写开头、结尾不加句号；给模型的工具结果是完整的句子。
-- **`std::sync::Mutex` 加锁**一律用 `zx_util::sync::lock(&mutex)`（zx-core 里是 `crate::sync::lock`，zx-app 的 `builtin` 里是 `crate::builtin::sync::lock`），不直接写 `.lock()`；什么时候不能用它见 `crates/zx-util/src/sync.rs`。
+- **`std::sync::Mutex` 加锁**一律用 `zx_util::sync::lock(&mutex)`（zx-core 里是 `crate::sync::lock`），不直接写 `.lock()`；什么时候不能用它见 `crates/zx-util/src/sync.rs`。
 - **不调用 `std::process::exit`**：`main` 返回 `ExitCode`，退出码在各程序里：`crates/zx-cli/src/process.rs` 与 `crates/zx-im/src/program.rs`。
 
 ## 不吞错误

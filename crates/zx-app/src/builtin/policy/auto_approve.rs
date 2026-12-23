@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use zx_util::text::clip;
 
 use super::{collapse_whitespace, non_empty, normalize};
-use crate::builtin::text::clip;
 
 /// 说明中引用的管道段最多的字符数：足以看出是哪一段，而审批时会显示整条命令。
 const MAX_QUOTED_SEGMENT_CHARS: usize = 60;

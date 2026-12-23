@@ -7,12 +7,12 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use zx_ai::ToolCall;
 use zx_core::hooks::{Hook, HookContext, HookResult, HookStage};
 use zx_core::tools::ToolOutput;
+use zx_util::sync::lock;
 
-use crate::builtin::ai::ToolCall;
 use crate::builtin::files::{Unreadable, read_regular_blocking};
-use crate::builtin::sync::lock;
 
 /// 读取的密钥文件（例如 token）的最大大小：更大的就不是单个密钥了，
 /// 而且在内置工具有上限的输出中也永远无法完整匹配。

@@ -30,14 +30,14 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{ClientHandler, ClientLifecycleMode, RoleClient, serve_client_with_lifecycle};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
+use zx_ai::provider::api_identifier;
+use zx_ai::{Proxy, ToolDef};
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
+use zx_util::sync::lock;
+use zx_util::text::prefix_noted;
 
 use self::http::http_client;
-use crate::builtin::ai::provider::api_identifier;
-use crate::builtin::ai::{Proxy, ToolDef};
 use crate::builtin::images;
-use crate::builtin::sync::lock;
-use crate::builtin::text::prefix_noted;
 use crate::builtin::tools::truncate::truncate_head_noted;
 use crate::builtin::tools::unless_cancelled;
 

@@ -20,9 +20,9 @@ use zx_core::transcript::{
     ListedTranscript, LoadedTranscript, Transcript, TranscriptHeader, TranscriptList, TranscriptQuery, TranscriptStore,
     Unreadable,
 };
+use zx_util::sync::lock;
 
 use self::file::JsonlFile;
-use crate::builtin::sync::lock;
 
 /// 会话文件的扩展名。
 const EXTENSION: &str = "jsonl";

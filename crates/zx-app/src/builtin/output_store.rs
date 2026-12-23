@@ -18,11 +18,11 @@ use anyhow::ensure;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zx_ai::{ToolCall, ToolDef};
 use zx_core::hooks::{Hook, HookContext, HookResult, HookStage};
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
+use zx_util::fs::create_private_dir;
 
-use crate::builtin::ai::{ToolCall, ToolDef};
-use crate::builtin::fs::create_private_dir;
 use crate::builtin::tools::paging::{Pager, read_text};
 use crate::builtin::tools::{READ_CANCELLED, READ_OUTPUT, parse_args, unless_cancelled};
 

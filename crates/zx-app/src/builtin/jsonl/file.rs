@@ -72,7 +72,7 @@ impl JsonlFile {
     /// 所以即使运行在第一个回答之前就崩溃，也会留下记录。
     pub(super) fn create(path: &Path, header: &TranscriptHeader) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            crate::builtin::fs::create_private_dir(parent)
+            zx_util::fs::create_private_dir(parent)
                 .with_context(|| format!("cannot create the session directory {}", parent.display()))?;
         }
         let mut options = OpenOptions::new();

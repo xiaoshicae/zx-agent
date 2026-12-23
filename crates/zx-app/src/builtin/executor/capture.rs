@@ -7,9 +7,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
+use zx_util::sync::{AbortOnDrop, lock};
 
 use super::{Captured, CommandEnd, CommandOutput};
-use crate::builtin::sync::{AbortOnDrop, lock};
 
 /// 读取时每个流保留的字节数。较早的输出被丢弃，只返回末尾部分。
 pub(crate) const CAPTURE_MAX_BYTES: usize = 1024 * 1024;
