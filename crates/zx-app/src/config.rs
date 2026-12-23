@@ -2,7 +2,7 @@
 //! 以及各 agent（说明 agent 做什么、可以做什么）。加载是同步的、有界的启动 I/O；
 //! 装配（`crate::assembly`）用这里加载的内容做出 agent。
 //!
-//! - `environment`：`config.toml`：模型、命令在哪里执行、MCP 服务器、关于模型的已知信息，
+//! - `config_file`：`config.toml`：模型、命令在哪里执行、MCP 服务器、关于模型的已知信息，
 //!   以及长工具结果保存在哪里
 //! - `provider`：其 `[provider]` 表：由哪个 provider 访问模型，以及内置 provider 的键
 //! - `definition`：agent：内置的 agent、替换它们的用户文件，以及对结果的检查
@@ -16,10 +16,10 @@
 //!   把一个字符串中的占位符替换为变量
 
 mod agent_file;
+mod config_file;
 mod context;
 mod definition;
 mod env;
-mod environment;
 mod permissions;
 mod placeholders;
 mod provider;
@@ -30,12 +30,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, ensure};
 
 pub(crate) use self::agent_file::{ModelRequestLimit, RawLimits, cost_budget};
+pub(crate) use self::config_file::BASE_URL_ENV;
+pub use self::config_file::{CONTAINER, Config, ContainerSettings, LOCAL, McpServerSettings};
 pub(crate) use self::context::ProjectContext;
 pub use self::definition::Builtin;
 pub(crate) use self::definition::{AgentDefinition, HostTools, known_tool};
 pub(crate) use self::env::env_value;
-pub(crate) use self::environment::BASE_URL_ENV;
-pub use self::environment::{CONTAINER, Config, ContainerSettings, LOCAL, McpServerSettings};
 pub(crate) use self::permissions::Permissions;
 pub use self::placeholders::{Credentials, Holds, expand_table};
 pub use self::provider::{ANTHROPIC, OPENAI, ProviderSettings};
