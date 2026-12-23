@@ -37,7 +37,7 @@ pub use self::agent::{Approvals, ConfiguredAgent};
 pub use self::execution::{ExecutorFactory, ExecutorSession};
 pub use self::place::SessionPlace;
 pub use self::provider::{ProviderFactory, ProviderInput};
-use crate::builtin::redact::{MIN_SECRET_CHARS, check_secret_files, short_secret_files};
+use crate::builtin::redact::{MIN_SECRET_CHARS, check_secret_files};
 use crate::builtin::tools::FileMutationQueue;
 use crate::config::{CONFIG_FILE, Config, Credentials, cost_budget};
 use crate::otel::{HEADER_ENVS, TraceHook};
@@ -103,7 +103,7 @@ impl Application {
             .model
             .clone()
             .ok_or_else(|| NoModel::in_home(config.home.as_deref()))?;
-        check_secret_files_exist(&config.secret_files)?;
+        let short_secrets = secret_file_notices(&config.secret_files)?;
         // 与 agent 文件中一样拒绝；工具与它所替换的 agent 一起检查。
         if let Some(amount) = overrides.cost_budget {
             cost_budget(amount)?;
@@ -114,12 +114,7 @@ impl Application {
         }
         let executors = execution::built_in(&config.container);
         notices.extend(execution::unused_container_notice(&config));
-        for file in short_secret_files(&config.secret_files) {
-            notices.push(format!(
-                "[secret] {}: the value is shorter than {MIN_SECRET_CHARS} characters; it is still redacted, and so is every other occurrence of the same text in tool output",
-                file.display()
-            ));
-        }
+        notices.extend(short_secrets);
         Ok(Self {
             model,
             config,
@@ -311,14 +306,24 @@ pub enum Asking {
 /// 跳过审批的启动（[`Asking::Never`]）给出的提示。
 const SKIPPED_APPROVALS: &str = "[danger] approvals are skipped: every tool call runs without asking, bash commands on this machine unless execution isolates them; only the agent's deny rules still apply";
 
-/// 检查 `secret_files`：路径拼错会让密钥悄无声息地不被脱敏，所以每个文件在启动时都必须存在，
-/// 且都必须是脱敏能匹配的文件；之后消失的文件跳过，之后变得无法使用的文件会让输出被扣下
-/// （`RedactSecrets::with_secret_files`）。
-fn check_secret_files_exist(secret_files: &[PathBuf]) -> Result<()> {
+/// 检查 `secret_files`，返回对其中很短的值的提示：配置在进程运行期间不变，所以只在启动时检查和提示一次。
+///
+/// 路径拼错会让密钥悄无声息地不被脱敏，所以每个文件都必须存在，且都必须是脱敏能匹配的文件；
+/// 之后消失的文件跳过，之后变得无法使用的文件会让输出被扣下（`RedactSecrets::with_secret_files`）。
+fn secret_file_notices(secret_files: &[PathBuf]) -> Result<Vec<String>> {
     for path in secret_files {
         std::fs::metadata(path).with_context(|| format!("cannot use secret file {}", path.display()))?;
     }
-    check_secret_files(secret_files).map_err(anyhow::Error::msg)
+    let short = check_secret_files(secret_files).map_err(anyhow::Error::msg)?;
+    Ok(short
+        .iter()
+        .map(|file| {
+            format!(
+                "[secret] {}: the value is shorter than {MIN_SECRET_CHARS} characters; it is still redacted, and so is every other occurrence of the same text in tool output",
+                file.display()
+            )
+        })
+        .collect())
 }
 
 /// 新会话的工作目录，即头部记录的目录：`cwd` 或当前目录，取真实路径。
