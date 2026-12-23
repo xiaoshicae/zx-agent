@@ -64,7 +64,7 @@ impl Worker {
         match &self.phase {
             Phase::Running(running) => running.open.session.resolve_approval(&id.0, decision),
             // 没有运行，就没有等待的请求。
-            Phase::Idle { .. } | Phase::Waiting(_) => Err(SessionError::UnknownApproval),
+            Phase::Idle { .. } | Phase::Waiting { .. } => Err(SessionError::UnknownApproval),
         }
     }
 

@@ -5,20 +5,25 @@ use serde_json::json;
 use zx_core::input::{Input, PendingInput};
 use zx_core::transcript::{CustomMessage, CustomType};
 
-use crate::{ImageRef, SenderKind};
+use crate::{ImageRef, MessageRef, SenderKind};
 
 /// 记录人们所说、机器人未回答的内容的自定义消息的类型。
 const SAID_TYPE: &str = "im_message";
 /// 这类消息的 `details` 中写明说话的是人还是机器人的键。
 const SENDER_KIND: &str = "senderKind";
 
-/// 一个人或一个同伴问机器人的内容：模型读到的文本，以及发送者。
-pub(super) struct Asked(pub(super) PendingInput);
+/// 一个人或一个同伴问机器人的内容。
+pub(super) struct Asked {
+    /// 模型读到的文本，以及发送者。
+    pub(super) input: PendingInput,
+    /// 提问的那条消息；从会话的队列收回的没有。
+    pub(super) message: Option<MessageRef>,
+}
 
 impl Asked {
     /// 发送者的用户 ID。
     pub(super) fn sender(&self) -> Option<&str> {
-        match self.0.input() {
+        match self.input.input() {
             Input::User { actor, .. } => actor.as_deref(),
             Input::Custom(_) => None,
         }
@@ -31,8 +36,8 @@ impl Asked {
         let mut images = Vec::new();
         let mut actor = None;
         let mut holds = Vec::with_capacity(asked.len());
-        for Asked(pending) in asked {
-            let (input, hold) = pending.into_parts();
+        for Asked { input, .. } in asked {
+            let (input, hold) = input.into_parts();
             if let Input::User {
                 text,
                 images: sent,

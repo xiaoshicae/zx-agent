@@ -4,9 +4,9 @@ use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
 use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
+use crate::Addressee;
 use crate::server::admission::Limit;
 use crate::server::talk::{Asked, said, unshown, with_notes};
-use crate::{Addressee, MessageRef};
 
 impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
@@ -74,35 +74,32 @@ impl Worker {
             images,
             actor: Some(incoming.sender.0),
         };
-        self.ask(Asked(PendingInput::held(input, hold)), incoming.message, by_peer)
-            .await;
+        let asked = Asked {
+            input: PendingInput::held(input, hold),
+            message: Some(incoming.message),
+        };
+        self.ask(asked, by_peer).await;
     }
 
-    /// 回答 `asked`，即消息 `message` 提的问题：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
+    /// 回答 `asked`：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
     /// 同伴的消息（`by_peer`）等它结束后单独运行。
-    async fn ask(&mut self, asked: Asked, message: MessageRef, by_peer: bool) {
-        let taken = match &mut self.phase {
-            Phase::Running(running) if running.after == AfterRun::Continue && !by_peer => {
-                running.open.session.queues().steer(asked.0);
-                true
-            }
-            // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
-            Phase::Running(running) => {
-                running.asked.push(asked);
-                true
-            }
-            Phase::Waiting(waiting) => {
-                waiting.asked.push(asked);
-                false
-            }
+    async fn ask(&mut self, asked: Asked, by_peer: bool) {
+        let message = asked.message.clone();
+        match &mut self.phase {
             Phase::Idle { open, .. } => {
                 let open = open.take();
-                self.begin(open, vec![asked], Some(message.clone())).await;
-                false
+                self.asked.push(asked);
+                return self.begin(open).await;
             }
-        };
+            Phase::Waiting { .. } => return self.asked.push(asked),
+            Phase::Running(running) if running.after == AfterRun::Continue && !by_peer => {
+                running.open.session.queues().steer(asked.input);
+            }
+            // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
+            Phase::Running(_) => self.asked.push(asked),
+        }
         // 插进运行，或留给下一次运行：无论哪种都会得到回答。
-        if taken {
+        if let Some(message) = message {
             self.out.acknowledge(&message).await;
         }
     }
@@ -122,11 +119,11 @@ impl Worker {
                 self.record_in(&session).await;
             }
             Phase::Idle { .. } if self.out.shared.session_of(&self.out.key).is_some() => {
-                self.begin(None, Vec::new(), None).await;
+                self.begin(None).await;
             }
             // 丢弃它们会归还它们占用的预算份额，并把它们移出 backlog。
             Phase::Idle { .. } => self.heard.clear(),
-            Phase::Waiting(_) | Phase::Running(_) => {}
+            Phase::Waiting { .. } | Phase::Running(_) => {}
         }
     }
 

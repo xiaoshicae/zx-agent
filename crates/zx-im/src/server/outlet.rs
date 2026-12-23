@@ -56,33 +56,19 @@ impl Opened {
         !self.session.is_closed()
     }
 
-    /// 运行最后一次查看队列之后人们提的问题，它们会开始下一次运行。扩展排进队列的消息回到队列，
-    /// 那次运行会在第一次请求前取走它。会话在对话持有期间被关闭时返回 [`SessionError::Closed`]。
-    pub(super) fn leftover(&self) -> Result<Vec<Asked>, SessionError> {
-        // 循环在每个步骤结束时查看输入，所以在最后一次查看之后发进的插话留在队列里。
-        let queued = self.session.take_queued()?;
+    /// 运行结束后队列里剩下的、人们提的问题，它们会开始下一次运行：循环在每个步骤结束时查看输入，
+    /// 所以在最后一次查看之后发进的插话留在队列里。会话已关闭时也一样，它的队列比它存续得久。
+    /// 扩展排进队列的消息回到队列，那次运行会在第一次请求前取走它。
+    pub(super) fn leftover(&self) -> Vec<Asked> {
+        let queues = self.session.queues();
         let mut asked = Vec::new();
-        for message in queued {
-            match message.input() {
-                Input::User { .. } => asked.push(Asked(message)),
-                Input::Custom(_) => self.session.queues().steer(message),
+        for input in queues.take_all() {
+            match input.input() {
+                Input::User { .. } => asked.push(Asked { input, message: None }),
+                Input::Custom(_) => queues.steer(input),
             }
         }
-        Ok(asked)
-    }
-
-    /// 运行最后一次查看队列之后人们提的问题，取自期间已关闭的会话：它不再接收输入，
-    /// 它的队列比它存续得久。扩展为该会话排进队列的消息随它一起丢弃。
-    pub(super) fn taken_back(&self) -> Vec<Asked> {
-        let queues = self.session.queues();
-        let queued = queues.take_all();
-        queued
-            .into_iter()
-            .filter_map(|message| match message.input() {
-                Input::User { .. } => Some(Asked(message)),
-                Input::Custom(_) => None,
-            })
-            .collect()
+        asked
     }
 }
 
