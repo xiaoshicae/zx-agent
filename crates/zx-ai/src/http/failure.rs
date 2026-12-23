@@ -2,10 +2,11 @@
 //! 日期读取（pi: provider-retry.ts）；以及连接的失败。状态码、错误码或措辞属于哪一种失败，
 //! 由各 provider 判断。
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde_json::Value;
 use zx_util::text::clip;
+use zx_util::time::duration_ms;
 
 use crate::provider::Failure;
 use crate::{HttpSettings, ProviderError, ProviderErrorKind};
@@ -160,9 +161,8 @@ fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Opti
     if let Ok(seconds) = value.parse::<f64>() {
         return whole_milliseconds(seconds * 1000.0);
     }
-    let at = http_date_epoch_secs(value)?;
-    let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    Some(at.saturating_sub(now).saturating_mul(1000))
+    let at = httpdate::parse_http_date(value).ok()?;
+    Some(duration_ms(at.duration_since(now).unwrap_or_default()))
 }
 
 /// 有限、非负的 `value` 换算成的整毫秒数。
@@ -173,61 +173,6 @@ fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Opti
 )]
 fn whole_milliseconds(value: f64) -> Option<u64> {
     (value.is_finite() && value >= 0.0).then(|| value.round() as u64)
-}
-
-/// IMF-fixdate（`Sun, 06 Nov 1994 08:49:37 GMT`）自 Unix 纪元以来的秒数，
-/// 这是服务端必须发送的唯一日期格式（RFC 9110 §5.6.7）；两种过时的格式不读。其中的数字宽度固定，
-/// 年份为四位，这也使下面的运算远不会溢出。
-fn http_date_epoch_secs(text: &str) -> Option<u64> {
-    let mut parts = text.split_ascii_whitespace();
-    let weekday = parts.next()?;
-    let day = fixed_digits(parts.next()?, 2)?;
-    let month = parts.next()?;
-    let year = fixed_digits(parts.next()?, 4)?;
-    let time = parts.next()?;
-    let zone = parts.next()?;
-    if parts.next().is_some() || !weekday.ends_with(',') || zone != "GMT" {
-        return None;
-    }
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .iter()
-    .position(|name| *name == month)?;
-    let month = i64::try_from(month).ok()? + 1;
-    let mut clock = time.split(':').map(|field| fixed_digits(field, 2));
-    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
-    if clock.next().is_some()
-        || !(1..=31).contains(&day)
-        || !(0..24).contains(&hour)
-        || !(0..60).contains(&minute)
-        || !(0..61).contains(&second)
-    {
-        return None;
-    }
-    // 预推公历日期自 1970-01-01 以来的天数，按从 3 月 1 日开始的 400 年周期计算（Howard Hinnant 的
-    // days_from_civil；zx-app 的 `builtin/calendar.rs` 有其逆运算）。
-    let (year_from_march, month_from_march) = if month <= 2 {
-        (year - 1, month + 9)
-    } else {
-        (year, month - 3)
-    };
-    let cycle = year_from_march.div_euclid(400);
-    let year_of_cycle = year_from_march - cycle * 400;
-    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
-    let day_of_cycle = year_of_cycle * 365 + year_of_cycle / 4 - year_of_cycle / 100 + day_of_year;
-    let days = cycle * 146_097 + day_of_cycle - 719_468;
-    u64::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).ok()
-}
-
-/// `text` 以恰好 `width` 个 ASCII 数字写出的数。
-fn fixed_digits(text: &str, width: usize) -> Option<i64> {
-    if text.len() != width {
-        return None;
-    }
-    text.bytes().try_fold(0, |value: i64, byte| {
-        byte.is_ascii_digit().then(|| value * 10 + i64::from(byte - b'0'))
-    })
 }
 
 /// `error` 后接它的各层原因。库自己的消息常常省略原因，例如 "Connection refused"，
@@ -318,7 +263,7 @@ mod tests {
     #[test]
     fn retry_after_hints_are_read_as_milliseconds_seconds_or_a_date() {
         use reqwest::header::{HeaderMap, HeaderValue};
-        let now = UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
         let headers = |name: &str, value: &str| {
             let mut headers = HeaderMap::new();
             headers.insert(
@@ -346,41 +291,5 @@ mod tests {
         let mut both = headers("retry-after-ms", "250");
         both.insert("retry-after", HeaderValue::from_static("9"));
         assert_eq!(retry_after_ms(&both, now), Some(250));
-    }
-
-    #[test]
-    fn http_dates_parse_to_epoch_seconds() {
-        assert_eq!(http_date_epoch_secs("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
-        assert_eq!(http_date_epoch_secs("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
-        assert_eq!(
-            http_date_epoch_secs("Tue, 29 Feb 2028 23:59:60 GMT"),
-            Some(1_835_481_600)
-        );
-        for bad in [
-            "Sun, 06 Nov 1994 08:49:37 PST",
-            "Sunday, 06-Nov-94 08:49:37 GMT",
-            "Sun Nov  6 08:49:37 1994",
-            "Sun, 32 Nov 1994 08:49:37 GMT",
-            "Sun, 06 Foo 1994 08:49:37 GMT",
-            "Sun, 06 Nov 1994 24:00:00 GMT",
-            "",
-        ] {
-            assert_eq!(http_date_epoch_secs(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_date_whose_fields_are_not_of_their_fixed_widths_is_unreadable() {
-        for bad in [
-            // 足够遥远的将来，其秒数放不进 i64。
-            "Sun, 06 Nov 99999999999999 08:49:37 GMT",
-            "Sun, 06 Nov 994 08:49:37 GMT",
-            "Sun, 06 Nov +994 08:49:37 GMT",
-            "Sun, 6 Nov 1994 08:49:37 GMT",
-            "Sun, 06 Nov 1994 8:49:37 GMT",
-            "Sun, 06 Nov 1994 08:49:037 GMT",
-        ] {
-            assert_eq!(http_date_epoch_secs(bad), None, "{bad}");
-        }
     }
 }

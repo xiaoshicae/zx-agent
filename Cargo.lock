@@ -3867,6 +3867,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures",
+ "httpdate",
  "proptest",
  "reqwest",
  "serde",
