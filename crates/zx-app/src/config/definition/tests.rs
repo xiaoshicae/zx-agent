@@ -530,8 +530,14 @@ fn an_agent_file_is_refused_with_the_reason() {
         ("[extensions]\nenabled = ['mcp']", "unknown field `extensions`"),
         ("extends = 'other.toml'", "unknown variant `other.toml`"),
         ("tools = ['missing']", "tools: unknown tool \"missing\""),
-        ("[limits]\nmaxModelRequests = -1", "did not match any variant"),
-        ("[limits]\nmaxModelRequests = 'infinite'", "did not match any variant"),
+        (
+            "[limits]\nmaxModelRequests = -1",
+            "expected a number of requests or \"unlimited\"",
+        ),
+        (
+            "[limits]\nmaxModelRequests = 'infinite'",
+            "expected a number of requests or \"unlimited\"",
+        ),
         ("[limits]\ntokenBudget = -1", "expected u64"),
         ("[limits]\ntokenBudget = 'unlimited'", "expected u64"),
         ("[limits]\ncostBudget = -0.5", "zero (none) or a positive amount"),

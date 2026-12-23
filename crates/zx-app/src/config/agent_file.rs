@@ -63,7 +63,7 @@ pub(crate) struct RawLimits {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, expecting = "expected a number of requests or \"unlimited\"")]
 pub(crate) enum ModelRequestLimit {
     Count(u32),
     Unlimited(Unlimited),
