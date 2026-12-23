@@ -5,10 +5,13 @@ use std::time::Instant;
 
 use zx_util::time::duration_ms;
 
-use super::{ABORTED_MESSAGE, EventSender, send_event};
+use super::{EventSender, send_event};
 use crate::error::ProviderError;
 use crate::message::{AssistantMessage, StopReason};
 use crate::stream::StreamEvent;
+
+/// 响应因请求被取消而结束时的错误消息，措辞取自 pi。
+const ABORTED_MESSAGE: &str = "Request was aborted";
 
 /// 请求为什么没有以完整的回答结束。
 #[derive(Debug)]
