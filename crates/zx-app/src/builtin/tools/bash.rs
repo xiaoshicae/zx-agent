@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::parse_args;
-use super::truncate::{MAX_BYTES, MAX_LINES, truncate_tail};
+use super::truncate::{MAX_BYTES, MAX_LINES, tail_within};
 use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Captured, CommandEnd, Executor, LocalExecutor, ShellCommand};
 
@@ -81,37 +81,33 @@ fn split(budget: usize, stdout: usize, stderr: usize) -> (usize, usize) {
     (budget - for_stderr, for_stderr)
 }
 
-/// 先是 stdout，再在 `[stderr]` 标记之后是 stderr，各自从开头截取以符合自己那份预算，
+/// 先是 stdout，再在 `[stderr]` 标记之后是 stderr（只有空白时略去），各自从开头截取以符合自己那份预算，
 /// 截短时加以说明，这样很长的 stderr 永远不会遮住 stdout 或这个标记。
 fn streams(stdout: &Captured, stderr: &Captured) -> String {
     let out = String::from_utf8_lossy(&stdout.bytes);
     let err = String::from_utf8_lossy(&stderr.bytes);
-    let mut text = String::new();
-    if err.trim().is_empty() {
-        let kept = truncate_tail(&out, MAX_LINES, MAX_BYTES);
-        if kept.truncated || stdout.dropped_bytes + stderr.dropped_bytes > 0 {
-            text.push_str("[output truncated; showing the end]\n");
-        }
-        text.push_str(&kept.text);
-        return text;
-    }
+    let err = if err.trim().is_empty() { "" } else { &*err };
     let (out_bytes, err_bytes) = split(MAX_BYTES, out.len(), err.len());
     let (out_lines, err_lines) = split(MAX_LINES, out.lines().count(), err.lines().count());
-    let kept_out = truncate_tail(&out, out_lines, out_bytes);
-    let kept_err = truncate_tail(&err, err_lines, err_bytes);
-    if kept_out.truncated || stdout.dropped_bytes > 0 {
-        text.push_str("[output truncated; showing the end]\n");
+    let mut text = tail("output", &out, stdout.dropped_bytes, out_lines, out_bytes);
+    if err.is_empty() {
+        return text;
     }
-    text.push_str(&kept_out.text);
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
     text.push_str("[stderr]\n");
-    if kept_err.truncated || stderr.dropped_bytes > 0 {
-        text.push_str("[stderr truncated; showing the end]\n");
-    }
-    text.push_str(&kept_err.text);
+    text.push_str(&tail("stderr", err, stderr.dropped_bytes, err_lines, err_bytes));
     text
+}
+
+/// 流 `text` 在上限内的末尾；前面少了内容（包括执行环境没有保留的 `dropped_bytes`）时先加以说明。
+fn tail(name: &str, text: &str, dropped_bytes: usize, max_lines: usize, max_bytes: usize) -> String {
+    let kept = tail_within(text, max_lines, max_bytes);
+    if kept.len() == text.len() && dropped_bytes == 0 {
+        return kept.to_string();
+    }
+    format!("[{name} truncated; showing the end]\n{kept}")
 }
 
 /// 收尾的状态行，以及调用是否失败。

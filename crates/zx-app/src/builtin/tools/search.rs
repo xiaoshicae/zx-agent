@@ -21,7 +21,7 @@ pub use self::find::FindTool;
 pub use self::grep::GrepTool;
 pub use self::ls::LsTool;
 use super::path_text;
-use super::truncate::{MAX_BYTES, MAX_LINES, truncate_head, truncate_head_noted};
+use super::truncate::{MAX_BYTES, MAX_LINES, head_within, truncate_head_noted};
 use crate::builtin::executor::{CAPTURE_MAX_BYTES, CommandEnd, Executor, ShellCommand};
 use crate::builtin::text::{prefix_noted, prefix_within};
 
@@ -173,8 +173,8 @@ fn bound(text: &str) -> (String, bool) {
         }
         lines.push('\n');
     }
-    let kept = truncate_head(&lines, MAX_LINES, MAX_BYTES);
-    (kept.text, cut || kept.truncated)
+    let kept = head_within(&lines, MAX_LINES, MAX_BYTES);
+    (kept.to_string(), cut || kept.len() < lines.len())
 }
 
 /// 搜索对其结果的说明：什么也没找到时、找到的行没有全部显示时，以及有行被截短时。

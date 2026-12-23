@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::truncate::{MAX_LINES, truncate_head};
+use super::truncate::{MAX_LINES, head_within};
 pub use crate::builtin::files::Links;
 use crate::builtin::files::{Unreadable, read_regular};
 
@@ -32,20 +32,17 @@ impl Pager<'_> {
                 "offset {offset} is out of range or inside a UTF-8 character; use the offset from the footer of a page"
             )
         })?;
-        let whole = truncate_head(rest, MAX_LINES, self.max_bytes);
-        if !whole.truncated {
-            return Ok(whole.text);
+        if head_within(rest, MAX_LINES, self.max_bytes) == rest {
+            return Ok(rest.to_string());
         }
         // 页脚在写出它能指定的最大偏移量时最长。
         let budget = self.max_bytes.saturating_sub(self.footer(text.len()).len());
-        let mut page = truncate_head(rest, MAX_LINES, budget).text;
+        let mut page = head_within(rest, MAX_LINES, budget);
         if page.is_empty() {
             // 无论预算多小，每一页都会前进。
-            page = rest.chars().take(1).collect();
+            page = &rest[..rest.chars().next().map_or(0, char::len_utf8)];
         }
-        let footer = self.footer(offset + page.len());
-        page.push_str(&footer);
-        Ok(page)
+        Ok(format!("{page}{}", self.footer(offset + page.len())))
     }
 
     /// 告诉模型从字节 `next` 接着读的页脚。

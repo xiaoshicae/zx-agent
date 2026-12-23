@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 
-use super::truncate::{MAX_BYTES, MAX_LINES, truncate_head};
+use super::truncate::{MAX_BYTES, MAX_LINES, head_within};
 use super::{DEFAULT_MAX_FILE_BYTES, READ_CANCELLED, looks_binary, parse_args, path_text, resolve, unless_cancelled};
 use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Executor, LocalExecutor};
@@ -128,12 +128,13 @@ impl Tool for ReadFileTool {
             .limit
             .map_or(total, |limit| (start - 1).saturating_add(limit).min(total));
         let selected = lines[start - 1..end].concat();
-        let truncated = truncate_head(&selected, MAX_LINES, MAX_BYTES);
-        let shown_end = start - 1 + truncated.kept_lines;
+        let shown = head_within(&selected, MAX_LINES, MAX_BYTES);
+        let shown_lines = shown.lines().count();
+        let shown_end = start - 1 + shown_lines;
         // 超过字节上限的第一行会被截成前缀，但仍算作已保留。翻页按行进行，
         // 所以说明里必须指出这一行不完整。
         let first_line = lines[start - 1].strip_suffix('\n').unwrap_or(lines[start - 1]);
-        let cut_line = truncated.kept_lines == 1 && truncated.text.len() < first_line.len();
+        let cut_line = shown_lines == 1 && shown.len() < first_line.len();
         let next = if shown_end < total {
             format!("; use offset={} to continue", shown_end + 1)
         } else {
@@ -143,7 +144,7 @@ impl Tool for ReadFileTool {
             Some(format!(
                 "[line {start} of {total} was truncated to {} of its {} bytes; read_file cannot page within a \
                  line, so read the rest with another tool, such as bash{next}]",
-                truncated.text.len(),
+                shown.len(),
                 first_line.len()
             ))
         } else if shown_end < total {
@@ -152,7 +153,7 @@ impl Tool for ReadFileTool {
             None
         };
 
-        let mut content = truncated.text;
+        let mut content = shown.to_string();
         if let Some(note) = note {
             if !content.ends_with('\n') {
                 content.push('\n');
