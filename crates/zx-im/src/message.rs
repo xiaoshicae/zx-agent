@@ -59,7 +59,7 @@ pub struct MessageRef {
 
 impl MessageRef {
     /// 这条消息所在的线程，或者它直接发在聊天里时由它开启的线程：长文本第一部分之后的部分发到这里。
-    pub(crate) fn thread(&self) -> Destination {
+    pub fn thread(&self) -> Destination {
         Destination {
             chat: self.at.chat.clone(),
             thread: Some(self.at.thread.clone().unwrap_or_else(|| ThreadId(self.id.0.clone()))),
@@ -196,8 +196,8 @@ pub struct ApprovalCard {
 pub enum Replacement {
     /// 纯文本；可以含代码块。运行的回答，替换它的状态消息。
     Text(String),
-    /// 审批的结局，替换它的卡片，并再次显示 `card`；`user` 是点击的人，没有人决定时（超时、取消、
-    /// 失败）为 `None`。
+    /// 审批的结局（文案见 [`CardLabels::outcome`]），替换它的卡片，并再次显示 `card`；`user` 是点击的人，
+    /// 没有人决定时（超时、取消、失败）为 `None`。
     ApprovalResolved {
         id: ApprovalId,
         card: ApprovalCard,
@@ -249,7 +249,7 @@ impl Default for CardLabels {
 
 impl CardLabels {
     /// 已关闭卡片的标签：调用的结局。
-    pub(crate) fn outcome(&self, result: ApprovalResult) -> &str {
+    pub fn outcome(&self, result: ApprovalResult) -> &str {
         match result {
             ApprovalResult::AllowOnce | ApprovalResult::AllowSession | ApprovalResult::Remembered => &self.allowed,
             ApprovalResult::Denied => &self.denied,

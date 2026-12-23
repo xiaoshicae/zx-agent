@@ -96,7 +96,7 @@ impl SessionKey {
 
     /// 会话带有 `labels`（形如 [`labels`](Self::labels) 给出的）的那个对话；对于其他用途的会话为
     /// `None`。
-    pub(crate) fn of_labels(labels: &BTreeMap<String, String>) -> Option<Self> {
+    pub fn of_labels(labels: &BTreeMap<String, String>) -> Option<Self> {
         let thread = labels.get(THREAD_LABEL)?;
         Some(Self {
             platform: labels.get(PLATFORM_LABEL)?.clone(),

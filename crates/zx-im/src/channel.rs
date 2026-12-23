@@ -33,8 +33,8 @@ pub trait ImChannel: Send + Sync {
     /// 服务随之停止；服务因别的原因停止时，直接丢弃这个 future。
     async fn run(&self, inlet: Inlet) -> ImError;
 
-    /// 把 `message` 发到 `to`，设了 `to.thread` 时作为其中的回复。
-    /// 超过一条平台消息长度的文本拆成多条；返回的引用指向第一条。
+    /// 把 `message` 发到 `to`，设了 `to.thread` 时作为其中的回复。超过一条平台消息长度的文本拆成多条，
+    /// 第一条之外的发到它的线程里（[`MessageRef::thread`]）；返回的引用指向第一条。
     async fn send(&self, to: &Destination, message: &Post) -> Result<MessageRef, ImError>;
 
     /// 用 `replacement` 替换消息 `posted`，例如用审批结果替换它的卡片。
