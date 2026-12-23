@@ -21,7 +21,7 @@ pub use self::api_key::{ApiKey, ApiKeySource};
 pub use self::convert::{
     EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, api_identifier, with_note,
 };
-pub use self::end::{Answer, Failure, end};
+pub use self::end::{Failure, end};
 pub use self::options::{record_options, recorded_options};
 use crate::request::Request;
 use crate::stream::StreamEvent;

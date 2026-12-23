@@ -6,8 +6,8 @@ use serde_json::Value;
 use zx_util::time::now_ms;
 
 use crate::openai::failure::kind;
-use crate::provider::Answer;
-use crate::{AssistantMessage, ContentBlock, Delta, ProviderError, StopReason, ToolCall, Usage};
+use crate::provider::Failure;
+use crate::{AssistantMessage, ContentBlock, Delta, ProviderError, ProviderErrorKind, StopReason, ToolCall, Usage};
 
 /// 携带推理文字的响应字段：`reasoning_content`（DeepSeek、vLLM）或 `reasoning`（OpenRouter、
 /// Ollama）。以先出现的为准；发回时用同一个名字。
@@ -233,74 +233,57 @@ impl Accumulator {
         };
     }
 
-    fn content(&self) -> Vec<ContentBlock> {
-        self.blocks
-            .iter()
-            .map(|block| match block {
-                Block::Text(text) => ContentBlock::Text { text: text.clone() },
-                Block::Thinking { text, field } => ContentBlock::Thinking {
-                    thinking: text.clone(),
-                    signature: Some((*field).to_string()),
-                },
-                Block::Tool { id, name, arguments } => {
-                    ContentBlock::ToolCall(ToolCall::streamed(id.clone(), name.clone(), arguments))
-                }
-            })
-            .collect()
+    /// 回答停止的原因，或它为什么算失败：只有已知的结束方式算成功，其他任何值都说明服务端中断或拒绝了
+    /// 回答，这是 [`kind::of_finish_reason`] 给出的那一种失败，以该原因为错误码。没有结束原因就结束的流是
+    /// 中途断开了，例如被网关或代理切断。
+    pub(crate) fn outcome(&self) -> Result<StopReason, Failure> {
+        let Some(reason) = self.finish_reason.as_deref() else {
+            return Err(Failure::error(
+                ProviderErrorKind::Transport,
+                "stream ended without a finish_reason",
+            ));
+        };
+        let has_tool_calls = self.blocks.iter().any(|block| matches!(block, Block::Tool { .. }));
+        let error = match reason {
+            // 有些服务端在有工具调用时报告 "stop"。
+            "stop" | "end" if has_tool_calls => return Ok(StopReason::ToolUse),
+            "stop" | "end" => return Ok(StopReason::Stop),
+            "tool_calls" | "function_call" => return Ok(StopReason::ToolUse),
+            "length" => return Ok(StopReason::Length),
+            "content_filter" => "response blocked by the provider content filter".to_string(),
+            other => format!("the provider ended the response with finish_reason {other:?}"),
+        };
+        let provider_error = ProviderError {
+            code: Some(reason.to_string()),
+            ..kind::of_finish_reason(reason).into()
+        };
+        Err(Failure::error(provider_error, error))
+    }
+
+    /// 到目前为止的回答；它怎样结束由 [`outcome`](Self::outcome) 另外说明。
+    pub(crate) fn answer(self) -> AssistantMessage {
+        AssistantMessage {
+            usage: self.usage,
+            timestamp: self.timestamp,
+            response_id: self.response_id,
+            response_model: self.response_model,
+            ..AssistantMessage::new(&self.provider, &self.model, StopReason::Stop, content(self.blocks))
+        }
     }
 }
 
-impl Answer for Accumulator {
-    /// 根据结束原因得出完整的消息：只有已知的结束方式算成功，
-    /// 其他任何值都说明服务端中断或拒绝了回答，这是 [`kind::of_finish_reason`] 给出的那一种失败，
-    /// 以该原因为错误码。流没有结束原因就结束时失败。
-    fn finish(&self) -> Result<AssistantMessage, String> {
-        let Some(reason) = self.finish_reason.as_deref() else {
-            return Err("stream ended without a finish_reason".to_string());
-        };
-        let has_tool_calls = self.blocks.iter().any(|block| matches!(block, Block::Tool { .. }));
-        let (stop_reason, error) = match reason {
-            // 有些服务端在有工具调用时报告 "stop"。
-            "stop" | "end" if has_tool_calls => (StopReason::ToolUse, None),
-            "stop" | "end" => (StopReason::Stop, None),
-            "tool_calls" | "function_call" => (StopReason::ToolUse, None),
-            "length" => (StopReason::Length, None),
-            "content_filter" => (
-                StopReason::Error,
-                Some("response blocked by the provider content filter".to_string()),
-            ),
-            other => (
-                StopReason::Error,
-                Some(format!("the provider ended the response with finish_reason {other:?}")),
-            ),
-        };
-        let provider_error = error.is_some().then(|| ProviderError {
-            code: Some(reason.to_string()),
-            ..kind::of_finish_reason(reason).into()
-        });
-        Ok(AssistantMessage {
-            error_message: error,
-            provider_error,
-            ..self.message(stop_reason)
+fn content(blocks: Vec<Block>) -> Vec<ContentBlock> {
+    blocks
+        .into_iter()
+        .map(|block| match block {
+            Block::Text(text) => ContentBlock::Text { text },
+            Block::Thinking { text, field } => ContentBlock::Thinking {
+                thinking: text,
+                signature: Some(field.to_string()),
+            },
+            Block::Tool { id, name, arguments } => ContentBlock::ToolCall(ToolCall::streamed(id, name, &arguments)),
         })
-    }
-
-    fn message(&self, stop_reason: StopReason) -> AssistantMessage {
-        AssistantMessage {
-            content: self.content(),
-            provider: self.provider.clone(),
-            model: self.model.clone(),
-            usage: self.usage.clone(),
-            stop_reason,
-            error_message: None,
-            provider_error: None,
-            timestamp: self.timestamp,
-            duration_ms: None,
-            response_id: self.response_id.clone(),
-            response_model: self.response_model.clone(),
-            input_transformations: Vec::new(),
-        }
-    }
+        .collect()
 }
 
 #[cfg(test)]
@@ -328,8 +311,8 @@ mod tests {
             ],
         );
         assert_eq!(deltas.len(), 5);
-        let message = acc.finish().unwrap();
-        assert_eq!(message.stop_reason, StopReason::ToolUse);
+        assert_eq!(acc.outcome().unwrap(), StopReason::ToolUse);
+        let message = acc.answer();
         assert_eq!(message.text(), "Checking.");
         let calls: Vec<_> = message.tool_calls().collect();
         assert_eq!(calls.len(), 1);
@@ -358,7 +341,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            acc.finish().unwrap().usage,
+            acc.answer().usage,
             Usage {
                 input: 12,
                 output: 5,
@@ -377,13 +360,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_without_a_finish_reason_does_not_finish() {
-        assert!(cut_off_call().finish().is_err());
+    fn a_stream_without_a_finish_reason_broke_off() {
+        assert_eq!(failed(&cut_off_call()), ProviderErrorKind::Transport.into());
     }
 
     #[test]
     fn a_call_whose_arguments_broke_off_carries_an_arguments_error() {
-        let failed = cut_off_call().message(StopReason::Error);
+        let failed = cut_off_call().answer();
         assert!(failed.tool_calls().next().unwrap().arguments_error.is_some());
     }
 
@@ -424,56 +407,51 @@ mod tests {
     fn stop_with_tool_calls_is_tool_use() {
         let mut acc = Accumulator::new("p", "m");
         acc.apply(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"x","arguments":"{}"}}]},"finish_reason":"stop"}]}));
-        assert_eq!(acc.finish().unwrap().stop_reason, StopReason::ToolUse);
+        assert_eq!(acc.outcome().unwrap(), StopReason::ToolUse);
+    }
+
+    /// 收到一些文字后以 `reason` 结束的回答。
+    fn finished(reason: &str) -> Accumulator {
+        let mut acc = Accumulator::new("p", "m");
+        acc.apply(&json!({"choices":[{"delta":{"content":"partial"},"finish_reason":reason}]}));
+        acc
+    }
+
+    /// `acc` 的回答失败的归类。
+    fn failed(acc: &Accumulator) -> ProviderError {
+        match acc.outcome() {
+            Err(Failure::Error { provider_error, .. }) => provider_error,
+            other => panic!("the answer did not fail: {other:?}"),
+        }
     }
 
     #[test]
     fn only_known_finish_reasons_succeed() {
-        let finish = |reason: &str| {
-            let mut acc = Accumulator::new("p", "m");
-            acc.apply(&json!({"choices":[{"delta":{"content":"x"},"finish_reason":reason}]}));
-            acc.finish().unwrap()
-        };
-        assert_eq!(finish("stop").stop_reason, StopReason::Stop);
-        assert_eq!(finish("end").stop_reason, StopReason::Stop);
-        assert_eq!(finish("length").stop_reason, StopReason::Length);
-        for reason in ["content_filter", "network_error", "server_interrupted"] {
-            let message = finish(reason);
-            assert_eq!(message.stop_reason, StopReason::Error, "{reason}");
+        assert_eq!(finished("stop").outcome().unwrap(), StopReason::Stop);
+        assert_eq!(finished("end").outcome().unwrap(), StopReason::Stop);
+        assert_eq!(finished("length").outcome().unwrap(), StopReason::Length);
+        // 不论叫什么，都不算可以重试的种类。
+        for reason in [
+            "content_filter",
+            "network_error",
+            "server_interrupted",
+            "timeout",
+            "server_error",
+            "rate_limit_exceeded",
+        ] {
             assert_eq!(
-                message.provider_error,
-                Some(ProviderError {
+                failed(&finished(reason)),
+                ProviderError {
                     code: Some(reason.to_string()),
-                    ..ProviderError::from(crate::ProviderErrorKind::Refused)
-                })
+                    ..ProviderErrorKind::Refused.into()
+                }
             );
-            assert!(message.error_message.is_some(), "{reason}");
         }
     }
 
     #[test]
-    fn an_unknown_finish_reason_is_not_retried_whatever_its_name() {
-        for reason in ["timeout", "server_error", "rate_limit_exceeded", "network_error"] {
-            let mut acc = Accumulator::new("p", "m");
-            acc.apply(&json!({"choices":[{"delta":{"content":"x"},"finish_reason":reason}]}));
-            let message = acc.finish().unwrap();
-
-            assert_eq!(message.stop_reason, StopReason::Error, "{reason}");
-            assert!(!crate::retry::is_retryable(&message), "{reason}");
-        }
-    }
-
-    #[test]
-    fn content_filter_ends_with_an_error() {
-        let mut acc = Accumulator::new("p", "m");
-        apply_all(
-            &mut acc,
-            &[json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"content_filter"}]})],
-        );
-        let message = acc.finish().unwrap();
-        assert_eq!(message.stop_reason, StopReason::Error);
-        assert_eq!(message.text(), "partial");
-        assert!(message.error_message.unwrap().contains("content filter"));
+    fn a_filtered_answer_keeps_what_streamed() {
+        assert_eq!(finished("content_filter").answer().text(), "partial");
     }
 
     #[test]
@@ -486,7 +464,7 @@ mod tests {
                 json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}),
             ],
         );
-        assert_eq!(acc.finish().unwrap().tool_calls().next().unwrap().id, "call_2");
+        assert_eq!(acc.answer().tool_calls().next().unwrap().id, "call_2");
     }
 
     /// `chunks` 流式发来的回答中的调用，以 `(id, name, arguments)` 表示。
@@ -494,7 +472,7 @@ mod tests {
         let mut acc = Accumulator::new("p", "m");
         apply_all(&mut acc, chunks);
         acc.apply(&json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]}));
-        let message = acc.finish().unwrap();
+        let message = acc.answer();
         let calls: Vec<_> = message.tool_calls().collect();
         assert!(calls.iter().all(|call| call.arguments_error.is_none()), "{calls:?}");
         calls
@@ -558,7 +536,7 @@ mod tests {
             thinking: "think".into(),
             signature: Some("reasoning".into()),
         };
-        assert_eq!(acc.finish().unwrap().content, [expected]);
+        assert_eq!(acc.answer().content, [expected]);
     }
 
     #[test]
@@ -592,7 +570,7 @@ mod tests {
             thinking: "Thinking.".into(),
             signature: Some("reasoning_content".into()),
         };
-        assert_eq!(acc.finish().unwrap().content[0], expected);
+        assert_eq!(acc.answer().content[0], expected);
     }
 
     #[test]
@@ -604,7 +582,7 @@ mod tests {
             "prompt_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 6},
             "completion_tokens_details": {"reasoning_tokens": 3}
         }}));
-        let usage = acc.finish().unwrap().usage;
+        let usage = acc.answer().usage;
         assert_eq!((usage.cache_read, usage.cache_write, usage.reasoning), (4, 6, 3));
         assert_eq!((usage.input, usage.output, usage.total_tokens), (20, 7, 27));
     }
@@ -614,7 +592,7 @@ mod tests {
         let mut acc = Accumulator::new("p", "gpt-x");
         acc.apply(&json!({"id": "chatcmpl-1", "model": "gpt-x-2026-01-01", "choices": [{"index": 0, "delta": {"content": "a"}}]}));
         acc.apply(&json!({"id": "chatcmpl-2", "model": "other", "choices": [{"index": 0, "delta": {"content": "b"}, "finish_reason": "stop"}]}));
-        let message = acc.finish().unwrap();
+        let message = acc.answer();
         assert_eq!(
             message.response_id.as_deref(),
             Some("chatcmpl-1"),
@@ -624,9 +602,7 @@ mod tests {
 
         let mut same = Accumulator::new("p", "gpt-x");
         same.apply(&json!({"id": "", "model": "gpt-x", "choices": [{"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]}));
-        let message = same.finish().unwrap();
+        let message = same.answer();
         assert_eq!((message.response_id, message.response_model), (None, None));
-        let failed = Accumulator::new("p", "gpt-x").message(StopReason::Error);
-        assert_eq!(failed.response_id, None);
     }
 }

@@ -7,7 +7,7 @@ use zx_util::time::now_ms;
 
 use crate::anthropic::failure::provider_failure;
 use crate::anthropic::request::REDACTED;
-use crate::provider::{Answer, Failure};
+use crate::provider::Failure;
 use crate::{
     AssistantMessage, ContentBlock, Delta, InputTransformation, ProviderError, ProviderErrorKind, StopReason, ToolCall,
     Usage,
@@ -216,89 +216,74 @@ impl Accumulator {
         }
     }
 
-    fn content(&self) -> Vec<ContentBlock> {
-        self.blocks
-            .iter()
-            .map(|block| match block {
-                Block::Text(text) => ContentBlock::Text { text: text.clone() },
-                Block::Thinking { text, signature } => ContentBlock::Thinking {
-                    thinking: text.clone(),
-                    signature: (!signature.is_empty()).then(|| signature.clone()),
-                },
-                Block::Redacted(data) => ContentBlock::Thinking {
-                    thinking: String::new(),
-                    signature: Some(format!("{REDACTED}{data}")),
-                },
-                Block::Tool { id, name, arguments } => {
-                    ContentBlock::ToolCall(ToolCall::streamed(id.clone(), name.clone(), arguments))
-                }
-            })
-            .collect()
-    }
-}
-
-impl Answer for Accumulator {
-    /// 根据停止原因得出完整的消息。上下文窗口已满时以 [`ProviderErrorKind::ContextOverflow`]
-    /// 种类的失败结束，因为对话已经放不下，续写也放不下；拒绝以及本 provider 不认识的原因，以
-    /// [`ProviderErrorKind::Refused`] 种类的失败结束；两者都以该原因为错误码。
-    /// 流没有停止原因就结束时失败。
-    fn finish(&self) -> Result<AssistantMessage, String> {
+    /// 回答停止的原因，或它为什么算失败。上下文窗口已满是 [`ProviderErrorKind::ContextOverflow`]，
+    /// 因为对话已经放不下，续写也放不下；拒绝以及本 provider 不认识的原因是
+    /// [`ProviderErrorKind::Refused`]；两者都以该原因为错误码。没有停止原因就结束的流是中途断开了，
+    /// 例如被网关或代理切断。
+    pub(crate) fn outcome(&self) -> Result<StopReason, Failure> {
         let Some((reason, details)) = &self.stop else {
-            return Err("stream ended without a stop_reason".to_string());
+            return Err(Failure::error(
+                ProviderErrorKind::Transport,
+                "stream ended without a stop_reason",
+            ));
         };
-        let stop_reason = match reason.as_str() {
-            "tool_use" => StopReason::ToolUse,
+        let (kind, error) = match reason.as_str() {
+            "tool_use" => return Ok(StopReason::ToolUse),
             // 暂停的回合只在使用服务端工具时出现，而本 provider 不声明服务端工具。
-            "end_turn" | "stop_sequence" | "pause_turn" => StopReason::Stop,
-            "max_tokens" => StopReason::Length,
-            other => {
-                let (kind, error) = match other {
-                    "model_context_window_exceeded" => (
-                        ProviderErrorKind::ContextOverflow,
-                        "the response filled the model's context window".to_string(),
-                    ),
-                    "refusal" => (ProviderErrorKind::Refused, refusal(details)),
-                    _ => (
-                        ProviderErrorKind::Refused,
-                        format!("the API ended the response with stop_reason {other:?}"),
-                    ),
-                };
-                let provider_error = ProviderError {
-                    code: Some(other.to_string()),
-                    ..kind.into()
-                };
-                return Ok(AssistantMessage {
-                    error_message: Some(error),
-                    provider_error: Some(provider_error),
-                    ..self.message(StopReason::Error)
-                });
-            }
+            "end_turn" | "stop_sequence" | "pause_turn" => return Ok(StopReason::Stop),
+            "max_tokens" => return Ok(StopReason::Length),
+            "model_context_window_exceeded" => (
+                ProviderErrorKind::ContextOverflow,
+                "the response filled the model's context window".to_string(),
+            ),
+            "refusal" => (ProviderErrorKind::Refused, refusal(details)),
+            other => (
+                ProviderErrorKind::Refused,
+                format!("the API ended the response with stop_reason {other:?}"),
+            ),
         };
-        Ok(self.message(stop_reason))
+        let provider_error = ProviderError {
+            code: Some(reason.clone()),
+            ..kind.into()
+        };
+        Err(Failure::error(provider_error, error))
     }
 
-    fn message(&self, stop_reason: StopReason) -> AssistantMessage {
-        let mut usage = self.usage.clone();
+    /// 到目前为止的回答；它怎样结束由 [`outcome`](Self::outcome) 另外说明。
+    pub(crate) fn answer(self) -> AssistantMessage {
+        let mut usage = self.usage;
         usage.input = self
             .fresh_input
             .saturating_add(usage.cache_read)
             .saturating_add(usage.cache_write);
         usage.total_tokens = usage.input.saturating_add(usage.output);
         AssistantMessage {
-            content: self.content(),
-            provider: self.provider.clone(),
-            model: self.model.clone(),
             usage,
-            stop_reason,
-            error_message: None,
-            provider_error: None,
             timestamp: self.timestamp,
-            duration_ms: None,
-            response_id: self.response_id.clone(),
-            response_model: self.response_model.clone(),
-            input_transformations: self.input_transformations.clone(),
+            response_id: self.response_id,
+            response_model: self.response_model,
+            input_transformations: self.input_transformations,
+            ..AssistantMessage::new(&self.provider, &self.model, StopReason::Stop, content(self.blocks))
         }
     }
+}
+
+fn content(blocks: Vec<Block>) -> Vec<ContentBlock> {
+    blocks
+        .into_iter()
+        .map(|block| match block {
+            Block::Text(text) => ContentBlock::Text { text },
+            Block::Thinking { text, signature } => ContentBlock::Thinking {
+                thinking: text,
+                signature: (!signature.is_empty()).then_some(signature),
+            },
+            Block::Redacted(data) => ContentBlock::Thinking {
+                thinking: String::new(),
+                signature: Some(format!("{REDACTED}{data}")),
+            },
+            Block::Tool { id, name, arguments } => ContentBlock::ToolCall(ToolCall::streamed(id, name, &arguments)),
+        })
+        .collect()
 }
 
 /// 被拒绝的请求的错误说明了什么：API 给出的类别及其解释。

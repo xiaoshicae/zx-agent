@@ -29,7 +29,7 @@ use crate::http::failure::answers_json;
 use crate::http::request::{resolve_api_key, send};
 use crate::http::stream::SseEvents;
 use crate::provider::{EventSender, Failure, end, event_channel, send_event};
-use crate::{EventReceiver, Provider, ProviderErrorKind, Request, StreamEvent};
+use crate::{EventReceiver, Provider, ProviderErrorKind, Request, StopReason, StreamEvent};
 
 /// Anthropic Messages API 的流式 provider。
 pub struct AnthropicMessages {
@@ -91,7 +91,7 @@ async fn run(
         () = cancel.cancelled() => Err(Failure::Aborted),
         result = stream_response(&post, &mut acc, &mut tx) => result,
     };
-    end(outcome, &acc, started, &mut tx).await;
+    end(outcome, acc.answer(), started, &mut tx).await;
 }
 
 /// 一个准备发送的请求：客户端、provider 的设置、发往哪里以及请求体。
@@ -102,8 +102,8 @@ struct Post<'a> {
     body: Value,
 }
 
-/// 发送请求，检查回应，把流式回答汇入 `acc`，并把每个增量经 `tx` 转发。
-async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventSender) -> Result<(), Failure> {
+/// 发送请求，检查回应，把流式回答汇入 `acc` 并把每个增量经 `tx` 转发；得出回答怎样结束。
+async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventSender) -> Result<StopReason, Failure> {
     let config = post.config;
     let response = send_request(post).await?;
     if !response.status().is_success() {
@@ -140,14 +140,14 @@ async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
     send(request, config.idle_timeout).await
 }
 
-/// 把事件流读入 `acc` 并转发每个增量，直到 `message_stop` 或流结束。这是 `openai` 的那个循环，
-/// 换成本 provider 的事件：要共用它就得引入回调。
+/// 把事件流读入 `acc` 并转发每个增量，直到 `message_stop` 或流结束，然后说明回答怎样结束。
+/// 这是 `openai` 的那个循环，换成本 provider 的事件：要共用它就得引入回调。
 async fn read_stream(
     response: reqwest::Response,
     config: &AnthropicConfig,
     acc: &mut Accumulator,
     tx: &mut EventSender,
-) -> Result<(), Failure> {
+) -> Result<StopReason, Failure> {
     let mut events = SseEvents::new(
         response,
         config.idle_timeout,
@@ -156,10 +156,10 @@ async fn read_stream(
     );
     while let Some(data) = events.next().await? {
         if handle_data(&data, acc, tx).await? {
-            return Ok(());
+            break;
         }
     }
-    Ok(())
+    acc.outcome()
 }
 
 /// 应用一个 SSE 载荷。遇到 `message_stop`（响应的结束）或某些同协议服务端用来结尾的 `[DONE]` 时返回
