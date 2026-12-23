@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use zx_util::fs::create_private_dir;
 
+use super::router::Channels;
 use super::{SessionKey, Shared};
 use crate::files::{RECORD, blocking, read_record, record_paths, remove_record, segment, write_record};
-use crate::{ChatId, Destination, ImChannel, MessageId, MessageRef, Replacement, ThreadId};
+use crate::{ChatId, Destination, MessageId, MessageRef, Replacement, ThreadId};
 
 /// [`blocking`] 在其错误中所用的名称。
 const FILES: &str = "status files";
@@ -160,13 +161,13 @@ pub(super) async fn left_behind(shared: &Shared) -> Vec<(SessionKey, MessageRef)
 /// 它们仍保存着。
 pub(super) async fn replace_left_behind(
     left: Vec<(SessionKey, MessageRef)>,
-    channels: Vec<Arc<dyn ImChannel>>,
+    channels: Channels,
     shared: Arc<Shared>,
     stop: CancellationToken,
 ) {
     let text = Replacement::Text(shared.replies.interrupted.clone());
     for (key, status) in left {
-        match channels.iter().find(|channel| channel.platform() == key.platform) {
+        match channels.get(&key.platform) {
             Some(channel) => {
                 let act = format!("replace status {} that an earlier process left", status.id);
                 tokio::select! {

@@ -24,8 +24,8 @@ fn attached(key: &str, name: &str) -> ImageRef {
 
 /// 附带 `images` 的 `message`。
 fn with_images(mut message: Inbound, attached: Vec<ImageRef>) -> Inbound {
-    if let Inbound::Message { images, .. } = &mut message {
-        *images = attached;
+    if let Inbound::Message(message) = &mut message {
+        message.images = attached;
     }
     message
 }

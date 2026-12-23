@@ -4,47 +4,65 @@ use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
 use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
-use crate::Addressee;
 use crate::server::admission::Limit;
-use crate::server::talk::{Asked, said, unshown, with_notes};
+use crate::server::talk::{Asked, by, said, unshown, with_notes};
+use crate::{Addressee, Received};
 
 impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
         match input {
             WorkerInput::Message(incoming) => self.message(*incoming).await,
+            WorkerInput::Trigger { source, prompt } => {
+                let input = Input::User {
+                    text: by(&source, &prompt),
+                    images: Vec::new(),
+                    actor: Some(source),
+                };
+                let asked = Asked {
+                    input: input.into(),
+                    message: None,
+                };
+                self.ask(asked, false).await;
+            }
             WorkerInput::Decision { user, approval, choice } => self.decide(user, approval, choice).await,
         }
     }
 
-    /// 机器人是否回答 `incoming`：消息 @ 了机器人（私聊消息都算），或者没有 @
+    /// 机器人是否回答 `message`：它 @ 了机器人（私聊消息都算），或者没有 @
     /// 任何人且来自机器人刚回答过的人。
-    fn answers(&self, incoming: &Incoming) -> bool {
-        match incoming.addressee {
+    fn answers(&self, message: &Received) -> bool {
+        match message.addressee {
             Addressee::Bot => true,
-            Addressee::Nobody => self.answering.as_ref() == Some(&incoming.sender),
+            Addressee::Nobody => self.answering.as_ref() == Some(&message.sender),
             Addressee::Others => false,
         }
     }
 
     async fn message(&mut self, incoming: Incoming) {
-        let answer = self.answers(&incoming);
-        let by_peer = self.out.is_peer(&incoming.sender.0);
+        let Incoming {
+            message,
+            permit,
+            receipt,
+        } = incoming;
+        let answer = self.answers(&message);
+        let by_peer = self.out.is_peer(&message.sender.0);
         // 命令是给人用的：同伴写的总是消息。
         if answer
             && !by_peer
-            && let Some(command) = Command::parse(&incoming.text)
+            && let Some(command) = Command::parse(&message.text)
         {
             return self.obey(command).await;
         }
+        let posted = message.reference();
         // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
         let (images, notes) = if answer {
-            self.out.images(&incoming.message, &incoming.images).await
+            self.out.images(&posted, &message.images).await
         } else {
-            (Vec::new(), incoming.images.iter().map(unshown).collect())
+            (Vec::new(), message.images.iter().map(unshown).collect())
         };
-        let text = with_notes(&incoming.text, &notes);
-        let content = self.out.attributed(&incoming.sender, &text).await;
-        let permit = match incoming.permit {
+        let text = with_notes(&message.text, &notes);
+        let content = self.out.attributed(&message.sender, &text).await;
+        let permit = match permit {
             Some(permit) => permit.resize(content.len()),
             None => self.budget.try_reserve(content.len()),
         };
@@ -58,12 +76,12 @@ impl Worker {
         };
         // 同伴说了什么，都不改变人的下一条消息是不是说给机器人的。
         if !by_peer {
-            self.answering = answer.then(|| incoming.sender.clone());
+            self.answering = answer.then(|| message.sender.clone());
         }
-        let hold = (permit, incoming.receipt);
+        let hold = (permit, receipt);
         if !answer {
             self.heard.push(Heard {
-                message: said(content, Some(incoming.sender_kind)),
+                message: said(content, Some(message.sender_kind)),
                 hold,
             });
             self.record_heard().await;
@@ -72,11 +90,11 @@ impl Worker {
         let input = Input::User {
             text: content,
             images,
-            actor: Some(incoming.sender.0),
+            actor: Some(message.sender.0),
         };
         let asked = Asked {
             input: PendingInput::held(input, hold),
-            message: Some(incoming.message),
+            message: Some(posted),
         };
         self.ask(asked, by_peer).await;
     }

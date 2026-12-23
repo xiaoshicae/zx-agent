@@ -624,7 +624,7 @@ mod tests {
     use reqwest::header::{HeaderValue, RETRY_AFTER};
 
     use super::*;
-    use crate::{Addressee, ChatId, ChatKind, Destination, MemoryBacklog, MessageId, SenderKind, UserId};
+    use crate::{Addressee, ChatId, ChatKind, Destination, MemoryBacklog, MessageId, Received, SenderKind, UserId};
 
     #[tokio::test]
     async fn a_turn_further_away_than_a_call_waits_is_answered_at_once() {
@@ -855,7 +855,7 @@ mod tests {
 
     /// 某人在群里发的、@ 了机器人的消息 `id`。
     fn message(id: &str) -> Inbound {
-        Inbound::Message {
+        Inbound::Message(Received {
             id: MessageId(id.into()),
             at: Destination {
                 chat: ChatId("C1".into()),
@@ -867,7 +867,7 @@ mod tests {
             sender_kind: SenderKind::Person,
             text: "hello".into(),
             images: Vec::new(),
-        }
+        })
     }
 
     #[tokio::test]
@@ -882,7 +882,7 @@ mod tests {
             finished,
             Err(Ended::Lost("cannot acknowledge a delivery: closed".into()))
         );
-        assert_eq!(passed.try_recv().ok(), Some(message("m1")));
+        assert_eq!(passed.try_recv().ok(), Some(("slack".into(), message("m1"))));
         // 平台会再次投递没有确认的内容：那时它已被认出，不会再转交一次，
         // 所以第一次投递是它到达服务的唯一途径。
         let again = keep(&inlet, vec![message("m1")], None).await;
@@ -909,7 +909,7 @@ mod tests {
 
         assert_eq!(finished, Ok(()));
         assert!(!acknowledged.get(), "an acknowledgement was sent");
-        assert_eq!(passed.try_recv().ok(), Some(message("m1")));
+        assert_eq!(passed.try_recv().ok(), Some(("slack".into(), message("m1"))));
     }
 
     #[tokio::test]

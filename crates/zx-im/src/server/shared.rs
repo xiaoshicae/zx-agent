@@ -194,12 +194,6 @@ impl Shared {
         name
     }
 
-    /// 把 `name` 当作 `platform` 上 `user` 的名字，此后不再查询：用于触发的来源，
-    /// 它不是平台上的用户。
-    pub(super) fn name_is(&self, platform: &str, user: &UserId, name: &str) {
-        lock(&self.names).insert((platform.to_string(), user.clone()), name.to_string());
-    }
-
     /// 对话 `key` 的会话所属的 agent：其聊天自己的，否则是服务端的。
     pub(super) fn agent_of(&self, key: &SessionKey) -> &Agent {
         match self.own(key).and_then(|own| own.agent.as_ref()) {

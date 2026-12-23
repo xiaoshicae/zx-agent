@@ -36,7 +36,7 @@ mod usage;
 mod worker;
 mod worktrees;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,7 +54,7 @@ pub(crate) use self::peers::check as check_peers;
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 pub(crate) use self::replies::{CONVERSATION, CONVERSATION_SECTION};
-use self::router::{Router, RouterSetup};
+use self::router::{Channels, Router, RouterSetup};
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
 pub(crate) use self::status::StatusFiles;
@@ -382,7 +382,7 @@ impl Server {
     /// 然后在服务端运行期间替换为 [`Replies::interrupted`]：每个只试一次，然后忘掉。
     /// 停机时放弃剩下的，它们留到下次启动。
     pub async fn run(self, channels: Vec<Arc<dyn ImChannel>>, cancel: &CancellationToken) -> Result<(), ImError> {
-        distinct_platforms(&channels)?;
+        let channels = by_platform(channels)?;
         reach_peers(&channels, &self.config.peers)?;
         // 服务端自己的句柄在这里丢弃，这样 router 不在之后触发就会失败。
         let Server {
@@ -419,7 +419,10 @@ impl Server {
             backlog,
             triggered,
         });
-        router.replay(pending);
+        // 就像它们现在才到达，先于本进程收到的任何内容。
+        for (platform, event) in pending {
+            router.route(platform, event);
+        }
         let result = router.run().await;
         sweeping.abort();
         // 所有回执随 router 一起消失：任务把停机前处理完的消息标为完成，然后结束。
@@ -451,25 +454,24 @@ fn served_once(chats: &[ChatConfig], served: &Access) -> Result<(), ImError> {
     Ok(())
 }
 
-/// `channels` 中有两个平台名相同时返回错误。
-fn distinct_platforms(channels: &[Arc<dyn ImChannel>]) -> Result<(), ImError> {
-    let mut platforms = HashSet::new();
+/// `channels` 按平台名；有两个相同时返回错误。
+fn by_platform(channels: Vec<Arc<dyn ImChannel>>) -> Result<Channels, ImError> {
+    let mut platforms = HashMap::new();
     for channel in channels {
-        if !platforms.insert(channel.platform()) {
+        if let Some(taken) = platforms.insert(channel.platform().to_string(), channel) {
             return Err(ImError::Config(format!(
                 "more than one channel is named {:?}",
-                channel.platform()
+                taken.platform()
             )));
         }
     }
-    Ok(())
+    Ok(platforms)
 }
 
 /// `peers` 中某个同伴所在平台的通道不与机器人往来时返回错误。
-fn reach_peers(channels: &[Arc<dyn ImChannel>], peers: &[Peer]) -> Result<(), ImError> {
-    for channel in channels {
-        let platform = channel.platform();
-        if !channel.talks_to_bots() && peers.iter().any(|peer| peer.platform == platform) {
+fn reach_peers(channels: &Channels, peers: &[Peer]) -> Result<(), ImError> {
+    for Peer { platform, .. } in peers {
+        if channels.get(platform).is_some_and(|channel| !channel.talks_to_bots()) {
             return Err(ImError::Config(format!(
                 "peers are listed on {platform}, whose channel does not talk to other bots"
             )));

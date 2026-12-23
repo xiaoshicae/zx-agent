@@ -169,3 +169,37 @@ async fn a_trigger_is_refused_once_the_server_has_stopped() {
     h.stop().await.unwrap();
     assert!(!triggers.start(hourly()).await);
 }
+
+#[tokio::test]
+async fn talk_heard_while_a_trigger_waits_for_a_slot_is_recorded_once() {
+    let mut h = start(Setup {
+        steps: vec![FauxStep::Hang, FauxStep::text("all is well")],
+        config: ServerConfig {
+            max_running: NonZeroUsize::MIN,
+            ..Setup::default().config
+        },
+        // 平台上这个线程的历史：等待期间有人说了一句。
+        history: vec![Said {
+            id: MessageId("m9".into()),
+            sender: UserId(OTHER.into()),
+            text: "looking".into(),
+            addressee: Addressee::Nobody,
+        }],
+        ..Setup::default()
+    });
+    h.say_directly("d1", "hold the slot").await;
+    let held = h.posted(&direct(), text(&h.replies.working)).await;
+    assert!(h.triggers.start(hourly()).await);
+    let root = h.posted(&the_chat(), text("Hourly check")).await;
+    h.posted(&thread(&root.id.0), text(&h.replies.queued)).await;
+    h.say_as(OTHER, "m9", &root.id.0, Addressee::Nobody, "looking").await;
+    h.say_directly("d2", "/cancel").await;
+    h.updated(&held, text(&h.replies.cancelled)).await;
+    let status = h.posted(&thread(&root.id.0), text(&h.replies.working)).await;
+    h.updated(&status, text("all is well")).await;
+    assert_eq!(
+        h.requests()[1],
+        ["user:U-other: looking", "user:schedule:hourly: look around"]
+    );
+    h.stop().await.unwrap();
+}

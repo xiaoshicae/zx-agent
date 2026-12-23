@@ -14,7 +14,7 @@ use zx_ai::{Proxies, Proxy};
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, ImChannel, ImError, ImageRef,
-    Inbound, MessageId, MessageRef, Post, Replacement, Said, SenderKind, SlackChannel, SlackConfig, UserId,
+    Inbound, MessageId, MessageRef, Post, Received, Replacement, Said, SenderKind, SlackChannel, SlackConfig, UserId,
 };
 use zx_testing::WAIT;
 use zx_testing::fake_proxy::FakeProxy;
@@ -89,7 +89,7 @@ fn direct_message(ts: &str, text: &str) -> Inbound {
 
 /// U1 在 `at` 发出的消息 `ts`，位于 `chat` 类的聊天中，发给 `addressee`。
 fn said(ts: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, text: &str) -> Inbound {
-    Inbound::Message {
+    Inbound::Message(Received {
         id: MessageId(ts.into()),
         at,
         chat_kind,
@@ -98,12 +98,12 @@ fn said(ts: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, te
         sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
-    }
+    })
 }
 
 /// 机器人 `sender` 在频道 C1 的 `at` 发出的消息 `ts`，发给 `addressee`。
 fn said_by_bot(sender: &str, ts: &str, at: Destination, addressee: Addressee, text: &str) -> Inbound {
-    Inbound::Message {
+    Inbound::Message(Received {
         id: MessageId(ts.into()),
         at,
         chat_kind: ChatKind::Group,
@@ -112,7 +112,7 @@ fn said_by_bot(sender: &str, ts: &str, at: Destination, addressee: Addressee, te
         sender_kind: SenderKind::Bot,
         text: text.into(),
         images: Vec::new(),
-    }
+    })
 }
 
 #[tokio::test]
@@ -1181,7 +1181,7 @@ async fn a_message_passes_on_its_images_and_no_other_files() {
         .send(envelope("e1", "events_api", &direct("1.000100", files)))
         .await;
     socket.receive().await;
-    let Inbound::Message { text, images, .. } = running.next().await else {
+    let Inbound::Message(Received { text, images, .. }) = running.next().await else {
         panic!("expected a message");
     };
     assert_eq!(text, "what is this?");

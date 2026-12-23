@@ -59,6 +59,11 @@ impl Asked {
     }
 }
 
+/// 模型读到的、名为 `name` 的人在有好几个人说话的地方说的 `text`。
+pub(super) fn by(name: &str, text: &str) -> String {
+    format!("{name}: {text}")
+}
+
 /// 有人说了话而机器人没有回答，按会话记录的形式：模型在下一个提示词时读到它。`by`
 /// 说明说话的是人还是机器人，模型看不到；从历史中读来的没有。
 pub(super) fn said(content: String, by: Option<SenderKind>) -> CustomMessage {

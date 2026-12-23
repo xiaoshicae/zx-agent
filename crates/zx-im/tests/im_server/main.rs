@@ -60,7 +60,7 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog, MessageId, MessageRef,
-    Peer, Post, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
+    Peer, Post, Received, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
     ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
@@ -814,7 +814,7 @@ fn group_message(
     addressee: Addressee,
     text: &str,
 ) -> Inbound {
-    Inbound::Message {
+    Inbound::Message(Received {
         id: MessageId(id.into()),
         at: Destination {
             chat: ChatId(chat.into()),
@@ -826,7 +826,7 @@ fn group_message(
         sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
-    }
+    })
 }
 
 impl Harness {
@@ -847,7 +847,7 @@ impl Harness {
 
     /// 提问者在私聊里写消息。
     async fn say_directly(&self, id: &str, text: &str) {
-        let message = Inbound::Message {
+        let message = Inbound::Message(Received {
             id: MessageId(id.into()),
             at: direct(),
             chat_kind: ChatKind::Direct,
@@ -856,7 +856,7 @@ impl Harness {
             sender_kind: SenderKind::Person,
             text: text.into(),
             images: Vec::new(),
-        };
+        });
         self.inject.send(message).await.unwrap();
     }
 

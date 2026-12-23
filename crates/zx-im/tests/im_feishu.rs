@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, FeishuChannel, FeishuConfig,
-    ImChannel, ImError, ImageRef, Inbound, MessageId, MessageRef, Post, Replacement, SenderKind, UserId,
+    ImChannel, ImError, ImageRef, Inbound, MessageId, MessageRef, Post, Received, Replacement, SenderKind, UserId,
 };
 use zx_testing::WAIT;
 use zx_testing::fake_feishu::{Answer, FakeFeishu, TestFrame};
@@ -77,7 +77,7 @@ fn direct(id: &str, text: &str) -> Inbound {
 }
 
 fn said(id: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, text: &str) -> Inbound {
-    Inbound::Message {
+    Inbound::Message(Received {
         id: MessageId(id.into()),
         at,
         chat_kind,
@@ -86,7 +86,7 @@ fn said(id: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, te
         sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
-    }
+    })
 }
 
 fn content(call_body: &Value) -> Value {
@@ -709,29 +709,10 @@ async fn an_image_and_rich_text_are_passed_on_with_their_images() {
         socket.receive_data().await;
     }
     let with_images = |id: &str, text: &str, images: Vec<ImageRef>| {
-        let Inbound::Message {
-            id,
-            at,
-            chat_kind,
-            addressee,
-            sender,
-            sender_kind,
-            text,
-            ..
-        } = direct(id, text)
-        else {
+        let Inbound::Message(message) = direct(id, text) else {
             unreachable!("a message")
         };
-        Inbound::Message {
-            id,
-            at,
-            chat_kind,
-            addressee,
-            sender,
-            sender_kind,
-            text,
-            images,
-        }
+        Inbound::Message(Received { images, ..message })
     };
     assert_eq!(running.next().await, with_images("om_1", "", vec![image("img_1")]));
     assert_eq!(

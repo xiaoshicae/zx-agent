@@ -52,8 +52,8 @@ impl Harness {
     /// 机器人 `sender` 在线程 m1 里写给 `addressee`。
     async fn bot_says(&self, sender: &str, id: &str, addressee: Addressee, text: &str) {
         let mut message = group_message(CHAT, id, Some("m1"), sender, addressee, text);
-        if let Inbound::Message { sender_kind, .. } = &mut message {
-            *sender_kind = SenderKind::Bot;
+        if let Inbound::Message(message) = &mut message {
+            message.sender_kind = SenderKind::Bot;
         }
         self.inject.send(message).await.unwrap();
     }

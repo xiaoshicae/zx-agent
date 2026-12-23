@@ -35,8 +35,8 @@ use std::process::ExitCode;
 pub use self::backlog::{Backlog, Kept, MemoryBacklog, MessageKey};
 pub use self::channel::{
     Addressee, ApprovalCard, ApprovalId, Attachment, CardLabels, ChatId, ChatKind, Choice, Destination, ErrorReport,
-    ImChannel, ImError, ImageRef, Inbound, Inlet, MessageId, MessageRef, Post, Replacement, Said, SenderKind, ThreadId,
-    UserId,
+    ImChannel, ImError, ImageRef, Inbound, Inlet, MessageId, MessageRef, Post, Received, Replacement, Said, SenderKind,
+    ThreadId, UserId,
 };
 pub use self::platform::{BuiltChannel, PlatformFactory, PlatformInput, SlackChannel, SlackConfig};
 #[cfg(feature = "feishu")]

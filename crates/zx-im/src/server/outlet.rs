@@ -16,7 +16,7 @@ use zx_core::{Agent, Session, SessionOptions, compaction};
 use super::progress::{RunEvents, RunUpdate};
 use super::render::Ending;
 use super::shared::LatestSession;
-use super::talk::{Asked, said, unusable};
+use super::talk::{Asked, by, said, unusable};
 use super::worktrees::Lease;
 use super::{Replies, RunEnd, RunRecord, SessionKey, Shared, timed};
 use crate::{Addressee, Attachment, Destination, ImChannel, ImageRef, MessageRef, Post, Replacement, Said, UserId};
@@ -457,7 +457,7 @@ impl Outlet {
             return text.to_string();
         }
         let name = self.shared.name_of(self.channel.as_ref(), &self.key, sender).await;
-        format!("{name}: {text}")
+        by(&name, text)
     }
 
     /// `message` 中模型能看到的图片，从平台取回并按模型 API 的上限调整；看不到的每张写一行原因：

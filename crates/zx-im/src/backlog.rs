@@ -11,11 +11,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use zx_util::sync::lock;
 
 pub(crate) use self::files::BacklogFiles;
-use crate::{Addressee, ChatId, ChatKind, Destination, ImageRef, Inbound, MessageId, SenderKind, ThreadId, UserId};
+use crate::{ChatId, Inbound, MessageId, Received};
 
 /// [`MemoryBacklog`] 记住的已处理消息数，用来在它们再次投递时认出来：平台只在很短的时间内重新投递，
 /// 而这个数目远超这段时间里到达的消息。
@@ -31,6 +30,16 @@ pub struct MessageKey {
     pub platform: String,
     pub chat: ChatId,
     pub message: MessageId,
+}
+
+impl MessageKey {
+    pub(crate) fn of(platform: &str, message: &Received) -> Self {
+        Self {
+            platform: platform.to_string(),
+            chat: message.at.chat.clone(),
+            message: message.id.clone(),
+        }
+    }
 }
 
 /// 一条消息对 backlog 来说是否是新的（[`Backlog::keep`]）。
@@ -144,82 +153,28 @@ impl Seen {
     }
 }
 
-/// backlog 在键之外为消息保存的内容：[`Inbound::Message`] 的其余部分。
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Record {
-    /// 直接发在聊天里的消息为 `None`。
-    thread: Option<String>,
-    chat_kind: ChatKind,
-    addressee: Addressee,
-    sender: String,
-    /// 只写出机器人：绝大多数消息是人发的。
-    #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
-    sender_kind: SenderKind,
-    text: String,
-    /// 附带的图片，存的是平台对它们的称呼而非字节；回答这条消息时由通道去取字节。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    images: Vec<ImageRef>,
-}
-
 /// 从 `platform` 到达的 `event` 在 backlog 中保存的键与记录；点击返回 `None`，不保存：
 /// 审批随发起它的进程一起结束。
 pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, String)> {
-    match event {
-        Inbound::Message {
-            id,
-            at,
-            chat_kind,
-            addressee,
-            sender,
-            sender_kind,
-            text,
-            images,
-        } => {
-            let key = MessageKey {
-                platform: platform.to_string(),
-                chat: at.chat.clone(),
-                message: id.clone(),
-            };
-            let record = Record {
-                thread: at.thread.as_ref().map(|thread| thread.0.clone()),
-                chat_kind: *chat_kind,
-                addressee: *addressee,
-                sender: sender.0.clone(),
-                sender_kind: *sender_kind,
-                text: text.clone(),
-                images: images.clone(),
-            };
-            let record = serde_json::to_string(&record).expect("strings and unit variants always encode as JSON");
-            Some((key, record))
-        }
-        Inbound::Decision { .. } => None,
-    }
+    let Inbound::Message(message) = event else {
+        return None;
+    };
+    let record = serde_json::to_string(message).expect("strings and unit variants always encode as JSON");
+    Some((MessageKey::of(platform, message), record))
 }
 
 /// `record` 描述的消息 `key`，还原为到达时的样子；记录不是消息时报错。
 pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Inbound, String> {
-    let record: Record = serde_json::from_str(record)
-        .map_err(|error| format!("the backlog's record of message {} is not one: {error}", key.message))?;
-    Ok(Inbound::Message {
-        id: key.message.clone(),
-        at: Destination {
-            chat: key.chat.clone(),
-            thread: record.thread.map(ThreadId),
-        },
-        chat_kind: record.chat_kind,
-        addressee: record.addressee,
-        sender: UserId(record.sender),
-        sender_kind: record.sender_kind,
-        text: record.text,
-        images: record.images,
-    })
+    serde_json::from_str(record)
+        .map(Inbound::Message)
+        .map_err(|error| format!("the backlog's record of message {} is not one: {error}", key.message))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::message_key as key;
+    use crate::{Addressee, ChatKind, Destination, ImageRef, SenderKind, ThreadId, UserId};
 
     #[tokio::test]
     async fn a_message_is_kept_once_and_known_after_it_is_handled() {
@@ -253,7 +208,7 @@ mod tests {
 
     #[test]
     fn a_message_comes_back_from_its_record_as_it_arrived() {
-        let event = Inbound::Message {
+        let event = Inbound::Message(Received {
             id: MessageId("m1".into()),
             at: Destination {
                 chat: ChatId("C1".into()),
@@ -268,13 +223,14 @@ mod tests {
                 key: "https://files.slack.com/files-pri/T1-F1/shot.png".into(),
                 name: "shot.png".into(),
             }],
-        };
+        });
         let (kept, record) = super::record("slack", &event).unwrap();
         assert_eq!(kept, key("m1"));
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&record).unwrap(),
             serde_json::json!({
-                "thread": "t1",
+                "id": "m1",
+                "at": {"chat": "C1", "thread": "t1"},
                 "chatKind": "group",
                 "addressee": "others",
                 "sender": "U1",
@@ -293,20 +249,13 @@ mod tests {
 
     #[test]
     fn the_record_of_a_person_s_message_without_images_names_neither() {
-        // 早先的版本写的就是这样的记录。
-        let record = r#"{"thread":null,"chatKind":"direct","addressee":"bot","sender":"U1","text":"hi"}"#;
+        let record = r#"{"id":"m1","at":{"chat":"C1","thread":null},"chatKind":"direct","addressee":"bot","sender":"U1","text":"hi"}"#;
         let event = message(&key("m1"), record).unwrap();
-        let Inbound::Message {
-            images,
-            sender_kind,
-            text,
-            ..
-        } = &event
-        else {
+        let Inbound::Message(message) = &event else {
             panic!("the record is a message");
         };
         assert_eq!(
-            (text.as_str(), images.len(), *sender_kind),
+            (message.text.as_str(), message.images.len(), message.sender_kind),
             ("hi", 0, SenderKind::Person)
         );
         assert_eq!(super::record("slack", &event), Some((key("m1"), record.to_string())));

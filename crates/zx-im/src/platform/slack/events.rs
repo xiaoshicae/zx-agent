@@ -7,7 +7,7 @@ use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
 use crate::platform::split_text;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef, Inbound,
-    MessageId, Said, SenderKind, ThreadId, UserId,
+    MessageId, Received, Said, SenderKind, ThreadId, UserId,
 };
 
 /// 作为图片转交的文件类型：模型 API 接受的那些。
@@ -74,7 +74,7 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
     if chat_kind == ChatKind::Group && thread.is_none() && addressee != Addressee::Bot {
         return None;
     }
-    Some(Inbound::Message {
+    Some(Inbound::Message(Received {
         id: MessageId(ts.into()),
         at: Destination {
             chat: ChatId(channel.into()),
@@ -86,7 +86,7 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
         sender_kind,
         text: unescape(&without_mention(&raw, bot)),
         images: images(event),
-    })
+    }))
 }
 
 /// `message` 附带的图片：其中模型 API 接受的类型的文件，以私有 URL 表示，访问需要 bot token。Slack

@@ -39,7 +39,7 @@ use super::received::Receipt;
 use super::render::{Ending, ending_of};
 use super::talk::Asked;
 use super::{ServerEvent, SessionKey, Shared};
-use crate::{Addressee, ApprovalId, Choice, ImChannel, ImageRef, MessageRef, SenderKind, UserId};
+use crate::{ApprovalId, Choice, ImChannel, Received, UserId};
 
 /// 等待 worker 处理的运行更新；为什么很少有更新需要等待，见
 /// [`RunEvents`](super::progress::RunEvents)。
@@ -47,23 +47,19 @@ const UPDATE_CAPACITY: usize = 16;
 
 /// 路由转交给对话的一条消息。
 pub(super) struct Incoming {
-    /// 消息发在哪里，用于确认。
-    pub(super) message: MessageRef,
-    pub(super) sender: UserId,
-    pub(super) sender_kind: SenderKind,
     /// 机器人发的消息中，只有同伴 @ 了本机器人的才算发给它。
-    pub(super) addressee: Addressee,
-    pub(super) text: String,
-    /// 附带的图片，只在机器人回答时才下载。
-    pub(super) images: Vec<ImageRef>,
+    pub(super) message: Received,
+    /// 命令不占份额，所以没有。
     pub(super) permit: Option<InputPermit>,
     /// 它在 backlog 中的位置，处理完之前一直随消息保留。
     pub(super) receipt: Receipt,
 }
 
 pub(super) enum WorkerInput {
-    /// 装箱：一条消息比一次点击大得多。
+    /// 装箱：一条消息比其他输入大得多。
     Message(Box<Incoming>),
+    /// 触发 `source` 在它开出的线程里提出 `prompt`。它不是平台上的消息：不占份额，也不确认。
+    Trigger { source: String, prompt: String },
     Decision {
         user: UserId,
         approval: ApprovalId,
