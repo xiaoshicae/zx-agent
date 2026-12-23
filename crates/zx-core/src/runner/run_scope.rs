@@ -123,10 +123,7 @@ impl RunScope<'_> {
         Ok(())
     }
 
-    /// 追加 `message`：它是人的输入时由 `actor` 发送；`queued` 指明某个队列时，
-    /// 它就是该队列队首的那条消息，与队列中保存的一样。先报告它的开始，记录它，再报告它的结束。
-    /// 它一记录就离开队列，早于观察者看到它：在观察者运行期间被丢弃的运行，不会再次取走同一条输入。
-    /// 返回它的条目 ID。
+    /// 追加一条整条到达的 `message`：报告它的开始，再像 [`record`](Self::record) 那样记录它并报告它的结束。
     pub(super) async fn append_from(
         &mut self,
         message: Message,
@@ -134,6 +131,19 @@ impl RunScope<'_> {
         queued: Option<(Queue, Input)>,
     ) -> anyhow::Result<String> {
         self.trace.emit(EventKind::MessageStart { role: message.role() }).await;
+        self.record(message, actor, queued).await
+    }
+
+    /// 记录 `message`，再报告它的结束：它是人的输入时由 `actor` 发送；`queued` 指明某个队列时，
+    /// 它就是该队列队首的那条消息，与队列中保存的一样。
+    /// 它一记录就离开队列，早于观察者看到它：在观察者运行期间被丢弃的运行，不会再次取走同一条输入。
+    /// 返回它的条目 ID。
+    pub(super) async fn record(
+        &mut self,
+        message: Message,
+        actor: Option<String>,
+        queued: Option<(Queue, Input)>,
+    ) -> anyhow::Result<String> {
         // 报告消息的事件持有它，所以会话存一份副本。
         let entry_id = self
             .transcript

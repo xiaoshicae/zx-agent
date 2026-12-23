@@ -7,20 +7,20 @@ use crate::input::Queue;
 use crate::runner::{Ending, Exhausted};
 
 impl StepLoop<'_, '_> {
-    /// 询问结束钩子，决定下一步以什么开始。没有下一步时结束尝试。
-    pub(super) async fn decide_next_step(&mut self, response: StepResponse) -> Result<NextInput, Halt> {
-        let StepResponse {
-            response,
-            step,
-            after_tools,
-        } = response;
+    /// 步骤 `step` 的响应与工具结果都已记录：询问结束钩子，决定下一步以什么开始。没有下一步时结束尝试。
+    pub(super) async fn decide_next_step(
+        &mut self,
+        step: u32,
+        response: &AssistantMessage,
+        after_tools: AfterTools,
+    ) -> Result<NextInput, Halt> {
         let needs_more = after_tools == AfterTools::Ran;
         let stop = response.stop_reason;
         let disposition = self.disposition(after_tools);
         let remaining = self.scope.accounting.remaining_model_requests();
         let messages = self.scope.transcript.messages();
         let finished = FinishedStep {
-            response: &response,
+            response,
             messages: &messages,
             step,
             answer_continuations: self.scope.accounting.answer_continuations,
@@ -133,11 +133,4 @@ pub(super) enum AfterTools {
     Ran,
     /// 某个工具要求循环结束尝试。
     Terminated,
-}
-
-/// 响应与工具结果都已记录的一步。
-pub(super) struct StepResponse {
-    pub(super) response: AssistantMessage,
-    pub(super) step: u32,
-    pub(super) after_tools: AfterTools,
 }

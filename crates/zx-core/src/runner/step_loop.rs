@@ -20,7 +20,7 @@ mod tools;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use self::config::LoopConfig;
-use self::step::{AfterTools, NextInput, StepResponse};
+use self::step::{AfterTools, NextInput};
 use crate::ai::{AssistantMessage, Message, StopReason, SystemMessage, SystemPrompt, ToolCall};
 use crate::events::EventKind;
 use crate::hooks::HookError;
@@ -139,8 +139,8 @@ impl<'s, 'a> StepLoop<'s, 'a> {
     async fn run_step(&mut self, next: NextInput) -> Result<NextInput, Halt> {
         let step = self.prepare_step(next).await?;
         let message = self.request_model(step).await?;
-        let response = self.handle_response(step, message).await?;
-        self.decide_next_step(response).await
+        let (response, after_tools) = self.handle_response(message).await?;
+        self.decide_next_step(step, &response, after_tools).await
     }
 
     async fn emit(&self, event: EventKind) {
@@ -247,8 +247,8 @@ impl<'s, 'a> StepLoop<'s, 'a> {
         }
     }
 
-    /// 记录步骤 `step` 的响应，执行它的工具调用，并结束这一步。返回响应，供随后的决定使用。
-    async fn handle_response(&mut self, step: u32, message: AssistantMessage) -> Result<StepResponse, Halt> {
+    /// 记录一步的响应，执行它的工具调用，并结束这一步。返回响应与调用留下的结果，供随后的决定使用。
+    async fn handle_response(&mut self, message: AssistantMessage) -> Result<(AssistantMessage, AfterTools), Halt> {
         let stop = message.stop_reason;
         // 事件拿走响应的一份副本；这一份留给决定或失败使用。
         let entry_id = self
@@ -279,11 +279,7 @@ impl<'s, 'a> StepLoop<'s, 'a> {
         };
         self.end_step().await;
         self.ensure_not_cancelled()?;
-        Ok(StepResponse {
-            response: message,
-            step,
-            after_tools,
-        })
+        Ok((message, after_tools))
     }
 
     /// 除非还能发出下一个请求（运行没有被取消，且每个预算都还有余量），否则结束尝试。

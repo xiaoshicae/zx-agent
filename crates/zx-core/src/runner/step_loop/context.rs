@@ -15,21 +15,7 @@ use crate::transcript::{CustomMessage, Entry};
 impl StepLoop<'_, '_> {
     /// 记录一条完成的消息（它的开始已由流报告），然后报告它的结束。返回它的条目 ID。
     pub(super) async fn record_finished_message(&mut self, message: Message) -> Result<String, Halt> {
-        // 报告消息的事件持有它，所以会话存一份副本。
-        let id = self
-            .scope
-            .transcript
-            .append_message(message.clone())
-            .await
-            .context(PERSIST_FAILED)
-            .map_err(Halt::Unrecorded)?;
-        self.emit(EventKind::MessageEnd {
-            message,
-            entry_id: id.clone(),
-            custom: None,
-        })
-        .await;
-        Ok(id)
+        self.scope.record(message, None, None).await.map_err(Halt::Unrecorded)
     }
 
     /// 追加一条整条到达的消息：报告它的开始，记录它，再报告它的结束。
