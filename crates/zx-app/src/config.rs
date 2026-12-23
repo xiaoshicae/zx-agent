@@ -34,6 +34,7 @@ pub(crate) use self::context::ProjectContext;
 pub use self::definition::Builtin;
 pub(crate) use self::definition::{AgentDefinition, HostTools, known_tool};
 pub(crate) use self::env::{Unexpandable, env_value, expand, variables};
+pub(crate) use self::environment::BASE_URL_ENV;
 pub use self::environment::{CONTAINER, Config, ContainerSettings, LOCAL, McpServerSettings};
 pub(crate) use self::permissions::Permissions;
 pub use self::placeholders::{Credentials, Holds, expand_table};

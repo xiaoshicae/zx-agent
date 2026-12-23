@@ -1,5 +1,5 @@
-//! `config.toml`：agent 在哪里、用什么运行。这个文件可以没有，其中的每个键也都可以不写：
-//! 没写的保持内置默认值。宿主与环境变量在其上的设定由装配（`crate::assembly`）叠加。
+//! `config.toml` 叠加环境变量：agent 在哪里、用什么运行。这个文件可以没有，其中的每个键也都可以不写：
+//! 没写的保持内置默认值。宿主在其上的设定由装配（`crate::assembly`）叠加。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
-use super::{parsed, read_text};
+use super::{CONFIG_FILE, env_value, parsed, read_text};
 use crate::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
 use crate::builtin::mcp::ServerConfig;
 use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig};
@@ -26,6 +26,14 @@ const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 /// `approvalTimeoutSecs` 没有另行指定时，人回答审批的时限：足够长，让人能注意到 IM
 /// 线程中的卡片；又足够短，让被遗忘的审批不会一直拖住任务。
 const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// 指定模型的变量。
+const MODEL_ENV: &str = "ZX_MODEL";
+/// 指定 provider 地址的变量。
+pub(crate) const BASE_URL_ENV: &str = "ZX_BASE_URL";
+/// 要脱敏的密钥文件，逗号分隔，加在 config.toml 的 `secretFiles` 之外；由部署设置，例如设为平台为
+/// agent 自己的账号挂载的 token。
+const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
 
 /// 一天，`toolOutput.maxAgeDays` 的单位。
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -113,10 +121,9 @@ impl McpServerSettings {
 /// 不论来自哪里都要展开。
 #[derive(Debug)]
 pub struct Config {
-    /// 文件所在或应在的位置；没有主目录时为 `None`。
-    pub path: Option<PathBuf>,
-    /// 模型 ID，除非宿主或 `ZX_MODEL`
-    /// 指定了一个（[`Application::from_environment`](crate::Application::from_environment)）。
+    /// zx-agent 主目录，用户的 agent 文件（`agents/`）在其中；没有主目录时为 `None`。
+    pub home: Option<PathBuf>,
+    /// 模型 ID，除非宿主指定了一个（[`Overrides::model`](crate::Overrides::model)）。
     pub model: Option<String>,
     /// 推理模型思考的强度。
     pub reasoning: Option<Reasoning>,
@@ -160,7 +167,7 @@ impl Default for Config {
     /// 文件不存在意味着什么：内置默认值，且没有文件。
     fn default() -> Self {
         Self {
-            path: None,
+            home: None,
             model: None,
             reasoning: None,
             max_tokens: None,
@@ -237,28 +244,39 @@ enum ModelInput {
 }
 
 impl Config {
-    /// 读取并检查 zx-agent 主目录（[`home`](super::home)）中的 config.toml；
-    /// 没有主目录时为内置默认值。这正是
-    /// [`Application::from_environment`](crate::Application::from_environment) 读取的文件，
-    /// 供宿主在此之前启动的部件使用：它的聊天平台与追踪导出，它们经 [`proxy`](Self::proxy) 发送。
+    /// 环境的配置：zx-agent 主目录（[`home`](super::home)）中的 config.toml，没有主目录时为内置默认值；
+    /// 在其上，`ZX_MODEL` 给出模型，`ZX_BASE_URL` 给出 provider 的地址，`ZX_SECRET_FILES`
+    /// 添加要脱敏的文件：config.toml 中的文件不能让部署登记的文件失效。
+    ///
+    /// 主目录或 config.toml 无法读取、文件中的值无效时失败；错误写明文件。
     pub fn from_environment() -> Result<Self> {
-        match super::home()? {
-            Some(home) => Self::load(&home.join(super::CONFIG_FILE)),
-            None => Ok(Self::default()),
+        let mut config = super::home()?.map_or_else(|| Ok(Self::default()), |home| Self::load(&home))?;
+        config.model = env_value(MODEL_ENV).or(config.model);
+        if let Some(url) = env_value(BASE_URL_ENV) {
+            config.provider.options.insert("baseUrl".into(), url.into());
         }
+        if let Some(files) = std::env::var_os(SECRET_FILES_ENV) {
+            let files = files
+                .to_str()
+                .with_context(|| format!("{SECRET_FILES_ENV} is not valid UTF-8"))?;
+            let named = files.split(',').filter(|file| !file.is_empty());
+            config.secret_files.extend(named.map(PathBuf::from));
+        }
+        Ok(config)
     }
 
-    /// 读取并检查 `path` 处的文件；不存在的文件视为空文件。文件中的路径相对于它所在的目录。
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = match std::fs::symlink_metadata(path) {
+    /// 读取并检查主目录 `home` 中的 config.toml；不存在的文件视为空文件。文件中的路径相对于 `home`。
+    pub(super) fn load(home: &Path) -> Result<Self> {
+        let path = home.join(CONFIG_FILE);
+        let text = match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            _ => Some(read_text(path)?),
+            _ => Some(read_text(&path)?),
         };
-        Self::parse(text.as_deref(), path).with_context(|| format!("invalid {}", path.display()))
+        Self::parse(text.as_deref(), home).with_context(|| format!("invalid {}", path.display()))
     }
 
-    /// `text` 中的配置，即 `path` 处的文件；`None` 表示空文件。其中的占位符会被替换。
-    fn parse(text: Option<&str>, path: &Path) -> Result<Self> {
+    /// `text` 中的配置，即主目录 `home` 中的 config.toml；`None` 表示空文件。其中的占位符会被替换。
+    fn parse(text: Option<&str>, home: &Path) -> Result<Self> {
         let (raw, credentials) = match text {
             Some(text) => {
                 // 先按原样读取，这样错误能指出所在行。
@@ -269,9 +287,7 @@ impl Config {
             }
             None => (RawConfig::default(), Credentials::default()),
         };
-        // 文件路径总有上级目录；没有时用根目录代替。
-        let parent = path.parent().unwrap_or_else(|| Path::new("/"));
-        let mut config = raw.into_config(path, parent)?;
+        let mut config = raw.into_config(home)?;
         config.credentials = credentials;
         config.validate()?;
         Ok(config)
@@ -321,7 +337,7 @@ impl Config {
             .collect()
     }
 
-    /// 检查每个值：[`load`](Self::load) 读完文件后检查的内容，
+    /// 检查每个值：读完 config.toml 后检查的内容，
     /// 也是宿主自己构建的配置在投入使用之前必须通过的检查。错误写明存放该值的 config.toml 键。
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -435,8 +451,8 @@ fn tool_output_error(error: &InvalidOutputStoreConfig) -> anyhow::Error {
 }
 
 impl RawConfig {
-    /// 这个文件描述的配置；`parent` 是它所在的目录。
-    fn into_config(self, path: &Path, parent: &Path) -> Result<Config> {
+    /// 主目录 `home` 中的这个文件描述的配置。
+    fn into_config(self, home: &Path) -> Result<Config> {
         let Self {
             model,
             reasoning,
@@ -453,17 +469,17 @@ impl RawConfig {
             proxy,
         } = self;
         let mut config = Config {
-            path: Some(path.to_path_buf()),
+            home: Some(home.to_path_buf()),
             model,
             reasoning: parsed("reasoning", reasoning)?,
             max_tokens,
             tool_timeout: tool_timeout_secs.map_or(DEFAULT_TOOL_TIMEOUT, Duration::from_secs),
             approval_timeout: approval_timeout_secs.map_or(DEFAULT_APPROVAL_TIMEOUT, Duration::from_secs),
-            secret_files: resolved_secret_files(secrets, parent)?,
+            secret_files: resolved_secret_files(secrets, home)?,
             provider: ProviderSettings::from_table(provider)?,
             execution: execution.unwrap_or_else(|| LOCAL.to_string()),
             container,
-            tool_output: tool_output.into_config(parent)?,
+            tool_output: tool_output.into_config(home)?,
             models: HashMap::new(),
             mcp,
             proxy: proxy.map_or(Proxy::FromEnvironment, |RawProxy { http, https, no_proxy }| {

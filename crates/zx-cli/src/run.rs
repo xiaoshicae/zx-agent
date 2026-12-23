@@ -36,8 +36,10 @@ pub(crate) async fn run(args: RunArgs) -> Result<u8> {
         deltas,
     } = args;
     let task = Task::of(prompt, continue_session, session).await?;
-    with_telemetry(async move |telemetry| {
-        let app = connect(agent.overrides()).await?.set_traces(telemetry.map(run_traces));
+    with_telemetry(async move |config, telemetry| {
+        let app = connect(config, agent.overrides())
+            .await?
+            .set_traces(telemetry.map(run_traces));
         let file = task.file().map(Path::to_path_buf);
         let session = build_session(&app, file.as_deref()).await?;
         let cancel = CancellationToken::new();

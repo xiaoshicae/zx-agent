@@ -94,7 +94,7 @@ impl Application {
         place: &SessionPlace,
         approvals: Approvals,
     ) -> Result<ConfiguredAgent> {
-        let config = &self.settings.config;
+        let config = &self.config;
         let host = host_tools(self);
         check_names(self, &host)?;
         let AgentDefinition {
@@ -309,7 +309,7 @@ fn check_names(app: &Application, host: &HostTools) -> Result<()> {
 /// config.toml 在 `execution` 中指名的执行环境的工厂。没有这个工厂时失败；agent 的 `permissions`
 /// 批准所有调用而工厂不隔离命令时也失败。
 fn executor_factory(app: &Application, permissions: &Permissions) -> Result<Arc<dyn ExecutorFactory>> {
-    let name = &app.settings.config.execution;
+    let name = &app.config.execution;
     let factory = app
         .executors
         .get(name)
@@ -355,7 +355,7 @@ fn unasked_as_root(asking: Asking, factory: &dyn ExecutorFactory, user: User) ->
 /// config.toml 的 provider，由为其 `provider.api` 登记的工厂构建，以及其 API key 的凭据：
 /// `provider.apiKey`，否则为 provider 自己的变量。
 fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
-    let config = &app.settings.config;
+    let config = &app.config;
     let factory = app
         .providers
         .get(&config.provider.api)
@@ -387,8 +387,8 @@ fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
 /// 名为 `name` 的 agent，叠加宿主的工具与预算并经过校验：显式给出的值替换 agent 的值，
 /// 它的工具可以是 `host` 的工具。
 fn load_agent(app: &Application, name: &str, host: &HostTools) -> Result<AgentDefinition> {
-    let config = &app.settings.config;
-    let mut agent = AgentDefinition::load(name, app.settings.home.as_deref(), config, host)?;
+    let config = &app.config;
+    let mut agent = AgentDefinition::load(name, app.config.home.as_deref(), config, host)?;
     if let Some(tools) = &app.overrides.tools {
         agent.tools = tools
             .iter()
@@ -449,7 +449,7 @@ fn hooks(app: &Application, max_continuations: u32, credentials: &Credentials) -
     // 未设置或为空的变量里没有要脱敏的内容。钩子每次使用前都会重新读取密钥文件。
     let named = credentials.variables.iter().map(String::as_str).filter_map(env_value);
     let values = named.chain(credentials.values.iter().cloned());
-    let redaction = RedactSecrets::new(values).with_secret_files(app.secret_files.clone());
+    let redaction = RedactSecrets::new(values).with_secret_files(app.config.secret_files.clone());
     hooks.push(REDACT_SECRETS, Arc::new(redaction));
     // 观察每个会话的每次运行，不论谁读取它的事件。
     if let Some(traces) = &app.traces {
@@ -466,7 +466,7 @@ fn hooks(app: &Application, max_continuations: u32, credentials: &Credentials) -
 /// 就会把它们带进会话文件与上下文。
 fn credentials(app: &Application, key_credentials: Credentials) -> Credentials {
     let mut credentials = key_credentials;
-    credentials.extend(app.settings.config.credentials.clone());
+    credentials.extend(app.config.credentials.clone());
     credentials.extend(app.credentials.clone());
     credentials.extend(Credentials {
         variables: otel::HEADER_ENVS.iter().map(ToString::to_string).collect(),

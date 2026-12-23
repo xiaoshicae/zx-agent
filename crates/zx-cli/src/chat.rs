@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use zx_ai::{Provider, Reasoning};
-use zx_app::config::Builtin;
+use zx_app::config::{Builtin, Config};
 use zx_app::otel::{Telemetry, TraceHook};
 use zx_app::shutdown::{Interrupt, Signals};
 use zx_app::{Application, Approvals, SessionPlace};
@@ -93,10 +93,10 @@ impl Chat {
 }
 
 pub(crate) async fn run(args: ChatArgs) -> Result<u8> {
-    with_telemetry(async move |telemetry| converse(args, telemetry.map(Telemetry::hook)).await).await
+    with_telemetry(async move |config, telemetry| converse(args, config, telemetry.map(Telemetry::hook)).await).await
 }
 
-async fn converse(args: ChatArgs, traces: Option<TraceHook>) -> Result<u8> {
+async fn converse(args: ChatArgs, config: Config, traces: Option<TraceHook>) -> Result<u8> {
     let ChatArgs {
         agent,
         output: output_mode,
@@ -106,7 +106,7 @@ async fn converse(args: ChatArgs, traces: Option<TraceHook>) -> Result<u8> {
         no_session,
         resume,
     } = args;
-    let app = connect(agent.overrides()).await?.set_traces(traces);
+    let app = connect(config, agent.overrides()).await?.set_traces(traces);
     let mode = if std::io::stdin().is_terminal() {
         InputMode::Terminal
     } else {

@@ -45,7 +45,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zx_app::builtin::tools::{BASH, EDIT_FILE, FIND, GREP, LS, READ_FILE, WRITE_FILE};
-use zx_app::config::Builtin;
+use zx_app::config::{Builtin, Config};
 use zx_app::otel::{Telemetry, TraceHook};
 use zx_app::{Approvals, ConfiguredAgent, SessionPlace};
 use zx_core::Session;
@@ -274,15 +274,15 @@ impl Host {
 }
 
 pub(crate) async fn run(args: AcpArgs) -> Result<u8> {
-    with_telemetry(async move |telemetry| serve(args, telemetry.map(Telemetry::hook)).await).await
+    with_telemetry(async move |config, telemetry| serve(args, config, telemetry.map(Telemetry::hook)).await).await
 }
 
 /// 经 stdio 为客户端服务，直到客户端关闭连接，或收到 SIGINT 或 SIGTERM。
 ///
 /// 收到信号时取消进行中的回合，并继续服务连接直到这些回合结束，让每个会话记录下回合如何结束；
 /// 不等待客户端是否还在读取回答。退出时丢弃连接与 agent，会话随之关闭，之后才导出剩余的追踪数据。
-async fn serve(args: AcpArgs, traces: Option<TraceHook>) -> Result<u8> {
-    let app = connect(args.agent.overrides()).await?.set_traces(traces);
+async fn serve(args: AcpArgs, config: Config, traces: Option<TraceHook>) -> Result<u8> {
+    let app = connect(config, args.agent.overrides()).await?.set_traces(traces);
     let place = if args.no_session {
         SessionPlace::memory()
     } else {

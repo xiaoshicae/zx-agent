@@ -55,7 +55,7 @@ fn config(text: &str) -> Config {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, text).unwrap();
-    Config::load(&path).unwrap()
+    Config::load(dir.path()).unwrap()
 }
 
 /// 内置 agent 文件的正文：front matter 之后的部分。

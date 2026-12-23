@@ -78,18 +78,19 @@ impl JsonlEvents {
 /// 运行子命令 `body`，带上 [`otel::with_telemetry`] 的追踪导出，经 config.toml 的代理发送：
 /// 导出追踪数据时在 stderr 上说明，没能全部导出时在 `body` 返回后说明原因。遥测从不改变退出码。
 ///
-/// 导出器拒绝的端点是配置错误，在 `body` 开始前报告，无法读取的 config.toml 也一样。
+/// `body` 得到读好的环境配置。导出器拒绝的端点是配置错误，在 `body` 开始前报告，
+/// 无法读取的 config.toml 也一样。
 pub(crate) async fn with_telemetry<B>(body: B) -> Result<u8>
 where
-    B: AsyncFnOnce(Option<&Telemetry>) -> Result<u8>,
+    B: AsyncFnOnce(Config, Option<&Telemetry>) -> Result<u8>,
 {
-    // `body` 连接的应用会再读一次；导出在那之前开始。
-    let proxy = Config::from_environment()?.proxy;
+    let config = Config::from_environment()?;
+    let proxy = config.proxy.clone();
     let (code, exported) = otel::with_telemetry(SERVICE_NAME, &proxy, async move |telemetry: Option<&Telemetry>| {
         if telemetry.is_some() {
             eprint_line(otel::EXPORT_NOTICE);
         }
-        body(telemetry).await
+        body(config, telemetry).await
     })
     .await?;
     if let Err(error) = exported {

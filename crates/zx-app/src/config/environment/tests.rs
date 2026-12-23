@@ -9,7 +9,7 @@ fn load_text(text: &str) -> Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, text).unwrap();
-    Config::load(&path)
+    Config::load(dir.path())
 }
 
 fn error(text: &str) -> String {
@@ -19,9 +19,8 @@ fn error(text: &str) -> String {
 #[test]
 fn a_missing_file_is_an_empty_one() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    let config = Config::load(&path).unwrap();
-    assert_eq!(config.path.as_deref(), Some(path.as_path()));
+    let config = Config::load(dir.path()).unwrap();
+    assert_eq!(config.home.as_deref(), Some(dir.path()));
     assert_eq!(config.model, None);
     assert_eq!(config.provider.api, OPENAI);
     assert_eq!(config.provider.api_key, None);
@@ -79,7 +78,7 @@ fn secret_files_are_relative_to_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "secretFiles = ['token', '/run/secrets/other']").unwrap();
-    let config = Config::load(&path).unwrap();
+    let config = Config::load(dir.path()).unwrap();
     assert_eq!(
         config.secret_files,
         [dir.path().join("token"), PathBuf::from("/run/secrets/other")]
@@ -228,7 +227,7 @@ fn an_output_directory_is_relative_to_the_file_and_settings_validate() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "[toolOutput]\ndirectory = 'results'\nthresholdBytes = 0").unwrap();
-    let config = Config::load(&path).unwrap();
+    let config = Config::load(dir.path()).unwrap();
     assert_eq!(config.tool_output.directory, dir.path().join("results"));
     assert_eq!(config.tool_output.threshold_bytes, None);
     // 结果按整天保留，为 0 时永久保留。
@@ -462,10 +461,12 @@ fn malformed_mcp_settings_are_refused() {
 #[test]
 fn the_file_is_read_within_bounds() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(Config::load(dir.path()).is_err());
     let path = dir.path().join("config.toml");
+    std::fs::create_dir(&path).unwrap();
+    assert!(Config::load(dir.path()).is_err());
+    std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, format!("# {}", "x".repeat(64 * 1024))).unwrap();
-    assert!(format!("{:#}", Config::load(&path).unwrap_err()).contains("exceeds"));
+    assert!(format!("{:#}", Config::load(dir.path()).unwrap_err()).contains("exceeds"));
 }
 
 #[test]

@@ -146,9 +146,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     } = program;
     let (path, overrides) = args.into_parts();
     let file = read_file(&path)?;
-    // 平台与追踪导出先于应用启动，应用会再读一次 config.toml。
-    let proxy = Config::from_environment()?.proxy;
-    let (channels, credentials) = build_channels(&file, &registered, &path, &proxy)?;
+    let config = Config::from_environment()?;
+    let (channels, credentials) = build_channels(&file, &registered, &path, &config.proxy)?;
     let ServerSections {
         served_chats,
         approvers,
@@ -164,7 +163,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     };
     let (code, exported) = otel::with_telemetry(
         SERVICE_NAME,
-        &proxy,
+        &config.proxy.clone(),
         async move |telemetry: Option<&Telemetry>| -> Result<u8> {
             if telemetry.is_some() {
                 eprint_line(otel::EXPORT_NOTICE);
@@ -179,7 +178,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
             } = stores::open(&sessions).await?;
             // 整个进程只做一次：每个对话的会话共用这些连接。
             let app = assemble(
-                connect(overrides).await?,
+                connect(config, overrides).await?,
                 customizations,
                 credentials,
                 telemetry.map(Telemetry::hook),
@@ -222,13 +221,11 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     code
 }
 
-/// 进程共用的部分，只读取、连接一次，启动提示写到 stderr。没有模型时，
+/// 进程共用的部分，以环境的配置 `config` 只连接一次，启动提示写到 stderr。没有模型时，
 /// 错误说明程序给出模型的几种方式。zx-agent 的子命令以同样的方式连接：zx-app 既不打印，
 /// 也不提程序的选项，两个程序也不共用代码。
-async fn connect(overrides: Overrides) -> Result<Application> {
-    let app = Application::from_environment(overrides)
-        .await
-        .map_err(with_model_hint)?;
+async fn connect(config: Config, overrides: Overrides) -> Result<Application> {
+    let app = Application::connect(config, overrides).await.map_err(with_model_hint)?;
     for notice in app.notices() {
         eprint_line(notice);
     }

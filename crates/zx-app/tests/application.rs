@@ -12,8 +12,8 @@ use zx_ai::{Provider, ToolCall, ToolDef};
 use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::config::{Config, ContainerSettings, Credentials, McpServerSettings};
 use zx_app::{
-    Application, Approvals, Asking, ExecutorFactory, ExecutorSession, Overrides, ProviderFactory, ProviderInput,
-    SessionPlace, SessionTools,
+    Application, Approvals, Asking, ExecutorFactory, ExecutorSession, NoModel, Overrides, ProviderFactory,
+    ProviderInput, SessionPlace, SessionTools,
 };
 use zx_core::compaction::{Summarized, Summarizer, SummarySource};
 use zx_core::hooks::{Hook, HookContext, HookResult};
@@ -50,6 +50,14 @@ fn configured() -> Config {
 fn agent_in(home: &Path, front: &str) {
     let front = format!("extends = \"unattended\"\n{front}\n[context]\ndiscover = false");
     write_agent_file(home, "unattended", &agent_text(&front, "Explicit host role.\n"));
+}
+
+/// `config`，其主目录为 `home`。
+fn in_home(home: &Path, config: Config) -> Config {
+    Config {
+        home: Some(home.to_path_buf()),
+        ..config
+    }
 }
 
 fn role_in(home: &Path) {
@@ -90,7 +98,7 @@ async fn host_configured(dir: &Path, front: &str, config: Config, asking: Asking
         asking,
         ..Overrides::default()
     };
-    Application::from_config(config, Some(home), overrides).await.unwrap()
+    Application::connect(in_home(&home, config), overrides).await.unwrap()
 }
 
 /// 一个模型：以文本 `found it` 调用 `tool` 一次，然后回答。
@@ -170,9 +178,8 @@ async fn an_explicit_host_builds_and_reopens_sessions_without_the_command_line()
     let work = dir.path().join("work");
     std::fs::create_dir(&work).unwrap();
     role_in(&home);
-    let app = Application::from_config(
-        configured(),
-        Some(home),
+    let app = Application::connect(
+        in_home(&home, configured()),
         Overrides {
             model: Some("host-model".into()),
             cwd: Some(work.clone()),
@@ -223,9 +230,7 @@ async fn a_notice_about_a_short_secret_names_its_file_but_not_its_value() {
     std::fs::write(&secret, "Q7z").unwrap();
     let mut config = configured();
     config.secret_files.push(secret.clone());
-    let app = Application::from_config(config, None, Overrides::default())
-        .await
-        .unwrap();
+    let app = Application::connect(config, Overrides::default()).await.unwrap();
     assert_eq!(app.notices().len(), 1);
     assert!(app.notices()[0].contains(&secret.display().to_string()));
     assert!(!app.notices()[0].contains("Q7z"));
@@ -256,14 +261,12 @@ async fn container_settings_that_the_execution_does_not_use_are_noticed() {
             container: image(),
             ..executing(execution)
         };
-        let app = Application::from_config(config, None, Overrides::default())
-            .await
-            .unwrap();
+        let app = Application::connect(config, Overrides::default()).await.unwrap();
         let notices: Vec<&str> = app.notices().iter().map(String::as_str).collect();
         assert_eq!(notices, notice.into_iter().collect::<Vec<_>>(), "{execution}");
     }
     // 没有这张表就没什么可说的。
-    let app = Application::from_config(executing("local"), None, Overrides::default())
+    let app = Application::connect(executing("local"), Overrides::default())
         .await
         .unwrap();
     assert!(app.notices().is_empty(), "{:?}", app.notices());
@@ -274,25 +277,23 @@ async fn a_secret_file_that_cannot_be_used_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = configured();
     config.secret_files.push(dir.path().join("secret.txt"));
-    let error = Application::from_config(config, None, Overrides::default())
-        .await
-        .err()
-        .unwrap();
+    let error = Application::connect(config, Overrides::default()).await.err().unwrap();
     assert!(format!("{error:#}").contains("cannot use secret file"));
 }
 
 #[tokio::test]
 async fn invalid_model_and_budget_are_rejected_before_any_session_is_created() {
-    let mut config = configured();
+    let mut config = in_home(Path::new("/home/me/.zx-agent"), configured());
     config.model = None;
-    assert!(
-        Application::from_config(config, None, Overrides::default())
-            .await
-            .is_err()
+    let error = Application::connect(config, Overrides::default()).await.err().unwrap();
+    assert_eq!(
+        error
+            .downcast_ref::<NoModel>()
+            .map(|no_model| no_model.config_file.as_str()),
+        Some("/home/me/.zx-agent/config.toml")
     );
-    let app = Application::from_config(
+    let app = Application::connect(
         configured(),
-        None,
         Overrides {
             cost_budget: Some(1.0),
             ..Overrides::default()
@@ -314,7 +315,7 @@ async fn a_host_that_gives_a_negative_or_unbounded_cost_budget_gets_an_error() {
             cost_budget: Some(amount),
             ..Overrides::default()
         };
-        let refused = Application::from_config(configured(), None, overrides).await;
+        let refused = Application::connect(configured(), overrides).await;
         let error = match refused {
             Ok(_) => panic!("the cost budget {amount} was accepted"),
             Err(error) => format!("{error:#}"),
@@ -328,12 +329,11 @@ async fn a_host_that_gives_a_negative_or_unbounded_cost_budget_gets_an_error() {
 
 #[tokio::test]
 async fn an_explicit_configuration_is_checked_as_a_file_would_be() {
-    let dir = tempfile::tempdir().unwrap();
     let config = Config {
         approval_timeout: std::time::Duration::ZERO,
         ..configured()
     };
-    let refused = Application::from_config(config, Some(dir.path().join("home")), Overrides::default()).await;
+    let refused = Application::connect(config, Overrides::default()).await;
     let error = match refused {
         Ok(_) => panic!("an approval that times out at once was accepted"),
         Err(error) => format!("{error:#}"),
@@ -612,7 +612,7 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
         ),
     ];
     for (add, expected) in cases {
-        let app = Application::from_config(configured(), Some(home.clone()), Overrides::default())
+        let app = Application::connect(in_home(&home, configured()), Overrides::default())
             .await
             .unwrap();
         let app = add(app);
@@ -626,7 +626,7 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
 
 #[tokio::test]
 async fn a_hook_and_a_policy_of_the_host_may_share_a_name() {
-    let app = Application::from_config(configured(), None, Overrides::default())
+    let app = Application::connect(configured(), Overrides::default())
         .await
         .unwrap()
         .add_hook("audit", Arc::new(Leaky))
@@ -639,7 +639,7 @@ async fn a_hook_and_a_policy_of_the_host_may_share_a_name() {
 
 #[tokio::test]
 async fn the_summarizer_a_host_sets_is_the_agents() {
-    let app = Application::from_config(configured(), None, Overrides::default())
+    let app = Application::connect(configured(), Overrides::default())
         .await
         .unwrap()
         .set_summarizer(Arc::new(Nameless));
@@ -685,7 +685,7 @@ async fn answer_of(app: Application) -> String {
 #[tokio::test]
 async fn config_toml_names_the_provider_a_host_registers_and_gives_it_its_keys() {
     let config = with_provider("scripted", "answer = 'scripted hello'");
-    let app = Application::from_config(config, None, Overrides::default())
+    let app = Application::connect(config, Overrides::default())
         .await
         .unwrap()
         .register_provider("scripted", Arc::new(Scripted));
@@ -704,9 +704,7 @@ async fn the_anthropic_provider_is_built_in() {
     .await;
     let root = server.base_url.trim_end_matches("/v1");
     let config = with_provider("anthropic", &format!("baseUrl = '{root}'"));
-    let app = Application::from_config(config, None, Overrides::default())
-        .await
-        .unwrap();
+    let app = Application::connect(config, Overrides::default()).await.unwrap();
     assert_eq!(answer_of(app).await, "from claude");
     let request = &server.requests()[0];
     assert_eq!(request.head.lines().next(), Some("post /v1/messages"));
@@ -746,7 +744,7 @@ fn executing(name: &str) -> Config {
 #[tokio::test]
 async fn config_toml_names_the_executor_a_host_registers_and_it_starts_each_session() {
     let noting = Arc::new(Noting::default());
-    let app = Application::from_config(executing("noting"), None, Overrides::default())
+    let app = Application::connect(executing("noting"), Overrides::default())
         .await
         .unwrap()
         .register_executor("noting", noting.clone());
@@ -781,7 +779,7 @@ async fn the_variables_of_the_credentials_a_host_names_are_hidden_beside_the_api
         credentials: from_variables(&["ZX_APPLICATION_TEST_MCP_TOKEN"]),
         ..executing("noting")
     };
-    let app = Application::from_config(config, None, Overrides::default())
+    let app = Application::connect(config, Overrides::default())
         .await
         .unwrap()
         .register_executor("noting", noting.clone())
@@ -833,7 +831,7 @@ async fn approving_every_call_needs_an_executor_that_isolates_commands() {
         ("plain", false, false),
         ("sandbox", true, true),
     ] {
-        let mut app = Application::from_config(executing(name), Some(dir.path().to_path_buf()), Overrides::default())
+        let mut app = Application::connect(in_home(dir.path(), executing(name)), Overrides::default())
             .await
             .unwrap();
         if name != "local" {
@@ -884,9 +882,7 @@ async fn a_name_no_factory_is_registered_under_or_two_are_fails_the_build() {
         ),
     ];
     for (config, register, expected) in cases {
-        let app = Application::from_config(config, None, Overrides::default())
-            .await
-            .unwrap();
+        let app = Application::connect(config, Overrides::default()).await.unwrap();
         let app = register(app);
         let error = app
             .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
