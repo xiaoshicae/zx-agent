@@ -12,10 +12,11 @@ fn thread_in(chat: &str, root: &str) -> Destination {
 
 #[tokio::test]
 async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::text("hello from C2"), echo_call(), FauxStep::text("finished")],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![
+        FauxStep::text("hello from C2"),
+        echo_call(),
+        FauxStep::text("finished"),
+    ]));
     h.say_in("C2", "m1", None, "hello").await;
     h.posted(&thread_in("C2", "m1"), text(&h.replies.unauthorized)).await;
 
@@ -27,8 +28,7 @@ async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
         vec![(PLATFORM.into(), UserId(OTHER.into()))],
     );
     h.say_in("C2", "m2", None, "hello").await;
-    let status = h.posted(&thread_in("C2", "m2"), text(&h.replies.working)).await;
-    h.updated(&status, text("hello from C2")).await;
+    h.answered(&thread_in("C2", "m2"), "hello from C2").await;
 
     // 从名单上去掉的审批人什么都决定不了；新加上的可以。
     h.say("m3", None, "run echo").await;
@@ -37,16 +37,7 @@ async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
     h.click("m3", APPROVER, &id, Choice::AllowOnce).await;
     h.posted(&thread("m3"), text(&h.replies.not_approver)).await;
     h.click("m3", OTHER, &id, Choice::AllowOnce).await;
-    h.updated(
-        &card,
-        Replacement::ApprovalResolved {
-            card: echo_card(),
-            id,
-            user: Some(UserId(OTHER.into())),
-            result: ApprovalResult::AllowOnce,
-        },
-    )
-    .await;
+    h.closed(&card, id, Some(OTHER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("m3"), text("finished")).await;
     h.updated(&status, text(&h.replies.answer_below)).await;
     h.stop().await.unwrap();

@@ -684,6 +684,14 @@ struct Harness {
     access: Access,
 }
 
+/// 模型依次以 `steps` 作答、其余取默认值的服务器。
+fn answering(steps: Vec<FauxStep>) -> Setup {
+    Setup {
+        steps,
+        ..Setup::default()
+    }
+}
+
 fn start(setup: Setup) -> Harness {
     start_after(setup, |_| {})
 }
@@ -932,6 +940,24 @@ impl Harness {
             } => assert_eq!((&actual, &sent), (posted, &message)),
             other => panic!("expected an update to {message:?}, got {other:?}"),
         }
+    }
+
+    /// 状态消息发到 `to`，随后被 `answer` 取代。
+    async fn answered(&mut self, to: &Destination, answer: &str) {
+        let working = text(&self.replies.working);
+        let status = self.posted(to, working).await;
+        self.updated(&status, text(answer)).await;
+    }
+
+    /// 审批卡片 `card` 关闭，写明结果，以及是谁决定的（有人决定时）。
+    async fn closed(&mut self, card: &MessageRef, id: ApprovalId, user: Option<&str>, result: ApprovalResult) {
+        let resolved = Replacement::ApprovalResolved {
+            card: echo_card(),
+            id,
+            user: user.map(|user| UserId(user.into())),
+            result,
+        };
+        self.updated(card, resolved).await;
     }
 
     /// 期望 `to` 中有 echo 调用 `{"text": "done"}` 的审批卡片。

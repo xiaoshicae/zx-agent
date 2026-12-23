@@ -5,13 +5,9 @@ use super::*;
 
 #[tokio::test]
 async fn each_run_that_ends_is_recorded_with_what_it_used() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::text("answer")],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![FauxStep::text("answer")]));
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("answer")).await;
+    h.answered(&thread("m1"), "answer").await;
     let record = h.ran().await;
     // 脚本化模型的一次回答：输入 10、输出 5 个 token。
     assert_eq!(
@@ -30,12 +26,11 @@ async fn each_run_that_ends_is_recorded_with_what_it_used() {
 #[tokio::test]
 async fn the_run_limit_makes_other_threads_wait_their_turn() {
     let mut h = start(Setup {
-        steps: vec![echo_call(), FauxStep::text("a done"), FauxStep::text("b done")],
         config: ServerConfig {
             max_running: NonZeroUsize::MIN,
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![echo_call(), FauxStep::text("a done"), FauxStep::text("b done")])
     });
     let working: Post = text(&h.replies.working);
     h.say("a", None, "task a").await;
@@ -45,46 +40,24 @@ async fn the_run_limit_makes_other_threads_wait_their_turn() {
     h.say("b", None, "task b").await;
     h.posted(&thread("b"), text(&h.replies.queued)).await;
     h.click("a", APPROVER, &id, Choice::AllowOnce).await;
-    h.updated(
-        &card,
-        Replacement::ApprovalResolved {
-            card: echo_card(),
-            id,
-            user: Some(UserId(APPROVER.into())),
-            result: ApprovalResult::AllowOnce,
-        },
-    )
-    .await;
+    h.closed(&card, id, Some(APPROVER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("a"), text("a done")).await;
     h.updated(&status_a, text(&h.replies.answer_below)).await;
-    let status_b = h.posted(&thread("b"), working).await;
-    h.updated(&status_b, text("b done")).await;
+    h.answered(&thread("b"), "b done").await;
     assert_eq!(h.requests()[2], ["user:U-asker: task b"]);
     h.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_message_during_a_run_is_steered_into_it() {
-    let mut h = start(Setup {
-        steps: vec![echo_call(), FauxStep::text("final")],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![echo_call(), FauxStep::text("final")]));
     h.say("m1", None, "run echo").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     let (id, card) = h.card(&thread("m1")).await;
     h.say("m2", Some("m1"), "also check the logs").await;
     h.acknowledged(&thread("m1"), "m2").await;
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
-    h.updated(
-        &card,
-        Replacement::ApprovalResolved {
-            card: echo_card(),
-            id,
-            user: Some(UserId(APPROVER.into())),
-            result: ApprovalResult::AllowOnce,
-        },
-    )
-    .await;
+    h.closed(&card, id, Some(APPROVER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("m1"), text("final")).await;
     h.updated(&status, text(&h.replies.answer_below)).await;
     assert_eq!(
@@ -103,9 +76,8 @@ async fn a_message_during_a_run_is_steered_into_it() {
 async fn an_answer_the_run_goes_on_from_is_posted_before_the_next_one() {
     let gate = Gate::new();
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("first answer"), FauxStep::text("second answer")],
         answer_gate: Some(gate.clone()),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("first answer"), FauxStep::text("second answer")])
     });
     h.say("m1", None, "write it").await;
     let first = h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -115,8 +87,7 @@ async fn an_answer_the_run_goes_on_from_is_posted_before_the_next_one() {
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
     h.updated(&first, text("first answer")).await;
-    let second = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&second, text("second answer")).await;
+    h.answered(&thread("m1"), "second answer").await;
     assert_eq!(
         h.requests()[1],
         [
@@ -132,17 +103,15 @@ async fn an_answer_the_run_goes_on_from_is_posted_before_the_next_one() {
 async fn a_slow_session_setup_does_not_block_another_conversations_messages() {
     let gate = Gate::new();
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("hi")],
         setup_gate: Some(gate.clone()),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("hi")])
     });
     h.say_as(ASKER, "m2", "slow-thread", Addressee::Bot, "please").await;
     tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
     h.say_directly("d1", "hello").await;
     // 线程的会话设置仍被挡住时，私聊得到回答。限制这次等待的只有测试框架的失败上限 WAIT；
     // 不需要对调度速度做任何假设。
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text("hi")).await;
+    h.answered(&direct(), "hi").await;
     gate.release.cancel();
     h.stop().await.unwrap();
 }
@@ -150,12 +119,11 @@ async fn a_slow_session_setup_does_not_block_another_conversations_messages() {
 #[tokio::test]
 async fn input_left_by_a_run_waits_behind_a_conversation_that_queued_first() {
     let mut h = start(Setup {
-        steps: vec![echo_call(), FauxStep::text("b done"), FauxStep::text("a done")],
         config: ServerConfig {
             max_running: NonZeroUsize::MIN,
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![echo_call(), FauxStep::text("b done"), FauxStep::text("a done")])
     });
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
@@ -188,14 +156,13 @@ async fn input_left_by_a_run_waits_behind_a_conversation_that_queued_first() {
 async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
     let gate = Gate::disarmed();
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("first"), FauxStep::Hang],
         config: ServerConfig {
             max_running: NonZeroUsize::MIN,
             idle: Duration::from_millis(20),
             ..Setup::default().config
         },
         setup_gate: Some(gate.clone()),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("first"), FauxStep::Hang])
     });
     let replies = h.replies.clone();
     let released = ServerEvent::Released {
@@ -235,12 +202,11 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
 #[tokio::test]
 async fn the_conversation_limit_refuses_new_workers_before_session_setup() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::Hang],
         config: ServerConfig {
             max_conversations: NonZeroUsize::new(1).unwrap(),
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![FauxStep::Hang])
     });
     h.say("m1", None, "run").await;
     h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -253,13 +219,12 @@ async fn the_conversation_limit_refuses_new_workers_before_session_setup() {
 #[tokio::test]
 async fn a_waiting_conversation_bounds_its_messages_and_still_accepts_cancel() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::Hang],
         config: ServerConfig {
             max_running: NonZeroUsize::new(1).unwrap(),
             max_pending_messages: NonZeroUsize::new(1).unwrap(),
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![FauxStep::Hang])
     });
     h.say("m1", None, "run").await;
     h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -318,12 +283,11 @@ async fn talk_refused_for_capacity_gets_no_reply_and_a_request_does() {
 #[tokio::test]
 async fn steering_is_bounded_by_utf8_bytes_without_acknowledging_rejected_messages() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::Hang],
         config: ServerConfig {
             max_pending_bytes: NonZeroUsize::new(6).unwrap(),
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![FauxStep::Hang])
     });
     h.say_directly("d1", "run").await;
     let status = h.posted(&direct(), text(&h.replies.working)).await;

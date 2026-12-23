@@ -22,12 +22,11 @@ fn reviewer() -> Peer {
 /// 以 reviewer 为同伴的服务器，模型按 `steps` 回答。
 fn with_reviewer(steps: Vec<FauxStep>) -> Setup {
     Setup {
-        steps,
         config: ServerConfig {
             peers: vec![reviewer()],
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(steps)
     }
 }
 
@@ -347,8 +346,7 @@ async fn a_run_that_fails_or_is_cancelled_mentions_nobody() {
         FauxStep::Hang,
     ]));
     h.reviewer_says("m2", "which branch?").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text(&format!("{}no key", h.replies.failed))).await;
+    h.answered(&thread("m1"), &format!("{}no key", h.replies.failed)).await;
     h.reviewer_says("m3", "which branch, then?").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.say("m4", Some("m1"), "/cancel").await;
@@ -397,8 +395,7 @@ async fn stopping_leaves_what_a_peer_wrote_during_the_run_in_the_backlog() {
 async fn an_answer_in_a_direct_chat_still_replaces_its_status() {
     let mut h = start(with_reviewer(vec![FauxStep::text("hello")]));
     h.say_directly("d1", "hi").await;
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text("hello")).await;
+    h.answered(&direct(), "hello").await;
     h.stop().await.unwrap();
 }
 

@@ -14,21 +14,17 @@ async fn kept_before(backlog: &Arc<MemoryBacklog>, event: &Inbound) {
 #[tokio::test]
 async fn an_idle_conversation_releases_its_session_and_reopens_it() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("one"), FauxStep::text("two")],
         config: ServerConfig {
             idle: Duration::from_millis(20),
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("one"), FauxStep::text("two")])
     });
-    let working: Post = text(&h.replies.working);
     h.say("m1", None, "first").await;
-    let status = h.posted(&thread("m1"), working.clone()).await;
-    h.updated(&status, text("one")).await;
+    h.answered(&thread("m1"), "one").await;
     assert_eq!(h.event().await, ServerEvent::Released { key: key("m1") });
     h.say("m2", Some("m1"), "second").await;
-    let status = h.posted(&thread("m1"), working).await;
-    h.updated(&status, text("two")).await;
+    h.answered(&thread("m1"), "two").await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     assert_eq!(
         h.requests()[1],
@@ -39,10 +35,7 @@ async fn an_idle_conversation_releases_its_session_and_reopens_it() {
 
 #[tokio::test]
 async fn a_run_cancelled_by_the_stop_says_the_server_is_stopping() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::Hang],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![FauxStep::Hang]));
     h.say("m1", None, "wait forever").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
     h.cancel.cancel();
@@ -53,12 +46,11 @@ async fn a_run_cancelled_by_the_stop_says_the_server_is_stopping() {
 #[tokio::test]
 async fn stopping_leaves_a_message_waiting_for_a_run_slot_in_the_backlog() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::Hang],
         config: ServerConfig {
             max_running: NonZeroUsize::MIN,
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![FauxStep::Hang])
     });
     let replies = h.replies.clone();
     let backlog = h.backlog.clone();
@@ -81,10 +73,7 @@ async fn stopping_leaves_a_message_waiting_for_a_run_slot_in_the_backlog() {
 
 #[tokio::test]
 async fn stopping_leaves_steering_its_run_did_not_take_in_in_the_backlog() {
-    let mut h = start(Setup {
-        steps: vec![echo_call()],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![echo_call()]));
     let replies = h.replies.clone();
     let backlog = h.backlog.clone();
     h.say("m1", None, "run echo").await;
@@ -148,9 +137,8 @@ async fn a_message_an_earlier_server_left_in_the_backlog_is_answered() {
     let backlog = Arc::new(MemoryBacklog::default());
     kept_before(&backlog, &message(CHAT, "m1", None, "left behind")).await;
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("answer"), FauxStep::text("answer")],
         backlog: backlog.clone(),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("answer"), FauxStep::text("answer")])
     });
     // 平台重投时能认出它，不会回答两次。
     h.say("m1", None, "left behind").await;
@@ -183,13 +171,12 @@ async fn messages_an_earlier_server_left_within_the_pending_limit_are_all_taken(
         kept_before(&backlog, &message(CHAT, &format!("m{n}"), Some("m0"), "more")).await;
     }
     let h = start(Setup {
-        steps: vec![FauxStep::Hang],
         config: ServerConfig {
             max_pending_messages: NonZeroUsize::new(count).unwrap(),
             ..Setup::default().config
         },
         backlog,
-        ..Setup::default()
+        ..answering(vec![FauxStep::Hang])
     });
     let (_, events) = h.stop_and_take().await;
     let dropped = events
@@ -200,18 +187,12 @@ async fn messages_an_earlier_server_left_within_the_pending_limit_are_all_taken(
 
 #[tokio::test]
 async fn a_handled_message_delivered_again_is_not_answered_again() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::text("one"), FauxStep::text("two")],
-        ..Setup::default()
-    });
-    let working: Post = text(&h.replies.working);
+    let mut h = start(answering(vec![FauxStep::text("one"), FauxStep::text("two")]));
     h.say("m1", None, "first").await;
-    let status = h.posted(&thread("m1"), working.clone()).await;
-    h.updated(&status, text("one")).await;
+    h.answered(&thread("m1"), "one").await;
     h.say("m1", None, "first").await;
     h.say("m2", Some("m1"), "second").await;
-    let status = h.posted(&thread("m1"), working).await;
-    h.updated(&status, text("two")).await;
+    h.answered(&thread("m1"), "two").await;
     assert_eq!(h.requests().len(), 2);
     let backlog = h.backlog.clone();
     h.stop().await.unwrap();
@@ -250,17 +231,14 @@ async fn a_failing_channel_stops_the_server_with_its_error() {
 #[tokio::test]
 async fn a_conversation_whose_session_is_gone_goes_on_in_a_new_one() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("one"), FauxStep::text("two")],
         config: ServerConfig {
             idle: Duration::from_millis(20),
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("one"), FauxStep::text("two")])
     });
-    let working: Post = text(&h.replies.working);
     h.say_directly("d1", "hello").await;
-    let status = h.posted(&direct(), working.clone()).await;
-    h.updated(&status, text("one")).await;
+    h.answered(&direct(), "one").await;
     assert_eq!(h.event().await, ServerEvent::Released { key: direct_key() });
     let gone = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     h.sessions.forget(&gone);
@@ -271,8 +249,7 @@ async fn a_conversation_whose_session_is_gone_goes_on_in_a_new_one() {
         ServerEvent::Failed { error, .. } => assert!(error.contains(&gone), "{error}"),
         other => panic!("expected the lost session to be reported, got {other:?}"),
     }
-    let status = h.posted(&direct(), working).await;
-    h.updated(&status, text("two")).await;
+    h.answered(&direct(), "two").await;
     assert_eq!(h.requests()[1], ["user:again"]);
     h.stop().await.unwrap();
 }
@@ -358,20 +335,14 @@ async fn two_channels_with_one_name_are_a_configuration_error() {
 
 #[tokio::test]
 async fn a_session_closed_under_its_conversation_is_opened_again_for_the_next_message() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::text("one"), FauxStep::text("two")],
-        ..Setup::default()
-    });
-    let working: Post = text(&h.replies.working);
+    let mut h = start(answering(vec![FauxStep::text("one"), FauxStep::text("two")]));
     h.say_directly("d1", "first").await;
-    let status = h.posted(&direct(), working.clone()).await;
-    h.updated(&status, text("one")).await;
+    h.answered(&direct(), "one").await;
     // 被对话以外的人关闭，而对话仍持有它：会话无法再写入记录时也会这样自行关闭。
     let id = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&id));
     h.say_directly("d2", "second").await;
-    let status = h.posted(&direct(), working).await;
-    h.updated(&status, text("two")).await;
+    h.answered(&direct(), "two").await;
     // 发现会话已关闭的那条消息，在重新打开的会话里得到回答。
     assert_eq!(h.requests()[1], ["user:first", "assistant:one", "user:second"]);
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
@@ -380,10 +351,7 @@ async fn a_session_closed_under_its_conversation_is_opened_again_for_the_next_me
 
 #[tokio::test]
 async fn a_session_closed_during_its_run_is_let_go_and_opened_again_for_the_next_message() {
-    let mut h = start(Setup {
-        steps: vec![echo_call(), FauxStep::text("two")],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![echo_call(), FauxStep::text("two")]));
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
     let status = h.posted(&direct(), text(&replies.working)).await;
@@ -391,13 +359,7 @@ async fn a_session_closed_during_its_run_is_let_go_and_opened_again_for_the_next
     let (id, card) = h.card(&direct()).await;
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
-    let closed = Replacement::ApprovalResolved {
-        card: echo_card(),
-        id,
-        user: None,
-        result: ApprovalResult::Cancelled,
-    };
-    h.updated(&card, closed).await;
+    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
     h.updated(&status, text(&replies.cancelled)).await;
     // 被关闭取消的审批在释放之前报告。
     while h.event().await != (ServerEvent::Released { key: direct_key() }) {}
@@ -411,10 +373,7 @@ async fn a_session_closed_during_its_run_is_let_go_and_opened_again_for_the_next
 
 #[tokio::test]
 async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_session_opened_again() {
-    let mut h = start(Setup {
-        steps: vec![echo_call(), FauxStep::text("two")],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![echo_call(), FauxStep::text("two")]));
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
     let status = h.posted(&direct(), text(&replies.working)).await;
@@ -426,13 +385,7 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
     // 没有取走排队的消息。
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
-    let closed = Replacement::ApprovalResolved {
-        card: echo_card(),
-        id,
-        user: None,
-        result: ApprovalResult::Cancelled,
-    };
-    h.updated(&card, closed).await;
+    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
     h.updated(&status, text(&replies.cancelled)).await;
 
     let status = h.posted(&direct(), text(&replies.working)).await;

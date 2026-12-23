@@ -62,16 +62,12 @@ async fn the_day_counts_on_from_what_the_usage_store_kept_and_the_work_is_added_
         held: vec![in_the_group(ONE_ANSWER)],
         ..KeptUsage::default()
     });
-    let mut setup = Setup {
-        steps: vec![FauxStep::text("first")],
-        ..Setup::default()
-    };
+    let mut setup = answering(vec![FauxStep::text("first")]);
     setup.config.daily = tokens(2 * ONE_ANSWER);
     setup.config.usage_store = Some(store.clone());
     let mut h = start(setup);
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("first")).await;
+    h.answered(&thread("m1"), "first").await;
 
     // 之前的进程已用掉当天的一半：加上这次回答就用完了。
     h.say("m2", None, "again").await;
@@ -95,15 +91,11 @@ async fn a_usage_store_that_cannot_say_what_the_day_used_stops_the_start() {
 
 #[tokio::test]
 async fn once_the_day_s_usage_is_used_up_a_message_and_compact_start_no_work() {
-    let mut setup = Setup {
-        steps: vec![FauxStep::text("first")],
-        ..Setup::default()
-    };
+    let mut setup = answering(vec![FauxStep::text("first")]);
     setup.config.daily = tokens(ONE_ANSWER);
     let mut h = start(setup);
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("first")).await;
+    h.answered(&thread("m1"), "first").await;
 
     // 第一个回答用完了当天的用量，对新对话与第一个对话都一样。
     h.say("m2", None, "again").await;
@@ -119,10 +111,7 @@ async fn once_the_day_s_usage_is_used_up_a_message_and_compact_start_no_work() {
 
 #[tokio::test]
 async fn a_chat_that_used_up_its_day_leaves_the_other_chats_their_work() {
-    let mut setup = Setup {
-        steps: vec![FauxStep::text("direct"), FauxStep::text("in the group")],
-        ..Setup::default()
-    };
+    let mut setup = answering(vec![FauxStep::text("direct"), FauxStep::text("in the group")]);
     setup.config.chats = vec![ChatConfig {
         platform: PLATFORM.into(),
         chat: ChatId(DIRECT.into()),
@@ -132,13 +121,11 @@ async fn a_chat_that_used_up_its_day_leaves_the_other_chats_their_work() {
     }];
     let mut h = start(setup);
     h.say_directly("d1", "hello").await;
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text("direct")).await;
+    h.answered(&direct(), "direct").await;
     h.say_directly("d2", "again").await;
     h.posted(&direct(), text(&h.replies.daily_limit)).await;
     // 群没有自己的上限，服务也没有。
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("in the group")).await;
+    h.answered(&thread("m1"), "in the group").await;
     h.stop().await.unwrap();
 }
