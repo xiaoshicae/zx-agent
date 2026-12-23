@@ -5,7 +5,7 @@ use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use serde_json::{Value, json};
 
 use super::{HISTORY_PAGE_MESSAGES, SETUP_ERRORS, SlackChannel};
-use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, asked_wait};
+use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, UPLOAD_TIMEOUT, asked_wait};
 use crate::{Attachment, Destination, ImError, MessageId, MessageRef, ThreadId};
 
 impl SlackChannel {
@@ -144,15 +144,16 @@ impl SlackChannel {
                 "slack files.getUploadURLExternal: no upload_url or file_id in the answer".into(),
             ));
         };
-        // 地址本身就授权了上传：Slack 的示例上传时不带 token。
+        // 地址本身就授权了上传：Slack 的示例上传时不带 token，报错里也不能带着它。
         let sent = self
             .http
             .post(upload_url)
+            .timeout(UPLOAD_TIMEOUT)
             .header(CONTENT_TYPE, "application/octet-stream")
             .body(file.bytes.clone())
             .send()
             .await
-            .map_err(|error| ImError::Transport(format!("slack file upload: {error}")))?;
+            .map_err(|error| ImError::Transport(format!("slack file upload: {}", error.without_url())))?;
         // “a non-200 response indicates a failure”（files.getUploadURLExternal）。
         if sent.status() != StatusCode::OK {
             return Err(ImError::Transport(format!("slack file upload: HTTP {}", sent.status())));

@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -11,13 +10,12 @@ use zx_ai::ToolDef;
 use zx_app::builtin::tools::{parse_args, unless_cancelled};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
 
+use crate::platform::UPLOAD_TIMEOUT;
 use crate::{Attachment, Destination, ImChannel};
 
 pub(super) const SEND_FILE: &str = "send_file";
 /// 发出的文件的最大大小：在两个平台都接受的范围内（飞书：每个文件 30 MB）。
 const MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
-/// 一次发送最多用多久，包括上传：大文件走慢速链路的情况。
-const POST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// 把文件发到 `channel` 上的对话 `to` 中。
 pub(super) struct SendFile {
@@ -73,13 +71,13 @@ impl Tool for SendFile {
             _ => return Err("give content (with name) or path, not both".into()),
         };
         let size = file.bytes.len();
-        let posted = tokio::time::timeout(POST_TIMEOUT, self.channel.send_file(&self.to, &file));
+        let posted = tokio::time::timeout(UPLOAD_TIMEOUT, self.channel.send_file(&self.to, &file));
         match unless_cancelled(ctx, posted).await {
             None => Err(format!("the post of {} was cancelled", file.name)),
             Some(Err(_)) => Err(format!(
                 "posting {} took longer than {} seconds; it may have been posted or not",
                 file.name,
-                POST_TIMEOUT.as_secs()
+                UPLOAD_TIMEOUT.as_secs()
             )),
             Some(Ok(Err(error))) => Err(format!("cannot post {}: {error}", file.name)),
             Some(Ok(Ok(()))) => Ok(ToolOutput::ok(format!(

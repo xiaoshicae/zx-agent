@@ -12,17 +12,20 @@ use crate::platform::{Connection, Ended, Keepalive, Socket, keep, next_message, 
 use crate::{ImError, Inbound, Inlet};
 
 impl SlackChannel {
-    /// 请求 Socket Mode 连接的地址并打开它。返回的错误是重试也无法修复的失败。
-    pub(super) async fn connect(&self) -> Result<Connection<Socket>, ImError> {
-        let answer = match self
-            .call("apps.connections.open", &self.config.app_token, &[], None)
-            .await
-        {
-            Ok(answer) => answer,
-            Err(error) => match ImError::from(error) {
-                error @ ImError::Config(_) => return Err(error),
-                ImError::Transport(reason) => return Ok(Connection::Later(reason)),
-            },
+    /// 请求 Socket Mode 连接的地址并打开它；先问清机器人是谁，经连接到达的消息靠它区分，
+    /// 询问的同时也检查了 bot token。返回的错误是重试也无法修复的失败。
+    pub(super) async fn connect(&self) -> Result<Connection<(Socket, &Me)>, ImError> {
+        let asked = async {
+            let me = self.me().await?;
+            let answer = self
+                .call("apps.connections.open", &self.config.app_token, &[], None)
+                .await?;
+            Ok((me, answer))
+        };
+        let (me, answer) = match asked.await {
+            Ok(asked) => asked,
+            Err(error @ ImError::Config(_)) => return Err(error),
+            Err(ImError::Transport(reason)) => return Ok(Connection::Later(reason)),
         };
         let Some(url) = answer["url"].as_str() else {
             return Ok(Connection::Later(
@@ -31,7 +34,7 @@ impl SlackChannel {
         };
         let connected = tokio::time::timeout(self.config.request_timeout, open_socket(url, &self.config.proxy)).await;
         Ok(match connected {
-            Ok(Ok((socket, _))) => Connection::Open(Box::new(socket)),
+            Ok(Ok((socket, _))) => Connection::Open(Box::new((socket, me))),
             Ok(Err(error)) => Connection::Later(format!("slack: cannot open the Socket Mode connection: {error}")),
             Err(_) => Connection::Later(format!(
                 "slack: opening the Socket Mode connection took longer than {:?}",

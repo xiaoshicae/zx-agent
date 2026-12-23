@@ -67,7 +67,7 @@ pub(super) struct ConfigFile {
     pub(super) credentials: Credentials,
 }
 
-/// 文件中服务端的各段，已对照配置的平台检查。
+/// 文件中服务端的各段，已检查。
 pub(super) struct ServerSections {
     pub(super) served_chats: ServedChats,
     pub(super) approvers: Approvers,
@@ -79,14 +79,15 @@ pub(super) struct ServerSections {
 }
 
 impl ConfigFile {
-    /// 文件中服务端的各段，按启动时的方式检查，`platforms` 为配置的平台：重读时与启动一样检查文件，
-    /// 这样重启不会失败。
-    pub(super) fn server_sections(&self, platforms: &HashSet<&str>) -> Result<ServerSections> {
-        let (served_chats, approvers) = access(&self.access, platforms)?;
-        let chats = chats(&self.chats, &served_chats, platforms)?;
-        let peers = peers(&self.peers, platforms)?;
+    /// 文件中服务端的各段，已检查。只依据文件自己，配置的平台就是它有段的那些，所以重读与重启
+    /// 对同一份文件的判断相同。
+    pub(super) fn server_sections(&self) -> Result<ServerSections> {
+        let platforms: HashSet<&str> = self.platforms.iter().map(|(name, _)| name.as_str()).collect();
+        let (served_chats, approvers) = access(&self.access, &platforms)?;
+        let chats = chats(&self.chats, &served_chats)?;
+        let peers = peers(&self.peers, &platforms)?;
         let daily = self.limits.daily()?;
-        let schedules = schedules(&self.schedules, &served_chats, platforms)?;
+        let schedules = schedules(&self.schedules, &served_chats)?;
         Ok(ServerSections {
             served_chats,
             approvers,
@@ -252,14 +253,13 @@ pub(super) struct OwnChat {
     pub(super) daily: DailyLimit,
 }
 
-/// 文件中有自己设置的聊天，已检查：每项指定 `served_chats` 中、位于 `platforms` 之一上的一个聊天，
-/// 只出现一次，并给出 agent、审批人（须在该聊天的平台上）或每日上限。agent
-/// 是否存在要到构建它时才知道。
-fn chats(sections: &[ChatSection], served_chats: &ServedChats, platforms: &HashSet<&str>) -> Result<Vec<OwnChat>> {
+/// 文件中有自己设置的聊天，已检查：每项指定 `served_chats` 中的一个聊天，只出现一次，并给出 agent、
+/// 审批人（须在该聊天的平台上）或每日上限。agent 是否存在要到构建它时才知道。
+fn chats(sections: &[ChatSection], served_chats: &ServedChats) -> Result<Vec<OwnChat>> {
     let mut given = HashSet::new();
     let mut chats = Vec::with_capacity(sections.len());
     for section in sections {
-        let (platform, chat) = served_chat(&section.chat, served_chats, platforms, "chats")?;
+        let (platform, chat) = served_chat(&section.chat, served_chats, "chats")?;
         let field = format!("chats {:?}", section.chat);
         ensure!(
             given.insert((platform.clone(), chat.clone())),
@@ -271,12 +271,7 @@ fn chats(sections: &[ChatSection], served_chats: &ServedChats, platforms: &HashS
             "{field}: give agent, approvers, dailyTokens or dailyCost"
         );
         let approvers = match &section.approvers {
-            Some(listed) => Some(approvers_on(
-                listed,
-                &platform,
-                platforms,
-                &format!("{field}.approvers"),
-            )?),
+            Some(listed) => Some(approvers_on(listed, &platform, &format!("{field}.approvers"))?),
             None => None,
         };
         chats.push(OwnChat {
@@ -327,25 +322,22 @@ fn daily_limit(tokens: Option<NonZeroU64>, cost: Option<f64>, field: &str) -> Re
 }
 
 /// 为 `field` 列出的 `platform:id` 条目 `listed` 中的用户，各自在 `platform` 上。
-fn approvers_on(listed: &[String], platform: &str, platforms: &HashSet<&str>, field: &str) -> Result<Vec<UserId>> {
+fn approvers_on(listed: &[String], platform: &str, field: &str) -> Result<Vec<UserId>> {
     let mut users = Vec::with_capacity(listed.len());
-    for (on, id) in entries(listed, platforms, field)? {
+    for user in listed {
+        let (on, id) = split(user, field)?;
         ensure!(
             on == platform,
             "{field}: \"{on}:{id}\" is on another platform than the chat"
         );
-        users.push(UserId(id));
+        users.push(UserId(id.into()));
     }
     Ok(users)
 }
 
-/// 文件中的定时任务，已检查：每项带着它的间隔和它请求的触发。每项指定 `served_chats` 中、位于
-/// `platforms` 之一上的一个聊天，并有唯一的名字、提示词和至少一分钟的间隔。
-fn schedules(
-    sections: &[ScheduleSection],
-    served_chats: &ServedChats,
-    platforms: &HashSet<&str>,
-) -> Result<Vec<(Duration, Trigger)>> {
+/// 文件中的定时任务，已检查：每项带着它的间隔和它请求的触发。每项指定 `served_chats` 中的一个聊天，
+/// 并有唯一的名字、提示词和至少一分钟的间隔。
+fn schedules(sections: &[ScheduleSection], served_chats: &ServedChats) -> Result<Vec<(Duration, Trigger)>> {
     let mut names = HashSet::new();
     let mut schedules = Vec::with_capacity(sections.len());
     for section in sections {
@@ -356,7 +348,7 @@ fn schedules(
             "schedules: more than one schedule is named {name:?}"
         );
         let field = format!("schedules {name:?}");
-        let (platform, chat) = served_chat(&section.chat, served_chats, platforms, &format!("{field}.chat"))?;
+        let (platform, chat) = served_chat(&section.chat, served_chats, &format!("{field}.chat"))?;
         ensure!(
             section.every_secs >= MIN_SCHEDULE_SECS,
             "{field}.everySecs: at least {MIN_SCHEDULE_SECS}"
@@ -419,16 +411,10 @@ pub(super) fn server_config(
     }
 }
 
-/// 为 `field` 给出的 `platform:id` 条目 `chat` 所指的聊天：`served_chats` 中、位于 `platforms`
-/// 之一上的一个。
-fn served_chat(
-    chat: &str,
-    served_chats: &ServedChats,
-    platforms: &HashSet<&str>,
-    field: &str,
-) -> Result<(String, ChatId)> {
-    let (platform, id) = entry(chat, platforms, field)?;
-    let served = (platform, ChatId(id));
+/// 为 `field` 给出的 `platform:id` 条目 `chat` 所指的聊天，须在 `served_chats` 中。
+fn served_chat(chat: &str, served_chats: &ServedChats, field: &str) -> Result<(String, ChatId)> {
+    let (platform, id) = split(chat, field)?;
+    let served = (platform.to_string(), ChatId(id.into()));
     ensure!(
         served_chats.contains(&served),
         "{field}: {chat:?} is not in access.chats"
@@ -443,15 +429,20 @@ fn entries(entries: &[String], platforms: &HashSet<&str>, field: &str) -> Result
 
 /// 拆分 `field` 的 `platform:id` 条目 `entry`，它须指定一个已配置的平台。
 fn entry(entry: &str, platforms: &HashSet<&str>, field: &str) -> Result<(String, String)> {
-    let (platform, id) = entry
-        .split_once(':')
-        .filter(|(platform, id)| !platform.is_empty() && !id.is_empty())
-        .with_context(|| format!("{field}: {entry:?} is not of the form platform:id"))?;
+    let (platform, id) = split(entry, field)?;
     ensure!(
         platforms.contains(platform),
         "{field}: {entry:?} names {platform:?}, which is not configured"
     );
     Ok((platform.to_string(), id.to_string()))
+}
+
+/// `field` 的条目 `entry` 的平台与 id，写作 `platform:id`。
+fn split<'a>(entry: &'a str, field: &str) -> Result<(&'a str, &'a str)> {
+    entry
+        .split_once(':')
+        .filter(|(platform, id)| !platform.is_empty() && !id.is_empty())
+        .with_context(|| format!("{field}: {entry:?} is not of the form platform:id"))
 }
 
 /// 一个不配置任何平台的文件中服务端的各段。
@@ -504,12 +495,19 @@ mod tests {
         assert!(error.to_string().contains("not configured"), "{error}");
     }
 
+    #[test]
+    fn the_platforms_are_those_the_file_itself_configures() {
+        let served = "[access]\nchats = [\"slack:C1\", \"feishu:oc_1\"]\n[sessions]\ndir = \"d\"\n";
+        let checked = |platforms: &str| ConfigFile::parse(&format!("{platforms}{served}"))?.server_sections();
+        assert!(checked("[slack]\n[feishu]\n").is_ok());
+        let error = checked("[slack]\n").err().unwrap().to_string();
+        assert!(error.contains("names \"feishu\", which is not configured"), "{error}");
+    }
+
     /// 服务 slack:C1 的文件中的定时任务，`schedules` 跟在服务端各段之后。
     fn checked_schedules(schedules: &str) -> Result<Vec<(Duration, Trigger)>> {
-        let config = format!("[access]\nchats = [\"slack:C1\"]\n[sessions]\ndir = \"d\"\n{schedules}");
-        let file = ConfigFile::parse(&config)?;
-        let (served_chats, _) = access(&file.access, &slack_only())?;
-        super::schedules(&file.schedules, &served_chats, &slack_only())
+        let config = format!("[slack]\n[access]\nchats = [\"slack:C1\"]\n[sessions]\ndir = \"d\"\n{schedules}");
+        Ok(ConfigFile::parse(&config)?.server_sections()?.schedules)
     }
 
     const HOURLY: &str =
@@ -534,7 +532,7 @@ mod tests {
     fn a_schedule_that_cannot_run_as_written_is_refused() {
         let cases = [
             (HOURLY.replace("slack:C1", "slack:C2"), "is not in access.chats"),
-            (HOURLY.replace("slack:C1", "teams:C1"), "not configured"),
+            (HOURLY.replace("slack:C1", "C1"), "is not of the form platform:id"),
             (HOURLY.replace("3600", "59"), "everySecs: at least 60"),
             (HOURLY.replace("look around", " "), "prompt is empty"),
             (HOURLY.replace("\"hourly\"", "\"\""), "empty name"),
@@ -555,11 +553,9 @@ mod tests {
 
     /// 服务 slack:C1 与 feishu:oc_1 的文件中的聊天，`chats` 跟在服务端各段之后。
     fn checked_chats(chats: &str) -> Result<Vec<OwnChat>> {
-        let platforms = HashSet::from(["slack", "feishu"]);
-        let config = format!("[access]\nchats = [\"slack:C1\", \"feishu:oc_1\"]\n[sessions]\ndir = \"d\"\n{chats}");
-        let file = ConfigFile::parse(&config)?;
-        let (served_chats, _) = access(&file.access, &platforms)?;
-        super::chats(&file.chats, &served_chats, &platforms)
+        let access = "[access]\nchats = [\"slack:C1\", \"feishu:oc_1\"]\n[sessions]\ndir = \"d\"\n";
+        let file = ConfigFile::parse(&format!("[slack]\n[feishu]\n{access}{chats}"))?;
+        Ok(file.server_sections()?.chats)
     }
 
     const PROD: &str = "[[chats]]\nchat = \"slack:C1\"\nagent = \"prod\"\napprovers = [\"slack:U9\"]\n";
@@ -589,7 +585,7 @@ mod tests {
                 PROD.replace("slack:C1", "slack:C2"),
                 "chats: \"slack:C2\" is not in access.chats",
             ),
-            (PROD.replace("slack:C1", "teams:C1"), "which is not configured"),
+            (PROD.replace("slack:C1", "C1"), "is not of the form platform:id"),
             (
                 format!("{PROD}{PROD}"),
                 "chats \"slack:C1\": the chat is given more than once",
@@ -612,8 +608,9 @@ mod tests {
 
     /// 只配置 slack 的文件中的同伴，`peers` 跟在服务端各段之后。
     fn checked_peers(peers: &str) -> Result<Vec<Peer>> {
-        let file = ConfigFile::parse(&format!("{SERVER}{peers}"))?;
-        super::peers(&file.peers, &slack_only())
+        Ok(ConfigFile::parse(&format!("[slack]\n{SERVER}{peers}"))?
+            .server_sections()?
+            .peers)
     }
 
     const REVIEWER: &str = "[[peers]]\nuser = \"slack:U2\"\nname = \"reviewer\"\ndescription = \"reviews changes\"\n";

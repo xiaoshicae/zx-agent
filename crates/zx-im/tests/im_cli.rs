@@ -1186,6 +1186,40 @@ async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goe
     assert_eq!(ended.code(), Some(0));
 }
 
+/// 启动时连上过数据库，所以等待期间断开是运行中的失败，不是用法错误。
+#[cfg(all(unix, feature = "postgres"))]
+#[tokio::test]
+async fn a_standby_that_loses_postgres_while_it_waits_ends_with_the_exit_code_of_a_failure() {
+    let Some(url) = postgres_schema().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let model = MockServer::start(Vec::new()).await;
+    let mut slack = FakeSlack::start().await;
+    let config = postgres_im_config(dir.path(), &slack.api_base);
+    let mut leader = im_on_postgres(dir.path(), &config, &model.base_url, &url);
+    let _socket = slack.socket().await;
+    let name = format!("standby-{:016x}", zx_util::random::random_u64());
+    let mut standby = im_on_postgres(
+        dir.path(),
+        &config,
+        &model.base_url,
+        &format!("{url}&application_name={name}"),
+    );
+    let mut said = BufReader::new(standby.stderr.take().unwrap()).lines();
+    next_said(&mut said, "[im] another replica leads").await;
+
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
+    tokio::spawn(connection);
+    let disconnect = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1";
+    assert!(client.execute(disconnect, &[&name]).await.unwrap() > 0);
+
+    next_said(&mut said, "zx-im: cannot take the lead").await;
+    let ended = tokio::time::timeout(START_WAIT, standby.wait()).await.unwrap().unwrap();
+    assert_eq!(ended.code(), Some(1));
+    leader.kill().await.unwrap();
+}
+
 #[cfg(all(unix, feature = "postgres"))]
 #[tokio::test]
 async fn a_conversation_kept_in_postgres_goes_on_after_a_restart_and_commands_cannot_see_its_url() {
