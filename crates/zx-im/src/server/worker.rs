@@ -38,11 +38,10 @@ use super::progress::RunUpdate;
 use super::received::Receipt;
 use super::render::{Ending, ending_of};
 use super::talk::Asked;
-use super::{ServerEvent, SessionKey, Shared};
+use super::{ApprovalRecord, ServerEvent, SessionKey, Shared};
 use crate::{ApprovalId, Choice, ImChannel, Received, UserId};
 
-/// 等待 worker 处理的运行更新；为什么很少有更新需要等待，见
-/// [`RunEvents`](super::progress::RunEvents)。
+/// 等待 worker 处理的运行更新；满了时运行等着。
 const UPDATE_CAPACITY: usize = 16;
 
 /// 路由转交给对话的一条消息。
@@ -392,7 +391,29 @@ impl Worker {
 
     async fn update(&mut self, update: RunUpdate) {
         match update {
-            RunUpdate::Approval(update) => self.approval(update).await,
+            RunUpdate::ApprovalRequested { id, card } => self.post_card(id, card).await,
+            RunUpdate::ApprovalResolved {
+                id,
+                tool_call_id,
+                tool,
+                result,
+                ended_ms,
+            } => {
+                let (approval_id, user) = match id {
+                    Some(id) => self.close_card(&id, result).await,
+                    // 没有询问任何人。
+                    None => (None, None),
+                };
+                self.out.shared.sink.emit(&ServerEvent::Approval(ApprovalRecord {
+                    key: self.out.key.clone(),
+                    tool_call_id,
+                    tool,
+                    approval_id,
+                    user,
+                    result,
+                    ended_ms,
+                }));
+            }
             RunUpdate::Answered(answer) => self.answered(answer).await,
         }
     }

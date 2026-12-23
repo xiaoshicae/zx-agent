@@ -13,7 +13,7 @@ use zx_core::session::SessionError;
 use zx_core::transcript::{CustomMessage, TranscriptQuery};
 use zx_core::{Agent, Session, SessionOptions, compaction};
 
-use super::progress::{RunEvents, RunUpdate};
+use super::progress::{RunUpdate, update};
 use super::render::Ending;
 use super::shared::LatestSession;
 use super::talk::{Asked, by, said, unusable};
@@ -324,12 +324,15 @@ impl Outlet {
         updates: &mpsc::Sender<RunUpdate>,
         stop: CancellationToken,
     ) -> impl Future<Output = Result<Finished, SessionError>> + Send + 'static {
-        let session = session.clone();
-        let mut events = RunEvents::new(updates.clone(), self.key.clone(), Arc::clone(&self.shared.sink));
+        let (session, updates) = (session.clone(), updates.clone());
         async move {
             let mut run = session.send(prompt)?;
+            let mut answer = None;
             while let Some(event) = next_event(&mut run, &session, &stop).await {
-                events.forward(&event);
+                if let Some(update) = update(event, &mut answer) {
+                    // worker 从不等运行而不读更新，所以这里不会互相等待；worker 已结束时没人需要它。
+                    updates.send(update).await.ok();
+                }
             }
             Ok(Finished::Run(run.wait().await))
         }

@@ -9,7 +9,6 @@
 //! - `outlet`：对话往哪里发消息，以及它持有的会话
 //! - `talk`：人与同伴说的话，按模型读到、会话记下的形式
 //! - `render`：说明对话的工作如何结束的文字
-//! - `approval`：一次运行的审批请求，以对话中的卡片呈现
 //! - `progress`：运行进行中告诉其对话的内容：它的审批，以及它接着继续的回答
 //! - `status`：每次运行的状态消息，保存下来以便重启后替换
 //! - `received`：每条消息在处理完之前的回执，以及早先的进程留在 backlog 中未处理的内容
@@ -20,7 +19,6 @@
 
 mod access;
 mod admission;
-mod approval;
 mod outlet;
 mod peers;
 mod progress;
