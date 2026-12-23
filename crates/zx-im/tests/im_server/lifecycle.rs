@@ -342,6 +342,7 @@ async fn two_channels_with_one_name_are_a_configuration_error() {
             chat: Vec::new(),
             names: HashMap::new(),
             images: HashMap::new(),
+            platform_gate: None,
         })
     };
     let h = start(Setup::default());
@@ -435,4 +436,26 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
     assert_eq!(h.requests()[1].last().map(String::as_str), Some("user:meanwhile"));
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_while_the_status_is_posted_cancels_the_run_and_leaves_nothing_pending() {
+    let gate = Gate::new();
+    let h = start(Setup {
+        steps: vec![FauxStep::Hang],
+        platform_gate: Some(gate.clone()),
+        ..Setup::default()
+    });
+    h.say("m1", None, "which branch?").await;
+    gate.entered.notified().await;
+    h.cancel.cancel();
+    gate.release.cancel();
+    let (backlog, stopped) = (h.backlog.clone(), h.replies.stopped.clone());
+    let (sent, _) = h.stop_and_take().await;
+    let told = sent
+        .iter()
+        .any(|sent| matches!(sent, Sent::Update { message: Replacement::Text(text), .. } if *text == stopped));
+    assert!(told, "{sent:?}");
+    // 对话已被告知重发，所以这条消息不再待处理。
+    assert!(pending(&backlog).await.is_empty(), "{:?}", pending(&backlog).await);
 }

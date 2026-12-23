@@ -24,6 +24,7 @@ use std::time::Duration;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use zx_core::session::SessionError;
 use zx_core::transcript::CustomMessage;
 
@@ -74,7 +75,7 @@ pub(super) struct Retire {
 
 /// 服务一个对话，直到路由丢弃它的收件箱或服务器停机。
 ///
-/// 停机后输入不再运行，也不写入会话：没处理的消息随 worker 一起丢弃，因而留在 backlog 里等下次启动。
+/// 停机后不再开始运行：没处理的消息随 worker 一起丢弃，因而留在 backlog 里等下次启动。
 /// 进行中的运行经它的 token 取消，其状态消息随即说明这一点（[`Replies::stopped`]）。
 pub(super) async fn run(
     out: Outlet,
@@ -87,6 +88,7 @@ pub(super) async fn run(
         out,
         inbox,
         budget,
+        left: CancellationToken::new(),
         received: 0,
         retire_to,
         updates,
@@ -102,6 +104,8 @@ pub(super) async fn run(
         worker.input(input).await;
     }
     worker.wind_up().await;
+    // 手里剩下的没有处理。
+    worker.left.cancel();
 }
 
 type Slot = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
@@ -214,6 +218,8 @@ struct Worker {
     out: Outlet,
     inbox: mpsc::Receiver<WorkerInput>,
     budget: InputBudget,
+    /// 收尾之后取消：此后随 worker 丢弃的消息没有处理（[`Receipt`]）。
+    left: CancellationToken,
     /// 从收件箱取出的输入数，用于 [`Retire::received`]。
     received: u64,
     retire_to: mpsc::Sender<Retire>,
@@ -227,7 +233,7 @@ struct Worker {
     /// 还没有运行的提问：在等运行名额，或在等进行中的运行结束（同伴的消息，以及 `/cancel` 或 `/new`
     /// 停止运行之后的提问）。
     asked: Vec<Asked>,
-    /// 没有回答、也还没写进会话的消息，运行期间由运行代为持有。
+    /// 没有回答、也还没写进会话的消息。
     heard: Vec<Heard>,
 }
 
@@ -260,7 +266,7 @@ impl Worker {
     }
 
     /// 等进行中的运行结束，并发出它的结束方式；等待名额的输入不再运行。
-    async fn wind_up(mut self) {
+    async fn wind_up(&mut self) {
         while matches!(self.phase, Phase::Running(_)) {
             tokio::select! {
                 // 理由同 `next`。
@@ -274,8 +280,12 @@ impl Worker {
     }
 
     /// 有空闲的运行名额时，运行等着的提问；没有提问时只记下听到的内容。
-    /// 打开会话要设置它运行所需的东西，这只有拿到名额才允许。
+    /// 打开会话要设置它运行所需的东西，这只有拿到名额才允许。停机后不再开始，提问等下次启动。
     async fn begin(&mut self, open: Option<Opened>) {
+        if self.out.shared.stop.is_cancelled() {
+            self.phase = Phase::idle(open);
+            return;
+        }
         let slots = Arc::clone(&self.out.shared.run_slots);
         if let Ok(slot) = Arc::clone(&slots).try_acquire_owned() {
             return self.open_and_start(open, slot).await;
@@ -406,7 +416,7 @@ impl Worker {
 
     /// 发出 `running` 所做工作的回答，先把期间听到的内容写入，再运行运行结束时的提问。
     /// 工作先交出名额，让下一次运行像其他运行一样排队。`/new` 之后这些输入在新会话里运行，`/cancel`
-    /// 之后被丢弃；服务器停机时它们与听到的内容一起留在 backlog 里。
+    /// 之后被丢弃；服务器停机时它们留在 backlog 里。
     async fn ended(&mut self, ended: Result<Finished, String>, running: Running) {
         let Running {
             slot,
@@ -444,11 +454,6 @@ impl Worker {
             self.let_go(open);
             None
         };
-        if self.out.shared.stop.is_cancelled() {
-            // 正在停机的服务器不再写入：没写入的提问或听到的内容留在 backlog 里，等下次启动。
-            self.phase = Phase::idle(open);
-            return;
-        }
         let open = match after {
             AfterRun::Continue => open,
             AfterRun::Renew => self.out.start_over(open).await,

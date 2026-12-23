@@ -12,26 +12,28 @@ use crate::backlog;
 use crate::{Inbound, MessageKey};
 
 /// 消息在 backlog 中的位置，消息一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
-/// 丢弃回执会把消息标为完成（[`Backlog::complete`]），除非服务端正在停止或持有它的任务 panic 了：
+/// 丢弃回执会把消息标为完成（[`Backlog::complete`]），除非 `left` 已取消或持有它的任务 panic 了：
 /// 那时还没处理的留作待处理，等下次启动，与崩溃留下的一样。
 pub(super) struct Receipt {
     key: MessageKey,
-    receipts: Receipts,
+    handled: mpsc::UnboundedSender<MessageKey>,
+    /// 取消后才丢弃的，是没有处理的。先是服务端停机的令牌；worker 收下要回答或记录的消息后，换成它自己收尾时
+    /// 取消的，因为它停机后还在把手里的写进会话。
+    pub(super) left: CancellationToken,
 }
 
 impl Drop for Receipt {
     fn drop(&mut self) {
         // panic 的任务在栈展开时会丢弃它持有的东西。
-        if self.receipts.stop.is_cancelled() || std::thread::panicking() {
+        if self.left.is_cancelled() || std::thread::panicking() {
             return;
         }
         // 只有在标记完成的任务已经失败（会报告）之后才会失败；这条消息会在下次启动时再处理。
-        self.receipts.handled.send(self.key.clone()).ok();
+        self.handled.send(self.key.clone()).ok();
     }
 }
 
 /// 为 router 接收的消息制作回执（[`Receipt`]）。
-#[derive(Clone)]
 pub(super) struct Receipts {
     handled: mpsc::UnboundedSender<MessageKey>,
     stop: CancellationToken,
@@ -41,7 +43,8 @@ impl Receipts {
     pub(super) fn receipt(&self, key: MessageKey) -> Receipt {
         Receipt {
             key,
-            receipts: self.clone(),
+            handled: self.handled.clone(),
+            left: self.stop.clone(),
         }
     }
 }

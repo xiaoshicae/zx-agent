@@ -43,7 +43,7 @@ impl Worker {
         let Incoming {
             message,
             permit,
-            receipt,
+            mut receipt,
         } = incoming;
         let answer = self.answers(&message);
         let peer = Some(&message.sender)
@@ -56,6 +56,7 @@ impl Worker {
         {
             return self.obey(command).await;
         }
+        receipt.left = self.left.clone();
         let posted = message.reference();
         // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
         let (images, notes) = if answer {

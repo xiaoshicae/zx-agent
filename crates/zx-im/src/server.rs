@@ -210,7 +210,7 @@ pub struct ServerConfig {
     pub max_pending_messages: NonZeroUsize,
     /// 一个对话的待处理消息合计可以有多少 UTF-8 文本字节，因而也是单条消息的上限。
     pub max_pending_bytes: NonZeroUsize,
-    /// 对话多久没有输入后释放它的会话。
+    /// 对话空闲多久后释放它的会话：从最后一次运行或命令结束算起，期间听到而不回答的话不重新计时。
     pub idle: Duration,
     /// 超过这个字符数的回答以 Markdown 文件 `answer.md` 发出，原文的位置换成
     /// [`Replies::answer_attached`]；文件发不出时以文本发出（[`ImChannel::send_file`]）。

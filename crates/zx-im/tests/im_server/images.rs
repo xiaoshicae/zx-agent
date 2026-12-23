@@ -184,3 +184,30 @@ async fn the_images_of_a_message_the_bot_does_not_answer_are_only_named() {
     assert_eq!(fetched, 0, "nothing is fetched for a message the bot does not answer");
     h.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_message_whose_images_are_fetched_when_the_server_stops_waits_for_the_next_start() {
+    let gate = Gate::disarmed();
+    let mut h = start(Setup {
+        steps: vec![FauxStep::text("one")],
+        images: HashMap::from([("k1".to_string(), Ok(png(2, 2)))]),
+        platform_gate: Some(gate.clone()),
+        ..Setup::default()
+    });
+    h.say("m1", None, "first").await;
+    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    h.updated(&status, text("one")).await;
+    gate.arm();
+    let said = message(CHAT, "m2", Some("m1"), "what is this?");
+    h.inject
+        .send(with_images(said, vec![attached("k1", "shot.png")]))
+        .await
+        .unwrap();
+    gate.entered.notified().await;
+    h.cancel.cancel();
+    gate.release.cancel();
+    let backlog = h.backlog.clone();
+    let (sent, _) = h.stop_and_take().await;
+    assert!(sent.is_empty(), "work started after the stop: {sent:?}");
+    assert_eq!(pending(&backlog).await, ["m2"]);
+}

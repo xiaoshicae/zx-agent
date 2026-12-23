@@ -159,11 +159,16 @@ struct FakeChannel {
     names: HashMap<String, String>,
     /// 平台保存的图片，按 key 索引，或平台给不出图片的原因。
     images: HashMap<String, Result<Vec<u8>, String>>,
+    /// 有关口时，挡住平台的两种调用：取图片与发文本。
+    platform_gate: Option<Arc<Gate>>,
 }
 
 #[async_trait]
 impl ImChannel for FakeChannel {
     async fn image(&self, _message: &MessageRef, image: &ImageRef, max_bytes: usize) -> Result<Vec<u8>, ImError> {
+        if let Some(gate) = &self.platform_gate {
+            gate.pass().await;
+        }
         match self.images.get(&image.key) {
             Some(Ok(bytes)) if bytes.len() > max_bytes => {
                 Err(ImError::Transport(format!("the file is larger than {max_bytes} bytes")))
@@ -238,6 +243,9 @@ impl ImChannel for FakeChannel {
                 posted: posted.clone(),
             })
             .unwrap();
+        if let (Post::Text(_), Some(gate)) = (message, &self.platform_gate) {
+            gate.pass().await;
+        }
         if matches!((message, &self.refused_post), (Post::Text(text), Some(refused)) if text == refused) {
             return Err(ImError::Transport("post refused".into()));
         }
@@ -614,6 +622,7 @@ struct Setup {
     names: HashMap<String, String>,
     /// 通道给出的图片，按 key 索引。
     images: HashMap<String, Result<Vec<u8>, String>>,
+    platform_gate: Option<Arc<Gate>>,
     /// `/compact` 原样保留多少最近的对话内容；没有时用 agent 的默认值。
     keep_recent_bytes: Option<usize>,
     /// 宿主的摘要器在摘要之前等待的地方；没有时由模型摘要。
@@ -654,6 +663,7 @@ impl Default for Setup {
             chat: Vec::new(),
             names: HashMap::new(),
             images: HashMap::new(),
+            platform_gate: None,
             keep_recent_bytes: None,
             summary_gate: None,
             answer_gate: None,
@@ -729,6 +739,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         chat: setup.chat,
         names: setup.names,
         images: setup.images,
+        platform_gate: setup.platform_gate,
     });
     let (events_to, events) = mpsc::unbounded_channel();
     let (ran_to, ran) = mpsc::unbounded_channel();
