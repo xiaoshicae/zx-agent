@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio_util::sync::CancellationToken;
 use zx_util::fs::create_private_dir;
 
 use super::router::Channels;
@@ -94,13 +93,8 @@ pub(super) async fn left_behind(shared: &Shared) -> Vec<(String, MessageRef)> {
 ///
 /// 每个只试一次，这样平台不再允许机器人编辑的消息不会在每次启动时都去试。停机时放弃剩下的，
 /// 它们仍保存着。
-pub(super) async fn replace_left_behind(
-    left: Vec<(String, MessageRef)>,
-    channels: Channels,
-    shared: Arc<Shared>,
-    stop: CancellationToken,
-) {
-    let text = Replacement::Text(shared.replies.interrupted.clone());
+pub(super) async fn replace_left_behind(left: Vec<(String, MessageRef)>, channels: Channels, shared: Arc<Shared>) {
+    let text = Replacement::Text(shared.config.replies.interrupted.clone());
     for (platform, status) in left {
         let key = SessionKey::at(platform, status.at.clone());
         match channels.get(&key.platform) {
@@ -108,7 +102,7 @@ pub(super) async fn replace_left_behind(
                 let act = format!("replace status {} that an earlier process left", status.id);
                 tokio::select! {
                     biased;
-                    () = stop.cancelled() => return,
+                    () = shared.stop.cancelled() => return,
                     _ = shared.bounded(Some(&key), &act, channel.update(&status, &text)) => {}
                 }
             }

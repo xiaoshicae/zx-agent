@@ -625,11 +625,13 @@ impl Default for Setup {
         Self {
             steps: Vec::new(),
             config: ServerConfig {
-                served_chats: vec![
-                    (PLATFORM.into(), ChatId(CHAT.into())),
-                    (PLATFORM.into(), ChatId(DIRECT.into())),
-                ],
-                approvers: vec![(PLATFORM.into(), UserId(APPROVER.into()))],
+                access: Access::new(
+                    vec![
+                        (PLATFORM.into(), ChatId(CHAT.into())),
+                        (PLATFORM.into(), ChatId(DIRECT.into())),
+                    ],
+                    vec![(PLATFORM.into(), UserId(APPROVER.into()))],
+                ),
                 ..ServerConfig::default()
             },
             approval_timeout: WAIT,
@@ -740,9 +742,9 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         events: events_to,
         ran: ran_to,
     };
+    let access = config.access.clone();
     let server = Server::new(config, agent.clone(), Arc::new(sink)).unwrap();
     let triggers = server.triggers();
-    let access = server.access();
     before_run(&access);
     let cancel = CancellationToken::new();
     let stop = cancel.clone();

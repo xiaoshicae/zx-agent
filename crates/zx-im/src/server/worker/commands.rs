@@ -80,7 +80,7 @@ impl Worker {
             Phase::Waiting { open, .. } | Phase::Idle { open, .. } => open,
         };
         self.asked.clear();
-        let open = self.out.start_over(open, &self.stop).await;
+        let open = self.out.start_over(open).await;
         self.phase = Phase::idle(open);
     }
 
@@ -113,7 +113,7 @@ impl Worker {
             Err(OpenFailure::Stopped) => return,
             Err(OpenFailure::Failed(error)) => return self.out.cannot_open(&error).await,
         };
-        let work = self.out.compact(&open.session, self.stop.clone());
+        let work = self.out.compact(&open.session);
         self.start(open, slot, work, None).await;
     }
 }

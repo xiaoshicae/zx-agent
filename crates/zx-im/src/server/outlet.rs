@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 use zx_ai::{Image, Usage};
 use zx_app::builtin::images::fit;
 use zx_app::shutdown::next_event;
@@ -142,6 +141,15 @@ pub(super) struct Outlet {
 }
 
 impl Outlet {
+    pub(super) fn new(key: SessionKey, channel: Arc<dyn ImChannel>, shared: Arc<Shared>) -> Self {
+        Self {
+            to: key.destination(),
+            key,
+            channel,
+            shared,
+        }
+    }
+
     /// 在对话中发文本。失败会报告给运维人员，并返回 `None`。
     pub(super) async fn post(&self, text: String) -> Option<MessageRef> {
         self.send(&Post::Text(text)).await
@@ -200,7 +208,7 @@ impl Outlet {
     pub(super) async fn open(&self, mention: Option<&MessageRef>) -> Result<Opened, String> {
         let shared = &self.shared;
         if let Some(LatestSession { id, cwd }) = shared.session_of(&self.key) {
-            let worktree = match &shared.worktrees {
+            let worktree = match &shared.config.worktrees {
                 Some(worktrees) if worktrees.holds(&self.key, &cwd) => Some(worktrees.lease(&self.key).await?),
                 // 用 worktree 之前开始的会话，仍在原来的目录里。
                 _ => None,
@@ -241,11 +249,13 @@ impl Outlet {
 
     /// 创建一个带对话标签的会话，从此它就是对话最新的会话；之前的会话保留。
     pub(super) async fn create(&self) -> Result<Opened, String> {
-        let worktree = match &self.shared.worktrees {
+        let worktree = match &self.shared.config.worktrees {
             Some(worktrees) => Some(worktrees.lease(&self.key).await?),
             None => None,
         };
-        let cwd = worktree.as_ref().map_or(&self.shared.cwd, |worktree| &worktree.cwd);
+        let cwd = worktree
+            .as_ref()
+            .map_or(&self.shared.config.cwd, |worktree| &worktree.cwd);
         let options = SessionOptions {
             labels: self.key.labels(),
             ..SessionOptions::new(cwd)
@@ -268,12 +278,12 @@ impl Outlet {
 
     /// 取代 `open`（此前持有的会话）的新会话，并在对话中说明：这是对话从此持有的会话。它立即创建，
     /// 所以不管下一条消息之前发生什么，它都是对话最新的会话：对话被释放或进程重启后，
-    /// 都在它里面继续。无法创建会话时在对话中报告，对话仍留在 `open` 中；`stop`（服务端停止）
+    /// 都在它里面继续。无法创建会话时在对话中报告，对话仍留在 `open` 中；服务端停止
     /// 结束等待时也是如此。
-    pub(super) async fn start_over(&self, open: Option<Opened>, stop: &CancellationToken) -> Option<Opened> {
+    pub(super) async fn start_over(&self, open: Option<Opened>) -> Option<Opened> {
         let created = tokio::select! {
             // 命令留在 backlog 中，等下次启动。
-            () = stop.cancelled() => return open,
+            () = self.shared.stop.cancelled() => return open,
             created = self.create() => created,
         };
         match created {
@@ -316,15 +326,14 @@ impl Outlet {
     }
 
     /// 在 `session` 中把 `prompt` 运行到结束，就像运行的任务那样。它的审批，以及它接着继续的回答，
-    /// 经 `updates` 交给 worker；`stop`（服务端停止）取消这次运行，运行仍会被读到结束。
+    /// 经 `updates` 交给 worker；服务端停止时取消这次运行，运行仍会被读到结束。
     pub(super) fn run(
         &self,
         session: &Session,
         prompt: PendingInput,
         updates: &mpsc::Sender<RunUpdate>,
-        stop: CancellationToken,
     ) -> impl Future<Output = Result<Finished, SessionError>> + Send + 'static {
-        let (session, updates) = (session.clone(), updates.clone());
+        let (session, updates, stop) = (session.clone(), updates.clone(), self.shared.stop.clone());
         async move {
             let mut run = session.send(prompt)?;
             let mut answer = None;
@@ -338,14 +347,13 @@ impl Outlet {
         }
     }
 
-    /// 摘要 `session` 的较早部分，直到摘要结束，就像 `/compact` 的任务那样；`stop`
+    /// 摘要 `session` 的较早部分，直到摘要结束，就像 `/compact` 的任务那样；服务端停止时
     /// 像取消运行一样取消它。
     pub(super) fn compact(
         &self,
         session: &Session,
-        stop: CancellationToken,
     ) -> impl Future<Output = Result<Finished, SessionError>> + Send + 'static {
-        let session = session.clone();
+        let (session, stop) = (session.clone(), self.shared.stop.clone());
         async move {
             let mut run = session.compact()?;
             while next_event(&mut run, &session, &stop).await.is_some() {}
@@ -358,7 +366,7 @@ impl Outlet {
     ///
     /// 回答同伴 `asker` 的提问时 @ 它，不管多长都以文本发出，因为它打不开附件。
     pub(super) async fn end(&self, ending: Ending, status: Status, asker: Option<&UserId>) {
-        let long = |answer: &str| answer.chars().count() > self.shared.long_answer_chars.get();
+        let long = |answer: &str| answer.chars().count() > self.shared.config.long_answer_chars.get();
         let ending = match ending {
             Ending::Answer(answer) if asker.is_none() && long(&answer) => self.attach(answer).await,
             ending => ending,
@@ -532,7 +540,7 @@ impl Outlet {
     }
 
     pub(super) fn replies(&self) -> &Replies {
-        &self.shared.replies
+        &self.shared.config.replies
     }
 }
 

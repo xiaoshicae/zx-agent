@@ -344,7 +344,7 @@ impl Git {
 ///
 /// 只看机器人参与过的对话的 worktree：同一目录里的其他东西不是服务端的。
 pub(super) async fn sweep(shared: Arc<Shared>) {
-    let Some(worktrees) = &shared.worktrees else {
+    let Some(worktrees) = &shared.config.worktrees else {
         return;
     };
     let mut due = tokio::time::interval(SWEEP_INTERVAL);

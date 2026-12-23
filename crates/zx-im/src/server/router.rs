@@ -5,17 +5,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
-use tokio::task::{Id, JoinError, JoinHandle, JoinSet};
-use tokio_util::sync::CancellationToken;
+use tokio::task::{Id, JoinError, JoinSet};
 
 use super::admission::{InputBudget, Limit};
+use super::outlet::Outlet;
 use super::received::{Receipt, Receipts};
 use super::trigger::Trigger;
-use super::worker::{self, Command, Incoming, Retire, WorkerInput, WorkerSetup};
+use super::worker::{self, Command, Incoming, Retire, WorkerInput};
 use super::{ServerEvent, SessionKey, Shared};
 use crate::{
-    Addressee, Backlog, ChatKind, Destination, ImChannel, ImError, Inbound, Inlet, MessageKey, MessageRef, Post,
-    Received, SenderKind, ThreadId,
+    Addressee, ChatKind, Destination, ImChannel, ImError, Inbound, Inlet, MessageKey, MessageRef, Post, Received,
+    SenderKind, ThreadId,
 };
 
 /// 在通道与 router 之间缓冲的入站事件，router 只负责转交。
@@ -78,21 +78,6 @@ struct Opening {
     root: MessageRef,
 }
 
-/// router 由什么组成。
-pub(super) struct RouterSetup {
-    pub(super) channels: Channels,
-    pub(super) shared: Arc<Shared>,
-    pub(super) stop: CancellationToken,
-    /// 替换早先进程留下的状态。
-    pub(super) replacing: JoinHandle<()>,
-    /// 制作每条消息在处理完之前携带的回执。
-    pub(super) receipts: Receipts,
-    /// 通道存放消息的地方。
-    pub(super) backlog: Arc<dyn Backlog>,
-    /// 宿主请求的触发。
-    pub(super) triggered: mpsc::Receiver<Trigger>,
-}
-
 /// 服务端的通道，按平台名。
 pub(super) type Channels = HashMap<String, Arc<dyn ImChannel>>;
 
@@ -100,7 +85,6 @@ pub(super) type Channels = HashMap<String, Arc<dyn ImChannel>>;
 pub(super) struct Router {
     channels: Channels,
     shared: Arc<Shared>,
-    stop: CancellationToken,
     /// 通道收到的内容，连同它的平台。
     inbound: mpsc::Receiver<(String, Inbound)>,
     channel_tasks: JoinSet<(String, Result<(), ImError>)>,
@@ -112,40 +96,33 @@ pub(super) struct Router {
     conversations: HashMap<Id, SessionKey>,
     /// 对服务端不服务的聊天的回复。
     refusals: JoinSet<()>,
-    /// 替换早先进程留下的状态。
-    replacing: JoinHandle<()>,
     /// 制作每条消息在处理完之前携带的回执。
     receipts: Receipts,
+    /// 宿主请求的触发。
     triggered: mpsc::Receiver<Trigger>,
     /// 开启触发对话线程的那些消息。
     openings: JoinSet<Option<Opening>>,
 }
 
 impl Router {
-    /// 开始从 `setup` 的通道接收；在 [`replay`](Self::replay) 或 [`run`](Self::run)
-    /// 之前不路由任何内容。
-    pub(super) fn new(setup: RouterSetup) -> Self {
-        let RouterSetup {
-            channels,
-            shared,
-            stop,
-            replacing,
-            receipts,
-            backlog,
-            triggered,
-        } = setup;
+    /// 开始从 `channels` 接收；在 [`route`](Self::route) 或 [`run`](Self::run) 之前不路由任何内容。
+    pub(super) fn new(
+        channels: Channels,
+        shared: Arc<Shared>,
+        receipts: Receipts,
+        triggered: mpsc::Receiver<Trigger>,
+    ) -> Self {
         let (events, inbound) = mpsc::channel(INBOUND_CAPACITY);
         let mut channel_tasks = JoinSet::new();
         for (platform, channel) in &channels {
-            let inlet = Inlet::new(platform, events.clone(), Arc::clone(&backlog));
-            let (platform, channel, stop) = (platform.clone(), Arc::clone(channel), stop.clone());
+            let inlet = Inlet::new(platform, events.clone(), Arc::clone(&shared.config.backlog));
+            let (platform, channel, stop) = (platform.clone(), Arc::clone(channel), shared.stop.clone());
             channel_tasks.spawn(async move { (platform, channel.run(inlet, &stop).await) });
         }
         let (retire_to, retired) = mpsc::channel(RETIRE_CAPACITY);
         Self {
             channels,
             shared,
-            stop,
             inbound,
             channel_tasks,
             retire_to,
@@ -154,7 +131,6 @@ impl Router {
             tasks: JoinSet::new(),
             conversations: HashMap::new(),
             refusals: JoinSet::new(),
-            replacing,
             receipts,
             triggered,
             openings: JoinSet::new(),
@@ -171,7 +147,7 @@ impl Router {
     async fn serve(&mut self) -> Result<(), ImError> {
         loop {
             tokio::select! {
-                () = self.stop.cancelled() => return Ok(()),
+                () = self.shared.stop.cancelled() => return Ok(()),
                 Some((platform, event)) = self.inbound.recv() => self.route(platform, event),
                 Some(trigger) = self.triggered.recv() => self.trigger(trigger),
                 Some(opened) = self.openings.join_next() => self.opened(opened),
@@ -188,7 +164,7 @@ impl Router {
         let (platform, result) =
             ended.map_err(|error| ImError::Transport(format!("a channel task failed: {error}")))?;
         result?;
-        if self.stop.is_cancelled() {
+        if self.shared.stop.is_cancelled() {
             return Ok(());
         }
         Err(ImError::Transport(format!(
@@ -230,11 +206,11 @@ impl Router {
                 let Some(key) = conversation(platform, &message) else {
                     return;
                 };
-                if self.shared.serves(&key.platform, &key.chat) {
+                if self.shared.config.access.serves(&key.platform, &key.chat) {
                     self.message(&key, message, receipt);
                 } else if message.addressee == Addressee::Bot {
                     // 只有发给机器人的消息才会听到它为什么得不到回答；群里其他的谈话与它无关。
-                    self.reply(&key, self.shared.replies.unauthorized.clone());
+                    self.reply(&key, self.shared.config.replies.unauthorized.clone());
                     let user = message.sender;
                     self.shared.sink.emit(&ServerEvent::Unauthorized { key, user });
                 }
@@ -259,7 +235,7 @@ impl Router {
         if addressee != Addressee::Bot && !self.workers.contains_key(key) && self.shared.session_of(key).is_none() {
             return;
         }
-        if message.text.len() > self.shared.max_pending_bytes.get() && !is_control(&message.text) {
+        if message.text.len() > self.shared.config.max_pending_bytes.get() && !is_control(&message.text) {
             return self.over_capacity(key, addressee, Limit::MessageBytes);
         }
         let incoming = Incoming {
@@ -276,7 +252,7 @@ impl Router {
     fn deliver(&mut self, key: &SessionKey, input: WorkerInput) -> Result<(), Limit> {
         let worker = match self.workers.get_mut(key) {
             Some(worker) if !worker.sender.is_closed() => worker,
-            _ if self.tasks.len() >= self.shared.max_conversations.get() => return Err(Limit::Conversations),
+            _ if self.tasks.len() >= self.shared.config.max_conversations.get() => return Err(Limit::Conversations),
             _ => {
                 let worker = self.start_worker(key);
                 self.workers.entry(key.clone()).insert_entry(worker).into_mut()
@@ -286,20 +262,16 @@ impl Router {
     }
 
     fn start_worker(&mut self, key: &SessionKey) -> WorkerHandle {
-        let (sender, inbox) = mpsc::channel(INBOX_CAPACITY.max(self.shared.max_pending_messages.get()));
+        let (sender, inbox) = mpsc::channel(INBOX_CAPACITY.max(self.shared.config.max_pending_messages.get()));
         let budget = Arc::new(InputBudget::new(
-            self.shared.max_pending_messages,
-            self.shared.max_pending_bytes,
+            self.shared.config.max_pending_messages,
+            self.shared.config.max_pending_bytes,
         ));
-        let task = self.tasks.spawn(worker::run(WorkerSetup {
-            key: key.clone(),
-            channel: Arc::clone(&self.channels[&key.platform]),
-            shared: Arc::clone(&self.shared),
-            inbox,
-            budget: Arc::clone(&budget),
-            retire_to: self.retire_to.clone(),
-            stop: self.stop.clone(),
-        }));
+        let channel = Arc::clone(&self.channels[&key.platform]);
+        let out = Outlet::new(key.clone(), channel, Arc::clone(&self.shared));
+        let task = self
+            .tasks
+            .spawn(worker::run(out, inbox, Arc::clone(&budget), self.retire_to.clone()));
         self.conversations.insert(task.id(), key.clone());
         WorkerHandle {
             sender,
@@ -335,12 +307,12 @@ impl Router {
             );
             return self.shared.failed(None, error);
         };
-        if !self.shared.serves(&trigger.platform, &trigger.chat) {
+        if !self.shared.config.access.serves(&trigger.platform, &trigger.chat) {
             let error = format!("a trigger of {source} names chat {}, which is not served", trigger.chat);
             return self.shared.failed(None, error);
         }
         // 每次开启都成为一个对话。
-        if self.tasks.len() + self.openings.len() >= self.shared.max_conversations.get() {
+        if self.tasks.len() + self.openings.len() >= self.shared.config.max_conversations.get() {
             let error = format!("a trigger of {source} was not started: max_conversations conversations are served");
             return self.shared.failed(None, error);
         }
@@ -399,14 +371,14 @@ impl Router {
     fn over_capacity(&mut self, key: &SessionKey, addressee: Addressee, limit: Limit) {
         self.shared.failed(Some(key), limit.refusal().into());
         if addressee == Addressee::Bot {
-            self.reply(key, self.shared.replies.overloaded.clone());
+            self.reply(key, self.shared.config.replies.overloaded.clone());
         }
     }
 
     /// 在不拖住 router 的情况下，在对话 `key` 中发出 `text`。
     fn reply(&mut self, key: &SessionKey, text: String) {
         // 拒绝回复也有上限，这样繁忙的平台不会让任务越积越多。
-        if self.refusals.len() >= self.shared.max_conversations.get() {
+        if self.refusals.len() >= self.shared.config.max_conversations.get() {
             return;
         }
         let (shared, channel) = (Arc::clone(&self.shared), Arc::clone(&self.channels[&key.platform]));
@@ -430,7 +402,7 @@ impl Router {
     }
 
     async fn shutdown(mut self) {
-        self.stop.cancel();
+        self.shared.stop.cancel();
         // 尚未开始的触发随停机丢失：宿主之后的触发立即失败，正在开启的线程也放弃。
         self.triggered.close();
         self.openings.shutdown().await;
@@ -449,13 +421,6 @@ impl Router {
         while self.channel_tasks.join_next().await.is_some() {}
         while let Some(ended) = self.refusals.join_next_with_id().await {
             self.note_ended("reply", ended);
-        }
-        // 它在停机时放弃，而停机已在上面触发。
-        if let Err(error) = self.replacing.await {
-            self.shared.failed(
-                None,
-                format!("replacing the statuses an earlier process left failed: {error}"),
-            );
         }
     }
 }

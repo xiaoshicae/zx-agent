@@ -7,9 +7,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{ServerEvent, ServerSink, Shared, timed};
+use super::Shared;
 use crate::backlog;
-use crate::{Backlog, Inbound, MessageKey};
+use crate::{Inbound, MessageKey};
 
 /// 消息在 backlog 中的位置，消息一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
 /// 丢弃回执会把消息标为完成（[`Backlog::complete`]），除非服务端正在停止或持有它的任务 panic 了：
@@ -46,35 +46,31 @@ impl Receipts {
     }
 }
 
-/// 启动在 `backlog` 中把回执被丢弃的每条消息标为完成的任务，并返回回执的制作者。
-/// 制作者和所有回执都消失后任务结束。每次调用最多可用出站超时；失败报告给 `sink`，
+/// 启动在 backlog 中把回执被丢弃的每条消息标为完成的任务，并返回回执的制作者。
+/// 制作者和所有回执都消失后任务结束。每次调用最多可用出站超时；失败会报告，
 /// 那条消息会在下次启动时再处理。
 ///
 /// 回执的队列不设上限，因为丢弃回执不能等待。它最多为每条已保存而未完成的消息存一个键，
 /// 而通道一次保存一条消息，不会比 backlog 的写入更快。
-pub(super) fn complete_handled(
-    backlog: Arc<dyn Backlog>,
-    sink: Arc<dyn ServerSink>,
-    stop: CancellationToken,
-) -> (Receipts, JoinHandle<()>) {
+pub(super) fn complete_handled(shared: Arc<Shared>) -> (Receipts, JoinHandle<()>) {
     let (handled, mut keys) = mpsc::unbounded_channel::<MessageKey>();
+    let stop = shared.stop.clone();
     let task = tokio::spawn(async move {
         while let Some(message_key) = keys.recv().await {
             let act = format!("complete message {} in the backlog", message_key.message);
-            if let Err(error) = timed(&act, backlog.complete(&message_key)).await {
-                sink.emit(&ServerEvent::Failed { key: None, error });
-            }
+            let complete = shared.config.backlog.complete(&message_key);
+            shared.bounded(None, &act, complete).await;
         }
     });
     (Receipts { handled, stop }, task)
 }
 
-/// 早先的进程留在 `backlog` 中的待处理内容，按保存的顺序：每条消息连同它到达的平台。
+/// 早先的进程留在 backlog 中的待处理内容，按保存的顺序：每条消息连同它到达的平台。
 /// 不是消息的记录会报告并留作待处理；backlog 读不出时为空，并报告。
-pub(super) async fn left_pending(shared: &Shared, backlog: &dyn Backlog) -> Vec<(String, Inbound)> {
+pub(super) async fn left_pending(shared: &Shared) -> Vec<(String, Inbound)> {
     // 失败已报告；待处理的内容留到下次启动。
     let pending = shared
-        .bounded(None, "read the backlog", backlog.pending())
+        .bounded(None, "read the backlog", shared.config.backlog.pending())
         .await
         .unwrap_or_default();
     let mut left = Vec::with_capacity(pending.len());

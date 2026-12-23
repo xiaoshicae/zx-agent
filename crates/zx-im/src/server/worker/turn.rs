@@ -33,7 +33,7 @@ impl Turn {
             return None;
         }
         let exchange = Exchange::of(session, |user| out.is_peer(user));
-        if exchange.turns >= out.shared.max_peer_turns.get() {
+        if exchange.turns >= out.shared.config.max_peer_turns.get() {
             pause(out, session, std::mem::take(asked)).await;
             return None;
         }

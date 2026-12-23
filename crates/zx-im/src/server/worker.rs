@@ -24,7 +24,6 @@ use std::time::Duration;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 use zx_core::session::SessionError;
 use zx_core::transcript::CustomMessage;
 
@@ -38,8 +37,8 @@ use super::progress::RunUpdate;
 use super::received::Receipt;
 use super::render::{Ending, ending_of};
 use super::talk::Asked;
-use super::{ApprovalRecord, ServerEvent, SessionKey, Shared};
-use crate::{ApprovalId, Choice, ImChannel, Received, UserId};
+use super::{ApprovalRecord, ServerEvent, SessionKey};
+use crate::{ApprovalId, Choice, Received, UserId};
 
 /// 等待 worker 处理的运行更新；满了时运行等着。
 const UPDATE_CAPACITY: usize = 16;
@@ -73,22 +72,31 @@ pub(super) struct Retire {
     pub(super) received: u64,
 }
 
-pub(super) struct WorkerSetup {
-    pub(super) key: SessionKey,
-    pub(super) channel: Arc<dyn ImChannel>,
-    pub(super) shared: Arc<Shared>,
-    pub(super) inbox: mpsc::Receiver<WorkerInput>,
-    pub(super) budget: Arc<InputBudget>,
-    pub(super) retire_to: mpsc::Sender<Retire>,
-    pub(super) stop: CancellationToken,
-}
-
 /// 服务一个对话，直到路由丢弃它的收件箱或服务器停机。
 ///
 /// 停机后输入不再运行，也不写入会话：没处理的消息随 worker 一起丢弃，因而留在 backlog 里等下次启动。
 /// 进行中的运行经它的 token 取消，其状态消息随即说明这一点（[`Replies::stopped`]）。
-pub(super) async fn run(setup: WorkerSetup) {
-    let mut worker = Worker::new(setup);
+pub(super) async fn run(
+    out: Outlet,
+    inbox: mpsc::Receiver<WorkerInput>,
+    budget: Arc<InputBudget>,
+    retire_to: mpsc::Sender<Retire>,
+) {
+    let (updates, updated) = mpsc::channel(UPDATE_CAPACITY);
+    let mut worker = Worker {
+        out,
+        inbox,
+        budget,
+        received: 0,
+        retire_to,
+        updates,
+        updated,
+        phase: Phase::idle(None),
+        cards: Vec::new(),
+        answering: None,
+        asked: Vec::new(),
+        heard: Vec::new(),
+    };
     while let Some(input) = worker.next().await {
         worker.received += 1;
         worker.input(input).await;
@@ -209,7 +217,6 @@ struct Worker {
     /// 从收件箱取出的输入数，用于 [`Retire::received`]。
     received: u64,
     retire_to: mpsc::Sender<Retire>,
-    stop: CancellationToken,
     updates: mpsc::Sender<RunUpdate>,
     updated: mpsc::Receiver<RunUpdate>,
     phase: Phase,
@@ -232,39 +239,6 @@ struct Heard {
 }
 
 impl Worker {
-    fn new(setup: WorkerSetup) -> Self {
-        let WorkerSetup {
-            key,
-            channel,
-            shared,
-            inbox,
-            budget,
-            retire_to,
-            stop,
-        } = setup;
-        let (updates, updated) = mpsc::channel(UPDATE_CAPACITY);
-        Self {
-            out: Outlet {
-                to: key.destination(),
-                key,
-                channel,
-                shared,
-            },
-            inbox,
-            budget,
-            received: 0,
-            retire_to,
-            stop,
-            updates,
-            updated,
-            phase: Phase::idle(None),
-            cards: Vec::new(),
-            answering: None,
-            asked: Vec::new(),
-            heard: Vec::new(),
-        }
-    }
-
     /// 下一条输入；等它期间处理运行的更新，以及当前阶段等到的事。路由结束了这个对话，或服务器停机时为
     /// `None`。
     async fn next(&mut self) -> Option<WorkerInput> {
@@ -274,9 +248,9 @@ impl Worker {
                 // 运行接着往下做之前的回答也已发出。
                 biased;
                 Some(update) = self.updated.recv() => self.update(update).await,
-                () = self.stop.cancelled() => return None,
+                () = self.out.shared.stop.cancelled() => return None,
                 input = self.inbox.recv() => return input,
-                step = step(&mut self.phase, self.out.shared.idle) => match step {
+                step = step(&mut self.phase, self.out.shared.config.idle) => match step {
                     Step::Slot(slot, open) => self.open_and_start(open, slot).await,
                     Step::Ended(ended, running) => self.ended(ended, *running).await,
                     Step::Idle => return self.retire().await,
@@ -292,7 +266,7 @@ impl Worker {
                 // 理由同 `next`。
                 biased;
                 Some(update) = self.updated.recv() => self.update(update).await,
-                Step::Ended(ended, running) = step(&mut self.phase, self.out.shared.idle) => {
+                Step::Ended(ended, running) = step(&mut self.phase, self.out.shared.config.idle) => {
                     self.ended(ended, *running).await;
                 }
             }
@@ -347,7 +321,7 @@ impl Worker {
             self.phase = Phase::idle(Some(open));
             return;
         };
-        let run = self.out.run(&open.session, prompt, &self.updates, self.stop.clone());
+        let run = self.out.run(&open.session, prompt, &self.updates);
         self.start(open, slot, run, asker).await;
     }
 
@@ -359,7 +333,7 @@ impl Worker {
             None => {
                 let mention = self.asked.first().and_then(|asked| asked.message.clone());
                 tokio::select! {
-                    () = self.stop.cancelled() => return Err(OpenFailure::Stopped),
+                    () = self.out.shared.stop.cancelled() => return Err(OpenFailure::Stopped),
                     opened = self.out.open(mention.as_ref()) => opened.map_err(OpenFailure::Failed)?,
                 }
             }
@@ -452,7 +426,7 @@ impl Worker {
             self.out.shared.sink.emit(&ServerEvent::Ran(record));
         }
         let cancelled = matches!(&ended, Ok(finished) if finished.cancelled());
-        let ending = if cancelled && self.stop.is_cancelled() {
+        let ending = if cancelled && self.out.shared.stop.is_cancelled() {
             // 停机经 token 取消运行。停机前刚发的 `/cancel` 也以同样方式结束，得到同样的说明。
             Ending::Notice(self.out.replies().stopped.clone())
         } else {
@@ -470,14 +444,14 @@ impl Worker {
             self.let_go(open);
             None
         };
-        if self.stop.is_cancelled() {
+        if self.out.shared.stop.is_cancelled() {
             // 正在停机的服务器不再写入：没写入的提问或听到的内容留在 backlog 里，等下次启动。
             self.phase = Phase::idle(open);
             return;
         }
         let open = match after {
             AfterRun::Continue => open,
-            AfterRun::Renew => self.out.start_over(open, &self.stop).await,
+            AfterRun::Renew => self.out.start_over(open).await,
             AfterRun::Cancel => {
                 // 取消到达之前运行已经自行结束，所以它的回答不说明取消做了什么。
                 if !cancelled {
@@ -511,7 +485,7 @@ impl Worker {
         self.retire_to.send(retire).await.ok();
         tokio::select! {
             biased;
-            () = self.stop.cancelled() => None,
+            () = self.out.shared.stop.cancelled() => None,
             input = self.inbox.recv() => input,
         }
     }

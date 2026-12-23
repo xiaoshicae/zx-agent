@@ -52,7 +52,7 @@ pub(crate) use self::peers::check as check_peers;
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 pub(crate) use self::replies::{CONVERSATION, CONVERSATION_SECTION};
-use self::router::{Channels, Router, RouterSetup};
+use self::router::{Channels, Router};
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
 pub(crate) use self::status::StatusFiles;
@@ -143,8 +143,8 @@ pub enum ServerEvent {
     /// 一个空闲的对话释放了它的会话；下一条消息会再次打开它。
     Released { key: SessionKey },
     /// 一条发给机器人的消息来自服务端不服务的聊天，得到了 [`Replies::unauthorized`]：它来自哪里、
-    /// 谁写的，即把该聊天加进 [`ServerConfig::served_chats`] 或把这个人加进
-    /// [`ServerConfig::approvers`] 所需的 ID。
+    /// 谁写的，即把该聊天或这个人加进名单
+    /// （[`ServerConfig::access`]）所需的 ID。
     Unauthorized { key: SessionKey, user: UserId },
     /// `source` 的一个 [`Trigger`] 开启了对话 `key` 的线程，该对话正在回答它的提示词。
     Triggered { key: SessionKey, source: String },
@@ -201,13 +201,9 @@ pub struct ServerConfig {
     /// 有它时，新会话不都在 [`cwd`](Self::cwd) 里工作，而是每个对话在自己的 git worktree 里；之前在
     /// `cwd` 里开始的会话仍在那里继续。默认为 `None`。
     pub worktrees: Option<Worktrees>,
-    /// 服务端在其中回答的聊天，按平台区分。来自其他聊天的消息只得到 [`Replies::unauthorized`]。
-    /// [`Server::access`] 在服务端运行期间替换这个名单与 [`approvers`](Self::approvers)。
-    pub served_chats: Vec<(String, ChatId)>,
-    /// 在没有自己审批人的聊天里（[`chats`](Self::chats)），其点击能决定审批的用户，按平台区分。
-    /// 其他人点击只得到 [`Replies::not_approver`]，不决定任何事。
-    pub approvers: Vec<(String, UserId)>,
-    /// [`served_chats`](Self::served_chats) 中有自己的 agent、审批人或每日上限的聊天。
+    /// 服务端在其中回答的聊天，以及其点击能决定审批的用户；宿主留一份克隆，在服务端运行期间替换它们。
+    pub access: Access,
+    /// [`access`](Self::access) 的聊天中有自己的 agent、审批人或每日上限的。
     /// [`Server::new`] 拒绝不在其中的聊天，以及给出两次的聊天。
     /// 之后从名单中去掉的聊天（[`Access::replace`]），其设置不再用到。
     pub chats: Vec<ChatConfig>,
@@ -257,8 +253,7 @@ impl Default for ServerConfig {
         Self {
             cwd: PathBuf::from("."),
             worktrees: None,
-            served_chats: Vec::new(),
-            approvers: Vec::new(),
+            access: Access::default(),
             chats: Vec::new(),
             peers: Vec::new(),
             max_peer_turns: DEFAULT_MAX_PEER_TURNS,
@@ -285,7 +280,7 @@ pub struct ChatConfig {
     /// 该聊天的对话所属会话的 agent，取代服务端的 agent。它把会话存在服务端 agent 的存储里，
     /// 服务端启动时就在那里查找每个对话的会话。
     pub agent: Option<Agent>,
-    /// 在该聊天里（在其平台上）其点击能决定审批的用户，取代 [`ServerConfig::approvers`]。
+    /// 在该聊天里（在其平台上）其点击能决定审批的用户，取代 [`ServerConfig::access`] 的。
     pub approvers: Option<Vec<UserId>>,
     /// 该聊天的工作一天可以用多少，在 [`ServerConfig::daily`] 以内。
     pub daily: DailyLimit,
@@ -332,8 +327,6 @@ pub struct Server {
     /// [`triggers`](Self::triggers) 分发其克隆的句柄，以及这些克隆发送的内容。
     triggers: Triggers,
     triggered: mpsc::Receiver<Trigger>,
-    /// `config` 的名单，[`access`](Self::access) 把它分发出去供替换。
-    access: Access,
 }
 
 impl Server {
@@ -341,27 +334,22 @@ impl Server {
     /// 报告。
     ///
     /// [`ServerConfig::idle`] 为零，有同伴（[`ServerConfig::peers`]）的字段为空或重复，或有自己设置的聊天
-    /// （[`ServerConfig::chats`]）不在 [`ServerConfig::served_chats`] 中、或给出了不止一次时，
+    /// （[`ServerConfig::chats`]）不在 [`ServerConfig::access`] 中、或给出了不止一次时，
     /// 返回配置错误。名单在这里、用它们创建服务端时检查，之后不再检查：之后（服务端运行前或运行中）被
     /// [`Access::replace`] 从名单中去掉的聊天，只是不再用到它的设置。
-    pub fn new(mut config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
+    pub fn new(config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
         if config.idle.is_zero() {
             return Err(ImError::Config("the idle time must be greater than zero".into()));
         }
         check_peers(&config.peers).map_err(ImError::Config)?;
         let (triggers, triggered) = Triggers::channel();
-        let access = Access::new(
-            std::mem::take(&mut config.served_chats),
-            std::mem::take(&mut config.approvers),
-        );
-        served_once(&config.chats, &access)?;
+        served_once(&config)?;
         Ok(Self {
             config,
             agent,
             sink,
             triggers,
             triggered,
-            access,
         })
     }
 
@@ -369,12 +357,6 @@ impl Server {
     /// [`run`](Self::run) 之前请求的会等它开始；服务端停止后，[`Triggers::start`] 返回 false。
     pub fn triggers(&self) -> Triggers {
         self.triggers.clone()
-    }
-
-    /// 宿主在这里替换服务端在其中回答的聊天，以及其点击能决定审批的用户（[`Access::replace`]），
-    /// 服务端运行前和运行中都可以，例如配置变化时。
-    pub fn access(&self) -> Access {
-        self.access.clone()
     }
 
     /// 服务 `channels`，直到 `cancel` 被触发或某个通道失败。
@@ -398,56 +380,42 @@ impl Server {
             sink,
             triggers: _,
             triggered,
-            access,
         } = self;
-        let backlog = Arc::clone(&config.backlog);
-        let shared = Arc::new(Shared::new(config, agent, access, Arc::clone(&sink)));
+        let shared = Arc::new(Shared::new(config, agent, sink, cancel.child_token()));
         shared.index_sessions().await?;
         shared.load_usage().await?;
         // 在任何运行能开始之前读取，这样其中不会有本进程的状态。
         let left = left_behind(&shared).await;
         // 在任何通道运行之前读取，这样其中不会有本进程存的内容。
-        let pending = left_pending(&shared, backlog.as_ref()).await;
-        let stop = cancel.child_token();
-        let replacing = tokio::spawn(replace_left_behind(
-            left,
-            channels.clone(),
-            Arc::clone(&shared),
-            stop.clone(),
-        ));
-        let (receipts, completing) = complete_handled(Arc::clone(&backlog), Arc::clone(&sink), stop.clone());
+        let pending = left_pending(&shared).await;
+        let replacing = tokio::spawn(replace_left_behind(left, channels.clone(), Arc::clone(&shared)));
+        let (receipts, completing) = complete_handled(Arc::clone(&shared));
         let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
-        let mut router = Router::new(RouterSetup {
-            channels,
-            shared,
-            stop,
-            replacing,
-            receipts,
-            backlog,
-            triggered,
-        });
+        let mut router = Router::new(channels, Arc::clone(&shared), receipts, triggered);
         // 就像它们现在才到达，先于本进程收到的任何内容。
         for (platform, event) in pending {
             router.route(platform, event);
         }
         let result = router.run().await;
         sweeping.abort();
-        // 所有回执随 router 一起消失：任务把停机前处理完的消息标为完成，然后结束。
-        if let Err(error) = completing.await {
-            sink.emit(&ServerEvent::Failed {
-                key: None,
-                error: format!("completing handled messages in the backlog failed: {error}"),
-            });
+        // router 停机时前者放弃剩下的；所有回执随 router 一起消失，后者标记完停机前处理完的消息后结束。
+        for (what, task) in [
+            ("replacing the statuses an earlier process left", replacing),
+            ("completing handled messages in the backlog", completing),
+        ] {
+            if let Err(error) = task.await {
+                shared.failed(None, format!("{what} failed: {error}"));
+            }
         }
         result
     }
 }
 
-/// `chats` 中的某个聊天不在 `served` 中，或给出了不止一次时返回错误。
-fn served_once(chats: &[ChatConfig], served: &Access) -> Result<(), ImError> {
+/// 有自己设置的聊天中，某个不被服务，或给出了不止一次时返回错误。
+fn served_once(config: &ServerConfig) -> Result<(), ImError> {
     let mut seen = HashSet::new();
-    for ChatConfig { platform, chat, .. } in chats {
-        if !served.serves(platform, chat) {
+    for ChatConfig { platform, chat, .. } in &config.chats {
+        if !config.access.serves(platform, chat) {
             return Err(ImError::Config(format!(
                 "the chat {platform}:{chat} has settings of its own but is not served"
             )));
