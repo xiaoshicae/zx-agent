@@ -873,6 +873,14 @@ async fn a_mention_that_arrives_as_both_events_is_passed_on_once() {
     running.stop().await.unwrap();
 }
 
+/// 在 `ts` 发在 C1 的线程 8.0 里、@ 了机器人的消息。
+fn reply_at(ts: &str) -> MessageRef {
+    MessageRef {
+        at: at("C1", Some("8.0")),
+        id: MessageId(ts.into()),
+    }
+}
+
 #[tokio::test]
 async fn a_thread_is_read_without_the_bots_own_messages_or_edits() {
     let slack = FakeSlack::start().await;
@@ -885,10 +893,7 @@ async fn a_thread_is_read_without_the_bots_own_messages_or_edits() {
             {"type": "message", "user": "U2", "text": "me too", "ts": "8.3"},
         ]}))],
     );
-    let read = channel(&slack)
-        .thread_history(&at("C1", Some("8.0")), 50)
-        .await
-        .unwrap();
+    let read = channel(&slack).history(&reply_at("9.5"), 50).await.unwrap();
     assert_eq!(
         read,
         [
@@ -903,7 +908,7 @@ async fn a_thread_is_read_without_the_bots_own_messages_or_edits() {
         (calls[0].arg("channel"), calls[0].arg("ts"), calls[0].arg("limit")),
         (Some("C1"), Some("8.0"), Some("200"))
     );
-    assert_eq!(calls[0].arg("cursor"), None);
+    assert_eq!((calls[0].arg("latest"), calls[0].arg("cursor")), (Some("9.5"), None));
     assert_eq!(calls[0].authorization, format!("Bearer {BOT_TOKEN}"));
 }
 
@@ -926,10 +931,7 @@ async fn a_thread_read_before_the_channel_connects_has_what_other_bots_said() {
         ]}))],
     );
     // 服务启动时一边重放上次留下的消息，一边连接，所以历史可能在连接之前读取。
-    let read = channel(&slack)
-        .thread_history(&at("C1", Some("8.0")), 50)
-        .await
-        .unwrap();
+    let read = channel(&slack).history(&reply_at("9.5"), 50).await.unwrap();
 
     assert_eq!(
         read,
@@ -950,10 +952,10 @@ async fn a_thread_read_before_the_channel_connects_has_what_other_bots_said() {
 async fn slack_is_asked_who_the_bot_is_once_for_all_that_needs_it() {
     let mut slack = FakeSlack::start().await;
     let channel = channel(&slack);
-    channel.thread_history(&at("C1", Some("8.0")), 50).await.unwrap();
+    channel.history(&reply_at("9.5"), 50).await.unwrap();
     let running = run_channel(channel.clone(), WAIT);
     let _socket = slack.socket().await;
-    channel.chat_history(&mention_at("9.0"), 50).await.unwrap();
+    channel.history(&mention_at("9.0"), 50).await.unwrap();
     assert_eq!(slack.calls("auth.test").len(), 1);
     running.stop().await.unwrap();
 }
@@ -985,7 +987,7 @@ async fn a_channel_is_read_before_a_mention_oldest_first_with_whom_each_message_
     let running = run_channel(channel.clone(), WAIT);
     let _socket = slack.socket().await;
 
-    let read = channel.chat_history(&mention_at("9.5"), 50).await.unwrap();
+    let read = channel.history(&mention_at("9.5"), 50).await.unwrap();
 
     // 另一个机器人的 @ 不会开始任何东西；机器人自己的回答与加入频道的消息被略去。
     assert_eq!(
@@ -1017,7 +1019,7 @@ async fn a_channel_read_before_a_mention_gives_its_latest_messages_up_to_the_lim
             {"type": "message", "user": "U1", "text": "first", "ts": "9.0"},
         ]}))],
     );
-    let read = channel(&slack).chat_history(&mention_at("9.5"), 2).await.unwrap();
+    let read = channel(&slack).history(&mention_at("9.5"), 2).await.unwrap();
     assert_eq!(timestamps(&read), ["9.1", "9.2"]);
 }
 
@@ -1051,7 +1053,7 @@ async fn a_thread_of_several_pages_is_read_to_its_end_for_its_latest_messages() 
             replies_page(&["8.3", "8.4"], ""),
         ],
     );
-    let read = channel(&slack).thread_history(&at("C1", Some("8.0")), 3).await.unwrap();
+    let read = channel(&slack).history(&reply_at("9.5"), 3).await.unwrap();
     assert_eq!(timestamps(&read), ["8.2", "8.3", "8.4"]);
     let calls = slack.calls("conversations.replies");
     let cursors: Vec<Option<&str>> = calls.iter().map(|call| call.arg("cursor")).collect();
@@ -1073,7 +1075,7 @@ async fn a_later_page_that_cannot_be_read_leaves_the_messages_read_so_far() {
         ],
     );
     let (channel, mut reports) = reporting(config(&slack));
-    let read = tokio::time::timeout(WAIT, channel.thread_history(&at("C1", Some("8.0")), 50))
+    let read = tokio::time::timeout(WAIT, channel.history(&reply_at("9.5"), 50))
         .await
         .expect("the rate limit of a later page was waited out")
         .unwrap();
@@ -1095,7 +1097,7 @@ async fn a_thread_of_too_many_pages_gives_the_latest_messages_of_those_read() {
         .collect();
     slack.script("conversations.replies", pages);
     let (channel, mut reports) = reporting(config(&slack));
-    let read = channel.thread_history(&at("C1", Some("8.0")), 2).await.unwrap();
+    let read = channel.history(&reply_at("9.5"), 2).await.unwrap();
     assert_eq!(timestamps(&read), ["8.3", "8.4"]);
     assert_eq!(slack.calls("conversations.replies").len(), 5);
     let report = reports.try_recv().unwrap();

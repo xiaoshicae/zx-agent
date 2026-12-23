@@ -18,7 +18,7 @@ use super::shared::LatestSession;
 use super::talk::{Asked, by, said, unusable};
 use super::worktrees::Lease;
 use super::{Replies, RunEnd, RunRecord, SessionKey, Shared, timed};
-use crate::{Addressee, Attachment, Destination, ImChannel, ImageRef, MessageRef, Post, Replacement, Said, UserId};
+use crate::{Addressee, Attachment, Destination, ImChannel, ImageRef, MessageRef, Post, Replacement, UserId};
 
 /// 对话第一次回答之前读取的消息数，来自机器人第一次被 @ 的线程，或它被 @ 的聊天：足以跟上讨论，
 /// 又少到不会挤占上下文。
@@ -516,26 +516,22 @@ impl Outlet {
     /// 这样第一次回答就知道它加入的是什么讨论。在别人开的线程里，读这个线程；对直接发在聊天里、
     /// 会开出线程的 @，读机器人上次在那里被 @ 之后聊天里说的内容，依据平台保存的消息，
     /// 而不是服务端自己的标记。私聊里没有，平台给不出时也没有，后者会报告。
-    ///
-    /// 线程读到现在为止，会话等运行名额时这可能比 `mention` 晚很多；其后的内容被截掉，
-    /// 因为它们会作为单独的消息进入会话。读到的消息里没有 `mention` 时，全部保留。
     async fn said_before(&self, mention: &MessageRef) -> Vec<String> {
-        let Some(thread) = &self.key.thread else {
+        if self.key.thread.is_none() {
             return Vec::new();
-        };
-        let history = if thread.0 == mention.id.0 {
-            let read = self.channel.chat_history(mention, HISTORY_MESSAGES);
-            let history = self.shared.bounded(Some(&self.key), "read the chat", read).await;
-            history.map(|history| since_last_mention(before(history, mention)))
-        } else {
-            let read = self.channel.thread_history(&self.to, HISTORY_MESSAGES);
-            let history = self.shared.bounded(Some(&self.key), "read the thread", read).await;
-            history.map(|history| before(history, mention))
-        };
+        }
+        let read = self.channel.history(mention, HISTORY_MESSAGES);
+        let history = self
+            .shared
+            .bounded(Some(&self.key), "read what was said before", read)
+            .await;
         // 失败已报告；对话在没有之前消息的情况下继续。
-        let Some(history) = history else {
-            return Vec::new();
-        };
+        let mut history = history.unwrap_or_default();
+        if mention.at.thread.is_none() {
+            // 之前的 @ 及更早的内容，属于那次 @ 的对话。
+            let last = history.iter().rposition(|said| said.addressee == Addressee::Bot);
+            history.drain(..last.map_or(0, |last| last + 1));
+        }
         let mut earlier = Vec::new();
         for message in history {
             earlier.push(self.attributed(&message.sender, &message.text).await);
@@ -546,21 +542,4 @@ impl Outlet {
     pub(super) fn replies(&self) -> &Replies {
         &self.shared.config.replies
     }
-}
-
-/// `history` 中 `mention` 之前的消息；`mention` 不在其中时为全部。
-fn before(mut history: Vec<Said>, mention: &MessageRef) -> Vec<Said> {
-    if let Some(position) = history.iter().position(|said| said.id == mention.id) {
-        history.truncate(position);
-    }
-    history
-}
-
-/// `history` 中最近一条发给机器人的消息之后的消息：机器人上次被 @ 之后说的内容，那次 @
-/// 的对话还没有读过。没有发给机器人的消息时为全部。
-fn since_last_mention(mut history: Vec<Said>) -> Vec<Said> {
-    if let Some(last) = history.iter().rposition(|said| said.addressee == Addressee::Bot) {
-        history.drain(..=last);
-    }
-    history
 }

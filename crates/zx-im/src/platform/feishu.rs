@@ -337,14 +337,12 @@ impl ImChannel for FeishuChannel {
             .map(drop)
     }
 
-    /// 话题的根消息与最新的消息，经消息 API 读取（`history`）。
-    async fn thread_history(&self, at: &Destination, limit: usize) -> Result<Vec<Said>, ImError> {
-        self.topic_history(at, limit).await
-    }
-
-    /// 群里在 `mention` 之前最新的消息，经消息 API 读取（`history`）。
-    async fn chat_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
-        self.group_history(mention, limit).await
+    /// 话题的根消息与最新的消息，或群里最新的消息，经消息 API 读取（`history`）。
+    async fn history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
+        match &mention.at.thread {
+            Some(root) => self.topic_history(mention, root, limit).await,
+            None => self.group_history(mention, limit).await,
+        }
     }
 
     /// `message` 的图片 `image`，经消息资源 API 获取，需要 `im:message`、`im:message:readonly`、

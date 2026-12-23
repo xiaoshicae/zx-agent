@@ -28,10 +28,9 @@ use crate::backlog::{Backlog, Kept};
 ///   在服务要时才去取（[`image`](Self::image)）：只在那时取，backlog 的记录就能保持很小；
 /// - 把发送排队，不超出平台的限频。
 ///
-/// [`thread_history`](Self::thread_history)、[`chat_history`](Self::chat_history)、
-/// [`display_name`](Self::display_name)、[`acknowledge`](Self::acknowledge)、[`image`](Self::image)、
-/// [`send_file`](Self::send_file) 与 [`mention`](Self::mention)
-/// 的默认实现什么也不做，供做不到这些的平台或缺少权限的应用使用。
+/// [`history`](Self::history)、[`display_name`](Self::display_name)、
+/// [`acknowledge`](Self::acknowledge)、[`image`](Self::image)、[`send_file`](Self::send_file) 与
+/// [`mention`](Self::mention) 的默认实现什么也不做，供做不到这些的平台或缺少权限的应用使用。
 #[async_trait]
 pub trait ImChannel: Send + Sync {
     /// 在配置与日志、其对话所属会话的标签（[`SessionKey::labels`](crate::SessionKey::labels)）
@@ -79,18 +78,11 @@ pub trait ImChannel: Send + Sync {
         )))
     }
 
-    /// 线程 `at` 中到目前为止说过的话，包括其他机器人的消息，从旧到新：最多是最新的 `limit` 条，
-    /// 不含机器人自己的。机器人第一次在别人发起的线程里被 @ 时读取。默认实现什么也不读。
-    async fn thread_history(&self, _at: &Destination, _limit: usize) -> Result<Vec<Said>, ImError> {
-        Ok(Vec::new())
-    }
-
-    /// 在 `mention` 之前直接发在其所在聊天里（不含聊天中的线程）的话，包括其他机器人的消息，
-    /// 从旧到新：最多是最新的 `limit` 条，不含机器人自己的。`mention` 是直接发在聊天里 @
-    /// 机器人的消息，在它发起对话时读取；
+    /// 在 `mention` 之前、在它所在的地方说过的话，包括其他机器人的消息，从旧到新：最多是最新的 `limit` 条，
+    /// 不含机器人自己的。`mention` 在线程里时是那个线程；直接发在聊天里时是聊天，不含其中的线程，
     /// 服务只保留其中最后一条发给机器人的消息之后的内容（[`Said::addressee`]）。
-    /// 默认实现什么也不读。
-    async fn chat_history(&self, _mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
+    /// 机器人在一个对话里第一次被 @ 时读取，可能比 `mention` 晚很多。默认实现什么也不读。
+    async fn history(&self, _mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
         Ok(Vec::new())
     }
 
@@ -255,7 +247,7 @@ pub enum SenderKind {
     Bot,
 }
 
-/// 别人早先发的一条消息，由 [`ImChannel::thread_history`] 与 [`ImChannel::chat_history`] 读出。
+/// 别人早先发的一条消息，由 [`ImChannel::history`] 读出。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     pub id: MessageId,

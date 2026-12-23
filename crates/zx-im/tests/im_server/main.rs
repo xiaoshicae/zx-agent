@@ -174,15 +174,17 @@ impl ImChannel for FakeChannel {
         }
     }
 
-    async fn thread_history(&self, _at: &Destination, _limit: usize) -> Result<Vec<Said>, ImError> {
-        if let Some(gate) = &self.history_gate {
-            gate.pass().await;
-        }
-        Ok(self.history.clone())
-    }
-
-    async fn chat_history(&self, _mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
-        Ok(self.chat.clone())
+    async fn history(&self, mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
+        let said = if mention.at.thread.is_none() {
+            &self.chat
+        } else {
+            if let Some(gate) = &self.history_gate {
+                gate.pass().await;
+            }
+            &self.history
+        };
+        // `mention` 之前的，与各平台一样。
+        Ok(said.iter().take_while(|said| said.id != mention.id).cloned().collect())
     }
 
     async fn display_name(&self, user: &UserId) -> Result<Option<String>, ImError> {

@@ -854,7 +854,7 @@ async fn a_group_is_read_before_a_mention_up_to_its_time() {
             listed_text("om_alert", "1700000000010", app("cli_other"), "disk full", json!([])),
         ])],
     );
-    let read = channel(&fake).chat_history(&group_mention("om_m"), 50).await.unwrap();
+    let read = channel(&fake).history(&group_mention("om_m"), 50).await.unwrap();
     // @ 之后同一秒内到达的消息、@ 本身、本应用自己的回答、撤回的消息与图片都被略去；
     // 其他应用的消息从来不是给机器人的。
     assert_eq!(
@@ -887,9 +887,17 @@ async fn a_group_read_before_a_mention_gives_its_latest_messages_up_to_the_limit
         ])],
     );
     // 假平台给出的 @ 发送时间为 0。
-    let read = channel(&fake).chat_history(&group_mention("om_0"), 2).await.unwrap();
+    let read = channel(&fake).history(&group_mention("om_0"), 2).await.unwrap();
     let ids: Vec<&str> = read.iter().map(|said| said.id.0.as_str()).collect();
     assert_eq!(ids, ["om_2", "om_3"]);
+}
+
+/// 发在群 oc_1 的话题 om_r 里、@ 了机器人的消息 `id`。
+fn topic_mention(id: &str) -> MessageRef {
+    MessageRef {
+        at: at("oc_1", Some("om_r")),
+        id: MessageId(id.into()),
+    }
 }
 
 #[tokio::test]
@@ -901,6 +909,7 @@ async fn a_topic_is_read_from_its_root_oldest_first() {
     fake.script(
         "list",
         vec![messages(vec![
+            listed_text("om_4", "1700000000400", person("ou_u3"), "any news?", json!([])),
             listed_text(
                 "om_3",
                 "1700000000300",
@@ -914,16 +923,12 @@ async fn a_topic_is_read_from_its_root_oldest_first() {
             root,
         ])],
     );
-    let read = channel(&fake)
-        .thread_history(&at("oc_1", Some("om_r")), 50)
-        .await
-        .unwrap();
+    let read = channel(&fake).history(&topic_mention("om_3"), 50).await.unwrap();
     assert_eq!(
         read,
         [
             earlier("om_r", "ou_u2", "the deploy failed", Addressee::Nobody),
             earlier("om_1", "ou_u3", "me too", Addressee::Nobody),
-            earlier("om_3", "ou_u1", "@zx why?", Addressee::Bot),
         ]
     );
     assert_eq!(fake.calls("get")[0].path, "/open-apis/im/v1/messages/om_r");
@@ -938,10 +943,7 @@ async fn a_reply_outside_topics_reads_only_its_root() {
     let fake = FakeFeishu::start(120).await;
     let root = listed_text("om_r", "1700000000000", person("ou_u2"), "the deploy failed", json!([]));
     fake.script("get", vec![messages(vec![root])]);
-    let read = channel(&fake)
-        .thread_history(&at("oc_1", Some("om_r")), 50)
-        .await
-        .unwrap();
+    let read = channel(&fake).history(&topic_mention("om_3"), 50).await.unwrap();
     assert_eq!(read, [earlier("om_r", "ou_u2", "the deploy failed", Addressee::Nobody)]);
     assert!(fake.calls("list").is_empty());
 }
@@ -951,10 +953,7 @@ async fn a_group_feishu_refuses_to_list_is_an_error_with_its_code() {
     let fake = FakeFeishu::start(120).await;
     // 与没有读取所有群消息的权限时相同。
     fake.script("list", vec![Answer::Code(230_027)]);
-    let refused = channel(&fake)
-        .chat_history(&group_mention("om_0"), 50)
-        .await
-        .unwrap_err();
+    let refused = channel(&fake).history(&group_mention("om_0"), 50).await.unwrap_err();
     assert_eq!(
         refused.to_string(),
         "feishu /open-apis/im/v1/messages: HTTP 200 OK, code 230027: refused"
@@ -976,7 +975,7 @@ async fn without_the_bots_open_id_no_message_read_is_taken_as_meant_for_it() {
         )])],
     );
     let (channel, mut reports) = reporting_channel(&fake);
-    let read = channel.chat_history(&group_mention("om_0"), 50).await.unwrap();
+    let read = channel.history(&group_mention("om_0"), 50).await.unwrap();
     assert_eq!(read, [earlier("om_1", "ou_u1", "@zx done?", Addressee::Others)]);
     let report = reports.try_recv().unwrap();
     assert!(
