@@ -9,15 +9,15 @@ use tokio_util::sync::CancellationToken;
 use super::answer::{ResponseBytes, parse_answer};
 use super::{
     Compacted, Config, End, Initiative, MAX_SOURCE_BYTES, Summarized, Summarizer, SummaryReply, SummarySource,
-    context_bytes, estimated_tokens, message_bytes, serialized_bytes,
+    context_bytes, estimated_tokens, message_bytes,
 };
 use crate::ai::{AssistantMessage, Message, ModelMeta, Provider, Request, StopReason, StreamEvent, Usage};
 use crate::events::{Emit, EventKind, RequestKind};
 use crate::guard::{CancelSignal, Priority, Stopped, bounded};
 use crate::time::now_ms;
 use crate::transcript::{
-    CompactionPlan, CompactionSummary, ProjectedMessage, RequestSource, SummarizedBy, Transcript, as_text,
-    summary_input, summary_messages, without_details,
+    CompactionPlan, CompactionSummary, ProjectedMessage, RequestSource, SummarizedBy, Transcript, summary_input,
+    summary_messages,
 };
 
 const SUMMARY_INSTRUCTIONS: &str = "Summarize the supplied conversation records. \
@@ -219,7 +219,7 @@ impl Compactor<'_> {
         let reading = transcript.summary_reading(transcript.leaf_id(), first_kept)?;
         // 界限针对的是请求会发送的内容，不论由谁做摘要。
         ensure!(
-            serialized_bytes(&as_text(&reading))? <= MAX_SOURCE_BYTES,
+            summary_input(&reading)?.len() <= MAX_SOURCE_BYTES,
             "summary source exceeds {MAX_SOURCE_BYTES} bytes; start a new session"
         );
         let candidate = Candidate {
@@ -279,9 +279,7 @@ impl Compactor<'_> {
         let made = match self.summarizer {
             Some(summarizer) => {
                 self.announce(input_bytes, None).await;
-                let asked = self
-                    .ask_summarizer(summarizer, &without_details(&candidate.reading))
-                    .await;
+                let asked = self.ask_summarizer(summarizer, &candidate.reading).await;
                 asked.map_or_else(Made::missing, Made::by_summarizer)
             }
             None => {

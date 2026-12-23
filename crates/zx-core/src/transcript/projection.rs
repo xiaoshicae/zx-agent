@@ -17,70 +17,16 @@ pub struct ProjectedMessage {
     pub message: Message,
 }
 
-/// 承载消息的东西：消息本身，或带着条目的投影消息。
-pub(crate) trait HasMessage {
-    fn message(&self) -> &Message;
-    fn message_mut(&mut self) -> &mut Message;
-    /// 承载者的副本，用 `message` 代替它自己的消息。
-    fn with_message(&self, message: Message) -> Self;
-}
-
-impl HasMessage for Message {
-    fn message(&self) -> &Message {
-        self
-    }
-
-    fn message_mut(&mut self) -> &mut Message {
-        self
-    }
-
-    fn with_message(&self, message: Message) -> Self {
-        message
-    }
-}
-
-impl HasMessage for ProjectedMessage {
-    fn message(&self) -> &Message {
-        &self.message
-    }
-
-    fn message_mut(&mut self) -> &mut Message {
-        &mut self.message
-    }
-
-    fn with_message(&self, message: Message) -> Self {
-        Self {
-            entry_id: self.entry_id.clone(),
-            message,
-        }
-    }
-}
-
-/// `message` 是否带有工具结果的细节或用量，这些只给观察者看。
-fn has_details(message: &Message) -> bool {
-    matches!(message, Message::ToolResult(result) if result.details.is_some() || result.usage.is_some())
-}
-
-fn drop_details(message: &mut Message) {
+/// 去掉 `message` 中只给观察者看的部分：工具结果的细节与用量，provider 从不发送它们。
+pub(crate) fn drop_details(message: &mut Message) {
     if let Message::ToolResult(result) = message {
         result.details = None;
         result.usage = None;
     }
 }
 
-/// 模型能看到的 `items`：不带工具结果的细节与用量。摘要请求与上下文大小用它，
-/// 因为 provider 从不发送这两样。只有消息带有它们时才复制。
-pub(crate) fn without_details<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]> {
-    if !items.iter().any(|item| has_details(item.message())) {
-        return Cow::Borrowed(items);
-    }
-    let mut copy = items.to_vec();
-    copy.iter_mut().for_each(|item| drop_details(item.message_mut()));
-    Cow::Owned(copy)
-}
-
 /// `message` 的图片：用户消息或工具结果的图片。
-fn images_of(message: &Message) -> &[Image] {
+pub(crate) fn images_of(message: &Message) -> &[Image] {
     match message {
         Message::User(UserMessage { images, .. }) => images,
         Message::ToolResult(result) => &result.images,
@@ -88,30 +34,9 @@ fn images_of(message: &Message) -> &[Image] {
     }
 }
 
-/// `items` 共有多少张图片。
-pub(crate) fn image_count<T: HasMessage>(items: &[T]) -> usize {
-    items.iter().map(|item| images_of(item.message()).len()).sum()
-}
-
-/// 对话文本携带的 `items`，例如摘要请求或大小估算用的：经过 [`without_details`]，并略去图片数据、
-/// 保留其媒体类型。只有某项带有细节或图片时才复制，且从不复制图片数据。
-pub(crate) fn as_text<T: HasMessage + Clone>(items: &[T]) -> Cow<'_, [T]> {
-    let plain = |item: &T| !has_details(item.message()) && images_of(item.message()).is_empty();
-    if items.iter().all(plain) {
-        return Cow::Borrowed(items);
-    }
-    let copy = items.iter().map(|item| {
-        if plain(item) {
-            item.clone()
-        } else {
-            item.with_message(text_copy(item.message()))
-        }
-    });
-    Cow::Owned(copy.collect())
-}
-
-/// 不带工具结果细节和用量、也不带图片数据的 `message` 副本；逐个字段构造，免得先复制数据再清掉。
-fn text_copy(message: &Message) -> Message {
+/// 对话文本携带的 `message`，例如摘要请求或大小估算用的：不带工具结果的细节与用量，图片只留媒体类型。
+/// 只有带着这些时才复制；逐个字段构造，从不复制图片数据。
+pub(crate) fn as_text(message: &Message) -> Cow<'_, Message> {
     let blank = |images: &[Image]| {
         images
             .iter()
@@ -121,13 +46,13 @@ fn text_copy(message: &Message) -> Message {
             })
             .collect()
     };
-    match message {
+    let copy = match message {
         Message::User(UserMessage {
             content,
             images,
             timestamp,
             kind,
-        }) => Message::User(UserMessage {
+        }) if !images.is_empty() => Message::User(UserMessage {
             content: content.clone(),
             images: blank(images),
             timestamp: *timestamp,
@@ -141,9 +66,9 @@ fn text_copy(message: &Message) -> Message {
             is_error,
             timestamp,
             duration_ms,
-            details: _,
-            usage: _,
-        }) => Message::ToolResult(ToolResultMessage {
+            details,
+            usage,
+        }) if details.is_some() || usage.is_some() || !images.is_empty() => Message::ToolResult(ToolResultMessage {
             tool_call_id: tool_call_id.clone(),
             tool_name: tool_name.clone(),
             content: content.clone(),
@@ -154,8 +79,11 @@ fn text_copy(message: &Message) -> Message {
             details: None,
             usage: None,
         }),
-        Message::System(_) | Message::Assistant(_) => message.clone(),
-    }
+        Message::System(_) | Message::User(_) | Message::Assistant(_) | Message::ToolResult(_) => {
+            return Cow::Borrowed(message);
+        }
+    };
+    Cow::Owned(copy)
 }
 
 /// 像上下文修正的替换那样，把 `message` 的文本换成 `text`：用户消息或工具结果的内容（图片保留），
@@ -488,12 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn messages_without_details_are_not_copied() {
-        let messages = vec![Message::user("go"), result_with_details(None)];
-        assert!(matches!(without_details(&messages), Cow::Borrowed(_)));
-    }
-
-    #[test]
     fn the_text_of_messages_leaves_out_details_and_image_data_and_nothing_else() {
         let image = |data: &str| Image {
             mime_type: "image/png".into(),
@@ -506,23 +428,16 @@ mod tests {
                 result.images = vec![image(data)];
             }
         }
-        let prompt = Message::user("go");
-        let messages = vec![prompt.clone(), result];
-        assert_eq!(*as_text(&messages), [prompt.clone(), blank]);
-        assert!(matches!(as_text(&messages[..1]), Cow::Borrowed(_)));
+        assert_eq!(*as_text(&result), blank);
+        for unchanged in [Message::user("go"), result_with_details(None)] {
+            assert!(matches!(as_text(&unchanged), Cow::Borrowed(same) if *same == unchanged));
+        }
     }
 
     #[test]
     fn details_are_dropped_from_what_a_model_may_see_and_nothing_else() {
-        // 两边用同一条用户消息：每次 `Message::user` 都取当前时间，
-        // 两次调用相差一毫秒就会不同（在 CI 里出现过一次）。
-        let prompt = Message::user("go");
-        let messages = vec![
-            prompt.clone(),
-            result_with_details(Some(serde_json::json!({"marker": "for-observers"}))),
-        ];
-        let seen = without_details(&messages);
-        assert_eq!(*seen, [prompt, result_with_details(None)]);
-        assert!(matches!(&messages[1], Message::ToolResult(result) if result.details.is_some()));
+        let mut seen = result_with_details(Some(serde_json::json!({"marker": "for-observers"})));
+        drop_details(&mut seen);
+        assert_eq!(seen, result_with_details(None));
     }
 }

@@ -4,7 +4,7 @@
 use anyhow::{Result, anyhow, ensure};
 
 use crate::ai::{Message, SystemMessage, SystemPrompt, UserMessage, UserMessageKind};
-use crate::transcript::{ProjectedMessage, Transcript, as_text};
+use crate::transcript::{ProjectedMessage, Transcript, as_text, drop_details};
 
 /// 摘要请求的两条消息：`instructions` 作为系统提示词，`input` 作为用户消息。
 pub(crate) fn summary_messages(
@@ -27,15 +27,19 @@ pub(crate) fn summary_messages(
     ]
 }
 
-/// 摘要请求的内容：它读的内容，不带工具结果的细节，也不带图片数据，文本表达不了图片。
+/// 摘要请求的内容：它读的 `records`，不带图片数据，文本表达不了图片。
 pub(crate) fn summary_input(records: &[ProjectedMessage]) -> Result<String> {
-    Ok(serde_json::to_string(&as_text(records))?)
+    let in_text = |record: &ProjectedMessage| ProjectedMessage {
+        entry_id: record.entry_id.clone(),
+        message: as_text(&record.message).into_owned(),
+    };
+    Ok(serde_json::to_string(&records.iter().map(in_text).collect::<Vec<_>>())?)
 }
 
 impl Transcript {
     /// 在 `parent` 之后开始、从 `first_kept` 起保留的摘要读什么：
     /// 分支上 `first_kept` 之前的上下文，其中生效的摘要代替它替换掉的记录，这样新摘要沿用上一份摘
-    /// 要，而不是重新读那些记录。`first_kept` 不在这段上下文中时报错。
+    /// 要，而不是重新读那些记录。不带工具结果的细节与用量。`first_kept` 不在这段上下文中时报错。
     pub(crate) fn summary_reading(&self, parent: Option<&str>, first_kept: &str) -> Result<Vec<ProjectedMessage>> {
         let mut context = self.projection_at(parent);
         let cut = context
@@ -43,6 +47,7 @@ impl Transcript {
             .position(|item| item.entry_id == first_kept)
             .ok_or_else(|| anyhow!("its first kept entry {first_kept} is not in the context of this branch"))?;
         context.truncate(cut);
+        context.iter_mut().for_each(|item| drop_details(&mut item.message));
         Ok(context)
     }
 

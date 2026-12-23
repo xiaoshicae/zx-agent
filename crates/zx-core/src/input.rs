@@ -22,8 +22,7 @@ pub enum Input {
         images: Vec<Image>,
         /// 由谁发送，按宿主对它所服务的人的称呼，例如多人与同一个会话交谈的聊天中的用户 ID；
         /// 宿主不说明时为 `None`。内核把它随消息记录，
-        /// 并告诉钩子与策略（[`HookContext::actor`](crate::hooks::HookContext::actor)、
-        /// [`RunContext::actor`](crate::policy::RunContext::actor)）；内核不据此做任何决定，
+        /// 并告诉钩子与策略（[`RunContext::actor`](crate::RunContext::actor)）；内核不据此做任何决定，
         /// 模型也看不到它。
         actor: Option<String>,
     },

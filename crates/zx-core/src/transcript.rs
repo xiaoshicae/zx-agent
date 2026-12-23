@@ -50,7 +50,8 @@ pub use self::entry::{
 pub use self::memory::MemoryStore;
 pub use self::name::{NameEntry, TranscriptName};
 pub use self::projection::ProjectedMessage;
-pub(crate) use self::projection::{as_text, image_count, replace_text, without_details};
+use self::projection::drop_details;
+pub(crate) use self::projection::{as_text, images_of, replace_text};
 pub use self::recovery::{InterruptedToolCall, StartRecord, ToolCallStartedEntry};
 pub use self::request::{RequestConfig, RequestConfigEntry, RequestSource, RequestStartedEntry};
 pub use self::store::{

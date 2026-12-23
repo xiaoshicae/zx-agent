@@ -358,7 +358,7 @@ async fn the_context_estimate_starts_from_the_last_reported_usage() {
         compaction::context_tokens(&session_of(&messages).await).unwrap(),
         all.div_ceil(4) as u64
     );
-    assert_eq!(compaction::context_tokens(&session_of(&[]).await).unwrap(), 1);
+    assert_eq!(compaction::context_tokens(&session_of(&[]).await).unwrap(), 0);
 }
 
 /// 关于上下文容量为 `tokens` 的模型的已知信息，不含价格。
