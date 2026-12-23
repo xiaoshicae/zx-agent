@@ -11,7 +11,7 @@ use zx_core::hooks::{Hook, HookContext, HookResult, HookStage};
 use zx_core::tools::ToolOutput;
 
 use crate::builtin::ai::ToolCall;
-use crate::builtin::files::{Links, Unreadable, read_regular_blocking};
+use crate::builtin::files::{Unreadable, read_regular_blocking};
 use crate::builtin::sync::lock;
 
 /// 读取的密钥文件（例如 token）的最大大小：更大的就不是单个密钥了，
@@ -94,7 +94,7 @@ fn current_values(paths: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut current = Vec::new();
     for path in paths {
         for file in secret_files_at(path)? {
-            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES, Links::Follow) {
+            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES) {
                 // 内置工具以同样的方式解码输出，所以不是 UTF-8 的值在它们的输出里正是这个样子。
                 Ok(bytes) => current.push(String::from_utf8_lossy(&bytes).trim().to_string()),
                 Err(unreadable) if is_missing_or_forbidden(&unreadable) => {}
@@ -204,7 +204,7 @@ pub fn check_secret_files(paths: &[PathBuf]) -> Result<(), String> {
     let mut problems = Vec::new();
     for path in paths {
         for file in secret_files_at(path)? {
-            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES, Links::Follow) {
+            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES) {
                 Ok(_) => {}
                 Err(unreadable) if is_missing_or_forbidden(&unreadable) => {}
                 Err(unreadable) => problems.push(unreadable.describe(&file, MAX_SECRET_FILE_BYTES)),
@@ -235,7 +235,7 @@ pub fn short_secret_files(paths: &[PathBuf]) -> Vec<PathBuf> {
         };
         for file in files {
             // 读不了的文件也一样。
-            let Ok(bytes) = read_regular_blocking(&file, MAX_SECRET_FILE_BYTES, Links::Follow) else {
+            let Ok(bytes) = read_regular_blocking(&file, MAX_SECRET_FILE_BYTES) else {
                 continue;
             };
             let chars = String::from_utf8_lossy(&bytes).trim().chars().count();

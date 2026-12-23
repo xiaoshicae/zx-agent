@@ -1270,6 +1270,36 @@ async fn container_execution_refuses_a_session_file_the_container_could_read() {
 }
 
 #[tokio::test]
+async fn container_execution_refuses_to_store_results_where_the_container_could_replace_them() {
+    let fake = FakeDocker::new();
+    let workspace = fake.workspace();
+    let server = MockServer::start(vec![]).await;
+    let directory = workspace.join("results");
+    let home = container_config(
+        "fake:1",
+        &format!("[toolOutput]\ndirectory = \"{}\"\n", directory.display()),
+    );
+
+    let output = zx_run(
+        &server,
+        &workspace,
+        Some(fake.dir.path()),
+        &home,
+        &["--tools", "bash,read_output", "go"],
+    )
+    .await;
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("needs toolOutput.directory outside the working directory"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(server.requests().is_empty());
+    assert!(fake.calls().is_empty(), "no container was started");
+}
+
+#[tokio::test]
 async fn a_container_that_cannot_start_stops_the_run_before_any_request() {
     let home = container_home("fake:1");
     let fake = FakeDocker::new();

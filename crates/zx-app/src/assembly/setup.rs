@@ -1,4 +1,4 @@
-//! 装配为每个会话准备的东西：命令在哪里执行、在那里工作的工具、工作目录中长工具结果的存储，
+//! 装配为每个会话准备的东西：命令在哪里执行、在那里工作的工具、长工具结果的存储，
 //! 以及描述机器、项目与 skills 的提示词段落，后面是宿主自己的工具与段落。
 
 use std::path::Path;
@@ -14,7 +14,7 @@ use zx_core::transcript::TranscriptHeader;
 
 use super::execution::{ExecutorFactory, ExecutorSession};
 use super::{SessionPlace, SessionTools};
-use crate::builtin::output_store::{OutputStore, OutputStoreConfig, SpillOutputs};
+use crate::builtin::output_store::{OutputStore, SpillOutputs};
 use crate::builtin::tools;
 use crate::builtin::tools::{EXECUTOR_TOOL_NAMES, FileMutationQueue, READ_OUTPUT};
 use crate::config::{ProjectContext, READ_SKILL};
@@ -35,8 +35,8 @@ pub(super) struct PerSession {
     /// 命令不能看到的变量。
     pub(super) hidden_env: Vec<String>,
     pub(super) tool_timeout: Duration,
-    /// agent 启用 read_output 时长工具结果的去处。
-    pub(super) tool_output: OutputStoreConfig,
+    /// agent 启用 read_output 时长工具结果的存储。
+    pub(super) outputs: Option<OutputStore>,
     /// 会话存放的地方，隔离环境必须读不到它。
     pub(super) place: SessionPlace,
     /// 每个文件的修改队列，由进程中的所有会话共用。
@@ -78,11 +78,10 @@ impl SessionSetup for PerSession {
             on_this_machine.push(tool.clone());
             catalog = skill_catalog;
         }
-        if self.enabled_tools.iter().any(|name| name == READ_OUTPUT) {
-            let store = OutputStore::new(cwd, self.tool_output.clone())?;
+        if let Some(store) = &self.outputs {
             // 自己分页输出的工具不受此限：它们的一页不会再次存储。
             let paging = [READ_OUTPUT, READ_SKILL, tools::READ_FILE];
-            let (spill, reader) = SpillOutputs::with_reader(store, paging.map(String::from).to_vec());
+            let (spill, reader) = SpillOutputs::with_reader(store.clone(), paging.map(String::from).to_vec());
             hooks.push(SPILL_OUTPUTS, Arc::new(spill));
             on_this_machine.push(Arc::new(reader));
         }
@@ -93,6 +92,7 @@ impl SessionSetup for PerSession {
                 cwd,
                 id: &header.id,
                 location: location.as_deref(),
+                outputs: self.outputs.as_ref().map(OutputStore::directory),
                 hidden_env: &self.hidden_env,
             })
             .await?;

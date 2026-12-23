@@ -327,10 +327,10 @@ agent 启用 `read_output` 时，超过阈值的工具结果在脱敏之后写�
 |---|---|
 | `toolOutput.thresholdBytes` | 超过此大小的结果落盘；0 保持内联，否则为 256–`maxFileBytes`，默认 8192 |
 | `toolOutput.maxFileBytes` | 单个文件上限，1–1048576，默认 1 MiB |
-| `toolOutput.directory` | 结果目录，相对 `config.toml` 所在目录；省略时为每个会话工作目录下的 `.zx-agent/outputs` |
+| `toolOutput.directory` | 结果目录，相对主目录，默认 `outputs`；容器执行时不能在工作目录下，否则以 2 报错 |
 | `toolOutput.maxAgeDays` | 结果文件保留的天数，按最后修改时间计；每个会话第一次落盘前删除更旧的结果文件。0 不删除，默认 7 |
 
-目录中写入忽略全部文件的 `.gitignore`；Unix 上新目录与文件的权限为 0700 与 0600。
+Unix 上新目录与文件的权限为 0700 与 0600。
 
 ## im.toml
 
@@ -411,4 +411,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.65 · 2026年12月
+CONFIGURATION.md · v0.66 · 2026年12月

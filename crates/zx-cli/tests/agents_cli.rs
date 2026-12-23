@@ -153,7 +153,7 @@ async fn cli_spills_large_redacted_results_and_pages_them_without_recursive_file
     assert!(first.starts_with("value=[REDACTED]\n"), "{first}");
     assert!(first.len() <= 8192);
     let (id, offset) = footer(&first);
-    let stored = dir.path().join(".zx-agent/outputs").join(format!("{id}.txt"));
+    let stored = agent_home(dir.path()).join("outputs").join(format!("{id}.txt"));
     let content = std::fs::read_to_string(stored).unwrap();
     assert!(content.contains("[REDACTED]"));
     assert!(!content.contains("sk-agents-key"));
@@ -163,8 +163,8 @@ async fn cli_spills_large_redacted_results_and_pages_them_without_recursive_file
     assert!(page.len() <= 8192);
     // 模型请求的那一页从第一页结束处接着往下。
     assert_eq!(footer(page).1, offset + page.rsplit_once('\n').unwrap().0.len());
-    // 分页不能把页面再保存一次：ignore 文件旁边恰好只有一个已保存的结果。
-    let stored = std::fs::read_dir(dir.path().join(".zx-agent/outputs"))
+    // 分页不能把页面再保存一次：恰好只有一个已保存的结果。
+    let stored = std::fs::read_dir(agent_home(dir.path()).join("outputs"))
         .unwrap()
         .filter(|entry| entry.as_ref().unwrap().path().extension() == Some("txt".as_ref()))
         .count();
@@ -184,7 +184,7 @@ async fn unattended_runs_keep_large_tool_results_inline_by_default() {
     let output = run(&server, dir.path(), &["go"]).await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(tool_result(&server, 1), cat_result(&"x".repeat(20_000)));
-    assert!(!dir.path().join(".zx-agent").exists());
+    assert!(!agent_home(dir.path()).join("outputs").exists());
 }
 
 #[tokio::test]
@@ -213,7 +213,7 @@ async fn an_explicit_tool_set_without_read_output_keeps_large_results_inline() {
     let tools = server.requests()[0].body["tools"].as_array().unwrap().clone();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["function"]["name"], "bash");
-    assert!(!dir.path().join(".zx-agent").exists());
+    assert!(!agent_home(dir.path()).join("outputs").exists());
 }
 
 #[tokio::test]
@@ -226,7 +226,7 @@ async fn read_file_results_stay_inline_where_other_long_results_are_stored() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     // read_file 自己分页输出，所以它的一页不会为 read_output 保存。
     assert_eq!(tool_result(&server, 1), "x".repeat(20_000));
-    assert!(!dir.path().join(".zx-agent").exists());
+    assert!(!agent_home(dir.path()).join("outputs").exists());
 }
 
 #[tokio::test]
@@ -246,7 +246,7 @@ async fn config_can_disable_spilling_without_removing_the_reading_tool() {
             .iter()
             .any(|tool| tool["function"]["name"] == "read_output")
     );
-    assert!(!dir.path().join(".zx-agent").exists());
+    assert!(!agent_home(dir.path()).join("outputs").exists());
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use zx_ai::{PREAMBLE, Provider, SystemPrompt};
 use zx_core::hooks::HookChain;
 use zx_core::policy::{ApprovalMode, PolicyChain, PolicyDecision};
@@ -26,11 +26,13 @@ use super::setup::{self, PerSession, SPILL_OUTPUTS};
 use super::skills::ReadSkillTool;
 use super::{Application, Asking, Overrides, SessionPlace, resolve_cwd};
 use crate::builtin::continuation::ContinueOnLength;
+use crate::builtin::output_store::OutputStore;
 use crate::builtin::policy::{CommandPolicy, Rule, RuleMatcher, RulePolicy};
 use crate::builtin::redact::RedactSecrets;
+use crate::builtin::tools::READ_OUTPUT;
 use crate::config::{
-    AgentDefinition, Credentials, HostTools, ModelRequestLimit, Permissions, READ_SKILL, RawLimits, Skill, env_value,
-    known_tool,
+    AgentDefinition, Config, Credentials, HOME_ENV, HostTools, ModelRequestLimit, Permissions, READ_SKILL, RawLimits,
+    Skill, env_value, known_tool,
 };
 
 /// 装配注册的钩子与策略的名字，显示在 `hook_failed` 事件、追踪与策略错误中。
@@ -84,8 +86,8 @@ impl Application {
     ///
     /// 以下情况失败：名字含字母、数字、`-` 与 `_` 以外的字符；名字既不是内置 agent 的名字，
     /// 也没有对应的文件；agent 文件或工具设置无法使用；有花费预算却没有单价；provider 设置无效；
-    /// provider 或执行环境没有登记工厂；在本机执行命令时 agent 批准所有调用；在本机以 root
-    /// 身份跳过审批；宿主的部件与已有部件重名。
+    /// provider 或执行环境没有登记工厂；agent 启用 read_output、长结果的目录是相对路径，却不知道主目录；
+    /// 在本机执行命令时 agent 批准所有调用；在本机以 root 身份跳过审批；宿主的部件与已有部件重名。
     pub fn build(
         &self,
         name: &str,
@@ -127,6 +129,7 @@ impl Application {
         let policies = policies(self, &permissions, &asked);
         let hooks = hooks(self, max_continuations, &credentials);
         let skills = skills_tool(skills, &enabled);
+        let outputs = output_store(config, &enabled)?;
         let role = AgentConfig {
             system_prompt: SystemPrompt::new(&instructions).with_section(APPROVALS, &approvals_section),
             tools: shared_tools(self, &enabled),
@@ -151,7 +154,7 @@ impl Application {
                 executor_factory,
                 hidden_env: credentials.variables.clone(),
                 tool_timeout: config.tool_timeout,
-                tool_output: config.tool_output.clone(),
+                outputs,
                 place: place.clone(),
                 file_queue: Arc::clone(&self.file_queue),
                 host_sections: self.host_sections.clone(),
@@ -417,6 +420,24 @@ fn skills_tool(skills: Vec<Skill>, enabled: &[String]) -> Option<(Arc<dyn Tool>,
     let tool = ReadSkillTool::new(skills);
     let catalog = tool.catalog();
     Some((Arc::new(tool), catalog))
+}
+
+/// agent 的 `enabled` 工具包含 read_output 时长工具结果的存储；相对的目录在 zx-agent 主目录下，
+/// 不知道主目录时失败。
+fn output_store(config: &Config, enabled: &[String]) -> Result<Option<OutputStore>> {
+    if !enabled.iter().any(|name| name == READ_OUTPUT) {
+        return Ok(None);
+    }
+    let mut settings = config.tool_output.clone();
+    if settings.directory.is_relative() {
+        let home = config.home.as_deref().with_context(|| {
+            format!(
+                "cannot find the home directory for long tool results; set {HOME_ENV}, or toolOutput.directory to an absolute path"
+            )
+        })?;
+        settings.directory = home.join(settings.directory);
+    }
+    Ok(Some(OutputStore::new(settings)?))
 }
 
 /// agent 的每个会话依次征询的策略：命令策略、agent 的 `permissions` 连同要询问的工具 `asked`

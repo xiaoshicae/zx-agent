@@ -221,7 +221,7 @@ fn only_bash_among_the_built_in_tools_has_side_effects() {
         &Arc::default(),
     )
     .unwrap();
-    let store = OutputStore::new(dir.path(), OutputStoreConfig::new("outputs")).unwrap();
+    let store = OutputStore::new(OutputStoreConfig::new(dir.path().join("outputs"))).unwrap();
     tools.push(Arc::new(ReadOutputTool::new(store)));
     // read_skill 由 zx-app 注册，在 zx-app 那边一起检查（`assembly::skills`）。
     let effects: Vec<(&str, Effects)> = tools.iter().map(|tool| (tool.name(), tool.effects())).collect();

@@ -17,7 +17,7 @@ use super::{
     CommandOutput, Executor, SHELL, ShellCommand, directory_read_error, directory_write_error, over_limit_error,
     special_file_error,
 };
-use crate::builtin::files::{Links, Unreadable, read_regular};
+use crate::builtin::files::{Unreadable, read_regular};
 
 /// 以 agent 子进程的形式、用 `PATH` 上找到的 `bash` 运行命令，并直接读写文件。
 ///
@@ -96,13 +96,12 @@ impl Executor for LocalExecutor {
     }
 
     async fn read_file(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-        read_regular(path, max_bytes, Links::Follow)
+        read_regular(path, max_bytes)
             .await
             .map_err(|unreadable| match unreadable {
                 Unreadable::Io(error) => format!("cannot read {}: {error}", path.display()),
                 Unreadable::Directory => directory_read_error(path),
-                // 跟随链接，所以不会因为是链接而拒绝。
-                Unreadable::Link | Unreadable::Special => special_file_error(path),
+                Unreadable::Special => special_file_error(path),
                 Unreadable::Over => over_limit_error(path, max_bytes),
             })
     }

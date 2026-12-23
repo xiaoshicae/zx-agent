@@ -6,7 +6,6 @@
 use std::path::Path;
 
 use super::truncate::{MAX_LINES, head_within};
-pub use crate::builtin::files::Links;
 use crate::builtin::files::{Unreadable, read_regular};
 
 /// 工具怎样一次一页地返回长文本。
@@ -53,17 +52,15 @@ impl Pager<'_> {
 }
 
 /// 本机上 `path` 处文件的文本，读出来用于翻页：必须是不超过 `max_bytes` 的 UTF-8 普通文件，
-/// 打开时不等待 FIFO 的写入者，文件位置上的符号链接按 `links` 的设置跟随或拒绝。
-/// 对命令可写的目录中的文件，要拒绝链接。
+/// 打开时不等待 FIFO 的写入者。
 ///
 /// 错误写给模型看，其中写明路径；调用方说明自己在读什么，例如 `cannot read tool output: <error>`。
 /// 必须响应取消的调用方让这个 future 与自己的令牌竞速。
-pub async fn read_text(path: &Path, max_bytes: u64, links: Links) -> Result<String, String> {
-    let bytes = read_regular(path, max_bytes, links)
+pub async fn read_text(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let bytes = read_regular(path, max_bytes)
         .await
         .map_err(|unreadable| match unreadable {
             Unreadable::Io(error) => format!("{}: {error}", path.display()),
-            Unreadable::Link => format!("{} is a symbolic link, which is not followed", path.display()),
             Unreadable::Directory | Unreadable::Special => format!("{} is not a regular file", path.display()),
             Unreadable::Over => format!("{} is over the {max_bytes} byte limit", path.display()),
         })?;
@@ -161,25 +158,9 @@ mod tests {
             (large, "large.txt is over the 10 byte limit"),
             (binary, "binary.txt is not UTF-8 text"),
         ] {
-            let error = read_text(&path, 10, Links::Follow).await.unwrap_err();
+            let error = read_text(&path, 10).await.unwrap_err();
             assert!(error.contains(expected), "{error}");
         }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_link_is_followed_or_refused_as_asked() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("target.txt");
-        std::fs::write(&target, "linked").unwrap();
-        let link = dir.path().join("link.txt");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(read_text(&link, 10, Links::Follow).await.unwrap(), "linked");
-        let error = read_text(&link, 10, Links::Refuse).await.unwrap_err();
-        assert_eq!(
-            error,
-            format!("{} is a symbolic link, which is not followed", link.display())
-        );
     }
 
     #[cfg(unix)]
@@ -190,7 +171,7 @@ mod tests {
         crate::builtin::test_support::make_fifo(&fifo);
 
         // 等待写入者的读取永远不会结束：没有人写。
-        let read = tokio::time::timeout(std::time::Duration::from_secs(5), read_text(&fifo, 10, Links::Follow)).await;
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), read_text(&fifo, 10)).await;
 
         let error = read.expect("the read waited for a writer").unwrap_err();
         assert!(error.ends_with("is not a regular file"), "{error}");

@@ -49,14 +49,14 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - 几个会话的 `edit_file` 与 `write_file` 要互相协调时，共用一个 `FileMutationQueue`。
 - 附带实现的设置可以在启动前检查：`ContainerConfig`、`OutputStoreConfig`、`mcp::ServerConfig` 与 `policy::ProgramOptions` 的 `validate`。
 - 连接经代理：provider 设置、`mcp::ServerConfig` 与 zx-im 平台设置的 `proxy`（`ai::Proxy`），默认读环境变量中的代理。
-- 长结果落盘：`OutputStore::new(cwd, OutputStoreConfig::new(目录))` 交给 `SpillOutputs::with_reader`。
+- 长结果落盘：`OutputStore::new(OutputStoreConfig::new(目录))` 交给 `SpillOutputs::with_reader`；目录要在工作目录之外，`read_output` 会跟随其中的符号链接。
 - 调整内置的策略与钩子：`CommandPolicy` 的 `deny_also`、`deny_programs_also`、`data_argument_programs_also` 只能追加默认列表；`ContinueOnLength::with_prompt` 换续写的提示语；`AutoApprove` 交给 `RulePolicy::auto_approve`，只把 bash 命令的询问改为放行。
 
 ## 与命令行共用配置
 
 `zx_app::Application` 让别的 Rust 宿主（如 Web 服务）与命令行、`zx-im` 共用同一套装配：`config.toml`、agent 文件、执行环境与 MCP。它不打印，启动与收尾要说的都返回给宿主。用法见 `crates/zx-app/tests/application.rs`。
 
-- 入口：`Application::connect(config, overrides)`。`Config::from_environment` 给出与命令行相同的配置：主目录的 `config.toml` 叠加 `ZX_MODEL`、`ZX_BASE_URL` 与 `ZX_SECRET_FILES`；宿主也可以自己构建 `Config`，其中是最终的值，`${NAME}` 只在读文件时展开。模型取 `Overrides::model` > `Config::model`。从值看不出来的凭据（取自哪些变量、哪个请求头带凭据）写进 `Config::credentials`，或经 `add_credentials` 给出。没有模型时的错误可以向下转型为 `NoModel`。
+- 入口：`Application::connect(config, overrides)`。`Config::from_environment` 给出与命令行相同的配置：主目录的 `config.toml` 叠加 `ZX_MODEL`、`ZX_BASE_URL` 与 `ZX_SECRET_FILES`；宿主也可以自己构建 `Config`，其中是最终的值，`${NAME}` 只在读文件时展开；没给 `Config::home` 又启用 `read_output` 时，`tool_output.directory` 要是绝对路径。模型取 `Overrides::model` > `Config::model`。从值看不出来的凭据（取自哪些变量、哪个请求头带凭据）写进 `Config::credentials`，或经 `add_credentials` 给出。没有模型时的错误可以向下转型为 `NoModel`。
 - `build(名字, 模型, …)` 得到 `ConfiguredAgent`：名字指主目录的 `agents/<名字>.md`，没有这个文件时是同名的内置 agent（`unattended`、`assistant`）。会话放在哪里由 `SessionPlace` 选（宿主自己的存储用 `SessionPlace::from_store`），谁回答审批由 `Approvals` 选。启动提示（`notices`，如 `[danger]`、`[mcp]`）由宿主输出。
 - 宿主的部件只用三个动词：`add_*` 在自带的旁边加一个（`add_tool`、`add_hook`、`add_policy`、`add_prompt_section`、`add_credentials`、`add_session_tools`），`set_*` 换掉唯一的那个（`set_summarizer`、`set_traces`），`register_*` 登记由配置按名字选用的实现（`register_provider` 对应 `provider.api`，`register_executor` 对应 `execution`）。它们与自带的同等对待：工具由 agent 文件的 `tools` 启用、受 `[permissions]` 约束，脱敏总在宿主的钩子之后，宿主的策略只能收紧；名字重复时 `build` 报错。
 - 只有 `ExecutorFactory::isolates` 返回 `true` 的执行环境允许 agent 设 `permissions.approveAll`。`Overrides::asking` 为 `Asking::Never` 时不询问任何审批，也不要求隔离；以 root 运行且执行环境不隔离时 `build` 报错。
@@ -79,4 +79,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.58 · 2026年12月
+LIBRARY.md · v0.59 · 2026年12月

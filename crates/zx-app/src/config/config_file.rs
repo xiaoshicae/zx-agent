@@ -17,8 +17,8 @@ use crate::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
 use crate::builtin::mcp::ServerConfig;
 use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig};
 
-/// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：相对于每个会话的工作目录。
-const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = ".zx-agent/outputs";
+/// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：与会话一样在 zx-agent 主目录下。
+const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = "outputs";
 
 /// `toolTimeoutSecs` 没有另行指定时，bash 命令可以运行、MCP 调用可以等待的时长。
 const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -141,7 +141,7 @@ pub struct Config {
     pub execution: String,
     /// `execution` 为 [`CONTAINER`] 时使用。
     pub container: ContainerSettings,
-    /// 启用 read_output 时长工具结果保存在哪里。
+    /// 启用 read_output 时长工具结果怎样保存；相对的目录在 zx-agent 主目录下，不知道主目录时要给绝对路径。
     pub tool_output: OutputStoreConfig,
     /// 关于模型的已知信息，按 ID（`[[models]]`）：上下文窗口与单价。
     pub models: HashMap<String, ModelMeta>,
@@ -487,7 +487,7 @@ impl RawConfig {
             provider: ProviderSettings::from_table(provider)?,
             execution: execution.unwrap_or_else(|| LOCAL.to_string()),
             container,
-            tool_output: tool_output.into_config(home)?,
+            tool_output: tool_output.into_config(),
             models: HashMap::new(),
             mcp,
             proxy: proxy.map_or(Proxy::FromEnvironment, |RawProxy { http, https, no_proxy }| {
@@ -558,9 +558,8 @@ fn resolved_secret_files(paths: Vec<PathBuf>, parent: &Path) -> Result<Vec<PathB
 }
 
 impl RawToolOutput {
-    /// 叠加在默认值之上的设置：位于每个会话工作目录中的 [`DEFAULT_TOOL_OUTPUT_DIRECTORY`]，
-    /// 或显式给出的目录（相对于 `parent`）；阈值为零时什么都不存，时长为零时结果一直保留。
-    fn into_config(self, parent: &Path) -> Result<OutputStoreConfig> {
+    /// 叠加在默认值之上的设置：阈值为零时什么都不存，时长为零时结果一直保留。
+    fn into_config(self) -> OutputStoreConfig {
         let Self {
             directory,
             threshold_bytes,
@@ -569,9 +568,7 @@ impl RawToolOutput {
         } = self;
         let mut config = OutputStoreConfig::new(DEFAULT_TOOL_OUTPUT_DIRECTORY);
         if let Some(path) = directory {
-            // 在这里检查：空路径与 `parent` 拼接后会指向 `parent` 本身。
-            ensure!(!path.as_os_str().is_empty(), "toolOutput.directory must not be empty");
-            config.directory = parent.join(path);
+            config.directory = path;
         }
         if let Some(bytes) = threshold_bytes {
             config.threshold_bytes = (bytes > 0).then_some(bytes);
@@ -582,7 +579,7 @@ impl RawToolOutput {
         if let Some(days) = max_age_days {
             config.max_age = (days > 0).then(|| Duration::from_secs(u64::from(days) * SECONDS_PER_DAY));
         }
-        Ok(config)
+        config
     }
 }
 
