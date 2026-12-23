@@ -46,7 +46,7 @@ zx-testing = { workspace = true, features = ["jsonl"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 
 # A second signal ends the process by that signal (`shutdown`); the built-in parts open files
 # without waiting on a FIFO, lock session files and end the process groups of their commands.

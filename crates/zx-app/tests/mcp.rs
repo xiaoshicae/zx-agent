@@ -254,25 +254,26 @@ async fn a_long_protocol_error_is_cut_like_a_result() {
 
 #[tokio::test]
 async fn a_call_without_an_answer_times_out_and_is_abandoned() {
-    let check = async |era| {
+    for era in [Era::Modern, Era::Legacy] {
         let fake = FakeMcp::start(era, three_tools()).await;
         fake.reply("query", vec![Reply::Hang]);
-        let server = Server::connect(ServerConfig {
-            // 机器很忙时，请求也要能在超时之前到达服务器：没有到达的不算被放弃。
-            call_timeout: Duration::from_secs(1),
-            ..settings(&fake, &["query"])
-        })
-        .await
-        .unwrap();
-        let error = call(&server, "prom__query", json!({})).await.unwrap_err();
+        let server = connect(&fake, &["query"]).await;
+        // 请求到达服务器之后时限才过去：没有到达的不算被放弃，而忙的机器可以让它迟到任意久。
+        let time_passes = async {
+            fake.wait_for("tools/call", 1).await;
+            tokio::time::pause();
+            tokio::time::advance(settings(&fake, &[]).call_timeout).await;
+            tokio::time::resume();
+        };
+        let (answer, ()) = tokio::join!(call(&server, "prom__query", json!({})), time_passes);
+        let error = answer.unwrap_err();
         assert!(error.contains("did not answer within"), "{era:?}: {error}");
         // 客户端关闭了请求；对旧版服务器还会另发一条通知。
         fake.wait_abandoned(1).await;
         if era == Era::Legacy {
             fake.wait_for("notifications/cancelled", 1).await;
         }
-    };
-    tokio::join!(check(Era::Modern), check(Era::Legacy));
+    }
 }
 
 #[tokio::test]
