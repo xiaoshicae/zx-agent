@@ -1,7 +1,6 @@
 //! 各聊天平台（每个都是一个 [`ImChannel`](crate::ImChannel)），以及所有平台共用的部分：HTTP
-//! 客户端；设置给出的地址，在建通道时检查；连接与读取连接的循环（ping、表示连接已断的静默、停止）；
-//! 在确认投递之前保存其中的消息；向运维人员报告；拆分长文本；控制发往一个聊天的节奏；等过限频；
-//! 在大小限制内读取下载的文件；以及两次连接平台的尝试之间的等待。平台使用这些共用件，
+//! 客户端；设置给出的地址，在建通道时检查；连接、读取连接（ping 与表示连接已断的静默）与重试之间的等待；
+//! 拆分长文本；控制发往一个聊天的节奏；等过限频；以及在大小限制内读取下载的文件。平台使用这些共用件，
 //! 不使用其他平台的任何东西。每个平台经 [`PlatformFactory`] 由 im.toml 中自己的段建出通道，
 //! 工厂以段名登记。
 //!
@@ -15,7 +14,6 @@ mod slack;
 mod socket;
 
 use std::collections::HashMap;
-use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,7 +24,6 @@ use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use tokio_util::sync::CancellationToken;
 use zx_ai::Proxy;
 use zx_ai::http_client::with_proxy;
 use zx_app::config::{Credentials, Holds, expand_table};
@@ -37,7 +34,7 @@ use zx_util::sync::lock;
 pub use self::feishu::{FeishuChannel, FeishuConfig};
 pub use self::slack::{SlackChannel, SlackConfig};
 use self::socket::open_socket;
-use crate::{CardLabels, ErrorReport, ImChannel, ImError, Inbound, Inlet, Kept};
+use crate::{CardLabels, ErrorReport, ImChannel, ImError};
 
 /// 内置平台登记用的名字，也是它们的通道的名字。不含飞书的构建也知道飞书的名字，
 /// 以便按名字拒绝它的段。
@@ -201,13 +198,6 @@ async fn body_within(mut response: reqwest::Response, max_bytes: usize) -> Resul
     Ok(body)
 }
 
-/// 把通道遇到后仍继续运行的 `error` 告诉运维人员：通道的设置里有回调 `on_error` 时经它报告。
-fn report(on_error: Option<&ErrorReport>, error: &ImError) {
-    if let Some(callback) = on_error {
-        callback(error);
-    }
-}
-
 /// 替换了占位符的平台段 `section`，以及其中的凭据，即 `credentials` 中各键的值。`defaults`
 /// 中段里没写的每个键指明它的变量：`("appToken", "SLACK_APP_TOKEN")` 代表
 /// `appToken = "${SLACK_APP_TOKEN}"`。占位符格式错误或变量没有值时失败；报错列出键名。
@@ -324,7 +314,7 @@ impl RateLimitWaits {
 
     /// 刚被限频的调用 `what` 按平台的要求 `asked` 重试前的等待；调用不能再等时，返回它失败的原因。
     /// 读不出的等待时长经 `on_error` 报告，按一秒处理。
-    fn next(&mut self, asked: AskedWait, what: &str, on_error: Option<&ErrorReport>) -> Result<Duration, String> {
+    fn next(&mut self, asked: AskedWait, what: &str, on_error: &ErrorReport) -> Result<Duration, String> {
         let wait = match asked {
             AskedWait::Secs(wait) => wait,
             AskedWait::Unsaid => UNSAID_RATE_LIMIT_WAIT,
@@ -333,7 +323,7 @@ impl RateLimitWaits {
                     "{what}: rate limited, with a wait that is no whole number of seconds ({written:?}); taken as {}s",
                     UNSAID_RATE_LIMIT_WAIT.as_secs()
                 );
-                report(on_error, &ImError::Transport(unreadable));
+                on_error(&ImError::Transport(unreadable));
                 UNSAID_RATE_LIMIT_WAIT
             }
         };
@@ -354,59 +344,6 @@ impl RateLimitWaits {
         self.waited += wait;
         Ok(wait)
     }
-}
-
-/// 一次投递中的消息存入 backlog（[`keep`]）之后的事件。
-struct Delivery {
-    /// 要转交的内容：点击，以及对 backlog 来说是新的消息。
-    events: Vec<Inbound>,
-    /// 这次投递是否可以确认：其中有消息存不进时不确认，让平台再次投递。即使这样，
-    /// 已存入的消息也照常转交：再次投递时它们会被认出来。
-    acknowledge: bool,
-}
-
-impl Delivery {
-    /// 结束这次投递：除非不能确认，否则用 `acknowledge` 发送确认，然后把事件转交给服务。
-    /// 确认发不出去时也照样转交：平台随后会再次投递这些消息，但 backlog 那时已认得它们，
-    /// 就没有人会再转交了。`Err` 说明连接是怎样结束的：确认发不出去时为断开，服务不再读取时为取消。
-    async fn finish<E: Display>(
-        self,
-        inlet: &Inlet,
-        acknowledge: impl Future<Output = Result<(), E>>,
-    ) -> Result<(), Ended> {
-        let acknowledged = if self.acknowledge {
-            let sent = acknowledge.await;
-            sent.map_err(|error| format!("cannot acknowledge a delivery: {error}"))
-        } else {
-            Ok(())
-        };
-        for event in self.events {
-            if !inlet.pass(event).await {
-                return Err(Ended::Cancelled);
-            }
-        }
-        acknowledged.map_err(Ended::Lost)
-    }
-}
-
-/// 把一次投递的消息 `events` 存入 `inlet` 的 backlog，就像通道在确认投递之前所做的那样；
-/// 存不进的消息经 `on_error` 报告。
-async fn keep(inlet: &Inlet, events: Vec<Inbound>, on_error: Option<&ErrorReport>) -> Delivery {
-    let mut delivery = Delivery {
-        events: Vec::with_capacity(events.len()),
-        acknowledge: true,
-    };
-    for event in events {
-        match inlet.keep(&event).await {
-            Ok(Kept::New) => delivery.events.push(event),
-            Ok(Kept::Again) => {}
-            Err(error) => {
-                report(on_error, &error);
-                delivery.acknowledge = false;
-            }
-        }
-    }
-    delivery
 }
 
 /// 每个聊天下次可以发消息的时间，用于限定每个聊天每秒发多少条的平台。
@@ -447,54 +384,24 @@ impl Pacer {
     }
 }
 
-/// 两次连接平台的尝试之间的等待：每次失败都让下一次等待加倍，直到最长等待。
-struct Backoff {
-    min: Duration,
-    max: Duration,
-    next: Duration,
-}
+/// 连接平台失败后的等待：从一秒到一分钟，每次失败都让下一次加倍。
+struct Backoff(Duration);
 
 impl Backoff {
-    /// [`Backoff::default`] 的最短等待。
-    const DEFAULT_MIN: Duration = Duration::from_secs(1);
-    /// [`Backoff::default`] 的最长等待。
-    const DEFAULT_MAX: Duration = Duration::from_secs(60);
+    const MIN: Duration = Duration::from_secs(1);
+    const MAX: Duration = Duration::from_secs(60);
 
-    /// 从 `min` 开始等待，逐次加倍，最多到 `max`。
-    fn new(min: Duration, max: Duration) -> Self {
-        Self { min, max, next: min }
-    }
-
-    /// 尝试成功后，从最短等待重新开始。
-    fn reset(&mut self) {
-        self.next = self.min;
-    }
-
-    /// 一次失败尝试后的等待；下一次是它的两倍，最多到最长等待。
-    fn advance(&mut self) -> Duration {
-        let wait = self.next;
-        self.next = wait.saturating_mul(2).min(self.max);
-        wait
-    }
-
-    /// 等完当前的退避时长并将它加倍；期间 `cancel` 被触发时返回 false。
-    async fn wait(&mut self, cancel: &CancellationToken) -> bool {
-        pause(self.advance(), cancel).await
+    /// 这次失败后的等待。
+    fn next(&mut self) -> Duration {
+        let next = (self.0 * 2).min(Self::MAX);
+        std::mem::replace(&mut self.0, next)
     }
 }
 
 impl Default for Backoff {
-    /// 从一秒到一分钟。
+    /// 连接成功之后也重新从这里开始。
     fn default() -> Self {
-        Self::new(Self::DEFAULT_MIN, Self::DEFAULT_MAX)
-    }
-}
-
-/// 等待 `wait`；期间 `cancel` 被触发时返回 false。
-async fn pause(wait: Duration, cancel: &CancellationToken) -> bool {
-    tokio::select! {
-        () = cancel.cancelled() => false,
-        () = tokio::time::sleep(wait) => true,
+        Self(Self::MIN)
     }
 }
 
@@ -543,59 +450,27 @@ impl Keepalive {
     }
 }
 
-/// 一次打开平台连接的尝试的结果。
-enum Connection<L> {
-    /// 连接，装箱存放：另一个变体只是一个简短的原因。
-    Open(Box<L>),
-    /// 值得重试的失败及其原因；原因从不显示密钥，例如带票据的地址。
-    Later(String),
-}
-
-/// 平台连接是怎样结束的。
-#[derive(Debug, PartialEq, Eq)]
-enum Ended {
-    /// 服务正在停止：`cancel` 被触发，或服务不再读取。
-    Cancelled,
-    /// 平台关闭了它，或要求换一个连接：打开新连接。
-    Closed,
-    /// 连接因这个原因失败：打开新连接，并告诉运维人员原因。
-    Lost(String),
-    /// 连接上这么长时间什么也没来，连 ping 的回应也没有。
-    Silent(Duration),
-}
-
 /// `socket` 上的下一条消息（由 `keepalive` 维持连接）：数据、控制帧或平台的关闭帧。每当 `keepalive`
-/// 要求时就发出 `ping`，若到截止时间仍一片静默，就放弃这个连接。任何消息都算存活的迹象。`cancel`
-/// 被触发时关闭 socket。
+/// 要求时就发出 `ping`；任何消息都算存活的迹象。
 ///
-/// `Err` 说明连接是怎样结束的：取消；连接失败、没有关闭帧就结束或 ping 发不出去时为断开；
-/// 什么也没来、连 ping 的回应也没有时为静默。每次 ping 都克隆 `ping`；其负载是共享的，不会复制。
-async fn next_message(
-    socket: &mut Socket,
-    keepalive: &mut Keepalive,
-    ping: &Message,
-    cancel: &CancellationToken,
-) -> Result<Message, Ended> {
+/// `Err` 说明连接为什么断了：它失败、没有关闭帧就结束、ping 发不出去，或者静默太久，连 ping 的回应也没有。
+/// 每次 ping 都克隆 `ping`；其负载是共享的，不会复制。
+async fn next_message(socket: &mut Socket, keepalive: &mut Keepalive, ping: &Message) -> Result<Message, String> {
     loop {
         tokio::select! {
-            () = cancel.cancelled() => {
-                // 服务正在停止；关闭失败也无所谓。
-                socket.close(None).await.ok();
-                return Err(Ended::Cancelled);
-            }
             () = tokio::time::sleep_until(keepalive.next_ping()) => {
-                if let Err(error) = socket.send(ping.clone()).await {
-                    return Err(Ended::Lost(format!("cannot send a ping: {error}")));
-                }
+                let sent = socket.send(ping.clone()).await;
+                sent.map_err(|error| format!("cannot send a ping: {error}"))?;
                 keepalive.pinged = Some(Instant::now());
             }
-            () = tokio::time::sleep_until(keepalive.given_up()) => return Err(Ended::Silent(keepalive.silence())),
+            () = tokio::time::sleep_until(keepalive.given_up()) => {
+                return Err(format!("silent for {:?}", keepalive.silence()));
+            }
             message = socket.next() => {
                 keepalive.heard = Instant::now();
                 return match message {
-                    Some(Ok(message)) => Ok(message),
-                    Some(Err(error)) => Err(Ended::Lost(format!("cannot read: {error}"))),
-                    None => Err(Ended::Lost("it ended without a close frame".into())),
+                    Some(message) => message.map_err(|error| format!("cannot read: {error}")),
+                    None => Err("it ended without a close frame".into()),
                 };
             }
         }
@@ -607,7 +482,6 @@ mod tests {
     use reqwest::header::{HeaderValue, RETRY_AFTER};
 
     use super::*;
-    use crate::{Addressee, ChatId, ChatKind, Destination, MemoryBacklog, MessageId, Received, SenderKind, UserId};
 
     #[tokio::test]
     async fn a_turn_further_away_than_a_call_waits_is_answered_at_once() {
@@ -746,21 +620,25 @@ mod tests {
 
     #[test]
     fn a_call_waits_as_asked_within_its_budget_and_its_retries() {
+        let readable: ErrorReport = Arc::new(|error: &ImError| panic!("{error}"));
         let mut waits = RateLimitWaits::new(3);
-        assert_eq!(waits.next(secs(5), "call", None), Ok(Duration::from_secs(5)));
-        assert_eq!(waits.next(AskedWait::Unsaid, "call", None), Ok(Duration::from_secs(1)));
+        assert_eq!(waits.next(secs(5), "call", &readable), Ok(Duration::from_secs(5)));
+        assert_eq!(
+            waits.next(AskedWait::Unsaid, "call", &readable),
+            Ok(Duration::from_secs(1))
+        );
         // 5 + 1 + 15 会超出 20 秒的预算。
         assert_eq!(
-            waits.next(secs(15), "call", None),
+            waits.next(secs(15), "call", &readable),
             Err("rate limited, for 15s: longer than a call waits (20s in all)".into())
         );
-        assert_eq!(waits.next(secs(14), "call", None), Ok(Duration::from_secs(14)));
+        assert_eq!(waits.next(secs(14), "call", &readable), Ok(Duration::from_secs(14)));
         assert_eq!(
-            waits.next(secs(0), "call", None),
+            waits.next(secs(0), "call", &readable),
             Err("rate limited again after waiting 3 times".into())
         );
         assert_eq!(
-            RateLimitWaits::new(0).next(secs(0), "call", None),
+            RateLimitWaits::new(0).next(secs(0), "call", &readable),
             Err("rate limited".into())
         );
     }
@@ -772,11 +650,7 @@ mod tests {
         let on_error: ErrorReport = Arc::new(move |error: &ImError| lock(&seen).push(error.to_string()));
         let mut waits = RateLimitWaits::new(3);
 
-        let wait = waits.next(
-            AskedWait::Unreadable("soon".into()),
-            "slack chat.update",
-            Some(&on_error),
-        );
+        let wait = waits.next(AskedWait::Unreadable("soon".into()), "slack chat.update", &on_error);
 
         assert_eq!(wait, Ok(Duration::from_secs(1)));
         let reports = lock(&reports);
@@ -789,18 +663,9 @@ mod tests {
 
     #[test]
     fn a_backoff_doubles_up_to_the_longest_wait() {
-        let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(5));
-        let waits: Vec<u64> = (0..5).map(|_| backoff.advance().as_secs()).collect();
-        assert_eq!(waits, [1, 2, 4, 5, 5]);
-    }
-
-    #[test]
-    fn a_reset_backoff_starts_over() {
-        let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(5));
-        backoff.advance();
-        backoff.advance();
-        backoff.reset();
-        assert_eq!(backoff.advance(), Duration::from_secs(1));
+        let mut backoff = Backoff::default();
+        let waits: Vec<u64> = (0..8).map(|_| backoff.next().as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
     }
 
     #[test]
@@ -836,72 +701,5 @@ mod tests {
             Keepalive::new(Duration::MAX).silence(),
             MAX_INTERVAL * 2 + Keepalive::MARGIN
         );
-    }
-
-    /// 某人在群里发的、@ 了机器人的消息 `id`。
-    fn message(id: &str) -> Inbound {
-        Inbound::Message(Received {
-            id: MessageId(id.into()),
-            at: Destination {
-                chat: ChatId("C1".into()),
-                thread: None,
-            },
-            chat_kind: ChatKind::Group,
-            addressee: Addressee::Bot,
-            sender: UserId("U1".into()),
-            sender_kind: SenderKind::Person,
-            text: "hello".into(),
-            images: Vec::new(),
-        })
-    }
-
-    #[tokio::test]
-    async fn a_kept_message_is_passed_on_when_its_acknowledgement_cannot_be_sent() {
-        let (events, mut passed) = tokio::sync::mpsc::channel(4);
-        let inlet = Inlet::new("slack", events, Arc::new(MemoryBacklog::default()));
-
-        let delivery = keep(&inlet, vec![message("m1")], None).await;
-        let finished = delivery.finish(&inlet, async { Err::<(), _>("closed") }).await;
-
-        assert_eq!(
-            finished,
-            Err(Ended::Lost("cannot acknowledge a delivery: closed".into()))
-        );
-        assert_eq!(passed.try_recv().ok(), Some(("slack".into(), message("m1"))));
-        // 平台会再次投递没有确认的内容：那时它已被认出，不会再转交一次，
-        // 所以第一次投递是它到达服务的唯一途径。
-        let again = keep(&inlet, vec![message("m1")], None).await;
-        assert_eq!(again.finish(&inlet, async { Ok::<(), &str>(()) }).await, Ok(()));
-        assert!(passed.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn a_delivery_that_may_not_be_acknowledged_sends_no_acknowledgement() {
-        let (events, mut passed) = tokio::sync::mpsc::channel(4);
-        let inlet = Inlet::new("slack", events, Arc::new(MemoryBacklog::default()));
-        let delivery = Delivery {
-            events: vec![message("m1")],
-            acknowledge: false,
-        };
-
-        let acknowledged = std::cell::Cell::new(false);
-        let finished = delivery
-            .finish(&inlet, async {
-                acknowledged.set(true);
-                Ok::<(), &str>(())
-            })
-            .await;
-
-        assert_eq!(finished, Ok(()));
-        assert!(!acknowledged.get(), "an acknowledgement was sent");
-        assert_eq!(passed.try_recv().ok(), Some(("slack".into(), message("m1"))));
-    }
-
-    #[tokio::test]
-    async fn a_pause_ends_early_when_cancelled() {
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        assert!(!pause(Duration::from_secs(3600), &cancel).await);
-        assert!(pause(Duration::ZERO, &CancellationToken::new()).await);
     }
 }

@@ -19,14 +19,14 @@ use zx_im::{
 use zx_testing::WAIT;
 use zx_testing::fake_proxy::FakeProxy;
 use zx_testing::fake_slack::{Answer, BOT_TOKEN, FakeSlack};
-use zx_testing::http::{read_request, response, silent_listener};
+use zx_testing::http::{read_request, response};
 
-use self::common::im::{FullBacklog, at, earlier, run_channel, run_channel_with};
+use self::common::im::{FullBacklog, at, earlier, printed, run_channel, run_channel_with};
 
 const APP_TOKEN: &str = "xapp-test";
 
 fn config(slack: &FakeSlack) -> SlackConfig {
-    let mut config = SlackConfig::new(APP_TOKEN.into(), BOT_TOKEN.into());
+    let mut config = SlackConfig::new(APP_TOKEN.into(), BOT_TOKEN.into(), printed());
     config.api_base = slack.api_base.clone();
     config.post_interval = Duration::ZERO;
     config
@@ -45,9 +45,9 @@ fn channel(slack: &FakeSlack) -> Arc<SlackChannel> {
 /// 为 `config` 建的、把报告的每个错误都作为文本转交的通道。
 fn reporting(mut config: SlackConfig) -> (Arc<SlackChannel>, mpsc::UnboundedReceiver<String>) {
     let (reported, reports) = mpsc::unbounded_channel();
-    config.on_error = Some(Arc::new(move |error: &ImError| {
+    config.on_error = Arc::new(move |error: &ImError| {
         reported.send(error.to_string()).ok();
-    }));
+    });
     (Arc::new(SlackChannel::new(config).unwrap()), reports)
 }
 
@@ -135,7 +135,6 @@ async fn a_mention_is_acknowledged_and_passed_on_without_the_bot_mention() {
         slack.calls("apps.connections.open")[0].authorization,
         format!("Bearer {APP_TOKEN}")
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -153,7 +152,6 @@ async fn the_web_api_and_the_socket_mode_connection_go_through_the_proxy_with_it
         .send(envelope("e1", "events_api", &mention("1.000100", None, "<@UBOT> hi")))
         .await;
     assert_eq!(running.next().await, message("1.000100", at("C1", None), "hi"));
-    running.stop().await.unwrap();
 
     // `bot:p@ss`，代理 URL 中的用户名与密码，已解码。
     let credentials = Some("Basic Ym90OnBAc3M=".to_string());
@@ -189,7 +187,6 @@ async fn a_mention_in_a_thread_names_the_thread() {
         running.next().await,
         message("1.000200", at("C1", Some("1.000100")), "more")
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -214,7 +211,6 @@ async fn direct_messages_are_passed_on_but_not_the_bots_own_or_edits() {
         .send(envelope("e1", "events_api", &direct("2.5", json!({}))))
         .await;
     assert_eq!(running.next().await, direct_message("2.5", "hi"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -236,7 +232,6 @@ async fn a_redelivered_message_is_passed_on_once() {
     }
     assert_eq!(running.next().await, message("3.1", at("C1", None), "once"));
     assert_eq!(running.next().await, message("3.2", at("C1", None), "next"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -259,7 +254,6 @@ async fn a_message_that_cannot_be_kept_is_reported_and_left_unacknowledged() {
         "{report}"
     );
     assert!(running.nothing_passed());
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -292,7 +286,6 @@ async fn a_button_click_becomes_a_decision_in_the_cards_thread() {
             choice: Choice::Deny,
         }
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -318,7 +311,6 @@ async fn a_click_finds_its_thread_in_the_button_value() {
             choice: Choice::AllowOnce,
         }
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -330,7 +322,6 @@ async fn an_event_without_its_wrapper_is_passed_on_too() {
     let bare = json!({"type": "app_mention", "user": "U1", "text": "<@UBOT> bare", "ts": "4.5", "channel": "C1"});
     socket.send(envelope("e1", "events_api", &bare)).await;
     assert_eq!(running.next().await, message("4.5", at("C1", None), "bare"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -351,7 +342,6 @@ async fn a_disconnect_message_makes_the_channel_reconnect() {
         .await;
     assert_eq!(running.next().await, message("5.1", at("C1", None), "still here"));
     assert_eq!(slack.calls("apps.connections.open").len(), 2);
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -360,8 +350,8 @@ async fn a_rejected_bot_token_stops_the_channel_with_a_configuration_error() {
     slack.script("auth.test", vec![Answer::Error("invalid_auth")]);
     let running = run_channel(channel(&slack), WAIT);
     match running.ended().await {
-        Err(ImError::Config(error)) => assert!(error.contains("invalid_auth"), "{error}"),
-        other => panic!("expected a configuration error, got {other:?}"),
+        ImError::Config(error) => assert!(error.contains("invalid_auth"), "{error}"),
+        other @ ImError::Transport(_) => panic!("expected a configuration error, got {other:?}"),
     }
 }
 
@@ -371,8 +361,8 @@ async fn a_rejected_app_token_stops_the_channel_with_a_configuration_error() {
     slack.script("apps.connections.open", vec![Answer::Error("not_allowed_token_type")]);
     let running = run_channel(channel(&slack), WAIT);
     match running.ended().await {
-        Err(ImError::Config(error)) => assert!(error.contains("not_allowed_token_type"), "{error}"),
-        other => panic!("expected a configuration error, got {other:?}"),
+        ImError::Config(error) => assert!(error.contains("not_allowed_token_type"), "{error}"),
+        other @ ImError::Transport(_) => panic!("expected a configuration error, got {other:?}"),
     }
 }
 
@@ -383,7 +373,7 @@ fn a_channel_is_not_made_with_an_api_base_that_calls_cannot_go_to() {
         ("localhost:8080/api", "api_base must be an http or https URL"),
         ("https://example.com/api?team=1", "api_base must end with its path"),
     ] {
-        let mut config = SlackConfig::new(APP_TOKEN.into(), BOT_TOKEN.into());
+        let mut config = SlackConfig::new(APP_TOKEN.into(), BOT_TOKEN.into(), printed());
         config.api_base = address.into();
         match SlackChannel::new(config) {
             Err(ImError::Config(error)) => assert!(error.starts_with(expected), "{address}: {error}"),
@@ -608,12 +598,11 @@ async fn a_failed_connection_attempt_is_reported_and_retried() {
     let mut slack = FakeSlack::start().await;
     slack.script("apps.connections.open", vec![Answer::Error("internal_error")]);
     let (channel, mut reports) = reporting(config(&slack));
-    let running = run_channel(channel, WAIT);
+    let _running = run_channel(channel, WAIT);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("internal_error"), "{report}");
     // 下一次尝试连上了。
     slack.socket().await;
-    running.stop().await.unwrap();
 }
 
 /// `wss://` 要经过 rustls 进程级的加密 provider。启用了两个 provider 的构建会让连接 panic
@@ -634,12 +623,11 @@ async fn a_failed_tls_handshake_is_reported_and_retried() {
         vec![Answer::Json(json!({"ok": true, "url": tls_url}))],
     );
     let (channel, mut reports) = reporting(config(&slack));
-    let running = run_channel(channel, WAIT);
+    let _running = run_channel(channel, WAIT);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("cannot open the Socket Mode connection"), "{report}");
     // 下一次尝试拿到假服务的普通 socket。
     slack.socket().await;
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -647,44 +635,8 @@ async fn stopping_closes_the_connection() {
     let mut slack = FakeSlack::start().await;
     let running = run_channel(channel(&slack), WAIT);
     let mut socket = slack.socket().await;
-    running.stop().await.unwrap();
+    running.stop().await;
     assert!(socket.closed_by_client().await);
-}
-
-#[tokio::test]
-async fn stopping_does_not_wait_out_a_long_retry_after() {
-    let slack = FakeSlack::start().await;
-    slack.script(
-        "apps.connections.open",
-        vec![Answer::RateLimited {
-            retry_after_secs: 100_000,
-        }],
-    );
-    let running = run_channel(channel(&slack), WAIT);
-    slack.wait_for("apps.connections.open", 1).await;
-    tokio::time::timeout(WAIT, running.stop())
-        .await
-        .expect("the stop waited for the Retry-After")
-        .unwrap();
-}
-
-#[tokio::test]
-async fn stopping_does_not_wait_for_a_connection_being_opened() {
-    let (address, mut connections) = silent_listener().await;
-    let slack = FakeSlack::start().await;
-    slack.script(
-        "apps.connections.open",
-        vec![Answer::Json(json!({"ok": true, "url": format!("ws://{address}/link")}))],
-    );
-    let mut config = config(&slack);
-    // 比测试等待的时间长，这样只有停机能及时结束这次尝试。
-    config.request_timeout = 3 * WAIT;
-    let running = run_channel(Arc::new(SlackChannel::new(config).unwrap()), WAIT);
-    connections.recv().await.unwrap();
-    tokio::time::timeout(WAIT, running.stop())
-        .await
-        .expect("the stop waited for the connection attempt")
-        .unwrap();
 }
 
 #[tokio::test]
@@ -693,7 +645,7 @@ async fn a_silent_connection_is_reported_and_opened_again() {
     let mut config = config(&slack);
     config.ping_interval = Duration::from_millis(100);
     let (channel, mut reports) = reporting(config);
-    let running = run_channel(channel, WAIT);
+    let _running = run_channel(channel, WAIT);
     // 什么都不回，连 ping 也不回。
     let first = slack.socket().await;
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
@@ -701,14 +653,13 @@ async fn a_silent_connection_is_reported_and_opened_again() {
     let second = slack.socket().await;
     assert_eq!(slack.calls("apps.connections.open").len(), 2);
     drop((first, second));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_lost_connection_is_reported_and_opened_again() {
     let mut slack = FakeSlack::start().await;
     let (channel, mut reports) = reporting(config(&slack));
-    let running = run_channel(channel, WAIT);
+    let _running = run_channel(channel, WAIT);
     // 没有发关闭帧就断开了。
     drop(slack.socket().await);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
@@ -716,7 +667,6 @@ async fn a_lost_connection_is_reported_and_opened_again() {
     let second = slack.socket().await;
     assert_eq!(slack.calls("apps.connections.open").len(), 2);
     drop(second);
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -731,7 +681,6 @@ async fn a_message_without_text_is_not_passed_on() {
         .send(envelope("e2", "events_api", &direct("2.7", json!({}))))
         .await;
     assert_eq!(running.next().await, direct_message("2.7", "hi"));
-    running.stop().await.unwrap();
 }
 
 /// U1 在频道 C1 中发的消息，给出 `thread` 时位于该线程中。
@@ -767,7 +716,6 @@ async fn replies_in_a_thread_are_passed_on_with_whom_they_mention() {
         group("6.3", Addressee::Others, "<@U2> over to you")
     );
     assert_eq!(running.next().await, group("6.4", Addressee::Bot, "you too"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -785,7 +733,6 @@ async fn a_thread_reply_also_sent_to_the_channel_is_passed_on() {
         running.next().await,
         said("6.2", at, ChatKind::Group, Addressee::Nobody, "and then?")
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -847,7 +794,6 @@ async fn what_another_bot_writes_in_a_channel_is_passed_on_as_a_bots() {
         running.next().await,
         said("9.7", at, ChatKind::Group, Addressee::Nobody, "anyone?")
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -870,7 +816,6 @@ async fn a_mention_that_arrives_as_both_events_is_passed_on_once() {
         .await;
     assert_eq!(running.next().await, message("7.1", at("C1", None), "once"));
     assert_eq!(running.next().await, message("7.2", at("C1", None), "next"));
-    running.stop().await.unwrap();
 }
 
 /// 在 `ts` 发在 C1 的线程 8.0 里、@ 了机器人的消息。
@@ -953,11 +898,10 @@ async fn slack_is_asked_who_the_bot_is_once_for_all_that_needs_it() {
     let mut slack = FakeSlack::start().await;
     let channel = channel(&slack);
     channel.history(&reply_at("9.5"), 50).await.unwrap();
-    let running = run_channel(channel.clone(), WAIT);
+    let _running = run_channel(channel.clone(), WAIT);
     let _socket = slack.socket().await;
     channel.history(&mention_at("9.0"), 50).await.unwrap();
     assert_eq!(slack.calls("auth.test").len(), 1);
-    running.stop().await.unwrap();
 }
 
 /// 在 `ts` 直接发在 C1 里（不在线程中）、@ 了机器人的消息。
@@ -984,7 +928,7 @@ async fn a_channel_is_read_before_a_mention_oldest_first_with_whom_each_message_
     );
     let channel = channel(&slack);
     // 连上之后，通道已经向 Slack 问过自己是谁。
-    let running = run_channel(channel.clone(), WAIT);
+    let _running = run_channel(channel.clone(), WAIT);
     let _socket = slack.socket().await;
 
     let read = channel.history(&mention_at("9.5"), 50).await.unwrap();
@@ -1005,7 +949,6 @@ async fn a_channel_is_read_before_a_mention_oldest_first_with_whom_each_message_
         (Some("C1"), Some("9.5"), Some("200"))
     );
     assert_eq!(calls[0].authorization, format!("Bearer {BOT_TOKEN}"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -1194,7 +1137,6 @@ async fn a_message_passes_on_its_images_and_no_other_files() {
             name: "shot.png".into()
         }]
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]

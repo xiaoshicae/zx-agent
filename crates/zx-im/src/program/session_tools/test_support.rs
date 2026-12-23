@@ -3,7 +3,6 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use tokio_util::sync::CancellationToken;
 
 use crate::{
     Attachment, ChatId, Destination, ImChannel, ImError, Inlet, MessageRef, Peer, Post, Replacement, ThreadId, UserId,
@@ -33,8 +32,8 @@ impl ImChannel for Posting {
         "slack"
     }
 
-    async fn run(&self, _inlet: Inlet, _cancel: &CancellationToken) -> Result<(), ImError> {
-        Ok(())
+    async fn run(&self, _inlet: Inlet) -> ImError {
+        std::future::pending().await
     }
 
     async fn send(&self, _to: &Destination, _message: &Post) -> Result<MessageRef, ImError> {

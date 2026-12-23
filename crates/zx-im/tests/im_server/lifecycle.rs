@@ -8,7 +8,7 @@ use super::*;
 async fn kept_before(backlog: &Arc<MemoryBacklog>, event: &Inbound) {
     let (unread, _) = mpsc::channel(1);
     let inlet = Inlet::new(PLATFORM, unread, backlog.clone());
-    assert_eq!(inlet.keep(event).await.unwrap(), Kept::New);
+    deliver(&inlet, event.clone(), async {}).await;
 }
 
 #[tokio::test]
@@ -122,10 +122,14 @@ async fn stopping_leaves_steering_its_run_did_not_take_in_in_the_backlog() {
 
 #[tokio::test]
 async fn a_message_received_as_the_server_stops_stays_in_the_backlog() {
+    let gate = Gate::new();
     let h = start(Setup {
-        late: vec![message(CHAT, "m1", None, "hello")],
+        acknowledge_gate: Some(gate.clone()),
         ..Setup::default()
     });
+    h.say("m1", None, "hello").await;
+    // 平台再也收不到确认：停机不等它。
+    gate.entered.notified().await;
     let sessions = Arc::clone(&h.sessions);
     let backlog = h.backlog.clone();
     let (sent, events) = h.stop_and_take().await;
@@ -329,7 +333,7 @@ async fn two_channels_with_one_name_are_a_configuration_error() {
         Arc::new(FakeChannel {
             name: PLATFORM,
             events: Mutex::new(None),
-            late: Mutex::new(Vec::new()),
+            acknowledge_gate: None,
             sent,
             next: AtomicUsize::new(0),
             fail: None,

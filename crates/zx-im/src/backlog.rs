@@ -53,7 +53,7 @@ pub enum Kept {
 
 /// 把每条消息从到达起保存到处理完（[`ServerConfig::backlog`](crate::ServerConfig::backlog)）。
 ///
-/// 通道先存入消息，再确认投递（[`Inlet::keep`](crate::Inlet::keep)）。
+/// 通道先存入消息，再确认投递（[`Inlet::deliver`](crate::Inlet::deliver)）。
 /// 服务处理完一条消息后将它标为完成：写进它的会话、不经运行就作了回答（如命令或拒绝），
 /// 或有意丢弃（如 `/cancel` 丢弃插话）。服务停止时还没处理的消息保持待处理；
 /// 服务启动时先按存入顺序处理待处理的消息，再处理新消息。backlog 不读消息的 `record`，

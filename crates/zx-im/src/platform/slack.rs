@@ -19,14 +19,13 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
-use tokio_util::sync::CancellationToken;
 use zx_ai::Proxy;
 
 use self::api::CallError;
 use self::events::{Me, button, card_request, escape, history, resolution, section, split};
 use super::{
-    ApiBase, Backoff, BuiltChannel, Connection, DEFAULT_REQUEST_TIMEOUT, Ended, MAX_TEXT_CHARS, Pacer, PlatformFactory,
-    PlatformInput, RATE_LIMIT_RETRIES, SLACK, body_within, content_type_is, expanded_section, http_client, report,
+    ApiBase, Backoff, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, MAX_TEXT_CHARS, Pacer, PlatformFactory, PlatformInput,
+    RATE_LIMIT_RETRIES, SLACK, body_within, content_type_is, expanded_section, http_client,
 };
 use crate::{
     Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet, MessageRef, Post,
@@ -93,14 +92,14 @@ pub struct SlackConfig {
     /// 通道遇到问题但继续运行时调用，传入发生的事，让运维人员能看到：
     /// 每次连接失败的尝试（在通道等待并重试之前）、变得静默的连接、读不出的帧，
     /// 以及没能读到末尾的线程。
-    pub on_error: Option<ErrorReport>,
+    pub on_error: ErrorReport,
     /// 连接 Web API 与 Socket Mode 的方式：默认 API 走环境中的代理，Socket Mode 连接直连。
     pub proxy: Proxy,
 }
 
 impl SlackConfig {
-    /// 使用这些 token 的应用的设置，其他字段都取默认值。
-    pub fn new(app_token: String, bot_token: String) -> Self {
+    /// 使用这些 token 的应用的设置，向 `on_error` 报告，其他字段都取默认值。
+    pub fn new(app_token: String, bot_token: String, on_error: ErrorReport) -> Self {
         Self {
             app_token,
             bot_token,
@@ -109,7 +108,7 @@ impl SlackConfig {
             post_interval: DEFAULT_POST_INTERVAL,
             ping_interval: DEFAULT_PING_INTERVAL,
             labels: CardLabels::default(),
-            on_error: None,
+            on_error,
             proxy: Proxy::default(),
         }
     }
@@ -139,14 +138,13 @@ impl PlatformFactory for Slack {
     fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel> {
         let (section, credentials) = expanded_section(input.section, &TOKENS, &TOKENS.map(|(key, _)| key))?;
         let section: SlackSection = toml::Value::Table(section).try_into()?;
-        let mut config = SlackConfig::new(section.app_token, section.bot_token);
+        let mut config = SlackConfig::new(section.app_token, section.bot_token, input.on_error);
         if let Some(base) = section.api_base {
             // 在这里按键名拒绝；通道按自己的设置名检查其设置。
             ApiBase::of("apiBase", &base)?;
             config.api_base = base;
         }
         config.labels.clone_from(input.labels);
-        config.on_error = Some(input.on_error);
         config.proxy = input.proxy.clone();
         let channel = SlackChannel::new(config)?;
         Ok(BuiltChannel {
@@ -210,36 +208,24 @@ impl ImChannel for SlackChannel {
         SLACK
     }
 
-    async fn run(&self, inlet: Inlet, cancel: &CancellationToken) -> Result<(), ImError> {
+    async fn run(&self, inlet: Inlet) -> ImError {
         let mut backoff = Backoff::default();
         loop {
-            let connected = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Ok(()),
-                connected = self.connect() => connected?,
-            };
-            let (socket, me) = match connected {
-                Connection::Open(opened) => *opened,
-                Connection::Later(reason) => {
-                    report(self.config.on_error.as_ref(), &ImError::Transport(reason));
-                    if !backoff.wait(cancel).await {
-                        return Ok(());
+            match self.connect().await {
+                Ok((socket, me)) => {
+                    backoff = Backoff::default();
+                    // Slack 每隔几小时刷新连接；立即重连。
+                    if let Err(why) = self.receive(socket, &inlet, me).await {
+                        let lost = format!("slack: the Socket Mode connection was lost ({why}); opening it again");
+                        (self.config.on_error)(&ImError::Transport(lost));
                     }
-                    continue;
                 }
-            };
-            let why = match self.receive(socket, &inlet, me, cancel).await {
-                Ended::Cancelled => return Ok(()),
-                // Slack 每隔几小时刷新连接；立即重连。
-                Ended::Closed => None,
-                Ended::Lost(why) => Some(format!("was lost ({why})")),
-                Ended::Silent(silence) => Some(format!("was silent for {silence:?}")),
-            };
-            if let Some(why) = why {
-                let reconnecting = format!("slack: the Socket Mode connection {why}; opening it again");
-                report(self.config.on_error.as_ref(), &ImError::Transport(reconnecting));
+                Err(error @ ImError::Config(_)) => return error,
+                Err(error @ ImError::Transport(_)) => {
+                    (self.config.on_error)(&error);
+                    tokio::time::sleep(backoff.next()).await;
+                }
             }
-            backoff.reset();
         }
     }
 
@@ -421,10 +407,7 @@ impl SlackChannel {
                 Ok(answer) => answer,
                 Err(error) if page == 0 => return Err(error),
                 Err(error) => {
-                    report(
-                        self.config.on_error.as_ref(),
-                        &read_in_part(&mention.at, thread, &error.to_string()),
-                    );
+                    (self.config.on_error)(&read_in_part(&mention.at, thread, &error.to_string()));
                     return Ok(latest);
                 }
             };
@@ -438,10 +421,7 @@ impl SlackChannel {
             }
         }
         let longer = format!("it has more than {MAX_HISTORY_PAGES} pages of {HISTORY_PAGE_MESSAGES} messages");
-        report(
-            self.config.on_error.as_ref(),
-            &read_in_part(&mention.at, thread, &longer),
-        );
+        (self.config.on_error)(&read_in_part(&mention.at, thread, &longer));
         Ok(latest)
     }
 

@@ -2,6 +2,8 @@
 //! 经该代理用 `CONNECT`（RFC 9110，第 9.3.6 节）打开的隧道。`wss://` 的 TLS 在隧道内运行，
 //! 与平台端到端加密。环境中的代理是给 HTTP 客户端用的：没有自己的代理时，WebSocket 一如既往地直连。
 
+use std::time::Duration;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,9 +18,17 @@ use super::Socket;
 /// 代理对 `CONNECT` 回应的最大字节数：一个状态行加几个头部。
 const MAX_ANSWER_BYTES: usize = 8 * 1024;
 
-/// 打开 `url` 处的 WebSocket，`proxy` 把该地址路由到某个代理时经其隧道打开。错误是 tungstenite 的；
-/// 隧道没打开时是说明原因的 I/O 错误。时限由调用方控制。
-pub(super) async fn open_socket(url: &str, proxy: &Proxy) -> Result<(Socket, Response), Error> {
+/// 打开 `url` 处的 WebSocket，最多用 `limit`；`proxy` 把该地址路由到某个代理时经其隧道打开。
+/// 错误是 tungstenite 的；隧道没打开或超时时，是说明原因的 I/O 错误。
+pub(super) async fn open_socket(url: &str, proxy: &Proxy, limit: Duration) -> Result<Socket, Error> {
+    match tokio::time::timeout(limit, connected(url, proxy)).await {
+        Ok(opened) => opened.map(|(socket, _)| socket),
+        Err(_) => Err(not_opened(format!("it took longer than {limit:?}"))),
+    }
+}
+
+/// [`open_socket`]，不限时，连同平台对握手的回应。
+async fn connected(url: &str, proxy: &Proxy) -> Result<(Socket, Response), Error> {
     let request = url.into_client_request()?;
     let tunnel = match proxy {
         Proxy::Through(proxies) => tunnel_of(&request, proxies),
@@ -51,11 +61,11 @@ fn tunnel_of<'a>(request: &Request, proxies: &'a Proxies) -> Option<(&'a str, St
 /// 带凭据时随请求一起发送。
 async fn open_tunnel(proxy: &str, destination: &str) -> Result<TcpStream, Error> {
     // 已在检查配置时检查过；报错不引用 URL，因为其中可能有密码。
-    let proxy = reqwest::Url::parse(proxy).map_err(|error| no_tunnel(format!("invalid proxy: {error}")))?;
-    let host = proxy.host_str().ok_or_else(|| no_tunnel("the proxy has no host"))?;
+    let proxy = reqwest::Url::parse(proxy).map_err(|error| not_opened(format!("invalid proxy: {error}")))?;
+    let host = proxy.host_str().ok_or_else(|| not_opened("the proxy has no host"))?;
     let port = proxy
         .port_or_known_default()
-        .ok_or_else(|| no_tunnel("the proxy has no port"))?;
+        .ok_or_else(|| not_opened("the proxy has no port"))?;
     // socket 地址里的 IPv6 地址不带 URL 中的方括号。
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let mut stream = TcpStream::connect((host, port)).await?;
@@ -67,7 +77,7 @@ async fn open_tunnel(proxy: &str, destination: &str) -> Result<TcpStream, Error>
     stream.write_all(ask.as_bytes()).await?;
     let status = answer_status(&mut stream).await?;
     if !(200..300).contains(&status) {
-        return Err(no_tunnel(format!("the proxy refused the tunnel: HTTP {status}")));
+        return Err(not_opened(format!("the proxy refused the tunnel: HTTP {status}")));
     }
     Ok(stream)
 }
@@ -82,18 +92,18 @@ async fn answer_status(stream: &mut TcpStream) -> Result<u16, Error> {
             break end;
         }
         if answer.len() > MAX_ANSWER_BYTES {
-            return Err(no_tunnel(format!(
+            return Err(not_opened(format!(
                 "the proxy's answer to CONNECT is longer than {MAX_ANSWER_BYTES} bytes"
             )));
         }
         let read = stream.read(&mut chunk).await?;
         let Some(read) = chunk.get(..read).filter(|read| !read.is_empty()) else {
-            return Err(no_tunnel("the proxy closed the connection before answering CONNECT"));
+            return Err(not_opened("the proxy closed the connection before answering CONNECT"));
         };
         answer.extend_from_slice(read);
     };
     if end + 4 != answer.len() {
-        return Err(no_tunnel("the proxy sent more than its answer to CONNECT"));
+        return Err(not_opened("the proxy sent more than its answer to CONNECT"));
     }
     // `HTTP/1.1 200 Connection established`；不是文本或状态不是数字的回应不是 HTTP。
     let status = std::str::from_utf8(&answer)
@@ -101,7 +111,7 @@ async fn answer_status(stream: &mut TcpStream) -> Result<u16, Error> {
         .and_then(|text| text.strip_prefix("HTTP/1."))
         .and_then(|text| text.split(' ').nth(1))
         .and_then(|code| code.parse().ok());
-    status.ok_or_else(|| no_tunnel("the proxy's answer to CONNECT is not HTTP"))
+    status.ok_or_else(|| not_opened("the proxy's answer to CONNECT is not HTTP"))
 }
 
 /// `proxy` 带的用户名与密码，按 `Proxy-Authorization: Basic` 发送的形式：`user:password`，
@@ -141,13 +151,15 @@ fn unescaped(text: &str) -> Vec<u8> {
     decoded
 }
 
-/// 没打开的隧道，按 tungstenite 报告连接失败的方式报告。
-fn no_tunnel(reason: impl Into<String>) -> Error {
+/// 连接没打开的原因 `reason`，按 tungstenite 报告连接失败的方式报告。
+fn not_opened(reason: impl Into<String>) -> Error {
     tungstenite::Error::Io(std::io::Error::other(reason.into()))
 }
 
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpListener;
+
     use super::*;
 
     fn proxies(no_proxy: &[&str]) -> Proxies {
@@ -161,6 +173,18 @@ mod tests {
     fn tunnel(url: &str, proxies: &Proxies) -> Option<(String, String)> {
         let request = url.into_client_request().unwrap();
         tunnel_of(&request, proxies).map(|(proxy, destination)| (proxy.to_string(), destination))
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_does_not_open_in_time_is_given_up() {
+        // 系统替监听器接受连接，但没有人应答握手。
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/link", silent.local_addr().unwrap());
+
+        let opened = open_socket(&url, &Proxy::Direct, Duration::from_millis(50)).await;
+
+        let error = opened.err().unwrap().to_string();
+        assert!(error.contains("it took longer than 50ms"), "{error}");
     }
 
     #[test]

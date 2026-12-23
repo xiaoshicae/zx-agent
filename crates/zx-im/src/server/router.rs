@@ -83,7 +83,8 @@ pub(super) struct Router {
     shared: Arc<Shared>,
     /// 通道收到的内容，连同它的平台。
     inbound: mpsc::Receiver<(String, Inbound)>,
-    channel_tasks: JoinSet<(String, Result<(), ImError>)>,
+    /// 各通道的 [`ImChannel::run`](crate::ImChannel::run)：只在失败时结束。
+    channel_tasks: JoinSet<ImError>,
     retire_to: mpsc::Sender<Retire>,
     retired: mpsc::Receiver<Retire>,
     workers: HashMap<SessionKey, WorkerHandle>,
@@ -112,8 +113,8 @@ impl Router {
         let mut channel_tasks = JoinSet::new();
         for (platform, channel) in &channels {
             let inlet = Inlet::new(platform, events.clone(), Arc::clone(&shared.config.backlog));
-            let (platform, channel, stop) = (platform.clone(), Arc::clone(channel), shared.stop.clone());
-            channel_tasks.spawn(async move { (platform, channel.run(inlet, &stop).await) });
+            let channel = Arc::clone(channel);
+            channel_tasks.spawn(async move { channel.run(inlet).await });
         }
         let (retire_to, retired) = mpsc::channel(RETIRE_CAPACITY);
         Self {
@@ -148,24 +149,14 @@ impl Router {
                 Some(trigger) = self.triggered.recv() => self.trigger(trigger),
                 Some(opened) = self.openings.join_next() => self.opened(opened),
                 Some(retire) = self.retired.recv() => self.retire(&retire),
-                Some(ended) = self.channel_tasks.join_next() => self.channel_ended(ended)?,
+                Some(failed) = self.channel_tasks.join_next() => {
+                    let panicked = |error| ImError::Transport(format!("a channel task failed: {error}"));
+                    return Err(failed.unwrap_or_else(panicked));
+                }
                 Some(ended) = self.tasks.join_next_with_id() => self.note_ended("conversation", ended),
                 Some(ended) = self.refusals.join_next_with_id() => self.note_ended("reply", ended),
             }
         }
-    }
-
-    /// 某个通道的任务结束了：除非服务端正在停止，否则是错误。
-    fn channel_ended(&self, ended: Result<(String, Result<(), ImError>), JoinError>) -> Result<(), ImError> {
-        let (platform, result) =
-            ended.map_err(|error| ImError::Transport(format!("a channel task failed: {error}")))?;
-        result?;
-        if self.shared.stop.is_cancelled() {
-            return Ok(());
-        }
-        Err(ImError::Transport(format!(
-            "the {platform} channel stopped while the server was running"
-        )))
     }
 
     /// 忘掉一个已结束的 `what` 类任务；失败会针对它的对话报告（如果有对话的话）。
@@ -401,19 +392,16 @@ impl Router {
         // 尚未开始的触发随停机丢失：宿主之后的触发立即失败，正在开启的线程也放弃。
         self.triggered.close();
         self.openings.shutdown().await;
-        // 接收端关闭后，等待中的发送方会立即失败，所以没有 worker 能拖住停机。通道则改为读到结束。
+        // 不再接收。已转交而没有路由的内容也不再处理：每条消息留在 backlog 中等下次启动，
+        // 点击会发现它的审批已结束。
+        self.channel_tasks.shutdown().await;
+        // 接收端关闭后，等待中的发送方会立即失败，所以没有 worker 能拖住停机。
         self.retired.close();
-        // 停机期间通道转交的内容不再路由：每条消息留在 backlog 中等下次启动，
-        // 点击会发现它的审批已结束。通道被取消后就不再发送，随后它们的任务丢弃发送端，
-        // 从而结束这个循环；继续读取意味着期间没有通道会因缓冲满而等待。
-        while self.inbound.recv().await.is_some() {}
         // 没有了收件箱，worker 在其运行停止、发完消息后结束。
         self.workers.clear();
         while let Some(ended) = self.tasks.join_next_with_id().await {
             self.note_ended("conversation", ended);
         }
-        // 通道在连接关闭时可能报告错误；不管怎样服务端都在停止。
-        while self.channel_tasks.join_next().await.is_some() {}
         while let Some(ended) = self.refusals.join_next_with_id().await {
             self.note_ended("reply", ended);
         }

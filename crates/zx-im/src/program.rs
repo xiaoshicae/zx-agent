@@ -525,8 +525,8 @@ mod tests {
             &self.0
         }
 
-        async fn run(&self, _inlet: Inlet, _cancel: &CancellationToken) -> Result<(), ImError> {
-            Ok(())
+        async fn run(&self, _inlet: Inlet) -> ImError {
+            std::future::pending().await
         }
 
         async fn send(&self, _to: &Destination, _message: &Post) -> Result<MessageRef, ImError> {

@@ -9,13 +9,12 @@ use futures::SinkExt;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::handshake::client::Response;
 use tokio_tungstenite::tungstenite::{self, Message};
-use tokio_util::sync::CancellationToken;
-use zx_util::random::random_u64;
 
 use super::FeishuChannel;
 use super::frame::Frame;
-use crate::platform::{Connection, Ended, Keepalive, MAX_INTERVAL, Socket, keep, next_message, open_socket, report};
+use crate::platform::{Keepalive, MAX_INTERVAL, Socket, next_message, open_socket};
 use crate::{ImError, Inlet};
 
 /// 长连接所有错误的前缀。
@@ -82,45 +81,31 @@ impl ClientConfig {
 }
 
 /// 值得重试的失败：[`PREFIX`] 后接 `reason`。
-fn later(reason: impl Display) -> Connection<Link> {
-    Connection::Later(format!("{PREFIX}: {reason}"))
+fn failed(reason: impl Display) -> ImError {
+    ImError::Transport(format!("{PREFIX}: {reason}"))
 }
 
-/// 一个已打开的长连接，以及收帧期间它保存的内容。
-pub(super) struct Link {
-    socket: Socket,
-    /// 地址中的 `service_id`，ping 会携带它。
-    service: i32,
-    fragments: Fragments,
-    /// 第一次 ping 立即发出；静默超过两倍 ping
-    /// 间隔再加一点余量就算连接已断（`ws/client_session.go`）。
-    keepalive: Keepalive,
-}
-
-impl Link {
-    fn new(socket: Socket, service: i32, ping_interval: Duration) -> Self {
-        Self {
-            socket,
-            service,
-            fragments: Fragments::default(),
-            keepalive: Keepalive::new(ping_interval),
-        }
+/// 平台以 `response` 拒绝了握手：表示应用不允许连接或连接数过多时是配置错误。
+fn refused(response: &Response) -> ImError {
+    let status = response.status();
+    // 不是文本的错误码等于没有。
+    let auth = response
+        .headers()
+        .get("Handshake-Autherrcode")
+        .and_then(|value| value.to_str().ok());
+    let too_many = status.as_u16() == 514 && auth == Some(EXCEED_CONN_LIMIT);
+    if status != StatusCode::FORBIDDEN && !too_many {
+        return failed(format!("handshake refused, HTTP {status}"));
     }
-}
-
-/// 服务端的帧携带的内容。
-enum Received {
-    /// pong 中的设置。
-    Settings(Value),
-    /// 一个事件，或事件的一个分片。
-    Event(Frame),
-    /// 服务端的 ping、空的 pong，以及 Go SDK 丢弃的 `card` 帧：卡片点击作为事件到达。
-    Other,
+    ImError::Config(format!(
+        "{PREFIX} refused: HTTP {status}, auth code {}",
+        auth.unwrap_or("none")
+    ))
 }
 
 impl FeishuChannel {
-    /// 请求长连接的地址并打开它。返回的错误是重试也无法修复的失败。
-    pub(super) async fn connect(&self, config: &mut ClientConfig) -> Result<Connection<Link>, ImError> {
+    /// 请求长连接的地址并打开它；连同地址中的 `service_id` 一起返回，ping 会携带它。
+    pub(super) async fn connect(&self, config: &mut ClientConfig) -> Result<(Socket, i32), ImError> {
         let url = self.api_base.at(ENDPOINT_PATH, &[]);
         let body = json!({
             "AppID": self.config.app_id,
@@ -129,18 +114,18 @@ impl FeishuChannel {
         });
         // 按 Go SDK 的 `fetchEndpoint` 的方式发送 `locale`（`ws/client_transport.go`）；
         // 它决定回应中 `msg` 的语言，而 `msg` 最终会出现在报错里。
-        let response = match self.http.post(url).header("locale", "zh").json(&body).send().await {
-            Ok(response) if response.status() == StatusCode::OK => response,
-            Ok(response) => return Ok(later(format!("HTTP {}", response.status()))),
-            Err(error) => return Ok(later(error)),
-        };
-        let answer = match response.json::<Value>().await {
-            Ok(answer) => answer,
-            Err(error) => return Ok(later(format!("the answer is not JSON: {error}"))),
-        };
+        let request = self.http.post(url).header("locale", "zh").json(&body);
+        let response = request.send().await.map_err(failed)?;
+        if response.status() != StatusCode::OK {
+            return Err(failed(format!("HTTP {}", response.status())));
+        }
+        let answer: Value = response
+            .json()
+            .await
+            .map_err(|error| failed(format!("the answer is not JSON: {error}")))?;
         match answer["code"].as_i64() {
             Some(0) => {}
-            Some(code) if RETRY_CODES.contains(&code) => return Ok(later(format!("code {code}, retrying"))),
+            Some(code) if RETRY_CODES.contains(&code) => return Err(failed(format!("code {code}, retrying"))),
             code => {
                 let detail = answer["msg"].as_str().unwrap_or("no message");
                 let code = code.map_or_else(|| "none".to_string(), |code| code.to_string());
@@ -148,110 +133,67 @@ impl FeishuChannel {
             }
         }
         // 地址里带有票据：只使用，从不显示。
-        let Some(address) = answer["data"]["URL"].as_str() else {
-            return Ok(later("no address in the answer"));
-        };
+        let address = answer["data"]["URL"]
+            .as_str()
+            .ok_or_else(|| failed("no address in the answer"))?;
         config.update(&answer["data"]["ClientConfig"]);
-        self.open_socket(address, config.ping_interval).await
-    }
-
-    /// 打开 `address` 处的 WebSocket，之后每隔 `ping_interval` ping 一次。
-    /// 平台表示应用不允许连接或连接数过多时，握手被拒是配置错误。
-    async fn open_socket(&self, address: &str, ping_interval: Duration) -> Result<Connection<Link>, ImError> {
-        let service = service_id(address);
-        match tokio::time::timeout(self.config.request_timeout, open_socket(address, &self.config.proxy)).await {
-            Ok(Ok((socket, _))) => Ok(Connection::Open(Box::new(Link::new(socket, service, ping_interval)))),
-            Ok(Err(tungstenite::Error::Http(response))) => {
-                let status = response.status();
-                // 不是文本的错误码等于没有。
-                let auth = response
-                    .headers()
-                    .get("Handshake-Autherrcode")
-                    .and_then(|value| value.to_str().ok());
-                if status == StatusCode::FORBIDDEN || (status.as_u16() == 514 && auth == Some(EXCEED_CONN_LIMIT)) {
-                    Err(ImError::Config(format!(
-                        "{PREFIX} refused: HTTP {status}, auth code {}",
-                        auth.unwrap_or("none")
-                    )))
-                } else {
-                    Ok(later(format!("handshake refused, HTTP {status}")))
-                }
-            }
-            Ok(Err(error)) => Ok(later(format!("cannot connect: {error}"))),
-            Err(_) => Ok(later(format!(
-                "connecting took longer than {:?}",
-                self.config.request_timeout
-            ))),
+        match open_socket(address, &self.config.proxy, self.config.request_timeout).await {
+            Ok(socket) => Ok((socket, service_id(address))),
+            Err(tungstenite::Error::Http(response)) => Err(refused(&response)),
+            Err(error) => Err(failed(format!("cannot connect: {error}"))),
         }
     }
 
-    /// 在一个连接上接收，直到它结束。
+    /// 在地址带 `service` 的一个长连接上接收，直到飞书关闭它；`Err` 说明连接为什么断了。
     pub(super) async fn receive(
         &self,
-        mut link: Link,
+        mut socket: Socket,
+        service: i32,
         config: &mut ClientConfig,
         inlet: &Inlet,
-        cancel: &CancellationToken,
-    ) -> Ended {
-        let ping_frame = Message::binary(ping(link.service).encode());
+    ) -> Result<(), String> {
+        let mut fragments = Fragments::default();
+        // 第一次 ping 立即发出；静默超过两倍 ping 间隔再加一点余量就算连接已断（`ws/client_session.go`）。
+        let mut keepalive = Keepalive::new(config.ping_interval);
+        let ping = Message::binary(ping(service).encode());
         loop {
-            let bytes = match next_message(&mut link.socket, &mut link.keepalive, &ping_frame, cancel).await {
-                Ok(Message::Binary(bytes)) => bytes,
+            let bytes = match next_message(&mut socket, &mut keepalive, &ping).await? {
+                Message::Binary(bytes) => bytes,
                 // Go SDK 只读二进制消息；其他消息仍表明连接存活。
-                Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
-                Ok(Message::Close(_)) => return Ended::Closed,
-                Err(ended) => return ended,
+                Message::Text(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+                Message::Close(_) => return Ok(()),
             };
-            let frame = match Frame::decode(&bytes) {
+            let mut frame = match Frame::decode(&bytes) {
                 Ok(frame) => frame,
                 Err(error) => {
-                    report(
-                        self.config.on_error.as_ref(),
-                        &ImError::Transport(format!("{PREFIX}: {error}")),
-                    );
+                    (self.config.on_error)(&failed(error));
                     continue;
                 }
             };
-            match received(frame) {
-                Received::Settings(settings) => {
-                    config.update(&settings);
-                    // 新的间隔从上一次 ping 算起，而不是在旧间隔结束之后。
-                    link.keepalive.interval = config.ping_interval;
-                }
-                Received::Event(frame) => {
-                    if let Err(ended) = self.deliver(&mut link, frame, inlet).await {
-                        return ended;
+            match (frame.method, frame.header("type")) {
+                // 没有设置的空 pong，以及读不出的设置，都不改变当前设置。
+                (CONTROL, Some("pong")) => {
+                    if let Ok(settings) = serde_json::from_slice(&frame.payload) {
+                        config.update(&settings);
+                        keepalive.interval = config.ping_interval;
                     }
                 }
-                Received::Other => {}
+                (DATA, Some("event")) => {
+                    // 取出来，这样保存分片、投递完整消息时都不用复制。
+                    let payload = std::mem::take(&mut frame.payload);
+                    let Some(payload) = fragments.add(&frame, payload, Instant::now()) else {
+                        continue;
+                    };
+                    let acknowledge = socket.send(Message::binary(acknowledge(frame).encode()));
+                    inlet
+                        .deliver(self.events(&payload), &self.config.on_error, acknowledge)
+                        .await
+                        .map_err(|error| format!("cannot acknowledge a delivery: {error}"))?;
+                }
+                // 服务端的 ping，以及 Go SDK 丢弃的 `card` 帧：卡片点击作为事件到达。
+                _ => {}
             }
         }
-    }
-
-    /// 事件帧的消息完整后，存入其中的消息、确认这一帧并转交其中的事件。`Err` 说明连接是怎样结束的。
-    async fn deliver(&self, link: &mut Link, mut frame: Frame, inlet: &Inlet) -> Result<(), Ended> {
-        // 取出来，这样保存分片、投递完整消息时都不用复制。
-        let payload = std::mem::take(&mut frame.payload);
-        let Some(payload) = link.fragments.add(&frame, payload, Instant::now()) else {
-            return Ok(());
-        };
-        let delivery = keep(inlet, self.events(&payload), self.config.on_error.as_ref()).await;
-        // 在处理任何内容之前确认：飞书会重新投递没有及时确认的内容。
-        let acknowledgement = link.socket.send(Message::binary(acknowledge(frame).encode()));
-        delivery.finish(inlet, acknowledgement).await
-    }
-}
-
-/// `frame` 携带的内容。
-fn received(frame: Frame) -> Received {
-    match (frame.method, frame.header("type")) {
-        (CONTROL, Some("pong")) if !frame.payload.is_empty() => match serde_json::from_slice(&frame.payload) {
-            Ok(settings) => Received::Settings(settings),
-            // 读不出的设置不改变当前设置，与空 pong 一样。
-            Err(_) => Received::Other,
-        },
-        (DATA, Some("event")) => Received::Event(frame),
-        _ => Received::Other,
     }
 }
 
@@ -282,15 +224,6 @@ fn service_id(address: &str) -> i32 {
         .find_map(|pair| pair.strip_prefix("service_id="))
         .and_then(|value| value.parse().ok())
         .unwrap_or(0)
-}
-
-/// 小于 `nonce` 的随机等待。
-pub(super) fn jitter(nonce: Duration) -> Duration {
-    let millis = u64::try_from(nonce.as_millis()).unwrap_or(u64::MAX);
-    if millis == 0 {
-        return Duration::ZERO;
-    }
-    Duration::from_millis(random_u64() % millis)
 }
 
 /// 拆分到多帧的消息的分片，按 `message_id` 存放。
@@ -447,13 +380,5 @@ mod tests {
         assert_eq!(config.reconnect, Some(Duration::from_secs(7)));
         config.update(&json!({"PingInterval": 1_000_000}));
         assert_eq!(config.ping_interval, MAX_INTERVAL);
-    }
-
-    #[test]
-    fn jitter_stays_below_the_nonce() {
-        assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
-        for _ in 0..100 {
-            assert!(jitter(Duration::from_millis(5)) < Duration::from_millis(5));
-        }
     }
 }

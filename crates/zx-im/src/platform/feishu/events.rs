@@ -6,7 +6,6 @@ use zx_util::sync::lock;
 
 use super::FeishuChannel;
 use super::connection::PREFIX;
-use crate::platform::report;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImError, ImageRef, Inbound,
     MessageId, Received, SenderKind, ThreadId, UserId,
@@ -19,10 +18,8 @@ impl FeishuChannel {
         let value: Value = match serde_json::from_slice(payload) {
             Ok(value) => value,
             Err(error) => {
-                report(
-                    self.config.on_error.as_ref(),
-                    &ImError::Transport(format!("{PREFIX}: an event is not JSON: {error}")),
-                );
+                let unreadable = format!("{PREFIX}: an event is not JSON: {error}");
+                (self.config.on_error)(&ImError::Transport(unreadable));
                 return Vec::new();
             }
         };

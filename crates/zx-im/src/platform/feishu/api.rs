@@ -188,7 +188,7 @@ impl FeishuChannel {
             if limited {
                 let what = format!("feishu {path}");
                 let wait = waits
-                    .next(asked, &what, self.config.on_error.as_ref())
+                    .next(asked, &what, &self.config.on_error)
                     .map_err(|why| CallError::Failed(ImError::Transport(format!("{what}: {why}"))))?;
                 tokio::time::sleep(wait).await;
                 continue;

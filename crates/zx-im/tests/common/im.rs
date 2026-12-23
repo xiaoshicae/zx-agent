@@ -7,18 +7,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 use zx_im::{
-    Addressee, Backlog, ChatId, Destination, ImChannel, ImError, Inbound, Inlet, Kept, MemoryBacklog, MessageId,
-    MessageKey, Said, ThreadId, UserId,
+    Addressee, Backlog, ChatId, Destination, ErrorReport, ImChannel, ImError, Inbound, Inlet, Kept, MemoryBacklog,
+    MessageId, MessageKey, Said, ThreadId, UserId,
 };
 
 /// 运行中的通道：它转交的内容，以及如何停止它。
 pub(crate) struct Running {
     inbound: mpsc::Receiver<(String, Inbound)>,
     wait: Duration,
-    cancel: CancellationToken,
-    task: JoinHandle<Result<(), ImError>>,
+    task: JoinHandle<ImError>,
 }
 
 /// 在单独的任务里运行 `channel`，把它的消息存进它自己的 backlog；`next` 等每个事件最多 `wait`。
@@ -33,16 +31,9 @@ pub(crate) fn run_channel_with<C: ImChannel + ?Sized + 'static>(
     wait: Duration,
 ) -> Running {
     let (sender, inbound) = mpsc::channel(16);
-    let cancel = CancellationToken::new();
-    let stop = cancel.clone();
     let inlet = Inlet::new(channel.platform(), sender, backlog);
-    let task = tokio::spawn(async move { channel.run(inlet, &stop).await });
-    Running {
-        inbound,
-        wait,
-        cancel,
-        task,
-    }
+    let task = tokio::spawn(async move { channel.run(inlet).await });
+    Running { inbound, wait, task }
 }
 
 impl Running {
@@ -60,16 +51,22 @@ impl Running {
         self.inbound.try_recv().is_err()
     }
 
-    /// 取消通道，返回它的运行如何结束。
-    pub(crate) async fn stop(self) -> Result<(), ImError> {
-        self.cancel.cancel();
-        self.ended().await
+    /// 像服务停止时那样丢弃通道的运行，等到它已放下手里的一切。
+    pub(crate) async fn stop(self) {
+        self.task.abort();
+        let ended = self.task.await;
+        assert!(ended.is_err_and(|error| error.is_cancelled()), "the channel had ended");
     }
 
-    /// 对自行停止的通道，返回它的运行如何结束。
-    pub(crate) async fn ended(self) -> Result<(), ImError> {
+    /// 对自行停止的通道，返回它停止的原因。
+    pub(crate) async fn ended(self) -> ImError {
         self.task.await.unwrap()
     }
+}
+
+/// 供不检查报告的测试使用：把通道报告的错误写进测试的输出。
+pub(crate) fn printed() -> ErrorReport {
+    Arc::new(|error: &ImError| eprintln!("the channel reported: {error}"))
 }
 
 /// 所在卷拒绝一切写入的 backlog。
