@@ -27,7 +27,7 @@ use zx_util::stdio::eprint_line;
 
 use self::shown::{result_content, text_content};
 use super::tool_kind;
-use crate::render::{call_label, visible};
+use crate::render::call_label;
 
 /// agent 只能发给声明过的客户端的会话更新，以及这个客户端是否声明过。
 #[derive(Clone, Copy, Debug, Default)]
@@ -308,7 +308,7 @@ impl Updates {
                 Notice::new(severity, title).description(description.to_string()),
             ));
         } else {
-            eprint_line(&format!("[acp] {}: {}", visible(&title), visible(description)));
+            eprint_line(&format!("[acp] {title}: {description}"));
         }
     }
 

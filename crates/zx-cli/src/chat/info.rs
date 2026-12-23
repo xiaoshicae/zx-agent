@@ -7,7 +7,7 @@ use zx_core::transcript::{ListedTranscript, Transcript};
 use super::output::{self, Output, Totals};
 use super::term::Tone;
 use super::{APPROVAL_MENU, Conversation, QUIT_INTERRUPT_WINDOW};
-use crate::render::{local_time, visible};
+use crate::render::local_time;
 
 /// `prefix` 之后的 `model= · agent= · session= · cwd=`，用于启动横幅与 `/status`。
 fn about_line(prefix: &str, model: &str, conversation: &Conversation) -> String {
@@ -16,11 +16,9 @@ fn about_line(prefix: &str, model: &str, conversation: &Conversation) -> String 
         .as_deref()
         .map_or_else(|| "memory".to_string(), |path| path.display().to_string());
     format!(
-        "{prefix} model={} · agent={} · session={} · cwd={}",
-        visible(model),
-        visible(conversation.agent.name()),
-        visible(&session),
-        visible(&conversation.session.cwd().display().to_string())
+        "{prefix} model={model} · agent={} · session={session} · cwd={}",
+        conversation.agent.name(),
+        conversation.session.cwd().display()
     )
 }
 
@@ -50,10 +48,7 @@ pub(super) fn banner(output: &mut Output, model: &str, conversation: &Conversati
     let commands = commands_part(tools, agent.auto_approve_commands(), agent.isolates_commands());
     output.line(
         Tone::Dim,
-        &format!(
-            "[chat] tools={}{commands} · /help for commands",
-            visible(&tools.join(","))
-        ),
+        &format!("[chat] tools={}{commands} · /help for commands", tools.join(",")),
     );
     Ok(())
 }
@@ -67,7 +62,7 @@ fn commands_part(tools: &[String], auto_approved: Option<&[String]>, isolated: b
     }
     let asks = match auto_approved {
         Some([]) => "every bash command asks first".to_string(),
-        Some(prefixes) => format!("bash asks first, except {}", visible(&prefixes.join(", "))),
+        Some(prefixes) => format!("bash asks first, except {}", prefixes.join(", ")),
         None => "bash runs without asking".to_string(),
     };
     let place = if isolated {

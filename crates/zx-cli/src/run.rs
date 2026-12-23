@@ -15,13 +15,13 @@ use zx_app::{Application, Approvals, SessionPlace};
 use zx_core::events::{RunOutcome, RunReport};
 use zx_core::input::Input;
 use zx_core::{Run, Session};
-use zx_util::stdio::{eprint_line, print_line};
+use zx_util::stdio::{eprint_line, print_line, visible};
 use zx_util::text::amount;
 
 use crate::application::{connect, open_or_create};
 use crate::cli::{OutputMode, RunArgs};
 use crate::process::{EXIT_DENIED, cancel_on_signals, exit_code, print_event, with_telemetry};
-use crate::render::{progress_line, visible};
+use crate::render::progress_line;
 use crate::session_file;
 
 /// 运行一个任务并返回其退出码。`Err` 是运行开始前发现的配置问题。
@@ -154,10 +154,7 @@ fn run_traces(telemetry: &Telemetry) -> TraceHook {
         }
         Ok(None) => telemetry.hook(),
         Err(error) => {
-            eprint_line(&format!(
-                "[otel] {}; the run starts a trace of its own",
-                visible(&format!("{error:#}"))
-            ));
+            eprint_line(&format!("[otel] {error:#}; the run starts a trace of its own"));
             telemetry.hook()
         }
     }
@@ -173,7 +170,7 @@ async fn build_session(app: &Application, file: Option<&Path>) -> Result<Session
     let agent = app.build(Builtin::Unattended.name(), app.model(), &place, Approvals::Nobody)?;
     // 在运行之前输出，就像应用连接时输出它的提示一样。
     for notice in agent.notices() {
-        eprint_line(&visible(notice));
+        eprint_line(notice);
     }
     open_or_create(&agent, held.as_deref()).await
 }
@@ -211,7 +208,7 @@ fn print_report(report: &RunReport, output: OutputMode, file: Option<&Path>) {
             let error = report
                 .error
                 .as_deref()
-                .map(|error| format!(" error={}", visible(error)))
+                .map(|error| format!(" error={error}"))
                 .unwrap_or_default();
             let denied = match report.denied_calls {
                 0 => String::new(),

@@ -11,7 +11,6 @@ use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_util::stdio::{eprint_line, print_line};
 
 use crate::cli::OutputMode;
-use crate::render::visible;
 
 /// 退出码，让调度器不必解析输出就能作出反应。
 pub(crate) const EXIT_COMPLETED: u8 = 0;
@@ -88,8 +87,7 @@ where
     })
     .await?;
     if let Err(error) = exported {
-        // 错误中会引用收集器的回答。
-        eprint_line(&visible(&format!("[otel] {error:#}")));
+        eprint_line(&format!("[otel] {error:#}"));
     }
     code
 }

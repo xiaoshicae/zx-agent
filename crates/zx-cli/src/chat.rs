@@ -40,7 +40,6 @@ use self::turn::drive;
 use crate::application::{connect, open_or_create, open_session};
 use crate::cli::ChatArgs;
 use crate::process::{EXIT_CANCELLED, EXIT_COMPLETED, EXIT_ERROR, with_telemetry};
-use crate::render::visible;
 
 /// 空闲时在这段时间内第二次按 Ctrl+C 则退出。
 const QUIT_INTERRUPT_WINDOW: Duration = Duration::from_secs(2);
@@ -156,7 +155,7 @@ impl TerminalInput {
         match line.context("cannot read terminal input")? {
             Line::Text(text) => Ok(Some(text)),
             Line::Rejected(reason) => {
-                output.line(Tone::Warn, &format!("[chat] input rejected: {}", visible(&reason)));
+                output.line(Tone::Warn, &format!("[chat] input rejected: {reason}"));
                 Ok(None)
             }
         }
@@ -219,7 +218,7 @@ impl Repl {
                 self.ended(cancelled)
             }
             Command::New => Flow::New,
-            Command::Model(None) => self.say(Tone::Dim, &format!("[chat] model={}", visible(&self.model))),
+            Command::Model(None) => self.say(Tone::Dim, &format!("[chat] model={}", self.model)),
             Command::Model(Some(next)) => self.set_model(next)?,
             Command::Reasoning(None) => self.say(
                 Tone::Dim,
@@ -235,7 +234,7 @@ impl Repl {
                 help(&mut self.output);
                 Flow::Continue
             }
-            Command::Invalid(message) => self.say(Tone::Warn, &format!("[chat] {}", visible(&message))),
+            Command::Invalid(message) => self.say(Tone::Warn, &format!("[chat] {message}")),
             Command::Empty => Flow::Continue,
         })
     }
@@ -271,7 +270,7 @@ impl Repl {
                         &format!(
                             "[chat] discarded {} steering input(s) the model had not read: {}",
                             unread.len(),
-                            visible(&unread.join(" / "))
+                            unread.join(" / ")
                         ),
                     );
                 }
@@ -299,7 +298,7 @@ impl Repl {
         let Conversation { agent, session, .. } = &self.conversation;
         session.set_model(Arc::clone(agent.provider()), next.clone())?;
         self.model = next;
-        Ok(self.say(Tone::Dim, &format!("[chat] model={}", visible(&self.model))))
+        Ok(self.say(Tone::Dim, &format!("[chat] model={}", self.model)))
     }
 
     /// 带级别的 /reasoning；没有指明级别时给出警告。
@@ -313,7 +312,7 @@ impl Repl {
                     &format!("[chat] reasoning={}", reasoning_name(self.reasoning)),
                 ))
             }
-            Err(message) => Ok(self.say(Tone::Warn, &format!("[chat] {}", visible(&message)))),
+            Err(message) => Ok(self.say(Tone::Warn, &format!("[chat] {message}"))),
         }
     }
 
@@ -333,13 +332,10 @@ impl Repl {
                 self.output.totals = Totals::default();
                 self.say(Tone::Dim, &format!("[chat] new conversation{file}"))
             }
-            Err(error) => {
-                let error = visible(&format!("{error:#}"));
-                self.say(
-                    Tone::Error,
-                    &format!("[chat] cannot create a new conversation: {error}"),
-                )
-            }
+            Err(error) => self.say(
+                Tone::Error,
+                &format!("[chat] cannot create a new conversation: {error:#}"),
+            ),
         }
     }
 
@@ -354,9 +350,8 @@ impl Repl {
                 next
             }
             Err(error) => {
-                let error = visible(&format!("{error:#}"));
                 self.output
-                    .line(Tone::Error, &format!("[chat] cannot open the session again: {error}"));
+                    .line(Tone::Error, &format!("[chat] cannot open the session again: {error:#}"));
                 Flow::Exit(EXIT_ERROR)
             }
         }

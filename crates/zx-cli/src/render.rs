@@ -1,10 +1,10 @@
-//! 供终端、日志或客户端使用的关于调用、事件与会话的文字，由 run、chat、acp 与会话列表共用。名字、
-//! 参数与错误来自模型、工具与服务器，所以这里输出的任何内容都不能操控终端。
+//! 供终端、日志或客户端使用的关于调用、事件与会话的文字，由 run、chat、acp 与会话列表共用。
 
 use serde_json::Value;
 use zx_ai::{AssistantMessage, Message, StopReason};
 use zx_app::builtin::tools::{EDIT_FILE, PATCH_DETAIL, WRITE_FILE};
 use zx_core::events::{EventKind, Interruption};
+use zx_util::stdio::visible;
 use zx_util::text::clip;
 
 /// 审批中内联显示的参数字符串的字符数；更长或多行的字符串改为缩进的块。
@@ -82,13 +82,13 @@ fn describe_value(path: &str, value: &Value, lines: &mut Vec<String>) {
             let total = text.lines().count();
             lines.push(format!("{path} ({total} line(s)):"));
             for line in text.lines().take(BLOCK_LINES) {
-                lines.push(format!("    {}", visible(line)));
+                lines.push(format!("    {line}"));
             }
             if total > BLOCK_LINES {
                 lines.push(format!("    … {} more line(s) not shown", total - BLOCK_LINES));
             }
         }
-        Value::String(text) => lines.push(format!("{path}: {}", visible(text))),
+        Value::String(text) => lines.push(format!("{path}: {text}")),
         Value::Array(items) if items.is_empty() => lines.push(format!("{path}: []")),
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
@@ -130,7 +130,7 @@ fn answer_end_line(message: &AssistantMessage) -> Option<(Severity, String)> {
     if let Some(error) = &message.error_message {
         Some((
             Severity::Error,
-            format!("[model] {}: {}", message.stop_reason.name(), visible(error)),
+            format!("[model] {}: {error}", message.stop_reason.name()),
         ))
     } else if message.stop_reason == StopReason::Length {
         Some((
@@ -145,9 +145,8 @@ fn answer_end_line(message: &AssistantMessage) -> Option<(Severity, String)> {
     }
 }
 
-/// 文本输出中 `event` 对应的 stderr 行，附其严重程度，由 `run` 与 chat 共用。名字、
-/// 参数与错误来自模型、服务器或钩子，所以要转义。回答的文本由各调用方自己显示，这里只说明它的异常结束。
-#[expect(clippy::too_many_lines, reason = "one arm per event variant")]
+/// 文本输出中 `event` 对应的 stderr 行，附其严重程度，由 `run` 与 chat 共用。回答的文本由各调用方自己显示，
+/// 这里只说明它的异常结束。
 pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
     let line = match event {
         EventKind::MessageEnd {
@@ -157,10 +156,9 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
         EventKind::ToolExecutionStart { tool_name, args, .. } => {
             (Severity::Info, format!("[tool] {}", call_label(tool_name, args)))
         }
-        EventKind::ToolExecutionUpdate { tool_name, content, .. } => (
-            Severity::Info,
-            format!("[tool] {}: {}", visible(tool_name), visible(content)),
-        ),
+        EventKind::ToolExecutionUpdate { tool_name, content, .. } => {
+            (Severity::Info, format!("[tool] {tool_name}: {content}"))
+        }
         EventKind::ToolExecutionEnd {
             tool_name,
             is_error,
@@ -169,10 +167,7 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
         } => {
             let status = if *is_error { "error" } else { "ok" };
             let duration = duration_ms.map(|ms| format!(" {ms}ms")).unwrap_or_default();
-            (
-                Severity::Info,
-                format!("[tool] {} -> {status}{duration}", visible(tool_name)),
-            )
+            (Severity::Info, format!("[tool] {tool_name} -> {status}{duration}"))
         }
         // 失败的回答刚刚说明了错误（[`answer_end_line`]）：重试与溢出都不重复它。
         EventKind::RetryScheduled {
@@ -197,7 +192,7 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
             Severity::Info,
             format!("[compact] {input_bytes} -> {output_bytes} context bytes"),
         ),
-        EventKind::CompactionFailed { error, .. } => (Severity::Error, format!("[compact] {}", visible(error))),
+        EventKind::CompactionFailed { error, .. } => (Severity::Error, format!("[compact] {error}")),
         EventKind::ToolCallRecovered {
             tool_call_id,
             tool_name,
@@ -205,17 +200,13 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
         } => (
             Severity::Warn,
             format!(
-                "[recover] {} {}: {}",
-                visible(tool_name),
-                visible(tool_call_id),
+                "[recover] {tool_name} {tool_call_id}: {}",
                 describe_interruption(*state)
             ),
         ),
         // 错误中指明钩子与阶段："<hook> after_tool failed: <reason>"。
-        EventKind::HookFailed { error, .. } => (Severity::Error, format!("[hook] {}", visible(error))),
-        EventKind::CustomEntry { custom_type, .. } => {
-            (Severity::Info, format!("[extension] recorded {}", visible(custom_type)))
-        }
+        EventKind::HookFailed { error, .. } => (Severity::Error, format!("[hook] {error}")),
+        EventKind::CustomEntry { custom_type, .. } => (Severity::Info, format!("[extension] recorded {custom_type}")),
         EventKind::RunStart { .. }
         | EventKind::RunEnd { .. }
         | EventKind::AttemptStart { .. }
@@ -273,21 +264,6 @@ pub(crate) fn preview_text(text: &str) -> String {
     visible(&shown)
 }
 
-/// 转义控制字符（包括双向覆盖字符），让来自模型、工具或服务器的文本无法操控终端。
-pub(crate) fn visible(text: &str) -> String {
-    let mut visible = String::with_capacity(text.len());
-    for c in text.chars() {
-        if (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        {
-            visible.extend(c.escape_debug());
-        } else {
-            visible.push(c);
-        }
-    }
-    visible
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -310,16 +286,6 @@ mod tests {
             .map(|c| if c.is_ascii_digit() { '0' } else { c })
             .collect();
         assert_eq!(shape, "0000-00-00 00:00", "{shown}");
-    }
-
-    #[test]
-    fn escapes_terminal_controls_and_bidi_markers_but_preserves_normal_unicode() {
-        let text = visible("你好\n\t\u{1b}[2J\r\u{202e}cmd");
-        assert!(text.starts_with("你好\n\t"));
-        assert!(text.contains("\\u{1b}"));
-        assert!(text.contains("\\r"));
-        assert!(text.contains("\\u{202e}"));
-        assert!(!text.contains('\u{1b}'));
     }
 
     #[test]
@@ -394,8 +360,8 @@ mod tests {
             ["content (2 line(s)):", "    one", "    two"]
         );
         assert_eq!(
-            describe_arguments(&json!({"path": "a.rs", "edits": [{"oldText": "x", "newText": "y\u{1b}"}]})),
-            ["edits[0].oldText: x", "edits[0].newText: y\\u{1b}"]
+            describe_arguments(&json!({"path": "a.rs", "edits": [{"oldText": "x", "newText": "y"}]})),
+            ["edits[0].oldText: x", "edits[0].newText: y"]
         );
         assert_eq!(
             describe_arguments(&json!({"query": "up", "flags": [], "extra": {}, "on": true, "n": null})),

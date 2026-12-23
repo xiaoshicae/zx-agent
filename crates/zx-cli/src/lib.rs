@@ -44,8 +44,7 @@ pub async fn main() -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            // 原因中可能引用服务器、文件或环境的内容。
-            eprint_line(&format!("zx-agent: {}", render::visible(&format!("{error:#}"))));
+            eprint_line(&format!("zx-agent: {error:#}"));
             ExitCode::from(EXIT_USAGE)
         }
     }

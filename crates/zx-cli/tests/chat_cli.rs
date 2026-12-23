@@ -1704,3 +1704,20 @@ async fn after_a_model_switch_the_token_trigger_follows_the_window_of_the_new_mo
     assert_eq!(requests.len(), 2, "the summary request, then the task request");
     assert_eq!(requests[0].body["model"], "small-model");
 }
+
+#[tokio::test]
+async fn a_recovered_call_is_shown_with_control_characters_in_its_name_escaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut seed = zx_testing::create_session_file(&dir.path().join("chat.jsonl"), zx_testing::header())
+        .await
+        .unwrap();
+    seed.append_message(Message::user("fix it")).await.unwrap();
+    let call = tool_call_answer("mock", "mock-model", "x\u{1b}[2J", json!({"command": "true"}));
+    seed.append_message(call).await.unwrap();
+    drop(seed);
+    let server = MockServer::start(vec![Reply::text("checked")]).await;
+    let args = ["--tools", "bash", "--session", "chat.jsonl"];
+    let stderr = stderr(&run(&server, dir.path(), &args, "continue\n/quit\n").await);
+    assert!(stderr.contains("[tool] x\\u{1b}[2J -> error"), "{stderr:?}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}

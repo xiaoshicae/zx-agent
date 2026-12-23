@@ -15,7 +15,7 @@ use zx_util::text::{amount, clip};
 use super::term::{Style, Terminal, Tone, elapsed_text};
 use crate::cli::{ColorArg, OutputMode};
 use crate::process::{print_event, print_json_line};
-use crate::render::{Severity, call_label, patch_of, progress_line, visible};
+use crate::render::{Severity, call_label, patch_of, progress_line};
 
 /// 工具结果在其 `[tool]` 行下显示的行数。
 const PREVIEW_LINES: usize = 3;
@@ -59,7 +59,7 @@ impl Output {
 
     /// stderr 上的一行事务性信息。
     pub(super) fn line(&mut self, tone: Tone, text: &str) {
-        self.terminal.line(tone, text);
+        self.terminal.line(&[(tone, text)]);
     }
 
     pub(super) fn report(&mut self, report: &RunReport, elapsed: Duration) {
@@ -70,7 +70,7 @@ impl Output {
             OutputMode::Jsonl | OutputMode::JsonlDeltas => {}
             OutputMode::Text => {
                 if let Some(error) = &report.error {
-                    self.line(Tone::Error, &format!("[chat] {}", visible(error)));
+                    self.line(Tone::Error, &format!("[chat] {error}"));
                 }
                 self.line(Tone::Dim, &turn_line(report, elapsed));
             }
@@ -94,7 +94,7 @@ impl Output {
                     ),
                 ),
                 (Outcome::Failed | Outcome::Cancelled, Some(error)) => {
-                    self.line(Tone::Error, &format!("[compact] {}", visible(error)));
+                    self.line(Tone::Error, &format!("[compact] {error}"));
                 }
                 (Outcome::Failed | Outcome::Cancelled, None) => {}
             },
@@ -111,7 +111,7 @@ impl Output {
     fn answer_ended(&mut self, message: &AssistantMessage) {
         let text = message.text();
         if !self.wrote_text && !text.is_empty() {
-            self.terminal.answer_text(&visible(&text));
+            self.terminal.answer_text(&text);
         }
         self.terminal.end_answer();
         for block in &message.content {
@@ -130,21 +130,20 @@ impl Output {
             .labels
             .remove(&result.tool_call_id)
             .unwrap_or_else(|| result.tool_name.clone());
-        let style = self.terminal.style();
         let status = if result.is_error {
-            style.paint(Tone::Error, "error")
+            (Tone::Error, "error")
         } else {
-            style.paint(Tone::Ok, "ok")
+            (Tone::Ok, "ok")
         };
         let duration = result.duration_ms.map(|ms| format!(" {ms}ms")).unwrap_or_default();
-        let line = format!(
-            "{} {label} -> {status}{}",
-            style.paint(Tone::Dim, "[tool]"),
-            style.paint(Tone::Dim, &duration)
-        );
-        self.line(Tone::Plain, &line);
-        for line in preview(result, style) {
-            self.line(Tone::Plain, &format!("    {line}"));
+        self.terminal.line(&[
+            (Tone::Dim, "[tool]"),
+            (Tone::Plain, &format!(" {label} -> ")),
+            status,
+            (Tone::Dim, &duration),
+        ]);
+        for (tone, line) in preview(result) {
+            self.line(tone, &format!("    {line}"));
         }
     }
 
@@ -157,10 +156,9 @@ impl Output {
 
     /// 扩展发送并要求显示的消息：先是它的类型，然后预览其内容。
     fn custom_message(&mut self, custom_type: &str, content: &str) {
-        let style = self.terminal.style();
-        self.line(Tone::Dim, &format!("[{}]", visible(custom_type)));
-        for line in limited(content, PREVIEW_LINES, style, |_| Tone::Plain) {
-            self.line(Tone::Plain, &format!("  {line}"));
+        self.line(Tone::Dim, &format!("[{custom_type}]"));
+        for (tone, line) in limited(content, PREVIEW_LINES, |_| Tone::Plain) {
+            self.line(tone, &format!("  {line}"));
         }
     }
 
@@ -175,7 +173,7 @@ impl Output {
             EventKind::MessageUpdate {
                 delta: Delta::Text { text },
             } => {
-                self.terminal.answer_text(&visible(text));
+                self.terminal.answer_text(text);
                 self.wrote_text = true;
             }
             EventKind::MessageEnd {
@@ -238,9 +236,9 @@ pub(super) fn cost_part(total_cost: f64) -> String {
 
 /// 结果行下显示的着色的行：工具在详情里放了补丁（`edit_file` 改了什么）时取补丁的前几行，
 /// 否则取其文本的前几行。
-fn preview(result: &ToolResultMessage, style: Style) -> Vec<String> {
+fn preview(result: &ToolResultMessage) -> Vec<(Tone, String)> {
     match patch_of(&result.tool_name, result.details.as_ref()) {
-        Some(patch) => limited(patch, PATCH_PREVIEW_LINES, style, |line| {
+        Some(patch) => limited(patch, PATCH_PREVIEW_LINES, |line| {
             // unified diff：增加与删除的行突出显示，头部与上下文行不突出。
             if line.starts_with('+') && !line.starts_with("+++") {
                 Tone::Ok
@@ -250,20 +248,20 @@ fn preview(result: &ToolResultMessage, style: Style) -> Vec<String> {
                 Tone::Dim
             }
         }),
-        None => limited(&result.content, PREVIEW_LINES, style, |_| Tone::Dim),
+        None => limited(&result.content, PREVIEW_LINES, |_| Tone::Dim),
     }
 }
 
-/// `text` 的前 `max_lines` 行，每行截短并着色，然后说明还有多少行。
-fn limited(text: &str, max_lines: usize, style: Style, tone: impl Fn(&str) -> Tone) -> Vec<String> {
+/// `text` 的前 `max_lines` 行，每行截短并带上色调，然后说明还有多少行。
+fn limited(text: &str, max_lines: usize, tone: impl Fn(&str) -> Tone) -> Vec<(Tone, String)> {
     let total = text.lines().count();
-    let mut lines: Vec<String> = text
+    let mut lines: Vec<_> = text
         .lines()
         .take(max_lines)
-        .map(|line| style.paint(tone(line), &clip(&visible(line), LINE_PREVIEW_CHARS)))
+        .map(|line| (tone(line), clip(line, LINE_PREVIEW_CHARS)))
         .collect();
     if total > max_lines {
-        lines.push(style.paint(Tone::Dim, &format!("… {} more line(s)", total - max_lines)));
+        lines.push((Tone::Dim, format!("… {} more line(s)", total - max_lines)));
     }
     lines
 }
@@ -324,15 +322,14 @@ mod tests {
 
     #[test]
     fn previews_show_the_first_lines_and_count_the_rest() {
-        let plain = Style::new(false);
-        assert_eq!(preview(&result("", None), plain), Vec::<String>::new());
-        assert_eq!(preview(&result("one\ntwo", None), plain), ["one", "two"]);
+        let shown = |content: &str| preview(&result(content, None)).into_iter().map(|(_, line)| line);
+        assert_eq!(shown("").count(), 0);
+        assert!(shown("one\ntwo").eq(["one", "two"]));
         let long = format!("{}\nb\nc\nd\ne", "a".repeat(LINE_PREVIEW_CHARS + 1));
-        let lines = preview(&result(&long, None), plain);
+        let lines: Vec<String> = shown(&long).collect();
         assert_eq!(lines.len(), PREVIEW_LINES + 1);
         assert_eq!(lines[0].chars().count(), LINE_PREVIEW_CHARS + 3, "{}", lines[0]);
         assert_eq!(lines[3], "… 2 more line(s)");
-        assert_eq!(preview(&result("\u{1b}[2Jx", None), plain), ["\\u{1b}[2Jx"]);
     }
 
     #[test]
@@ -345,13 +342,18 @@ mod tests {
                 Some(json!({PATCH_DETAIL: patch, "path": "f"})),
             )
         };
+        let shown = preview(&message);
+        let shown: Vec<_> = shown.iter().map(|(tone, line)| (*tone, line.as_str())).collect();
         assert_eq!(
-            preview(&message, Style::new(false)),
-            ["--- f", "+++ f", "@@ -1,2 +1,2 @@", "-old", "+new", " same"]
+            shown,
+            [
+                (Tone::Dim, "--- f"),
+                (Tone::Dim, "+++ f"),
+                (Tone::Dim, "@@ -1,2 +1,2 @@"),
+                (Tone::Error, "-old"),
+                (Tone::Ok, "+new"),
+                (Tone::Dim, " same"),
+            ]
         );
-        let colored = preview(&message, Style::new(true));
-        assert_eq!(colored[0], "\x1b[2m--- f\x1b[0m");
-        assert_eq!(colored[3], "\x1b[31m-old\x1b[0m");
-        assert_eq!(colored[4], "\x1b[32m+new\x1b[0m");
     }
 }

@@ -7,16 +7,13 @@ use zx_core::Session;
 use zx_core::transcript::Transcript;
 use zx_util::stdio::eprint_line;
 
-use crate::render::visible;
-
 /// 进程共享的部分，以环境的配置 `config` 连接一次，启动时的提示写到 stderr。没有模型时，
 /// 报错列出本程序给出模型的方式。zx-im 也以同样的方式连接：zx-app 既不打印，也不提及各程序的选项，
 /// 两个程序不共用代码。
 pub(crate) async fn connect(config: Config, overrides: Overrides) -> Result<Application> {
     let app = Application::connect(config, overrides).await.map_err(with_model_hint)?;
-    // 提示可能引用 MCP 服务器的内容，例如协商好的协议版本。
     for notice in app.notices() {
-        eprint_line(&visible(notice));
+        eprint_line(notice);
     }
     Ok(app)
 }

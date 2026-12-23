@@ -9,7 +9,6 @@ use zx_core::transcript::{ListedTranscript, TranscriptList};
 
 use super::output::Output;
 use super::term::Tone;
-use crate::render::visible;
 use crate::session_file;
 
 /// 对话保存在哪里。
@@ -99,7 +98,7 @@ async fn resume_target(
             Tone::Dim,
             &format!(
                 "[chat] no earlier session of this directory in {}; starting a new one",
-                visible(&directory.display().to_string())
+                directory.display()
             ),
         );
     }

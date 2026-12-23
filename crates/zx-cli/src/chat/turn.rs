@@ -15,7 +15,7 @@ use super::output::Output;
 use super::term::Tone;
 use super::{APPROVAL_MENU, Flow, InputMode, Received, TerminalInput};
 use crate::process::{EXIT_CANCELLED, EXIT_COMPLETED};
-use crate::render::{describe_arguments, describe_call, visible};
+use crate::render::{describe_arguments, describe_call};
 
 const APPROVAL_PROMPT: &str = "[approval] choose 1, 2, 3 or 4:";
 
@@ -169,7 +169,7 @@ fn typed(
         Command::Status => refuse_while_busy(output, "/status"),
         Command::Compact => refuse_while_busy(output, "/compact"),
         Command::Help => help(output),
-        Command::Invalid(message) => output.line(Tone::Warn, &format!("[chat] {}", visible(&message))),
+        Command::Invalid(message) => output.line(Tone::Warn, &format!("[chat] {message}")),
         Command::Empty => {}
     }
     Ok(None)
@@ -228,20 +228,18 @@ fn deny(session: &Session, output: &mut Output, ticket: &Ticket, reason: &str) {
 }
 
 fn show_approval(output: &mut Output, Ticket { number, request }: &Ticket) {
-    let style = output.terminal.style();
     // 标签着色，调用本身以默认颜色加粗：这是用户必须读的内容。
-    output.line(
-        Tone::Plain,
-        &format!(
-            "{} {}",
-            style.paint(Tone::Warn, &format!("[approval {number}]")),
-            style.paint(Tone::Strong, &describe_call(&request.tool_name, &request.args))
+    output.terminal.line(&[
+        (Tone::Warn, &format!("[approval {number}]")),
+        (
+            Tone::Strong,
+            &format!(" {}", describe_call(&request.tool_name, &request.args)),
         ),
-    );
+    ]);
     for line in describe_arguments(&request.args) {
         output.line(Tone::Plain, &format!("  {line}"));
     }
-    output.line(Tone::Dim, &format!("  {}", visible(&request.reason)));
+    output.line(Tone::Dim, &format!("  {}", request.reason));
     output.line(Tone::Dim, &format!("  {APPROVAL_MENU}"));
     output.line(Tone::Warn, APPROVAL_PROMPT);
 }

@@ -7,7 +7,7 @@ use zx_util::stdio::{eprint_line, print_line};
 
 use crate::cli::SessionsArgs;
 use crate::process::EXIT_COMPLETED;
-use crate::render::{local_time, preview_text, visible};
+use crate::render::{local_time, preview_text};
 
 /// 列表里显示的会话 ID 字符数；足以区分各个会话，也是 `--resume` 接受的前缀长度。
 const SHORT_ID_CHARS: usize = 8;
@@ -22,13 +22,13 @@ pub(crate) async fn run(args: SessionsArgs) -> Result<u8> {
         print_line(&line);
     }
     for unreadable in &list.unreadable {
-        eprint_line(&format!("[sessions] {}", visible(&unreadable.error)));
+        eprint_line(&format!("[sessions] {}", unreadable.error));
     }
     let directory = place.location(&cwd).unwrap_or_default();
     eprint_line(&format!(
         "[sessions] {} session(s) in {}",
         list.transcripts.len(),
-        visible(&directory.display().to_string())
+        directory.display()
     ));
     Ok(EXIT_COMPLETED)
 }
