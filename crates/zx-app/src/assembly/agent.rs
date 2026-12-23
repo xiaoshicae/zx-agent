@@ -29,10 +29,9 @@ use crate::builtin::continuation::ContinueOnLength;
 use crate::builtin::policy::{CommandPolicy, Rule, RuleMatcher, RulePolicy};
 use crate::builtin::redact::RedactSecrets;
 use crate::config::{
-    AgentDefinition, Credentials, HostTools, ModelRequestLimit, Permissions, READ_SKILL, RawLimits, Skill,
-    Unexpandable, env_value, expand, known_tool, variables,
+    AgentDefinition, Credentials, HostTools, ModelRequestLimit, Permissions, READ_SKILL, RawLimits, Skill, env_value,
+    known_tool,
 };
-use crate::otel;
 
 /// 装配注册的钩子与策略的名字，显示在 `hook_failed` 事件、追踪与策略错误中。
 const CONTINUE_ON_LENGTH: &str = "continue_on_length";
@@ -115,8 +114,7 @@ impl Application {
         );
         let models = config.models.clone();
         let executor_factory = executor_factory(self, &permissions)?;
-        let (provider, key_credentials) = provider(self)?;
-        let credentials = credentials(self, key_credentials);
+        let (provider, credentials) = provider(self)?;
         let offered = Offered {
             enabled: &enabled,
             session: &host.session,
@@ -352,36 +350,33 @@ fn unasked_as_root(asking: Asking, factory: &dyn ExecutorFactory, user: User) ->
     Ok(())
 }
 
-/// config.toml 的 provider，由为其 `provider.api` 登记的工厂构建，以及其 API key 的凭据：
-/// `provider.apiKey`，否则为 provider 自己的变量。
+/// config.toml 的 provider，由为其 `provider.api` 登记的工厂构建，以及 agent 的凭据：配置中的，
+/// 没写 `provider.apiKey` 时还有 provider 自己的变量，key 取自它。
 fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
     let config = &app.config;
     let factory = app
         .providers
         .get(&config.provider.api)
         .map_err(|error| anyhow::anyhow!("provider.api: {error}"))?;
-    let written = match &config.provider.api_key {
-        Some(written) => written.clone(),
-        None => format!("${{{}}}", factory.api_key_env()),
-    };
-    let named = variables(&written).map_err(|error| anyhow::anyhow!("provider.apiKey: {error}"))?;
-    let api_key = match expand(&written) {
-        Ok(expanded) => Some(expanded.value),
-        // 本地服务（vLLM、Ollama、llama.cpp）通常不需要 key，所以允许缺少 key。
-        Err(Unexpandable::Unset(_)) => None,
-        Err(error) => anyhow::bail!("provider.apiKey: {error}"),
-    };
-    let key_credentials = Credentials {
-        variables: named,
-        values: api_key.iter().cloned().collect(),
+    let mut credentials = config.credentials.clone();
+    let api_key = match &config.provider.api_key {
+        Some(key) => Some(key.clone()),
+        None => {
+            let variable = factory.api_key_env();
+            credentials.extend(Credentials {
+                variables: vec![variable.to_string()],
+                values: Vec::new(),
+            });
+            env_value(variable)
+        }
     };
     let built = factory.build(ProviderInput {
         options: &config.provider.options,
-        api_key,
+        api_key: api_key.filter(|key| !key.is_empty()),
         reasoning: config.reasoning,
         proxy: &config.proxy,
     })?;
-    Ok((built, key_credentials))
+    Ok((built, credentials))
 }
 
 /// 名为 `name` 的 agent，叠加宿主的工具与预算并经过校验：显式给出的值替换 agent 的值，
@@ -459,20 +454,6 @@ fn hooks(app: &Application, max_continuations: u32, credentials: &Credentials) -
         hooks.push(name.as_str(), Arc::clone(hook));
     }
     hooks
-}
-
-/// 每个会话的凭据，命令不能继承它们的变量，它们的值要脱敏：API key 的凭据（`key_credentials`）、
-/// config.toml 与宿主的凭据，以及向追踪收集器认证的请求头所在的变量。否则运行 `env`
-/// 就会把它们带进会话文件与上下文。
-fn credentials(app: &Application, key_credentials: Credentials) -> Credentials {
-    let mut credentials = key_credentials;
-    credentials.extend(app.config.credentials.clone());
-    credentials.extend(app.credentials.clone());
-    credentials.extend(Credentials {
-        variables: otel::HEADER_ENVS.iter().map(ToString::to_string).collect(),
-        values: Vec::new(),
-    });
-    credentials
 }
 
 /// 拒绝 agent 的 `permissions` 所拒绝的工具，询问 `asked` 中的工具，允许其余调用。

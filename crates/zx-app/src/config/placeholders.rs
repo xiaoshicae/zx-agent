@@ -4,7 +4,7 @@
 
 use anyhow::{Result, anyhow};
 
-use super::env::expand;
+use super::env::{expand, expand_optional};
 
 /// 配置文件中的一个字符串存放的是什么，按其键判断。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,14 +13,14 @@ pub enum Holds {
     Text,
     /// 凭据，经变量引用或原样写出。
     Credential,
+    /// 可以没有的凭据：引用的变量没有值时为空，而不是错误，例如本地模型服务不需要的 API key。
+    OptionalCredential,
     /// 引用了变量时是凭据，例如请求头或服务器 URL 中的 token；原样写出时是文本，大多数请求头与 URL
     /// 都是这样。
     Named,
     /// 可能带用户名和密码的服务器 URL（`http://user:password@host`），例如代理的 URL：
     /// 带了其中任何一个时是凭据。
     Address,
-    /// 按原样保留，交给该键的所有者展开：即 API key，其变量没有值时就不带 key。
-    Kept,
 }
 
 /// 配置中的凭据。
@@ -117,15 +117,16 @@ fn expand_text(
         })
         .collect();
     let holds = holds(&keys);
-    if holds == Holds::Kept {
-        return Ok(());
+    let expanded = match holds {
+        Holds::OptionalCredential => expand_optional(text),
+        Holds::Text | Holds::Credential | Holds::Named | Holds::Address => expand(text),
     }
-    let expanded = expand(text).map_err(|error| anyhow!("{}: {error}", shown(path)))?;
+    .map_err(|error| anyhow!("{}: {error}", shown(path)))?;
     let credential = match holds {
-        Holds::Credential => true,
+        Holds::Credential | Holds::OptionalCredential => true,
         Holds::Named => !expanded.variables.is_empty(),
         Holds::Address => carries_user(&expanded.value),
-        Holds::Text | Holds::Kept => false,
+        Holds::Text => false,
     };
     if credential {
         found.extend(Credentials {
@@ -167,13 +168,13 @@ mod tests {
     use super::*;
 
     /// 测试文件中的字符串存放的是什么：`secret` 是凭据，`headers` 的值是请求头，`proxy` 是地址，
-    /// `kept` 按原样保留。
+    /// `key` 是可以没有的凭据。
     fn holds(keys: &[&str]) -> Holds {
         match keys {
             [.., "secret"] => Holds::Credential,
             [.., "headers", _] => Holds::Named,
             [.., "proxy"] => Holds::Address,
-            ["kept"] => Holds::Kept,
+            ["key"] => Holds::OptionalCredential,
             _ => Holds::Text,
         }
     }
@@ -183,14 +184,13 @@ mod tests {
         // 每个环境都有的变量，这样测试无须设置变量。
         let path = std::env::var("PATH").unwrap();
         let mut table: toml::Table = toml::from_str(
-            "plain = \"${PATH}\"\nkept = \"${PATH}\"\nsecret = \"literal-secret\"\n\
+            "plain = \"${PATH}\"\nsecret = \"literal-secret\"\n\
              [[servers]]\nsecret = \"x${PATH}\"\nheaders = { A = \"team-a\", B = \"Bearer ${PATH}\" }\n\
              numbers = [1, \"$${PATH}\"]\n",
         )
         .unwrap();
         let found = expand_table(&mut table, &holds).unwrap();
         assert_eq!(table["plain"].as_str(), Some(path.as_str()));
-        assert_eq!(table["kept"].as_str(), Some("${PATH}"));
         let server = &table["servers"][0];
         assert_eq!(server["numbers"][1].as_str(), Some("${PATH}"));
         assert_eq!(server["headers"]["A"].as_str(), Some("team-a"));
@@ -204,6 +204,16 @@ mod tests {
                 format!("x{path}")
             ]
         );
+    }
+
+    #[test]
+    fn an_optional_credential_is_empty_where_a_variable_has_no_value_and_keeps_every_variable() {
+        // 后面的变量有值：它同样要对命令隐藏。
+        let mut table: toml::Table = toml::from_str("key = \"${ZX_APP_TEST_UNSET_VARIABLE}-${PATH}\"").unwrap();
+        let found = expand_table(&mut table, &holds).unwrap();
+        assert_eq!(table["key"].as_str(), Some(""));
+        assert_eq!(found.variables, ["ZX_APP_TEST_UNSET_VARIABLE", "PATH"]);
+        assert!(found.values.is_empty());
     }
 
     #[test]

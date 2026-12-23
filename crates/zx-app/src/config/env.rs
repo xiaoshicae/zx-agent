@@ -59,38 +59,44 @@ pub(crate) fn expand(text: &str) -> Result<Expanded, Unexpandable> {
     expand_with(text, |name| std::env::var(name).ok())
 }
 
-/// [`expand`]，由 `lookup` 给出变量的值：未设置时为 `None`，已设置但为空时为空字符串。
-fn expand_with(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<Expanded, Unexpandable> {
-    let mut expanded = Expanded {
-        value: String::with_capacity(text.len()),
-        variables: Vec::new(),
-    };
-    for part in parts(text)? {
-        match part {
-            Part::Text(text) => expanded.value.push_str(text),
-            Part::Variable(name, fallback) => {
-                expanded.value.push_str(&fallback.replacing(name, lookup(name))?);
-                if !expanded.variables.iter().any(|known| known == name) {
-                    expanded.variables.push(name.to_string());
-                }
-            }
-        }
+/// [`expand`]，但某个变量既没有值也没有默认值时，整个值为空而不是失败；引用的变量照样全部列出。
+pub(crate) fn expand_optional(text: &str) -> Result<Expanded, Unexpandable> {
+    match expand(text) {
+        Err(Unexpandable::Unset(_)) => Ok(Expanded {
+            value: String::new(),
+            variables: variables(&parts(text)?),
+        }),
+        expanded => expanded,
     }
-    Ok(expanded)
 }
 
-/// `text` 引用的变量，按书写顺序，每个一次，不论是否已设置、是否有默认值。占位符写法不合法或出现
-/// `$NAME` 时失败。
-pub(crate) fn variables(text: &str) -> Result<Vec<String>, Unexpandable> {
+/// [`expand`]，由 `lookup` 给出变量的值：未设置时为 `None`，已设置但为空时为空字符串。
+fn expand_with(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<Expanded, Unexpandable> {
+    let parts = parts(text)?;
+    let mut value = String::with_capacity(text.len());
+    for part in &parts {
+        match part {
+            Part::Text(text) => value.push_str(text),
+            Part::Variable(name, fallback) => value.push_str(&fallback.replacing(name, lookup(name))?),
+        }
+    }
+    Ok(Expanded {
+        value,
+        variables: variables(&parts),
+    })
+}
+
+/// `parts` 引用的变量，按书写顺序，每个一次。
+fn variables(parts: &[Part<'_>]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for part in parts(text)? {
+    for part in parts {
         if let Part::Variable(name, _) = part
             && !names.iter().any(|known| known == name)
         {
-            names.push(name.to_string());
+            names.push((*name).to_string());
         }
     }
-    Ok(names)
+    names
 }
 
 /// 值的一个片段：原样的文本，或变量所占的位置。
@@ -198,7 +204,6 @@ mod tests {
         let expanded = expand_with("http://${HOST}:3128/${KEY}?k=${KEY}", lookup).unwrap();
         assert_eq!(expanded.value, "http://proxy.internal:3128/sk-1?k=sk-1");
         assert_eq!(expanded.variables, ["HOST", "KEY"]);
-        assert_eq!(variables("${KEY}${HOST}${KEY}").unwrap(), ["KEY", "HOST"]);
     }
 
     #[test]
@@ -218,7 +223,6 @@ mod tests {
         // 有默认值的变量同样算作被引用，以便凭据隐藏它。
         let expanded = expand_with("${MISSING:-x}${KEY-y}", lookup).unwrap();
         assert_eq!(expanded.variables, ["MISSING", "KEY"]);
-        assert_eq!(variables("${MISSING:-x}${KEY-y}").unwrap(), ["MISSING", "KEY"]);
         // 环境：PATH 已设置，ZX_APP_TEST_UNSET 未设置。
         assert_eq!(expand("${ZX_APP_TEST_UNSET:-d}").unwrap().value, "d");
         assert_eq!(expand("${PATH-d}").unwrap().value, std::env::var("PATH").unwrap());
@@ -245,7 +249,6 @@ mod tests {
                 Err(Unexpandable::Unbraced(name.into())),
                 "{text}"
             );
-            assert_eq!(variables(text), Err(Unexpandable::Unbraced(name.into())), "{text}");
         }
         assert_eq!(
             Unexpandable::Unbraced("KEY".into()).to_string(),
@@ -275,9 +278,6 @@ mod tests {
             Unexpandable::Unset("KEY".into()).to_string(),
             "names ${KEY}, which is not set"
         );
-        // 是否设置不影响引用了哪些变量。
-        assert_eq!(variables("${MISSING}").unwrap(), ["MISSING"]);
-        assert!(variables("${MISSING").is_err());
     }
 
     proptest::proptest! {

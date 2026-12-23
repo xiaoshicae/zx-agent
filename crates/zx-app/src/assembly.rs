@@ -40,7 +40,7 @@ pub use self::provider::{ProviderFactory, ProviderInput};
 use crate::builtin::redact::{MIN_SECRET_CHARS, check_secret_files, short_secret_files};
 use crate::builtin::tools::FileMutationQueue;
 use crate::config::{CONFIG_FILE, Config, Credentials, cost_budget};
-use crate::otel::TraceHook;
+use crate::otel::{HEADER_ENVS, TraceHook};
 
 /// 一个进程里各 agent 共用、只读取和连接一次的东西：叠加了宿主设定的配置、MCP 服务器、
 /// 要脱敏的密钥文件、命令不能看到的变量与追踪导出。它为每个存放会话的地方构建一个
@@ -53,7 +53,7 @@ use crate::otel::TraceHook;
 /// 名字已被其他部件占用时，[`build`](Self::build) 失败。
 pub struct Application {
     model: String,
-    /// 其中的每个凭据都在 [`credentials`](Config::credentials) 中。
+    /// 其中的每个凭据、宿主添加的，以及追踪导出的，都在 [`credentials`](Config::credentials) 中。
     config: Config,
     /// 宿主在 agent 之上的设定：工作目录、工具、预算与哪些调用要询问。
     overrides: Overrides,
@@ -64,8 +64,6 @@ pub struct Application {
     mcp_tools: Vec<Arc<dyn Tool>>,
     /// 启动时要告知的事，交给宿主显示：[`notices`](Self::notices)。
     notices: Vec<String>,
-    /// 配置之外宿主的凭据：[`add_credentials`](Self::add_credentials)。
-    credentials: Credentials,
     /// 宿主导出追踪时，把每个会话的运行导出为追踪的钩子。
     traces: Option<TraceHook>,
     /// 宿主加给每个会话的提示词段落，形式为 `(name, content)`。
@@ -97,7 +95,8 @@ impl Application {
         config.model = overrides.model.clone().or(config.model);
         config.validate().context("invalid configuration")?;
         config.credentials.extend(Credentials {
-            variables: Vec::new(),
+            // 向追踪收集器认证的请求头所在的变量。
+            variables: HEADER_ENVS.iter().map(ToString::to_string).collect(),
             values: config.credential_values(),
         });
         let model = config
@@ -127,7 +126,6 @@ impl Application {
             overrides,
             mcp_tools,
             notices,
-            credentials: Credentials::default(),
             traces: None,
             host_sections: Vec::new(),
             tools: Vec::new(),
@@ -155,10 +153,10 @@ impl Application {
         self
     }
 
-    /// 在 API key 与配置中的凭据之外添加 `credentials`，例如 IM 服务各平台的 token，
+    /// 在配置中的凭据之外添加 `credentials`，例如 IM 服务各平台的 token，
     /// 与那些凭据一样受到保护（[`Config::credentials`]）。
     pub fn add_credentials(mut self, credentials: Credentials) -> Self {
-        self.credentials.extend(credentials);
+        self.config.credentials.extend(credentials);
         self
     }
 

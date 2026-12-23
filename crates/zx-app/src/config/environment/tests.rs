@@ -41,7 +41,7 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     let config = load_text(
         "model = 'm1'\nreasoning = 'high'\nmaxTokens = 512\ntoolTimeoutSecs = 30\napprovalTimeoutSecs = 60\n\
          [provider]\nbaseUrl = 'http://localhost:8000/v1'\n\
-         apiKey = '${LOCAL_KEY}'\nsystemUpdates = 'inline'\nreasoningFormat = 'thinking'\n\
+         apiKey = 'sk-local'\nsystemUpdates = 'inline'\nreasoningFormat = 'thinking'\n\
          maxTokensField = 'max_completion_tokens'\n\
          fillMissingReasoning = true\npromptCacheKey = true\nidleTimeoutSecs = 15\nmaxRetries = 0\n\
          extraFields = { metadata = { user_id = 'u' }, top_k = 5 }\n\
@@ -60,8 +60,7 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     let provider = &config.provider;
     let openai = openai_config(&provider.options, config.reasoning).unwrap();
     assert_eq!(openai.base_url, "http://localhost:8000/v1");
-    // 按原样保留：装配会展开它，而它的变量可能没有值。
-    assert_eq!(provider.api_key.as_deref(), Some("${LOCAL_KEY}"));
+    assert_eq!(provider.api_key.as_deref(), Some("sk-local"));
     assert_eq!(openai.body.system_updates, SystemUpdates::Inline);
     assert_eq!(openai.body.reasoning_format, ReasoningFormat::Thinking);
     assert_eq!(openai.body.max_tokens_field, MaxTokensField::MaxCompletionTokens);
@@ -388,12 +387,12 @@ fn a_server_url_that_names_a_variable_is_a_credential() {
 }
 
 #[test]
-fn every_string_of_the_file_may_name_a_variable_but_the_api_key_waits_for_the_assembly() {
+fn every_string_of_the_file_may_name_a_variable_and_only_the_api_key_may_be_unset() {
     let path = std::env::var("PATH").unwrap();
     let config = load_text("model = 'm-${PATH}-$$'\n[provider]\napiKey = '${ZX_APP_TEST_UNSET_KEY}'\n").unwrap();
     assert_eq!(config.model, Some(format!("m-{path}-$")));
-    assert_eq!(config.provider.api_key.as_deref(), Some("${ZX_APP_TEST_UNSET_KEY}"));
-    assert!(config.credentials.variables.is_empty());
+    assert_eq!(config.provider.api_key.as_deref(), Some(""));
+    assert_eq!(config.credentials.variables, ["ZX_APP_TEST_UNSET_KEY"]);
     let unset = error("model = '${ZX_APP_TEST_UNSET_MODEL}'");
     assert!(
         unset.contains("model: names ${ZX_APP_TEST_UNSET_MODEL}, which is not set"),

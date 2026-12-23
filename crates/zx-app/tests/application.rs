@@ -42,7 +42,11 @@ fn configured() -> Config {
         .provider
         .options
         .insert("baseUrl".into(), "http://127.0.0.1:1/v1".into());
-    config.provider.api_key = Some("${ZX_APPLICATION_TEST_UNUSED_KEY}".into());
+    config.provider.api_key = Some("sk-configured".into());
+    config
+        .credentials
+        .variables
+        .push("ZX_APPLICATION_TEST_UNUSED_KEY".into());
     config
 }
 
@@ -775,10 +779,10 @@ fn from_variables(variables: &[&str]) -> Credentials {
 async fn the_variables_of_the_credentials_a_host_names_are_hidden_beside_the_api_keys() {
     let noting = Arc::new(Noting::default());
     // 在宿主构建的配置中指名，并添加到应用中。
-    let config = Config {
-        credentials: from_variables(&["ZX_APPLICATION_TEST_MCP_TOKEN"]),
-        ..executing("noting")
-    };
+    let mut config = executing("noting");
+    config
+        .credentials
+        .extend(from_variables(&["ZX_APPLICATION_TEST_MCP_TOKEN"]));
     let app = Application::connect(config, Overrides::default())
         .await
         .unwrap()

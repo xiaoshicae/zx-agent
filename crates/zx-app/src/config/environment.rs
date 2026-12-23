@@ -117,8 +117,7 @@ impl McpServerSettings {
 }
 
 /// 检查过的 `config.toml`：这个用户的每个 agent 运行所在的环境。宿主自己构建的配置中是最终的值：
-/// 只有读取文件时才替换 `${NAME}` 占位符，但 [`ProviderSettings::api_key`] 例外，
-/// 不论来自哪里都要展开。
+/// 只有读取文件时才替换 `${NAME}` 占位符。
 #[derive(Debug)]
 pub struct Config {
     /// zx-agent 主目录，用户的 agent 文件（`agents/`）在其中；没有主目录时为 `None`。
@@ -153,11 +152,10 @@ pub struct Config {
     /// agent 执行的命令看到的是原样的环境。
     pub proxy: Proxy,
     /// 配置中的凭据：命令不继承它们的变量，它们的值以及这些变量的值都要从工具输出中脱敏。读取
-    /// config.toml 时会列出它们：MCP 服务器的 token、引用变量的请求头值（原样写出的不算凭据），
+    /// config.toml 时会列出它们：API key、MCP 服务器的 token、引用变量的请求头值（原样写出的不算凭据），
     /// 以及带用户名或密码的代理，连同它们引用的变量。
     /// 自己构建配置的宿主要列出从值本身看不出来的部分：它取凭据所用的变量，以及携带凭据的请求头；
-    /// token 与上述代理不论是否列出都会脱敏。API key 不在其中：装配会展开它，
-    /// 并以同样的方式保护它及其引用的变量。宿主用
+    /// API key、token 与上述代理不论是否列出都会脱敏。宿主用
     /// [`Application::add_credentials`](crate::Application::add_credentials) 添加自己的凭据，例如
     /// IM 服务的 token。
     pub credentials: Credentials,
@@ -320,9 +318,10 @@ impl Config {
         Ok(names)
     }
 
-    /// 因其本身性质而属于凭据的值，不论来自文件还是宿主：每个 MCP 服务器的 token，
+    /// 因其本身性质而属于凭据的值，不论来自文件还是宿主：API key、每个 MCP 服务器的 token，
     /// 以及每个带用户名或密码的代理。
     pub(crate) fn credential_values(&self) -> Vec<String> {
+        let key = self.provider.api_key.clone();
         let tokens = self.mcp.iter().filter_map(|server| server.token.clone());
         let proxies = match &self.proxy {
             Proxy::Through(Proxies {
@@ -332,7 +331,8 @@ impl Config {
             }) => [http.clone(), https.clone()],
             Proxy::FromEnvironment | Proxy::Direct => [None, None],
         };
-        tokens
+        key.into_iter()
+            .chain(tokens)
             .chain(proxies.into_iter().flatten().filter(|url| carries_user(url)))
             .collect()
     }
@@ -513,12 +513,11 @@ impl RawConfig {
     }
 }
 
-/// config.toml 中每个字符串存放的是什么：API key 留给装配，装配以 provider
-/// 自己的变量为默认值展开它；MCP 服务器的 token 是凭据，引用了变量的请求头与服务器 URL、
-/// 带用户名或密码的代理也是。
+/// config.toml 中每个字符串存放的是什么：API key 是可以没有的凭据；MCP 服务器的 token 是凭据，
+/// 引用了变量的请求头与服务器 URL、带用户名或密码的代理也是。
 fn holds(keys: &[&str]) -> Holds {
     match keys {
-        ["provider", "apiKey"] => Holds::Kept,
+        ["provider", "apiKey"] => Holds::OptionalCredential,
         ["mcp", "token"] => Holds::Credential,
         ["provider" | "mcp", "headers", _] | ["provider", "baseUrl"] | ["mcp", "url"] => Holds::Named,
         ["proxy", "http" | "https"] => Holds::Address,
