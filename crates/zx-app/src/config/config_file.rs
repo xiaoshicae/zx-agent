@@ -13,9 +13,9 @@ use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
 use super::{CONFIG_FILE, env_value, read_text};
-use crate::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
+use crate::builtin::executor::{Access, ContainerConfig};
 use crate::builtin::mcp::ServerConfig;
-use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig};
+use crate::builtin::output_store::OutputStoreConfig;
 
 /// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：与会话一样在 zx-agent 主目录下。
 const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = "outputs";
@@ -361,7 +361,7 @@ impl Config {
         for (id, meta) in &self.models {
             check_model(id, meta)?;
         }
-        self.tool_output.validate().map_err(|error| tool_output_error(&error))?;
+        self.tool_output.validate()?;
         // 没有镜像就不会启动容器，[container] 的其余设置也用不到。
         if self.execution == CONTAINER || self.container.image.is_some() {
             self.container.container_config()?;
@@ -413,46 +413,9 @@ impl ContainerSettings {
         if let Some(access) = *rootfs {
             config.rootfs_access = access;
         }
-        config.validate().map_err(container_error)?;
+        config.validate()?;
         Ok(config)
     }
-}
-
-/// 执行环境拒绝的容器设置，以 config.toml 中的键来表述。
-fn container_error(error: InvalidContainerConfig) -> anyhow::Error {
-    let message = match error {
-        InvalidContainerConfig::EmptyImage => "container.image must not be empty".to_string(),
-        InvalidContainerConfig::EmptyUser => "container.user must not be empty".to_string(),
-        InvalidContainerConfig::RootUser(user) => {
-            format!("container.user {user:?} is root; commands must run as an unprivileged user")
-        }
-        InvalidContainerConfig::EmptyMemory => "container.memory must not be empty".to_string(),
-        InvalidContainerConfig::ZeroPidsLimit => "container.pidsLimit must be greater than zero".to_string(),
-        InvalidContainerConfig::EmptyNetwork => "container.network must not be empty".to_string(),
-        InvalidContainerConfig::SharedNetwork(network) => format!(
-            "container.network {network:?} would share a network namespace outside the sandbox; use bridge, none or a network of your own"
-        ),
-    };
-    anyhow::anyhow!(message)
-}
-
-/// 长工具结果的存储拒绝的设置，以 config.toml 中的键来表述；在 config.toml 中阈值为 0
-/// 表示什么都不存。
-fn tool_output_error(error: &InvalidOutputStoreConfig) -> anyhow::Error {
-    let message = match error {
-        InvalidOutputStoreConfig::EmptyDirectory => "toolOutput.directory must not be empty".to_string(),
-        InvalidOutputStoreConfig::MaxFileBytes(_) => {
-            format!("toolOutput.maxFileBytes must be 1..={MAX_FILE_BYTES}")
-        }
-        InvalidOutputStoreConfig::ThresholdBytes { max_file_bytes, .. } => format!(
-            "toolOutput.thresholdBytes must be 0, which keeps results inline, or {MIN_THRESHOLD_BYTES}..={max_file_bytes} (toolOutput.maxFileBytes)"
-        ),
-        // config.toml 给出的整天数永远不会太少；自己设置时长的宿主会收到这条报错。
-        InvalidOutputStoreConfig::MaxAge(_) => {
-            "toolOutput.maxAgeDays must be 0, which keeps the results, or at least 1".to_string()
-        }
-    };
-    anyhow::anyhow!(message)
 }
 
 impl RawConfig {

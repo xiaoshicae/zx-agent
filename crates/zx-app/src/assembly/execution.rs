@@ -1,6 +1,5 @@
 //! 会话的命令在哪里执行：按 config.toml 在 `execution` 中所给名字登记的工厂为每个会话启动执行环境。
-//! 内置的有 `local`（本机）与 `container`（每个会话一个 Docker 容器），后者带有所需的检查，失败以
-//! config.toml 的说法报告；宿主用
+//! 内置的有 `local`（本机）与 `container`（每个会话一个 Docker 容器），后者带有所需的检查；宿主用
 //! [`Application::register_executor`](super::Application::register_executor) 登记其他执行环境。
 
 use std::path::Path;
@@ -10,7 +9,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use zx_util::registry::Registry;
 
-use crate::builtin::executor::{ContainerConfig, ContainerExecutor, Executor, LocalExecutor, UnusableWorkspace};
+use crate::builtin::executor::{ContainerConfig, ContainerExecutor, Executor, LocalExecutor};
 use crate::config::{CONTAINER, Config, ContainerSettings, LOCAL};
 
 /// 为指名它的 config.toml `execution` 启动执行环境，每个会话用它执行命令。
@@ -103,7 +102,6 @@ impl ExecutorFactory for Container {
         };
         let container = ContainerExecutor::start(config, session.cwd)
             .await
-            .map_err(in_config_terms)
             .context("cannot start the container")?;
         Ok(Arc::new(container))
     }
@@ -132,24 +130,6 @@ fn check_outside(what: &str, path: Option<&Path>, cwd: &Path) -> Result<()> {
         cwd.display()
     );
     Ok(())
-}
-
-/// 容器启动失败的 `error`，其中提及执行环境设置的建议改用 config.toml 的键来表述。
-fn in_config_terms(error: anyhow::Error) -> anyhow::Error {
-    let Some(problem) = error.downcast_ref::<UnusableWorkspace>() else {
-        return error;
-    };
-    let message = match problem {
-        UnusableWorkspace::Unreadable { user, workspace } => format!(
-            "user {user} cannot read the workspace {}; make it readable by others, or set container.user",
-            workspace.display()
-        ),
-        UnusableWorkspace::Unwritable { user, workspace } => format!(
-            "user {user} cannot write the workspace {}; set container.user to its owner, or mount it read-only (container.workspace = \"readOnly\")",
-            workspace.display()
-        ),
-    };
-    anyhow::anyhow!(message)
 }
 
 #[cfg(all(test, unix))]

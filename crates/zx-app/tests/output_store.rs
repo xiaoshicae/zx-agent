@@ -9,9 +9,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, ToolDef};
-use zx_app::builtin::output_store::{
-    InvalidOutputStoreConfig, OutputStore, OutputStoreConfig, ReadOutputTool, SpillOutputs,
-};
+use zx_app::builtin::output_store::{OutputStore, OutputStoreConfig, ReadOutputTool, SpillOutputs};
 use zx_app::builtin::redact::RedactSecrets;
 use zx_app::builtin::tools::{READ_OUTPUT, ReadFileTool};
 use zx_core::events::RunOutcome;
@@ -569,56 +567,45 @@ async fn a_storage_error_keeps_the_redacted_result_inline_and_the_run_continues(
 
 #[test]
 fn invalid_storage_budgets_are_rejected_at_startup() {
-    for (config, expected) in [
+    let valid = settings(Path::new("/work"));
+    for (config, key) in [
         (
             OutputStoreConfig {
                 threshold_bytes: Some(1),
-                ..settings(Path::new("/work"))
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::ThresholdBytes {
-                threshold: 1,
-                max_file_bytes: 1024 * 1024,
-            },
+            "toolOutput.thresholdBytes",
         ),
         (
             OutputStoreConfig {
                 max_file_bytes: 0,
-                ..settings(Path::new("/work"))
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::MaxFileBytes(0),
+            "toolOutput.maxFileBytes",
         ),
         (
             OutputStoreConfig {
                 max_file_bytes: 1024 * 1024 + 1,
-                ..settings(Path::new("/work"))
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::MaxFileBytes(1024 * 1024 + 1),
+            "toolOutput.maxFileBytes",
         ),
         (
             OutputStoreConfig {
                 directory: PathBuf::new(),
-                ..settings(Path::new("/work"))
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::EmptyDirectory,
+            "toolOutput.directory",
         ),
         (
             OutputStoreConfig {
                 max_age: Some(Duration::from_secs(3600)),
-                ..settings(Path::new("/work"))
+                ..valid
             },
-            InvalidOutputStoreConfig::MaxAge(Duration::from_secs(3600)),
+            "toolOutput.maxAgeDays",
         ),
     ] {
-        assert_eq!(config.validate(), Err(expected.clone()));
-        assert_eq!(OutputStore::new(config).err(), Some(expected));
+        let error = OutputStore::new(config).err().unwrap().to_string();
+        assert!(error.starts_with(key), "{error}");
     }
-    // 报错按设置里的写法称呼字段，并说明每个字段接受什么。
-    assert_eq!(
-        InvalidOutputStoreConfig::ThresholdBytes {
-            threshold: 1,
-            max_file_bytes: 512
-        }
-        .to_string(),
-        "threshold_bytes is 1; it must be 256..=512 (max_file_bytes), or None to store nothing"
-    );
 }

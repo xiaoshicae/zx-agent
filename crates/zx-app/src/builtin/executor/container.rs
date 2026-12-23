@@ -32,7 +32,7 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 use zx_core::tools::ExecutionMode;
 
-pub use self::config::{Access, ContainerConfig, InvalidContainerConfig, UnusableWorkspace};
+pub use self::config::{Access, ContainerConfig};
 use self::config::{Platform, check_workspace, container_section, parse_platform};
 use self::scripts::{
     EXIT_DENIED, EXIT_DIRECTORY, EXIT_INCOMPLETE, EXIT_MISSING, EXIT_NO_DIRECTORY, EXIT_SPECIAL, PROBE, PROBE_MISSING,
@@ -126,10 +126,10 @@ impl ContainerExecutor {
     pub const START_TIMEOUT: Duration = Duration::from_secs(60);
 
     /// 用 `config` 启动一个容器，把 `workspace` 挂载在相同路径，并检查它能运行命令。
-    /// 以下情况失败并删除容器：设置无效（[`ContainerConfig::validate`]，结果中带有它的错误）、
+    /// 以下情况失败并删除容器：设置无效（[`ContainerConfig::validate`]）、
     /// 工作区不是 Docker 能挂载的绝对路径、Docker 无法运行、镜像不在本地、容器在
     /// [`Self::START_TIMEOUT`] 内不接受命令、镜像缺少必需的程序、命令会以 root 运行，
-    /// 或者命令用户无法使用工作区（[`UnusableWorkspace`]，结果中同样带有它）。
+    /// 或者命令用户无法使用工作区。
     ///
     /// 工作区里的一切在容器内都可读，使用 [`Access::ReadWrite`] 时还可修改，
     /// 所以容器不能读取或修改的文件（例如会话文件）要放在别处。
@@ -162,8 +162,7 @@ impl ContainerExecutor {
             }
             let reason = match probe(&target, &config, workspace).await {
                 Probe::Ready(platform) => break platform,
-                Probe::Unusable(reason) => bail!("container image {} cannot be used: {reason}", config.image),
-                Probe::Workspace(problem) => return Err(problem.into()),
+                Probe::Unusable(reason) => bail!(reason),
                 Probe::NotReady(reason) => reason,
             };
             ensure!(
@@ -388,10 +387,8 @@ impl Executor for ContainerExecutor {
 
 enum Probe {
     Ready(Platform),
-    /// 镜像无法使用；重试也没用。
+    /// 镜像无法使用，或者命令用户无法使用工作区；重试也没用。
     Unusable(String),
-    /// 命令用户无法使用工作区；重试同样没用。
-    Workspace(UnusableWorkspace),
     /// 容器还没有开始接受命令。
     NotReady(String),
 }
@@ -418,17 +415,20 @@ async fn probe(target: &Target, config: &ContainerConfig, workspace: &Path) -> P
             return Probe::NotReady(format!("docker exec did not answer within {PROBE_TIMEOUT:?}"));
         }
     };
+    let (user, workspace) = (&config.user, workspace.display());
     match output.status.code() {
         Some(0) => Probe::Ready(parse_platform(&String::from_utf8_lossy(&output.stdout))),
-        Some(PROBE_ROOT | PROBE_MISSING) => Probe::Unusable(text(&output.stderr)),
-        Some(PROBE_NO_WORKSPACE) => Probe::Workspace(UnusableWorkspace::Unreadable {
-            user: config.user.clone(),
-            workspace: workspace.to_path_buf(),
-        }),
-        Some(PROBE_READ_ONLY_WORKSPACE) => Probe::Workspace(UnusableWorkspace::Unwritable {
-            user: config.user.clone(),
-            workspace: workspace.to_path_buf(),
-        }),
+        Some(PROBE_ROOT | PROBE_MISSING) => Probe::Unusable(format!(
+            "container image {} cannot be used: {}",
+            config.image,
+            text(&output.stderr)
+        )),
+        Some(PROBE_NO_WORKSPACE) => Probe::Unusable(format!(
+            "user {user} cannot read the workspace {workspace}; make it readable by others, or set container.user"
+        )),
+        Some(PROBE_READ_ONLY_WORKSPACE) => Probe::Unusable(format!(
+            "user {user} cannot write the workspace {workspace}; set container.user to its owner, or mount it read-only (container.workspace = \"readOnly\")"
+        )),
         _ => Probe::NotReady(text(&output.stderr)),
     }
 }

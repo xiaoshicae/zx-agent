@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
+use anyhow::ensure;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -76,52 +77,28 @@ impl OutputStoreConfig {
 
     /// 检查设置：指定了目录；文件大小上限不超过 [`MAX_FILE_BYTES`]；有阈值时，阈值至少为
     /// [`MIN_THRESHOLD_BYTES`] 且不超过那个上限；有保留时间时，保留时间至少为 [`MIN_MAX_AGE`]。
-    pub fn validate(&self) -> Result<(), InvalidOutputStoreConfig> {
-        if self.directory.as_os_str().is_empty() {
-            return Err(InvalidOutputStoreConfig::EmptyDirectory);
-        }
-        if self.max_file_bytes == 0 || self.max_file_bytes > MAX_FILE_BYTES {
-            return Err(InvalidOutputStoreConfig::MaxFileBytes(self.max_file_bytes));
-        }
-        if let Some(threshold) = self.threshold_bytes
-            && !(MIN_THRESHOLD_BYTES..=self.max_file_bytes).contains(&threshold)
-        {
-            return Err(InvalidOutputStoreConfig::ThresholdBytes {
-                threshold,
-                max_file_bytes: self.max_file_bytes,
-            });
-        }
-        if let Some(max_age) = self.max_age
-            && max_age < MIN_MAX_AGE
-        {
-            return Err(InvalidOutputStoreConfig::MaxAge(max_age));
-        }
+    /// 错误写明 config.toml 的键，其中阈值与天数为 0 表示不设。
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let max = self.max_file_bytes;
+        ensure!(
+            !self.directory.as_os_str().is_empty(),
+            "toolOutput.directory must not be empty"
+        );
+        ensure!(
+            (1..=MAX_FILE_BYTES).contains(&max),
+            "toolOutput.maxFileBytes must be 1..={MAX_FILE_BYTES}"
+        );
+        ensure!(
+            self.threshold_bytes
+                .is_none_or(|threshold| (MIN_THRESHOLD_BYTES..=max).contains(&threshold)),
+            "toolOutput.thresholdBytes must be 0, which keeps results inline, or {MIN_THRESHOLD_BYTES}..={max} (toolOutput.maxFileBytes)"
+        );
+        ensure!(
+            self.max_age.is_none_or(|max_age| max_age >= MIN_MAX_AGE),
+            "toolOutput.maxAgeDays must be 0, which keeps the results, or at least 1"
+        );
         Ok(())
     }
-}
-
-/// [`OutputStoreConfig`] 中无法使用的设置。`Display` 用结构体里的字段名称呼它；
-/// 从自己的文件读取设置的宿主可以按变体匹配，报出自己的键名。
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum InvalidOutputStoreConfig {
-    /// `directory` 为空。
-    #[error("directory is empty")]
-    EmptyDirectory,
-    /// `max_file_bytes`（即这里给出的值）为零或超过 [`MAX_FILE_BYTES`]。
-    #[error("max_file_bytes is {0}; it must be 1..={max}", max = MAX_FILE_BYTES)]
-    MaxFileBytes(usize),
-    /// `threshold_bytes` 小于 [`MIN_THRESHOLD_BYTES`] 或大于 `max_file_bytes`。
-    #[error(
-        "threshold_bytes is {threshold}; it must be {min}..={max_file_bytes} (max_file_bytes), or None to store nothing",
-        min = MIN_THRESHOLD_BYTES
-    )]
-    ThresholdBytes { threshold: usize, max_file_bytes: usize },
-    /// `max_age`（即这里给出的值）短于 [`MIN_MAX_AGE`]。
-    #[error(
-        "max_age is {0:?}; it must be at least {min:?}, or None to keep the results",
-        min = MIN_MAX_AGE
-    )]
-    MaxAge(Duration),
 }
 
 /// 保存的结果在文件系统中的位置与设置。写入的钩子与读取的工具各有一份独立的副本；
@@ -133,7 +110,7 @@ pub struct OutputStore {
 
 impl OutputStore {
     /// 使用 `config` 的存储；检查设置，不创建文件。错误：[`OutputStoreConfig::validate`] 拒绝的设置。
-    pub fn new(config: OutputStoreConfig) -> Result<Self, InvalidOutputStoreConfig> {
+    pub fn new(config: OutputStoreConfig) -> anyhow::Result<Self> {
         config.validate()?;
         Ok(Self { config })
     }

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use zx_ai::Message;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_app::builtin::executor::{
-    Access, CommandEnd, CommandOutput, ContainerConfig, ContainerExecutor, Executor, ShellCommand, UnusableWorkspace,
+    Access, CommandEnd, CommandOutput, ContainerConfig, ContainerExecutor, Executor, ShellCommand,
 };
 use zx_app::builtin::tools::{BashTool, ReadFileTool, WriteFileTool};
 use zx_core::events::RunOutcome;
@@ -309,18 +309,10 @@ async fn start_explains_a_workspace_the_container_user_cannot_read() {
 
     let error = fake.start(fake.config()).await.err().unwrap();
 
-    // 宿主按类型识别问题，以便用自己的说法表述。
-    assert_eq!(
-        error.downcast_ref::<UnusableWorkspace>(),
-        Some(&UnusableWorkspace::Unreadable {
-            user: user.clone(),
-            workspace: fake.workspace()
-        })
-    );
     assert_eq!(
         error.to_string(),
         format!(
-            "user {user} cannot read the workspace {}; make it readable by others, or set `user` to one who can read it",
+            "user {user} cannot read the workspace {}; make it readable by others, or set container.user",
             fake.workspace().display()
         )
     );
@@ -336,16 +328,9 @@ async fn start_explains_a_writable_workspace_the_container_user_cannot_write() {
     let error = fake.start(fake.config()).await.err().unwrap();
 
     assert_eq!(
-        error.downcast_ref::<UnusableWorkspace>(),
-        Some(&UnusableWorkspace::Unwritable {
-            user: user.clone(),
-            workspace: fake.workspace()
-        })
-    );
-    assert_eq!(
         error.to_string(),
         format!(
-            "user {user} cannot write the workspace {}; set `user` to its owner, or mount it read-only (`workspace_access: Access::ReadOnly`)",
+            "user {user} cannot write the workspace {}; set container.user to its owner, or mount it read-only (container.workspace = \"readOnly\")",
             fake.workspace().display()
         )
     );

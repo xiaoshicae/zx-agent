@@ -81,83 +81,28 @@ impl ContainerConfig {
 
     /// 检查设置，与 [`ContainerExecutor::start`](super::ContainerExecutor::start) 在运行 Docker
     /// 之前做的一样：镜像、用户与内存上限不为空，用户不是 root，至少能容纳一个进程，
-    /// 网络为容器独有。启动时还会检查容器内的有效 UID，可以发现映射为 0 的用户名。
-    pub fn validate(&self) -> Result<(), InvalidContainerConfig> {
-        if self.image.trim().is_empty() {
-            return Err(InvalidContainerConfig::EmptyImage);
-        }
-        if self.user.trim().is_empty() {
-            return Err(InvalidContainerConfig::EmptyUser);
-        }
+    /// 网络为容器独有。启动时还会检查容器内的有效 UID，可以发现映射为 0 的用户名。错误写明 config.toml 的键。
+    pub fn validate(&self) -> Result<()> {
+        ensure!(!self.image.trim().is_empty(), "container.image must not be empty");
+        ensure!(!self.user.trim().is_empty(), "container.user must not be empty");
         // 切分至少得到一段，所以永远用不到默认值。
         let uid = self.user.split(':').next().unwrap_or_default().trim();
-        if uid == "root" || uid.parse::<u32>() == Ok(0) {
-            return Err(InvalidContainerConfig::RootUser(self.user.clone()));
-        }
-        if self.memory.trim().is_empty() {
-            return Err(InvalidContainerConfig::EmptyMemory);
-        }
-        if self.pids_limit == 0 {
-            return Err(InvalidContainerConfig::ZeroPidsLimit);
-        }
+        ensure!(
+            uid != "root" && uid.parse::<u32>() != Ok(0),
+            "container.user {:?} is root; commands must run as an unprivileged user",
+            self.user
+        );
+        ensure!(!self.memory.trim().is_empty(), "container.memory must not be empty");
+        ensure!(self.pids_limit > 0, "container.pidsLimit must be greater than zero");
         let network = self.network.trim().to_ascii_lowercase();
-        if network.is_empty() {
-            return Err(InvalidContainerConfig::EmptyNetwork);
-        }
-        if network == "host" || network.starts_with("container:") {
-            return Err(InvalidContainerConfig::SharedNetwork(self.network.clone()));
-        }
+        ensure!(!network.is_empty(), "container.network must not be empty");
+        ensure!(
+            network != "host" && !network.starts_with("container:"),
+            "container.network {:?} would share a network namespace outside the sandbox; use bridge, none or a network of your own",
+            self.network
+        );
         Ok(())
     }
-}
-
-/// [`ContainerConfig`] 中无法使用的设置。`Display` 按结构体中的写法称呼字段；
-/// 从自己的文件读取设置的宿主可以匹配变体，写出自己的键名。
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum InvalidContainerConfig {
-    /// `image` 为空。
-    #[error("image is empty")]
-    EmptyImage,
-    /// `user` 为空。
-    #[error("user is empty")]
-    EmptyUser,
-    /// `user`（值在这里给出）是 root，按名字或按 UID 0。
-    #[error("user {0:?} is root; commands must run as an unprivileged user")]
-    RootUser(String),
-    /// `memory` 为空。
-    #[error("memory is empty")]
-    EmptyMemory,
-    /// `pids_limit` 为零。
-    #[error("pids_limit must be greater than zero")]
-    ZeroPidsLimit,
-    /// `network` 没有指明网络。
-    #[error("network is empty")]
-    EmptyNetwork,
-    /// `network`（值在这里给出）会共享沙箱之外的网络命名空间：`host` 或 `container:<name>`。
-    #[error(
-        "network {0:?} would share a network namespace outside the sandbox; use bridge, none or a network of your own"
-    )]
-    SharedNetwork(String),
-}
-
-/// 容器的命令用户无法以挂载的方式使用工作区，这是
-/// [`ContainerExecutor::start`](super::ContainerExecutor::start) 发现的。`Display` 按
-/// [`ContainerConfig`] 中的写法称呼能改变这一点的设置；从自己的文件读取设置的宿主可以通过 downcast
-/// 找到这个错误，写出自己的键名。
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum UnusableWorkspace {
-    /// `user` 无法读取工作区。
-    #[error(
-        "user {user} cannot read the workspace {}; make it readable by others, or set `user` to one who can read it",
-        .workspace.display()
-    )]
-    Unreadable { user: String, workspace: PathBuf },
-    /// `user` 无法写入以可写方式挂载的工作区。
-    #[error(
-        "user {user} cannot write the workspace {}; set `user` to its owner, or mount it read-only (`workspace_access: Access::ReadOnly`)",
-        .workspace.display()
-    )]
-    Unwritable { user: String, workspace: PathBuf },
 }
 
 /// 检查 `workspace` 能否挂载在它自己的路径上：是绝对路径，是 UTF-8，且不含 `--mount`
@@ -292,40 +237,40 @@ mod tests {
     #[test]
     fn invalid_settings_are_rejected_before_docker_runs() {
         let cases = [
-            (ContainerConfig::new(" "), InvalidContainerConfig::EmptyImage),
+            (ContainerConfig::new(" "), "container.image must not be empty"),
             (
                 ContainerConfig {
                     user: " ".into(),
                     ..config()
                 },
-                InvalidContainerConfig::EmptyUser,
+                "container.user must not be empty",
             ),
             (
                 ContainerConfig {
                     memory: String::new(),
                     ..config()
                 },
-                InvalidContainerConfig::EmptyMemory,
+                "container.memory must not be empty",
             ),
             (
                 ContainerConfig {
                     pids_limit: 0,
                     ..config()
                 },
-                InvalidContainerConfig::ZeroPidsLimit,
+                "container.pidsLimit must be greater than zero",
             ),
             (
                 ContainerConfig {
                     network: " ".into(),
                     ..config()
                 },
-                InvalidContainerConfig::EmptyNetwork,
+                "container.network must not be empty",
             ),
         ];
         for (config, expected) in cases {
-            assert_eq!(config.validate(), Err(expected), "{config:?}");
+            assert_eq!(config.validate().unwrap_err().to_string(), expected);
         }
-        assert_eq!(config().validate(), Ok(()));
+        config().validate().unwrap();
     }
 
     #[test]
