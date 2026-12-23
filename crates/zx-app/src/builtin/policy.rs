@@ -15,7 +15,7 @@ mod test_support;
 
 use serde_json::Value;
 
-pub use self::auto_approve::{AutoApprove, ProgramOptions, Uncovered};
+pub use self::auto_approve::{AutoApprove, ProgramOptions};
 pub use self::command::{
     CommandPolicy, DEFAULT_DATA_ARGUMENT_PROGRAMS, DEFAULT_DENIED_PATTERNS, DEFAULT_DENIED_PROGRAMS,
 };
