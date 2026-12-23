@@ -92,9 +92,10 @@ impl ContainerConfig {
         ensure!(self.pids_limit > 0, "container.pidsLimit must be greater than zero");
         let network = self.network.trim().to_ascii_lowercase();
         ensure!(!network.is_empty(), "container.network must not be empty");
+        // 含 `=` 时 Docker 按长写法读取，`name=host` 就是 `host`。
         ensure!(
-            network != "host" && !network.starts_with("container:"),
-            "container.network {:?} would share a network namespace outside the sandbox; use bridge, none or a network of your own",
+            network != "host" && !network.starts_with("container:") && !network.contains('='),
+            "container.network {:?} could share a network namespace outside the sandbox; use bridge, none or the name of a network of your own",
             self.network
         );
         Ok(())
@@ -265,7 +266,7 @@ mod tests {
 
     #[test]
     fn networks_shared_with_the_outside_are_refused() {
-        for network in ["host", " HOST ", "container:other"] {
+        for network in ["host", " HOST ", "container:other", "name=host", "name=container:other"] {
             let config = ContainerConfig {
                 network: network.into(),
                 ..config()

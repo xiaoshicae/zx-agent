@@ -210,7 +210,7 @@ fn the_executors_refusals_of_container_settings_name_their_keys() {
         ),
         (
             "[container]\nimage = 'x'\nnetwork = 'host'",
-            "container.network \"host\" would share a network namespace outside the sandbox",
+            "container.network \"host\" could share a network namespace outside the sandbox",
         ),
         (
             "execution = 'container'",
