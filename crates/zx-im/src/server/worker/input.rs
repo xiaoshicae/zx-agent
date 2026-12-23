@@ -46,9 +46,7 @@ impl Worker {
             mut receipt,
         } = incoming;
         let answer = self.answers(&message);
-        let peer = Some(&message.sender)
-            .filter(|sender| self.out.is_peer(&sender.0))
-            .cloned();
+        let peer = self.out.is_peer(&message.sender.0).then(|| message.sender.clone());
         // 命令是给人用的：同伴写的总是消息。
         if answer
             && peer.is_none()

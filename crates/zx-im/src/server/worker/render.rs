@@ -1,10 +1,49 @@
-//! 对话的工作结束后替换运行状态消息的文字。
+//! 对话的一项工作怎样结束（[`Finished`]），以及结束后取代它状态消息的文字（[`Ending`]）。
 
+use zx_ai::Usage;
 use zx_core::compaction;
 use zx_core::events::{Budget, RunOutcome, RunReport};
 
-use super::Replies;
-use super::outlet::Finished;
+use crate::server::{Replies, RunEnd, RunRecord, SessionKey};
+
+/// 运行中的对话的任务如何结束：提示词的运行，或 `/compact` 的。
+pub(super) enum Finished {
+    Run(RunReport),
+    Compaction(compaction::Report),
+}
+
+impl Finished {
+    /// 是否因为被取消而结束：被 `/cancel`、`/new` 或停机取消。
+    pub(super) fn cancelled(&self) -> bool {
+        match self {
+            Self::Run(report) => report.outcome == RunOutcome::Cancelled,
+            Self::Compaction(report) => report.outcome == compaction::Outcome::Cancelled,
+        }
+    }
+
+    /// 它的各次回应的用量，包括失败的尝试与摘要的回应。
+    pub(super) fn usage(&self) -> &Usage {
+        match self {
+            Self::Run(report) => &report.usage,
+            Self::Compaction(report) => &report.usage,
+        }
+    }
+
+    /// 运维人员的指标对它统计的内容：对话 `key` 的一次运行，用时 `duration_ms`。
+    pub(super) fn record(&self, key: &SessionKey, duration_ms: u64) -> RunRecord {
+        let (end, model_requests) = match self {
+            Self::Run(report) => (RunEnd::Prompt(report.outcome), report.model_requests),
+            Self::Compaction(report) => (RunEnd::Compaction(report.outcome), report.requests),
+        };
+        RunRecord {
+            key: key.clone(),
+            end,
+            model_requests,
+            usage: self.usage().clone(),
+            duration_ms,
+        }
+    }
+}
 
 /// 对话中一项工作结束时的内容。
 #[derive(Debug, PartialEq)]
@@ -81,8 +120,6 @@ fn failure(error: Option<&str>, replies: &Replies) -> String {
 
 #[cfg(test)]
 mod tests {
-    use zx_ai::Usage;
-
     use super::*;
 
     fn report(outcome: RunOutcome, final_text: &str, error: Option<&str>) -> RunReport {

@@ -6,10 +6,7 @@
 //! - `router`：接收每个平台事件，交给其对话的 worker
 //! - `worker`：一个对话：它的会话、它的运行，以及等待这些运行的输入
 //! - `admission`：一个对话同时可以有多少输入在等待
-//! - `outlet`：对话往哪里发消息，以及它持有的会话
 //! - `talk`：人与同伴说的话，按模型读到、会话记下的形式
-//! - `render`：说明对话的工作如何结束的文字
-//! - `progress`：运行进行中告诉其对话的内容：它的审批，以及它接着继续的回答
 //! - `status`：每次运行的状态消息，保存下来以便重启后替换
 //! - `received`：每条消息在处理完之前的回执，以及早先的进程留在 backlog 中未处理的内容
 //! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
@@ -19,11 +16,8 @@
 
 mod access;
 mod admission;
-mod outlet;
 mod peers;
-mod progress;
 mod received;
-mod render;
 mod replies;
 mod router;
 mod shared;
@@ -51,8 +45,7 @@ pub use self::peers::Peer;
 pub(crate) use self::peers::check as check_peers;
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
-pub(crate) use self::replies::{CONVERSATION, CONVERSATION_SECTION};
-use self::router::{Channels, Router};
+use self::router::Router;
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
 pub(crate) use self::status::StatusFiles;
@@ -114,6 +107,9 @@ impl SessionKey {
         })
     }
 }
+
+/// 服务端的通道，按平台名。
+type Channels = HashMap<String, Arc<dyn ImChannel>>;
 
 /// 接收服务端在聊天消息之外报告的内容。在服务端的任务里调用；必须尽快返回。
 pub trait ServerSink: Send + Sync {
@@ -370,15 +366,7 @@ impl Server {
     pub async fn run(self, channels: Vec<Arc<dyn ImChannel>>, cancel: &CancellationToken) -> Result<(), ImError> {
         let channels = by_platform(channels)?;
         reach_peers(&channels, &self.config.peers)?;
-        // 服务端自己的句柄在这里丢弃，这样 router 不在之后触发就会失败。
-        let Server {
-            config,
-            agent,
-            sink,
-            triggers: _,
-            triggered,
-        } = self;
-        let shared = Arc::new(Shared::new(config, agent, sink, cancel.child_token()));
+        let shared = Arc::new(Shared::new(self.config, self.agent, self.sink, cancel.child_token()));
         shared.index_sessions().await?;
         shared.load_usage().await?;
         // 在任何运行能开始之前读取，这样其中不会有本进程的状态。
@@ -388,7 +376,7 @@ impl Server {
         let replacing = tokio::spawn(replace_left_behind(left, channels.clone(), Arc::clone(&shared)));
         let (receipts, completing) = complete_handled(Arc::clone(&shared));
         let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
-        let mut router = Router::new(channels, Arc::clone(&shared), receipts, triggered);
+        let mut router = Router::new(channels, Arc::clone(&shared), receipts, self.triggered);
         // 就像它们现在才到达，先于本进程收到的任何内容。
         for (platform, event) in pending {
             router.route(platform, event);

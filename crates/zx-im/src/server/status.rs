@@ -7,8 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use zx_util::fs::create_private_dir;
 
-use super::router::Channels;
-use super::{SessionKey, Shared};
+use super::{Channels, SessionKey, Shared};
 use crate::files::{RECORD, blocking, message_name, read_record, record_paths, remove_record, write_record};
 use crate::{MessageRef, Replacement};
 

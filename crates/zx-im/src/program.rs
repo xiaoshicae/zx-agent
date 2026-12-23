@@ -45,7 +45,6 @@ use self::log::{Log, failure_log};
 use self::session_tools::ConversationTools;
 use self::stores::{LeadLost, Leadership, Stores};
 use crate::platform::{PlatformFactory, PlatformInput};
-use crate::server::{CONVERSATION, CONVERSATION_SECTION};
 use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers, platform};
 
 /// 退出码，让监管进程不必解析输出就能做出反应：服务按要求结束、服务中某个平台失败，或配置、
@@ -57,6 +56,14 @@ const EXIT_USAGE: u8 = 2;
 const SERVICE_NAME: &str = "zx-im";
 /// 所有没有自己的 agent 的聊天里，对话所用的 agent。
 const SERVER_AGENT: Builtin = Builtin::Assistant;
+
+/// 告诉模型它在服务端运行的对话中看不到的情况的提示词段落：一条消息是谁说的，
+/// 以及它写的所有内容中只有回答会发出，工具调用前的文字不会。agent 的指令不提任何宿主，所以由构建
+/// agent 的宿主加上这一段。
+const CONVERSATION_SECTION: &str = "conversation";
+const CONVERSATION: &str = "You talk with people through a chat platform. In a group several people write, \
+     and each message starts with its sender's name. Only your final answer to a message is posted there, not the \
+     text you write before a tool call nor a tool's output, so the final answer must be complete on its own.";
 
 /// 宿主交给程序的应用的内容（[`Program::customize`]）。
 type Customization = Box<dyn FnOnce(Application) -> Application + Send>;

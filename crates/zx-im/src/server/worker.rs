@@ -10,10 +10,20 @@
 //! - `turn`：下一次运行回答什么：人的消息，或者同伴的一条，以及同伴往来的上限
 //! - `commands`：`/cancel`、`/new` 与 `/compact`
 //! - `cards`：审批卡片，从发出到关闭
+//! - `session`：服务期间持有的会话：打开、新建，以及在其中运行
+//! - `reading`：从平台读取、给模型看的内容：之前说过的话、图片与发送人的名字
+//! - `progress`：运行进行中告诉 worker 的内容：它的审批，以及它接着继续的回答
+//! - `outlet`：对话往哪里发消息和报告
+//! - `render`：工作怎样结束，以及取代状态消息的文字
 
 mod cards;
 mod commands;
 mod input;
+mod outlet;
+mod progress;
+mod reading;
+mod render;
+mod session;
 mod turn;
 
 use std::future::Future;
@@ -30,13 +40,15 @@ use zx_core::transcript::CustomMessage;
 
 use self::cards::Card;
 pub(super) use self::commands::Command;
+pub(super) use self::outlet::Outlet;
+use self::outlet::Status;
+use self::progress::RunUpdate;
+use self::render::{Ending, Finished, ending_of};
+use self::session::Opened;
 use self::turn::Turn;
 use super::admission::{InputBudget, InputPermit};
-use super::outlet::{Finished, Opened, Outlet, Status};
 use super::peers::Asker;
-use super::progress::RunUpdate;
 use super::received::Receipt;
-use super::render::{Ending, ending_of};
 use super::talk::Asked;
 use super::{ApprovalRecord, ServerEvent, SessionKey};
 use crate::{ApprovalId, Choice, Received, UserId};
@@ -481,7 +493,9 @@ impl Worker {
     /// 释放会话并告知路由，再等它的回答：它结束了这个对话（或在停机）时为 `None`；有消息正在路上时，
     /// 是那条消息，对话接着服务。
     async fn retire(&mut self) -> Option<WorkerInput> {
-        self.release();
+        if let Phase::Idle { open: Some(open), .. } = self.phase.take() {
+            self.let_go(open);
+        }
         let retire = Retire {
             key: self.out.key.clone(),
             received: self.received,
@@ -492,15 +506,6 @@ impl Worker {
             biased;
             () = self.out.shared.stop.cancelled() => None,
             input = self.inbox.recv() => input,
-        }
-    }
-
-    /// 放掉空闲对话持有的会话（空闲时间已过或会话已关闭），并告知运维人员：下一条消息会再次打开它。
-    fn release(&mut self) {
-        if let Phase::Idle { open, .. } = &mut self.phase
-            && let Some(opened) = open.take()
-        {
-            self.let_go(opened);
         }
     }
 

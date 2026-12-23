@@ -4,8 +4,8 @@
 use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
+use super::outlet::Outlet;
 use crate::SenderKind;
-use crate::server::outlet::Outlet;
 use crate::server::peers::{Asker, Exchange};
 use crate::server::talk::{Asked, said};
 

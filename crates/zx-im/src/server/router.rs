@@ -8,14 +8,13 @@ use tokio::sync::mpsc;
 use tokio::task::{Id, JoinError, JoinSet};
 
 use super::admission::{InputBudget, Limit};
-use super::outlet::Outlet;
 use super::received::{Receipt, Receipts};
 use super::trigger::Trigger;
-use super::worker::{self, Command, Incoming, Retire, WorkerInput};
-use super::{ServerEvent, SessionKey, Shared};
+use super::worker::{self, Command, Incoming, Outlet, Retire, WorkerInput};
+use super::{Channels, ServerEvent, SessionKey, Shared};
 use crate::{
-    Addressee, ChatKind, Destination, ImChannel, ImError, Inbound, Inlet, MessageKey, MessageRef, Post, Received,
-    SenderKind, ThreadId,
+    Addressee, ChatKind, Destination, ImError, Inbound, Inlet, MessageKey, MessageRef, Post, Received, SenderKind,
+    ThreadId,
 };
 
 /// 在通道与 router 之间缓冲的入站事件，router 只负责转交。
@@ -77,9 +76,6 @@ struct Opening {
     trigger: Trigger,
     root: MessageRef,
 }
-
-/// 服务端的通道，按平台名。
-pub(super) type Channels = HashMap<String, Arc<dyn ImChannel>>;
 
 /// 把通道收到的内容交给各对话的 worker，并结束它们。
 pub(super) struct Router {
