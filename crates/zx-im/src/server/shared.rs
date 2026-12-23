@@ -134,14 +134,14 @@ impl Shared {
 
     /// 对话 `key` 的会话所属的 agent：其聊天自己的，否则是服务端的。
     pub(super) fn agent_of(&self, key: &SessionKey) -> &Agent {
-        let own = self.own(&key.platform, &key.chat);
+        let own = self.own(&key.platform, &key.at.chat);
         own.and_then(|own| own.agent.as_ref()).unwrap_or(&self.agent)
     }
 
     /// `user` 的点击能否决定对话 `key` 中的审批：用户是否在其聊天的审批人中，
     /// 或者对没有自己审批人的聊天，是否在服务端该平台的审批人中。
     pub(super) fn is_approver(&self, key: &SessionKey, user: &UserId) -> bool {
-        let own = self.own(&key.platform, &key.chat);
+        let own = self.own(&key.platform, &key.at.chat);
         match own.and_then(|own| own.approvers.as_ref()) {
             Some(approvers) => approvers.contains(user),
             None => self.config.access.approves(&key.platform, user),
@@ -181,7 +181,7 @@ impl Shared {
     /// 这里照样计入当天。
     pub(super) async fn spend(&self, key: &SessionKey, usage: &Usage) {
         let day = today();
-        let used = ChatUsage::of(&key.platform, &key.chat, usage);
+        let used = ChatUsage::of(&key.platform, &key.at.chat, usage);
         lock(&self.used).add(day, used.clone());
         if let Some(store) = &self.config.usage_store {
             self.bounded(Some(key), "keep the day's usage", store.add(day, &used))

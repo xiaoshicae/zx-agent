@@ -287,7 +287,7 @@ async fn a_session_that_cannot_be_opened_is_reported_and_tried_again() {
     h.posted(&thread("m1"), refused.clone()).await;
     match h.event().await {
         ServerEvent::Failed { key: Some(key), error } => {
-            assert_eq!(key.thread, Some(ThreadId("m1".into())));
+            assert_eq!(key.at.thread, Some(ThreadId("m1".into())));
             assert!(error.contains("disk full"), "{error}");
         }
         other => panic!("expected a failure, got {other:?}"),

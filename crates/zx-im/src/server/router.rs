@@ -38,10 +38,10 @@ fn conversation(platform: String, message: &Received) -> Option<SessionKey> {
         (ChatKind::Group, None) if message.addressee == Addressee::Bot => Some(ThreadId(message.id.0.clone())),
         (ChatKind::Group, None) => return None,
     };
+    let chat = message.at.chat.clone();
     Some(SessionKey {
         platform,
-        chat: message.at.chat.clone(),
-        thread,
+        at: Destination { chat, thread },
     })
 }
 
@@ -206,7 +206,7 @@ impl Router {
                 let Some(key) = conversation(platform, &message) else {
                     return;
                 };
-                if self.shared.config.access.serves(&key.platform, &key.chat) {
+                if self.shared.config.access.serves(&key.platform, &key.at.chat) {
                     self.message(&key, message, receipt);
                 } else if message.addressee == Addressee::Bot {
                     // 只有发给机器人的消息才会听到它为什么得不到回答；群里其他的谈话与它无关。
@@ -222,7 +222,7 @@ impl Router {
                 choice,
             } => {
                 // 卡片发在对话发消息的地方：它的线程，或私聊本身。
-                let key = SessionKey::at(platform, at);
+                let key = SessionKey { platform, at };
                 self.decision(&key, WorkerInput::Decision { user, approval, choice });
             }
         }
@@ -347,15 +347,14 @@ impl Router {
         };
         let Trigger {
             platform,
-            chat,
+            chat: _,
             title: _,
             prompt,
             source,
         } = trigger;
         let key = SessionKey {
             platform,
-            chat,
-            thread: Some(ThreadId(root.id.0)),
+            at: root.thread(),
         };
         self.shared.sink.emit(&ServerEvent::Triggered {
             key: key.clone(),
@@ -382,7 +381,7 @@ impl Router {
             return;
         }
         let (shared, channel) = (Arc::clone(&self.shared), Arc::clone(&self.channels[&key.platform]));
-        let to = key.destination();
+        let to = key.at.clone();
         self.refusals.spawn(async move {
             let act = format!("answer in {}", to.chat);
             shared.bounded(None, &act, channel.send(&to, &Post::Text(text))).await;

@@ -96,7 +96,10 @@ pub(super) async fn left_behind(shared: &Shared) -> Vec<(String, MessageRef)> {
 pub(super) async fn replace_left_behind(left: Vec<(String, MessageRef)>, channels: Channels, shared: Arc<Shared>) {
     let text = Replacement::Text(shared.config.replies.interrupted.clone());
     for (platform, status) in left {
-        let key = SessionKey::at(platform, status.at.clone());
+        let key = SessionKey {
+            platform,
+            at: status.at.clone(),
+        };
         match channels.get(&key.platform) {
             Some(channel) => {
                 let act = format!("replace status {} that an earlier process left", status.id);
@@ -122,19 +125,15 @@ pub(super) async fn replace_left_behind(left: Vec<(String, MessageRef)>, channel
 mod tests {
     use super::*;
     use crate::test_support::names;
-    use crate::{ChatId, MessageId, ThreadId};
+    use crate::{ChatId, Destination, MessageId, ThreadId};
 
-    fn key(platform: &str, chat: &str, thread: &str) -> SessionKey {
-        SessionKey {
-            platform: platform.into(),
-            chat: ChatId(chat.into()),
-            thread: Some(ThreadId(thread.into())),
-        }
-    }
-
-    fn status(key: &SessionKey, id: &str) -> MessageRef {
+    /// 聊天 `chat` 的线程 `thread` 里 ID 为 `id` 的状态。
+    fn status(chat: &str, thread: &str, id: &str) -> MessageRef {
         MessageRef {
-            at: key.destination(),
+            at: Destination {
+                chat: ChatId(chat.into()),
+                thread: Some(ThreadId(thread.into())),
+            },
             id: MessageId(id.into()),
         }
     }
@@ -143,14 +142,13 @@ mod tests {
     async fn a_kept_status_is_listed_until_it_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let key = key("slack", "C1", "1700000000.000100");
-        let posted = status(&key, "1700000000.000200");
-        store.insert(&key.platform, &posted).await.unwrap();
-        assert_eq!(store.list().await.unwrap(), [(key.platform.clone(), posted.clone())]);
-        store.remove(&key.platform, &posted).await.unwrap();
+        let posted = status("C1", "1700000000.000100", "1700000000.000200");
+        store.insert("slack", &posted).await.unwrap();
+        assert_eq!(store.list().await.unwrap(), [("slack".to_string(), posted.clone())]);
+        store.remove("slack", &posted).await.unwrap();
         assert!(store.list().await.unwrap().is_empty());
         // 再删除一次不改变任何东西。
-        store.remove(&key.platform, &posted).await.unwrap();
+        store.remove("slack", &posted).await.unwrap();
         assert!(names(dir.path()).is_empty());
     }
 
@@ -158,9 +156,8 @@ mod tests {
     async fn a_record_is_one_json_file_named_after_its_message() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let key = key("slack", "C1", "1700000000.000100");
-        let posted = status(&key, "1700000000.000200");
-        store.insert(&key.platform, &posted).await.unwrap();
+        let posted = status("C1", "1700000000.000100", "1700000000.000200");
+        store.insert("slack", &posted).await.unwrap();
         let name = "slack.C1.1700000000%2E000200.json";
         assert_eq!(names(dir.path()), [name]);
         let record: serde_json::Value =
@@ -172,17 +169,14 @@ mod tests {
                 {"at": {"chat": "C1", "thread": "1700000000.000100"}, "id": "1700000000.000200"},
             ])
         );
-        assert_eq!(store.list().await.unwrap(), [(key.platform, posted)]);
     }
 
     #[tokio::test]
     async fn ids_cannot_leave_the_directory_or_collide() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let odd = key("..", "a/b.c", "t");
-        let plain = key("a", "b", "t");
-        store.insert(&odd.platform, &status(&odd, "../x")).await.unwrap();
-        store.insert(&plain.platform, &status(&plain, "c.x")).await.unwrap();
+        store.insert("..", &status("a/b.c", "t", "../x")).await.unwrap();
+        store.insert("a", &status("b", "t", "c.x")).await.unwrap();
         assert_eq!(
             names(dir.path()),
             ["%2E%2E.a%2Fb%2Ec.%2E%2E%2Fx.json", "a.b.c%2Ex.json"]
@@ -194,7 +188,7 @@ mod tests {
     async fn a_write_cut_short_is_passed_over() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        std::fs::write(dir.path().join("slack.C1.m1.partial"), "{\"platform\":").unwrap();
+        std::fs::write(dir.path().join("slack.C1.m1.partial"), r#"["slack","#).unwrap();
         assert!(store.list().await.unwrap().is_empty());
     }
 
@@ -202,7 +196,7 @@ mod tests {
     async fn a_broken_record_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        std::fs::write(dir.path().join("slack.C1.m2.json"), "{\"platform\":").unwrap();
+        std::fs::write(dir.path().join("slack.C1.m2.json"), r#"["slack","#).unwrap();
         let error = store.list().await.unwrap_err();
         assert!(error.contains("slack.C1.m2.json is not a status record"), "{error}");
     }
@@ -214,8 +208,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let key = key("slack", "C1", "t");
-        store.insert(&key.platform, &status(&key, "m")).await.unwrap();
+        store.insert("slack", &status("C1", "t", "m")).await.unwrap();
         let mode = std::fs::metadata(dir.path().join("slack.C1.m.json"))
             .unwrap()
             .permissions()
@@ -229,14 +222,8 @@ mod tests {
         let running = dir.path().join("running");
         let store = StatusFiles::open(&running).unwrap();
         std::fs::remove_dir(&running).unwrap();
-        let key = key("slack", "C1", "t");
-        assert!(
-            store
-                .insert(&key.platform, &status(&key, "m"))
-                .await
-                .unwrap_err()
-                .contains("cannot write")
-        );
+        let error = store.insert("slack", &status("C1", "t", "m")).await.unwrap_err();
+        assert!(error.contains("cannot write"), "{error}");
         assert!(store.list().await.unwrap_err().contains("cannot read"));
     }
 }

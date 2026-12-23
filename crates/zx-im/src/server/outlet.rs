@@ -18,7 +18,7 @@ use super::shared::LatestSession;
 use super::talk::{Asked, by, said, unusable};
 use super::worktrees::Lease;
 use super::{Replies, RunEnd, RunRecord, SessionKey, Shared, timed};
-use crate::{Addressee, Attachment, Destination, ImChannel, ImageRef, MessageRef, Post, Replacement, UserId};
+use crate::{Addressee, Attachment, ImChannel, ImageRef, MessageRef, Post, Replacement, UserId};
 
 /// 对话第一次回答之前读取的消息数，来自机器人第一次被 @ 的线程，或它被 @ 的聊天：足以跟上讨论，
 /// 又少到不会挤占上下文。
@@ -139,19 +139,13 @@ impl Status {
 /// 自己的状态仍归 worker。
 pub(super) struct Outlet {
     pub(super) key: SessionKey,
-    pub(super) to: Destination,
     pub(super) channel: Arc<dyn ImChannel>,
     pub(super) shared: Arc<Shared>,
 }
 
 impl Outlet {
     pub(super) fn new(key: SessionKey, channel: Arc<dyn ImChannel>, shared: Arc<Shared>) -> Self {
-        Self {
-            to: key.destination(),
-            key,
-            channel,
-            shared,
-        }
+        Self { key, channel, shared }
     }
 
     /// 在对话中发文本。失败会报告给运维人员，并返回 `None`。
@@ -162,14 +156,14 @@ impl Outlet {
     /// 在对话中发 `message`。失败会报告给运维人员，并返回 `None`。
     async fn send(&self, message: &Post) -> Option<MessageRef> {
         self.shared
-            .bounded(Some(&self.key), "post", self.channel.send(&self.to, message))
+            .bounded(Some(&self.key), "post", self.channel.send(&self.key.at, message))
             .await
     }
 
     /// 当天的用量（所有聊天的或本对话所在聊天的）是否已没有余量在这里开始新工作；
     /// 是的话告诉对话（[`Replies::daily_limit`]）。
     pub(super) async fn daily_limit_refuses(&self) -> bool {
-        let reached = self.shared.daily_limit_reached(&self.key.platform, &self.key.chat);
+        let reached = self.shared.daily_limit_reached(&self.key.platform, &self.key.at.chat);
         if reached {
             self.post(self.replies().daily_limit.clone()).await;
         }
@@ -325,7 +319,7 @@ impl Outlet {
 
     /// 发出审批请求的卡片。错误说明为什么没人能做决定。
     pub(super) async fn post_card(&self, card: &Post) -> Result<MessageRef, String> {
-        let post = self.channel.send(&self.to, card);
+        let post = self.channel.send(&self.key.at, card);
         timed("post the approval request", post).await
     }
 
@@ -394,7 +388,7 @@ impl Outlet {
 
     /// 对话里可能有同伴：它是一个线程，所在的平台上有同伴。
     fn among_peers(&self) -> bool {
-        self.key.thread.is_some() && self.shared.has_peers(&self.key.platform)
+        self.key.at.thread.is_some() && self.shared.has_peers(&self.key.platform)
     }
 
     /// `user` 是不是本对话所在平台上的同伴。
@@ -410,7 +404,7 @@ impl Outlet {
             bytes: answer.into_bytes(),
         };
         let act = format!("post the answer as {ANSWER_FILE}");
-        let sent = self.channel.send_file(&self.to, &file);
+        let sent = self.channel.send_file(&self.key.at, &file);
         match self.shared.bounded(Some(&self.key), &act, sent).await {
             Some(()) => Ending::Notice(self.replies().answer_attached.clone()),
             None => Ending::Answer(String::from_utf8(file.bytes).expect("the bytes of a String are UTF-8")),
@@ -451,7 +445,7 @@ impl Outlet {
             return self.post(answer.to_string()).await.is_some();
         };
         let act = format!("mention {asker}");
-        let mention = self.channel.mention(&self.to, asker, answer);
+        let mention = self.channel.mention(&self.key.at, asker, answer);
         self.shared.bounded(Some(&self.key), &act, mention).await.is_some()
     }
 
@@ -468,7 +462,7 @@ impl Outlet {
 
     /// 模型读到的 `text`：在群里前面加上发送人的名字，因为那里有好几个人说话。
     pub(super) async fn attributed(&self, sender: &UserId, text: &str) -> String {
-        if self.key.thread.is_none() {
+        if self.key.at.thread.is_none() {
             return text.to_string();
         }
         let name = self.shared.name_of(self.channel.as_ref(), &self.key, sender).await;
@@ -517,7 +511,7 @@ impl Outlet {
     /// 会开出线程的 @，读机器人上次在那里被 @ 之后聊天里说的内容，依据平台保存的消息，
     /// 而不是服务端自己的标记。私聊里没有，平台给不出时也没有，后者会报告。
     async fn said_before(&self, mention: &MessageRef) -> Vec<String> {
-        if self.key.thread.is_none() {
+        if self.key.at.thread.is_none() {
             return Vec::new();
         }
         let read = self.channel.history(mention, HISTORY_MESSAGES);

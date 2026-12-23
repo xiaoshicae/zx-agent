@@ -88,8 +88,7 @@ async fn the_operator_hears_where_a_refused_message_came_from_and_who_wrote_it()
     let unauthorized = |root: &str| ServerEvent::Unauthorized {
         key: SessionKey {
             platform: PLATFORM.into(),
-            chat: ChatId("C2".into()),
-            thread: Some(ThreadId(root.into())),
+            at: refused(root),
         },
         user: UserId(ASKER.into()),
     };

@@ -52,14 +52,14 @@ impl SessionTools for ConversationTools {
         };
         let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(SendFile {
             channel: Arc::clone(channel),
-            to: key.destination(),
+            to: key.at.clone(),
         })];
         let on_platform = self.peers.iter().filter(|peer| peer.platform == key.platform);
         let peers: Vec<Peer> = on_platform.cloned().collect();
-        if key.thread.is_some() && !peers.is_empty() {
+        if key.at.thread.is_some() && !peers.is_empty() {
             tools.push(Arc::new(MentionAgent {
                 channel: Arc::clone(channel),
-                to: key.destination(),
+                to: key.at.clone(),
                 peers,
             }));
         }
@@ -73,7 +73,7 @@ mod tests {
 
     use super::test_support::{Posting, peer};
     use super::*;
-    use crate::{ChatId, ThreadId};
+    use crate::{ChatId, Destination, ThreadId};
 
     /// `platform` 上 C1 中 `thread` 的会话得到的工具的名字；slack 上的同伴为 `peers`。
     fn offered(platform: &str, thread: Option<&str>, peers: Vec<Peer>) -> Vec<String> {
@@ -81,8 +81,10 @@ mod tests {
         let mut header = TranscriptHeader::new(Path::new("/w"));
         header.labels = SessionKey {
             platform: platform.into(),
-            chat: ChatId("C1".into()),
-            thread: thread.map(|id| ThreadId(id.into())),
+            at: Destination {
+                chat: ChatId("C1".into()),
+                thread: thread.map(|id| ThreadId(id.into())),
+            },
         }
         .labels();
         let tools = ConversationTools::new(&[channel], peers).tools(&header);

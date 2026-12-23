@@ -77,9 +77,8 @@ const DEFAULT_LONG_ANSWER_CHARS: NonZeroUsize = NonZeroUsize::new(8000).expect("
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SessionKey {
     pub platform: String,
-    pub chat: ChatId,
-    /// 群里的线程；私聊为 `None`，整个私聊就是一个对话。
-    pub thread: Option<ThreadId>,
+    /// 服务端为这个对话发消息的地方：群里的线程，或私聊本身，整个私聊就是一个对话。
+    pub at: Destination,
 }
 
 /// 对话的会话所带的标签：它的平台、它的聊天，以及它的线程（私聊为空）。
@@ -93,10 +92,11 @@ impl SessionKey {
     /// 并通过按标签查询来重新找到对话的会话（[`TranscriptQuery`](zx_core::transcript::TranscriptQuery)）。
     /// 私聊的线程标签为空，这样查询它的会话时永远不会找到某个线程的会话。
     pub fn labels(&self) -> BTreeMap<String, String> {
-        let thread = self.thread.as_ref().map(|thread| thread.0.clone());
+        let Destination { chat, thread } = &self.at;
+        let thread = thread.as_ref().map(|thread| thread.0.clone());
         BTreeMap::from([
             (PLATFORM_LABEL.to_string(), self.platform.clone()),
-            (CHAT_LABEL.to_string(), self.chat.0.clone()),
+            (CHAT_LABEL.to_string(), chat.0.clone()),
             (THREAD_LABEL.to_string(), thread.unwrap_or_default()),
         ])
     }
@@ -107,26 +107,11 @@ impl SessionKey {
         let thread = labels.get(THREAD_LABEL)?;
         Some(Self {
             platform: labels.get(PLATFORM_LABEL)?.clone(),
-            chat: ChatId(labels.get(CHAT_LABEL)?.clone()),
-            thread: (!thread.is_empty()).then(|| ThreadId(thread.clone())),
+            at: Destination {
+                chat: ChatId(labels.get(CHAT_LABEL)?.clone()),
+                thread: (!thread.is_empty()).then(|| ThreadId(thread.clone())),
+            },
         })
-    }
-
-    /// 服务端在 `platform` 上发消息到 `at` 的那个对话：私聊，或线程。
-    pub(crate) fn at(platform: String, at: Destination) -> Self {
-        Self {
-            platform,
-            chat: at.chat,
-            thread: at.thread,
-        }
-    }
-
-    /// 服务端为这个对话发消息的地方：私聊，或线程。
-    pub(crate) fn destination(&self) -> Destination {
-        Destination {
-            chat: self.chat.clone(),
-            thread: self.thread.clone(),
-        }
     }
 }
 
@@ -474,8 +459,10 @@ mod tests {
     fn key(platform: &str, chat: &str, thread: Option<&str>) -> SessionKey {
         SessionKey {
             platform: platform.into(),
-            chat: ChatId(chat.into()),
-            thread: thread.map(|thread| ThreadId(thread.into())),
+            at: Destination {
+                chat: ChatId(chat.into()),
+                thread: thread.map(|thread| ThreadId(thread.into())),
+            },
         }
     }
 

@@ -220,8 +220,10 @@ impl Worktrees {
 /// 对话 `key` 的 worktree 的目录名：各部分编码后（[`segment`]，因而不含 `.`）以 `.` 相连。
 /// 转义用 `=` 而不是 `%`，shell 对它原样保留：命令开头进入工作目录的 `cd` 只有这样写才不必审批。
 fn directory_name(key: &SessionKey) -> String {
-    let thread = key.thread.as_ref().map(|thread| thread.0.as_str());
-    let parts = [key.platform.as_str(), key.chat.0.as_str()].into_iter().chain(thread);
+    let thread = key.at.thread.as_ref().map(|thread| thread.0.as_str());
+    let parts = [key.platform.as_str(), key.at.chat.0.as_str()]
+        .into_iter()
+        .chain(thread);
     let encoded: Vec<String> = parts.map(|part| segment(part).replace('%', "=")).collect();
     encoded.join(".")
 }

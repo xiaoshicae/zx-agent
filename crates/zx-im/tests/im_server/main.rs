@@ -988,8 +988,7 @@ impl Harness {
 fn key(root: &str) -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
-        chat: ChatId(CHAT.into()),
-        thread: Some(ThreadId(root.into())),
+        at: thread(root),
     }
 }
 
@@ -997,8 +996,7 @@ fn key(root: &str) -> SessionKey {
 fn direct_key() -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
-        chat: ChatId(DIRECT.into()),
-        thread: None,
+        at: direct(),
     }
 }
 

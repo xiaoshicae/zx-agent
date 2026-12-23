@@ -188,7 +188,7 @@ id!(
 );
 
 /// 消息发往的地方，或收到的消息所在的地方。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Destination {
     pub chat: ChatId,
