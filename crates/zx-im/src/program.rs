@@ -9,6 +9,7 @@
 //! - `scheduler`：im.toml 的定时任务，各自向服务端请求开始它的对话
 //! - `session_tools`：每个对话的会话自己的工具：把文件发到对话中，以及 @ 其他 agent
 //! - `stores`：会话与程序的各存储放在哪里，一个目录或 Postgres
+//! - `worktrees`：im.toml 的 `[worktrees]`，每个对话自己的 git worktree
 
 mod args;
 mod config_file;
@@ -18,6 +19,7 @@ mod reload;
 mod scheduler;
 mod session_tools;
 mod stores;
+mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -146,8 +148,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     let file = read_file(&path)?;
     // 平台与追踪导出先于应用启动，应用会再读一次 config.toml。
     let proxy = Config::from_environment()?.proxy;
-    let (channels, mut credentials) = build_channels(&file, &registered, &path, &proxy)?;
-    credentials.extend(file.credentials.clone());
+    let (channels, credentials) = build_channels(&file, &registered, &path, &proxy)?;
     let names: HashSet<&str> = channels.iter().map(|channel| channel.platform()).collect();
     let ServerSections {
         served_chats,
@@ -185,12 +186,15 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 telemetry.map(Telemetry::hook),
                 ConversationTools::new(&channels, peers.clone()),
             );
+            let app = worktrees::explain(file.worktrees.as_ref(), app)?;
             priced_for_daily_cost(&app, daily, &chats)?;
+            let worktrees = worktrees::open(file.worktrees.as_ref(), &app, &place).await?;
             // 一个对话的会话是存放处中带着它的标签的那些。聊天自己的设置在这里构建进服务端，
             // 另外按文件给出的原样保留一份，供把重读的文件与它比较的任务使用。
             let (agent, built_chats) = conversations_agents(&app, &place, chats.clone()).await?;
             let config = ServerConfig {
                 cwd: agent.new_session_cwd(None)?,
+                worktrees,
                 statuses: Some(statuses),
                 backlog,
                 usage_store,
@@ -445,7 +449,7 @@ async fn serve_turn(
 }
 
 /// `file` 所配置平台的通道，每个由 `registered` 中以其段名登记的工厂构建，经 `proxy` 连接它的平台；
-/// 以及它们的凭据，其变量不能让命令看到。没有配置任何平台、某个名字下没有工厂或登记了两个工厂、
+/// 以及它们与 `file` 的凭据，其变量不能让命令看到。没有配置任何平台、某个名字下没有工厂或登记了两个工厂、
 /// 某个通道用的名字与其段名不同时返回错误。
 fn build_channels(
     file: &ConfigFile,
@@ -455,7 +459,7 @@ fn build_channels(
 ) -> Result<(Vec<Arc<dyn ImChannel>>, Credentials)> {
     registered.check_names().map_err(anyhow::Error::msg)?;
     let mut channels = Vec::with_capacity(file.platforms.len());
-    let mut credentials = Credentials::default();
+    let mut credentials = file.credentials.clone();
     for (name, section) in &file.platforms {
         let factory = registered
             .get(name)

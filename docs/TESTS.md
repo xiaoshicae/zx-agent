@@ -68,7 +68,7 @@
 
 ## IM 服务：`crates/zx-im/tests/`
 
-服务与平台经程序 `zx-im` 的库测，程序运行编译出的 `zx-im`。飞书 channel 的测试要 feature `feishu`，`cargo test -p zx-im --no-default-features` 时不编译。
+服务与平台经程序 `zx-im` 的库测，程序运行编译出的 `zx-im`。飞书 channel 的测试要 feature `feishu`，`cargo test -p zx-im --no-default-features` 时不编译。worktree 的测试（`im_server`、`im_cli.rs` 与 `crates/zx-im/src/server/worktrees/tests.rs`）在临时目录里运行本机的 git，不读开发者的 git 配置。
 
 Postgres 存储的单元测试（`crates/zx-im/src/postgres/` 各模块，含主备）与 `im_cli.rs` 中会话存在 Postgres 的测试，只在设置 `ZX_TEST_POSTGRES_URL` 时连库运行，没设置时在 stderr 说一句后跳过；每个测试在库里新建一个自己的 schema，用完不删。CI 在 Linux 上起一个 Postgres 16 容器这样运行。本地运行：
 
@@ -80,11 +80,11 @@ ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgre
 
 | 文件 | 内容 |
 |---|---|
-| `crates/zx-im/tests/im_server/` | IM 服务，线束在 `main.rs`，测试按主题分在 `conversations`、`commands`、`approvals`、`runs`、`lifecycle`、`statuses`、`images`、`triggers`、`chats`、`daily`、`access`、`files`、`peers` |
+| `crates/zx-im/tests/im_server/` | IM 服务，线束在 `main.rs`，测试按主题分在 `conversations`、`commands`、`approvals`、`runs`、`lifecycle`、`statuses`、`images`、`triggers`、`chats`、`daily`、`access`、`files`、`peers`、`worktrees` |
 | `crates/zx-im/tests/im_slack.rs` | Slack channel 对假 Slack：地址检查、限流、代理、backlog 与确认、其他机器人的消息与 @ 它们、读线程与频道、图片、发文件 |
 | `crates/zx-im/tests/im_feishu.rs` | 飞书 channel 对假开放平台：地址检查、限流、backlog 与确认、图片与富文本、读群与话题、发文件 |
-| `crates/zx-im/tests/im_cli.rs` | 程序 `zx-im`：日志、配置错误、开始服务前的检查与 MCP、完整流程、名单外的 @、SIGKILL 后再启动、`[[chats]]` 的 agent、两个进程的 agent 互相交接、SIGHUP 重读名单、会话存在 Postgres 与两个副本的主备 |
+| `crates/zx-im/tests/im_cli.rs` | 程序 `zx-im`：日志、配置错误、开始服务前的检查与 MCP、完整流程、名单外的 @、SIGKILL 后再启动、`[[chats]]` 的 agent、两个进程的 agent 互相交接、两个线程各在自己的 worktree 里改同一个仓库、SIGHUP 重读名单、会话存在 Postgres 与两个副本的主备 |
 
 ---
 
-TESTS.md · v0.56 · 2026年12月
+TESTS.md · v0.57 · 2026年12月

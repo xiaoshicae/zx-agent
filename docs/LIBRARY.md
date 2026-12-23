@@ -74,8 +74,8 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage_store`（`UsageStore`） |
 | 统计运行 | `Server::new` 的 `ServerSink`：每次运行结束收到 `ServerEvent::Ran`（`RunRecord`） |
 
-直接用库的 `Server` 时：`ServerConfig::chats` 给聊天自己的 agent 与审批人（其中的 agent 要把会话存在服务的 agent 的存储里），`Server::new` 核对它并返回 `Result`；`ServerConfig::peers` 给出可以互相 @ 的其他 agent，主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`；每天的上限用 `DailyLimit::new` 构造；换名单用 `Server::access` 给出的 `Access::replace`；触发用 `Server::triggers`。服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
+直接用库的 `Server` 时：`ServerConfig::chats` 给聊天自己的 agent 与审批人（其中的 agent 要把会话存在服务的 agent 的存储里），`Server::new` 核对它并返回 `Result`；`ServerConfig::peers` 给出可以互相 @ 的其他 agent，主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`；`ServerConfig::worktrees` 让每个对话在自己的 git worktree 里工作，用 `Worktrees::open` 构造，git 不能看到的变量取 `ConfiguredAgent::hidden_env`，怎么用 worktree 由宿主写进提示词；每天的上限用 `DailyLimit::new` 构造；换名单用 `Server::access` 给出的 `Access::replace`；触发用 `Server::triggers`。服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
 
 ---
 
-LIBRARY.md · v0.55 · 2026年12月
+LIBRARY.md · v0.56 · 2026年12月

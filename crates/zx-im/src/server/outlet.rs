@@ -15,7 +15,9 @@ use zx_core::{Agent, Session, SessionOptions, compaction};
 
 use super::progress::{RunEvents, RunUpdate};
 use super::render::Ending;
+use super::shared::LatestSession;
 use super::talk::{Asked, said, unusable};
+use super::worktrees::Lease;
 use super::{Replies, RunEnd, RunRecord, SessionKey, Shared, timed};
 use crate::{Addressee, Attachment, Destination, ImChannel, ImageRef, MessageRef, Post, Replacement, Said, UserId};
 
@@ -37,6 +39,8 @@ pub(super) struct Opened {
     pub(super) session: Session,
     /// 让会话保持打开，直到经它关闭。
     agent: Agent,
+    /// 会话在对话的 worktree 里工作时，留住那个 worktree。
+    _worktree: Option<Lease>,
 }
 
 impl Drop for Opened {
@@ -209,9 +213,14 @@ impl Outlet {
     /// 下一条消息会再试。
     pub(super) async fn open(&self, mention: Option<&MessageRef>) -> Result<Opened, String> {
         let shared = &self.shared;
-        if let Some(id) = shared.session_of(&self.key) {
+        if let Some(LatestSession { id, cwd }) = shared.session_of(&self.key) {
+            let worktree = match &shared.worktrees {
+                Some(worktrees) if worktrees.holds(&self.key, &cwd) => Some(worktrees.lease(&self.key).await?),
+                // 用 worktree 之前开始的会话，仍在原来的目录里。
+                _ => None,
+            };
             match shared.agent_of(&self.key).open_session(&id).await {
-                Ok(session) => return Ok(self.hold(session)),
+                Ok(session) => return Ok(self.hold(session, worktree)),
                 Err(error) if !self.still_kept(&id).await => {
                     self.failed(format!("session {id} is gone ({error:#}); a new one is made"));
                 }
@@ -246,22 +255,28 @@ impl Outlet {
 
     /// 创建一个带对话标签的会话，从此它就是对话最新的会话；之前的会话保留。
     pub(super) async fn create(&self) -> Result<Opened, String> {
+        let worktree = match &self.shared.worktrees {
+            Some(worktrees) => Some(worktrees.lease(&self.key).await?),
+            None => None,
+        };
+        let cwd = worktree.as_ref().map_or(&self.shared.cwd, |worktree| &worktree.cwd);
         let options = SessionOptions {
             labels: self.key.labels(),
-            ..SessionOptions::new(&self.shared.cwd)
+            ..SessionOptions::new(cwd)
         };
         let created = self.shared.agent_of(&self.key).create_session(options).await;
         // 完整的原因链。
         let session = created.map_err(|error| format!("{error:#}"))?;
-        self.shared.go_on_in(&self.key, session.id());
-        Ok(self.hold(session))
+        self.shared.go_on_in(&self.key, session.id(), session.cwd());
+        Ok(self.hold(session, worktree))
     }
 
-    /// 对话所持有的 `session`。
-    fn hold(&self, session: Session) -> Opened {
+    /// 对话所持有的 `session`；它在对话的 `worktree` 里工作时连同它。
+    fn hold(&self, session: Session, worktree: Option<Lease>) -> Opened {
         Opened {
             session,
             agent: self.shared.agent_of(&self.key).clone(),
+            _worktree: worktree,
         }
     }
 

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,7 +18,9 @@ use zx_util::sync::lock;
 use super::access::Access;
 use super::peers::Peer;
 use super::usage::{ChatUsage, DayUsage, UsageStore, today};
-use super::{ChatConfig, DailyLimit, Replies, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore};
+use super::{
+    ChatConfig, DailyLimit, Replies, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore, Worktrees,
+};
 use crate::platform::RATE_LIMIT_BUDGET;
 use crate::{ChatId, ImChannel, ImError, MessageRef, UserId};
 
@@ -34,8 +36,10 @@ pub(super) struct Shared {
     /// 为没有自己 agent 的聊天里的每个对话制作会话，并在对话持有期间保持它打开；
     /// 查找每个对话的会话，每个 agent 都把会话存在它的存储里。
     agent: Agent,
-    /// 新会话的工作目录。
+    /// 新会话的工作目录，没有 `worktrees` 时。
     pub(super) cwd: PathBuf,
+    /// 有的话，新会话在对话自己的 worktree 里工作。
+    pub(super) worktrees: Option<Worktrees>,
     pub(super) sink: Arc<dyn ServerSink>,
     /// 服务的聊天，以及没有自己审批人的聊天的审批人，宿主可以在服务端运行期间替换。
     access: Access,
@@ -61,7 +65,15 @@ pub(super) struct Shared {
     names: Mutex<HashMap<(String, UserId), String>>,
     /// 机器人参与过的每个对话继续所在的会话：它最新的会话。启动时从存储的头部读一次，
     /// 之后随服务端创建会话更新；只有本进程为这些对话创建会话。数量与机器人参与过的对话数相同。
-    sessions: Mutex<HashMap<SessionKey, String>>,
+    sessions: Mutex<HashMap<SessionKey, LatestSession>>,
+}
+
+/// 对话最新的会话。
+#[derive(Clone)]
+pub(super) struct LatestSession {
+    pub(super) id: String,
+    /// 它在哪里工作：打开它之前，那里可能是要先重建的 worktree。
+    pub(super) cwd: PathBuf,
 }
 
 /// 某个聊天自己的设置（[`ChatConfig`]），供对话查找。
@@ -76,6 +88,7 @@ impl Shared {
     pub(super) fn new(config: ServerConfig, agent: Agent, access: Access, sink: Arc<dyn ServerSink>) -> Self {
         let ServerConfig {
             cwd,
+            worktrees,
             // 之前已放进 `access`。
             served_chats: _,
             approvers: _,
@@ -102,6 +115,7 @@ impl Shared {
         Self {
             agent,
             cwd,
+            worktrees,
             sink,
             access,
             chats: own_settings(chats),
@@ -134,20 +148,32 @@ impl Shared {
         // 最近开始的排在最前：对话的第一个就是它最新的。
         for header in headers {
             if let Some(key) = SessionKey::of_labels(&header.labels) {
-                sessions.entry(key).or_insert(header.id);
+                sessions.entry(key).or_insert(LatestSession {
+                    id: header.id,
+                    cwd: header.cwd.into(),
+                });
             }
         }
         Ok(())
     }
 
     /// 对话 `key` 继续所在的会话，如果机器人参与过它的话。
-    pub(super) fn session_of(&self, key: &SessionKey) -> Option<String> {
+    pub(super) fn session_of(&self, key: &SessionKey) -> Option<LatestSession> {
         lock(&self.sessions).get(key).cloned()
     }
 
-    /// 对话 `key` 从此在会话 `id` 中继续：这是刚为它创建的会话。
-    pub(super) fn go_on_in(&self, key: &SessionKey, id: &str) {
-        lock(&self.sessions).insert(key.clone(), id.to_string());
+    /// 对话 `key` 从此在会话 `id` 中继续，它在 `cwd` 里工作：这是刚为它创建的会话。
+    pub(super) fn go_on_in(&self, key: &SessionKey, id: &str, cwd: &Path) {
+        let latest = LatestSession {
+            id: id.to_string(),
+            cwd: cwd.to_path_buf(),
+        };
+        lock(&self.sessions).insert(key.clone(), latest);
+    }
+
+    /// 机器人参与过的对话。
+    pub(super) fn conversations(&self) -> Vec<SessionKey> {
+        lock(&self.sessions).keys().cloned().collect()
     }
 
     /// `channel` 上的 `user` 给人看的名字，只问一次，之后记住。平台不给名字时用用户的 ID；

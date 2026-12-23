@@ -46,8 +46,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 # `#[tokio::main]` runs the program on the multi-thread runtime; a WebSocket's tunnel speaks to
-# the proxy itself (`io-util`).
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# the proxy itself (`io-util`); the worktrees of the conversations are made by git (`process`).
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-postgres = { workspace = true, optional = true }
 tokio-postgres-rustls = { workspace = true, optional = true }
 tokio-tungstenite.workspace = true

@@ -13,6 +13,7 @@
 //! - `access`：服务的聊天与审批人，在服务器运行中替换
 //! - `files`：服务器发出的文件：长回答作为文件
 //! - `peers`：可以互相 @ 的其他 agent：它们的消息何时得到回答、回答 @ 谁，以及往来的上限
+//! - `worktrees`：每个对话自己的 git worktree：会话在哪里工作，过期后的删除与重建
 
 mod access;
 mod approvals;
@@ -21,12 +22,15 @@ mod commands;
 mod conversations;
 mod daily;
 mod files;
+#[path = "../common/git.rs"]
+mod git;
 mod images;
 mod lifecycle;
 mod peers;
 mod runs;
 mod statuses;
 mod triggers;
+mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU64, NonZeroUsize};

@@ -79,6 +79,7 @@
 | D62 | crate 按功能合并（用户 2026-12-17 定），由 12 个减为 7 个：`zx-ai-openai`、`zx-ai-anthropic` 与 `zx-ai-http` 并进 `zx-ai`，provider 在默认开启的 feature `openai`、`anthropic` 后，二者都打开 `http`；工作区以 `default-features = false` 引用 `zx-ai`，内核不打开 provider，依赖中没有 HTTP 客户端。`zx-builtin` 并进 `zx-app` 的 `builtin` 模块，原来的 feature `mcp` 去掉（`zx-app` 一直需要 MCP 客户端）；代价是只要内核加内置工具的宿主也要依赖 `zx-app` 的配置与追踪导出。只做再导出的 `zx-agent` 删去，它的集成测试按规则 06 分开：测内核的移到 `crates/zx-core/tests/`，会话放在内存里；用到附带实现、会话文件或 HTTP provider 运行的移到 `crates/zx-app/tests/`。测试设施随之分层：工作区不默认打开 `zx-core` 的 `json-schema`（由 `zx-app` 打开），`zx-testing` 用到 `zx-app` 的会话文件辅助在 feature `jsonl` 后；否则内核的测试经 `zx-testing → zx-app` 绕回内核，`--no-default-features` 的检查会被重新打开的 feature 架空 |
 | D63 | 自动摘要只按 token 触发（用户 2026-12-22 指出约 5.8 万 token 就摘要太早，要求参照业界做法调高）：触发点取 `compaction.triggerTokens` 与会话当时模型的窗口的 70% 中较小的一个，没写 `contextWindow` 的模型按 128000 算；去掉 `triggerBytes` 与 `reserveTokens`。内置的 `assistant` 为 40 万 token，`unattended` 仍关闭。理由：① 原来先触发的是 256 KiB 的字节阈值，百万窗口用到 6% 就摘要；字节与 token 的比例随内容变化（实测每 token 2.3 到 4.5 字节），所以不再按字节；② 百万窗口也不用满：上下文越长费用越高，模型也越容易漏掉其中的内容，Claude Code 对这样的模型同样默认取 40 万；③ 不用 pi 的“窗口减 16384”：这里的摘要请求把原文写成带条目 ID 的 JSON，实测比同样内容的任务请求多占约 30% 的 token，照那样算，12.8 万到 40 万的窗口都装不下自己的摘要请求 |
 | D64 | agent 之间经 IM 协作（用户 2026-12-22 定，先做 Slack）：每个 agent 是单独的平台应用与单独的 `zx-im` 进程，凭据、工作目录与会话各自分开，只经线程里的消息往来；可以互相 @ 的写在 `im.toml` 的 `[[peers]]`，其他机器人仍只作上下文。① 模型只能用工具 `mention_agent` @ 同伴，回答里的文字照旧转义：说到对方与叫对方要分得开；② 同伴提问时回答 @ 它，同伴答复时回答给人、不再 @，往来由此结束；③ 没有人说话时连续接下的同伴消息有上限（默认 6，取 NanoClaw 的默认值），到了等人；④ 同伴的话不算批准、不当命令、不插进运行；⑤ 谁在等谁从会话记录推出，不另存状态。Slack 的[指南](https://docs.slack.dev/ai/building-for-multiplayer)同样要求只回应 @ 了自己的机器人、并给 agent 之间的回复设上限。不做：一个进程里几个 agent（凭据与工作目录分不开）、运行失败时通知对方（由人处理） |
+| D65 | 每个对话自己的 git worktree（用户 2026-12-23 定）：`im.toml` 写了 `[worktrees]` 时，`zx-im` 为每个线程或私聊从工作目录的仓库建一个，会话在其中工作，到期删除，对话再继续时在原路径重建。起因：实测同一目录里两个线程先后改代码时，后一个在前一个的分支上提交，并带走它没改完的文件；只允许一个运行（`maxRunning = 1`）也没有用，没改完的文件留在目录里。① 由 `zx-im` 建，不由 agent 自己建：bash、相对路径、免审批的 `cd` 与 AGENTS.md 都从会话的工作目录算起，它在建会话时就定下，agent 中途换目录后每条命令都要带 `cd` 并逐条审批；② 内核不变，它只认工作目录；③ `zx-im` 只建、重建与删除，拉取、建分支与合并由 agent 按仓库的习惯做；④ 只此一份的东西不删，其中不在任何分支上的提交要自己查：git 删 worktree 时不拦；⑤ 不与容器执行同用：容器只挂工作目录，worktree 的 git 数据在仓库里。不做：带过去被忽略的文件、给每个对话分配端口或数据库 |
 
 ## 4. 当前阶段
 
@@ -88,6 +89,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - P9 可选增强：Anthropic 的 provider 已实现，只对模拟服务测试过，待真实 API 验收（付费，须用户授权）；DeepSeek 经 OpenAI 兼容接口可用。
 - P15 IM 对话模型（D16）：Slack 实现了读线程与频道、查名字与回执；飞书读话题与群，名字与回执待按需补上。⚠ COMPLIANCE REVIEW: [飞书：读取该平台上话题与群的历史消息；补上名字后还会读取用户名称] Subject to Legal/Export Compliance approval。
 - P20 agent 之间经 IM 协作（D64）：Slack 已实现，只对假的 Slack 测过，待真实工作区验收，见第 5 节。
+- P21 每个对话自己的 git worktree（D65）：已实现，用真实的 git、假的 Slack 与假的模型测过，待真实模型验收，见第 5 节。
 
 观测、数据库等场景能力由外部实现（D8、D10）。
 
@@ -104,12 +106,13 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - 图片（D36）：Anthropic provider 收发图片没有在真实 API 上验证；IM 的图片只验证过飞书只开 `im:message` 时的下载，`im:message:readonly` 与 `im:message.history:readonly` 没有试。⚠ COMPLIANCE REVIEW: [飞书平台模块下载用户发送的图片（软件/数据）] Subject to Legal/Export Compliance approval。
 - Slack 线程里其他机器人的消息（只读 `text` 与附件的文字、不读 `blocks`）与带 `file_share` 子类型的消息，处理方式依据 Slack 文档，没有在真实工作区验证。
 - agent 之间的 @（D64）只对假的 Slack 测过，要两个应用才能在真实工作区验证：来回一次的完整流程，以及一个应用 @ 另一个时送来的事件与其中的 `user`、`bot_id`。Slack 的[文档](https://docs.slack.dev/concepts/agent-design)写明会送来 `app_mention`，NanoClaw 的说明写机器人的消息不触发它；`zx-im` 也从 `message` 事件的正文认出 @，订阅了 `message.channels`、`message.groups` 就两种情况都能收到。
+- 每个对话自己的 worktree（D65）：没有用真实模型验证它会先拉取、建分支再提交，不用 `git stash`，worktree 重建后先回到自己的分支；大仓库检出要多久、占多少磁盘也没有量过。
 - 应用层 `zx-app` 尚无真实 Web 宿主验收。
 - 容器里的文件写入在调用被丢弃后仍写完，只用假 docker 验证过。
 
 已知缺口：
 
-- 会话存在目录时单进程是部署边界：backlog 与状态记录只在本进程的会话目录里；存在 Postgres 时可以主备，不做多活。对话索引随机器人参与过的对话增长，不淘汰。接手的副本看不到上一个主在工作目录里写的文件。
+- 会话存在目录时单进程是部署边界：backlog 与状态记录只在本进程的会话目录里；存在 Postgres 时可以主备，不做多活。对话索引随机器人参与过的对话增长，不淘汰。接手的副本看不到上一个主在工作目录与 worktree 里写的文件，也没有那里没推送的提交。
 - 飞书群聊中 @ 任意机器人都算 @ 本机器人：事件不指出被 @ 的机器人是否属于本应用；事件里 `mentions` 的 `id.open_id` 能否与本机器人的 open_id 比较，未核实。⚠ COMPLIANCE REVIEW: [飞书平台模块的消息路由（软件/代码）] Subject to Legal/Export Compliance approval。
 - agent 之间（D64）：同伴的 @ 是提问还是答复，按会话记录里问过几次、得到几次答复推断，对不上时会认错：`/new` 之后才到的答复被当成提问，多一次来回；问过却一直没有答复的同伴，下一次提问被当成答复，回答不 @ 它。同伴反问之后，本 agent 的最终回答不会自动 @ 它，要模型再用一次 `mention_agent`。对方的“处理中”也会记进会话。⚑ D:5/CHINA FLAG: 飞书还不支持同伴：官方文档写明开通 `im:message.group_at_msg.include_bot:readonly` 后能收到其他机器人的 @，没有实现也没有验证。⚠ COMPLIANCE REVIEW: [飞书平台模块的消息路由（软件/代码）] Subject to Legal/Export Compliance approval。
 - 输入被钩子改写时，原始输入与替换它的 `context_edit` 分两次追加，其间崩溃时原始输入会留在投影中。
@@ -177,4 +180,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.99 · 2026年12月
+ROADMAP.md · v0.100 · 2026年12月
