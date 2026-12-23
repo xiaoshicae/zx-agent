@@ -62,10 +62,9 @@ impl Asked {
             });
         let bash = (approvals == Approvals::Person && holds(enabled, BASH)).then_some(BASH);
         // 受信任、可以声明哪些工具只读的服务器，其只读工具像内置工具一样直接运行；其余服务器的注解只是提示。
-        let allowed = permissions.allowed_tools();
         let remote = mcp
             .iter()
-            .filter(|tool| tool.effects() != Effects::ReadOnly && !holds(&allowed, tool.name()))
+            .filter(|tool| tool.effects() != Effects::ReadOnly && !holds(&permissions.allow.tools, tool.name()))
             .map(|tool| tool.name());
         let mut tools: Vec<(String, &'static str)> = Vec::new();
         for (name, reason) in listed
@@ -104,7 +103,7 @@ impl Asked {
         let unasked = matches!(self, Self::Tools(_))
             && holds_bash(enabled)
             && !self.asks(BASH)
-            && !holds_bash(&permissions.denied_tools());
+            && !holds_bash(&permissions.deny.tools);
         if unasked && !executor.isolates() {
             vec![UNASKED_COMMANDS.to_string()]
         } else {
@@ -195,8 +194,10 @@ mod tests {
     /// `permissions.ask` 为 `ask`、`tools` 为 `enabled`、由 `approvals` 回答的 agent 中哪些要询问；
     /// 宿主给每个会话 `send_file`，MCP 服务器有工具 `mcp`。
     fn asked(approvals: Approvals, ask: &[&str], enabled: &[&str], mcp: &[Arc<dyn Tool>]) -> Asked {
-        let mut permissions = Permissions::default();
-        permissions.ask = names(ask);
+        let permissions = Permissions {
+            ask: names(ask),
+            ..Permissions::default()
+        };
         let offered = Offered {
             enabled: &names(enabled),
             session: &names(&["send_file"]),
@@ -275,14 +276,18 @@ mod tests {
             session: &[],
             mcp: &prom(),
         };
-        let mut approving = Permissions::default();
-        approving.approve_all = true;
+        let approving = Permissions {
+            approve_all: true,
+            ..Permissions::default()
+        };
         assert!(matches!(
             Asked::new(Asking::AsConfigured, &approving, &offered, Approvals::Person),
             Asked::Nothing
         ));
-        let mut permissions = Permissions::default();
-        permissions.ask = names(&["bash"]);
+        let permissions = Permissions {
+            ask: names(&["bash"]),
+            ..Permissions::default()
+        };
         assert!(matches!(
             Asked::new(Asking::Never, &permissions, &offered, Approvals::Person),
             Asked::Nothing
@@ -293,23 +298,27 @@ mod tests {
     fn bash_runs_unasked_only_where_nobody_answers_and_nothing_holds_it_back() {
         let executors = built_in(&ContainerSettings::default());
         let bash = names(&["bash"]);
-        let told = |asked: &Asked, enabled: &[String], executor: &str| {
+        let told = |asked: &Asked, enabled: &[String], denied: &[String], executor: &str| {
+            let mut permissions = Permissions::default();
+            permissions.deny.tools = denied.to_vec();
             let executor = executors.get(executor).unwrap().as_ref();
-            !asked.notices(enabled, &Permissions::default(), executor).is_empty()
+            !asked.notices(enabled, &permissions, executor).is_empty()
         };
         let unasked = asked(Approvals::Nobody, &[], &["bash"], &[]);
-        assert!(told(&unasked, &bash, LOCAL));
-        // 有人被询问、bash 没有启用、对它询问、执行环境隔离它：都没有要告诉的。
-        assert!(!told(&asked(Approvals::Person, &[], &["bash"], &[]), &bash, LOCAL));
-        assert!(!told(&unasked, &names(&["read_file"]), LOCAL));
+        assert!(told(&unasked, &bash, &[], LOCAL));
+        // 有人被询问、bash 没有启用、对它询问或拒绝它、执行环境隔离它：都没有要告诉的。
+        assert!(!told(&asked(Approvals::Person, &[], &["bash"], &[]), &bash, &[], LOCAL));
+        assert!(!told(&unasked, &names(&["read_file"]), &[], LOCAL));
+        assert!(!told(&unasked, &bash, &bash, LOCAL));
         assert!(!told(
             &asked(Approvals::Nobody, &["bash"], &["bash"], &[]),
             &bash,
+            &[],
             LOCAL
         ));
-        assert!(!told(&unasked, &bash, CONTAINER));
+        assert!(!told(&unasked, &bash, &[], CONTAINER));
         // 跳过审批另有自己的提示。
-        assert!(!told(&Asked::Nothing, &bash, LOCAL));
+        assert!(!told(&Asked::Nothing, &bash, &[], LOCAL));
     }
 
     #[test]

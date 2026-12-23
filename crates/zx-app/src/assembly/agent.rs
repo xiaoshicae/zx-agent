@@ -110,14 +110,13 @@ impl ConfiguredAgent {
         let executor_factory = executor_factory(app, &permissions)?;
         let (provider, key_credentials) = provider(app)?;
         let credentials = credentials(app, key_credentials);
-        let auto_approve_commands = permissions.allowed_commands();
         let offered = Offered {
             enabled: &enabled,
             session: &host.session,
             mcp: &app.mcp_tools,
         };
         let asked = Asked::new(app.overrides.asking, &permissions, &offered, approvals);
-        let approvals_section = asked.section(approvals, &auto_approve_commands);
+        let approvals_section = asked.section(approvals, &permissions.allow.commands);
         let isolates_commands = executor_factory.isolates();
         let notices = asked.notices(&enabled, &permissions, executor_factory.as_ref());
         let policies = policies(app, &permissions, &asked);
@@ -161,7 +160,7 @@ impl ConfiguredAgent {
             name,
             auto_approve_commands: match asked {
                 Asked::Nothing => None,
-                Asked::Tools(_) => Some(auto_approve_commands),
+                Asked::Tools(_) => Some(permissions.allow.commands),
             },
             isolates_commands,
             hidden_env: credentials.variables,
@@ -420,7 +419,7 @@ fn skills_tool(skills: Vec<Skill>, enabled: &[String]) -> Option<(Arc<dyn Tool>,
 /// 构成的策略，以及宿主自己的策略。
 fn policies(app: &Application, permissions: &Permissions, asked: &Asked) -> PolicyChain {
     let mut policies = PolicyChain::new();
-    let commands = CommandPolicy::new().deny_also(permissions.denied_commands());
+    let commands = CommandPolicy::new().deny_also(&permissions.deny.commands);
     policies.push(COMMAND_POLICY, Arc::new(commands));
     policies.push(AGENT_PERMISSIONS, Arc::new(rules_policy(permissions, asked)));
     for (name, policy) in &app.policies {
@@ -474,9 +473,10 @@ fn rules_policy(permissions: &Permissions, asked: &Asked) -> RulePolicy {
         decision,
     };
     let denied = permissions
-        .denied_tools()
-        .into_iter()
-        .map(|tool| rule(&tool, PolicyDecision::Deny("tool denied by the agent".into())));
+        .deny
+        .tools
+        .iter()
+        .map(|tool| rule(tool, PolicyDecision::Deny("tool denied by the agent".into())));
     let asking = asked
         .tools()
         .iter()
@@ -499,8 +499,10 @@ mod tests {
 
     #[test]
     fn the_policy_asks_about_the_tools_the_approvals_section_names_and_no_others() {
-        let mut permissions = Permissions::default();
-        permissions.ask = vec!["edit_file".into(), "send_file".into(), "write_file".into()];
+        let permissions = Permissions {
+            ask: vec!["edit_file".into(), "send_file".into(), "write_file".into()],
+            ..Permissions::default()
+        };
         // write_file 不在任何会话中：既没有启用，宿主也没有给每个会话。
         let enabled = ["edit_file".to_string(), "read_file".to_string()];
         let session = ["send_file".to_string()];
