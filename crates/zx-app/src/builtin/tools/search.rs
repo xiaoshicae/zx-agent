@@ -88,8 +88,6 @@ struct Searched {
     stderr: String,
     /// 脚本选中的程序名，取自它的标记：[`RIPGREP`] 或系统程序。
     engine: Option<String>,
-    /// 执行环境因为输出过多而丢弃的字节数。
-    dropped_bytes: usize,
 }
 
 impl Searched {
@@ -154,7 +152,6 @@ async fn search(executor: &dyn Executor, script: &str, ctx: &ToolContext) -> Res
         stdout: String::from_utf8_lossy(&output.stdout.bytes).into_owned(),
         stderr: stderr.join("\n"),
         engine,
-        dropped_bytes: output.stdout.dropped_bytes,
     })
 }
 
@@ -204,7 +201,7 @@ fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOut
         };
     }
     let mut all: Vec<&str> = searched.stdout.lines().collect();
-    let more = all.len() > shown || searched.dropped_bytes > 0;
+    let more = all.len() > shown;
     all.truncate(shown);
     let (text, cut) = bound(&all.join("\n"));
     let kept = text.lines().count();
