@@ -31,7 +31,6 @@
 //! - [`program`]：测试运行的程序，例如编译出的 `zx-agent` 或 `zx-im`：
 //!   在开发者环境之外启动它的命令、测试给它的 zx-agent 主目录、它如何结束，以及它留下了什么；它的
 //!   [`stdout`]、[`stderr`] 与 [`signal`] 在这里再导出
-//! - [`summary_eval`]（sessions、runner）：摘要评估，由付费评估与常规测试共用
 //!
 //! 其他位置：编排好的模型 `FauxProvider`（`crates/zx-ai/src/faux.rs`；测试如何启用它见
 //! `docs/TESTS.md`）；不用文件的会话存储 `MemoryStore`；
@@ -51,7 +50,6 @@ mod records;
 mod runner;
 mod sessions;
 mod stand_ins;
-pub mod summary_eval;
 
 /// 测试等待那些只有出了故障才不会到来的东西（请求、事件、消息、假服务器的客户端）的时长。
 /// 等到这个时长即判测试失败。

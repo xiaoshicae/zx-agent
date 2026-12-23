@@ -13,35 +13,21 @@
 //!
 //! 可选：已知服务器接受对话中途的 system 消息时设 `ZX_E2E_SYSTEM_UPDATES=inline`（默认
 //! `collapse`）。每个测试都限制输出 token 与步骤数，并打印 token 用量；使用小模型时，
-//! 摘要评估以外的测试合计用几千个 token。测试只使用合成的提示词与临时目录里的文件。
-//!
-//! 摘要评估 `summaries_over_eight_rounds_of_a_scripted_session` 的花费要高得多：8 次摘要，共读取约
-//! 0.5 MiB 的记录。它还需要 `ZX_E2E_EVAL=1`，否则只打印已跳过。没有生成摘要时它失败。
-//! `ZX_E2E_SUMMARY_TOKENS` 设置每次摘要的输出预算（默认 `DEFAULT_MAX_SUMMARY_TOKENS`，最多
-//! 16384），推理计入输出的模型需要调高它。它把会话文件连同每一轮的摘要保留在临时目录里，
-//! 并打印路径。单独运行它：
-//!
-//! ```text
-//! ZX_E2E_AUTHORIZED=1 ZX_E2E_EVAL=1 \
-//! ZX_E2E_BASE_URL=https://api.example.com/v1 ZX_E2E_MODEL=model-id ZX_E2E_API_KEY_ENV=NAME_OF_KEY_VARIABLE \
-//!     cargo test --test real_api summaries_over_eight_rounds -- --ignored --nocapture
-//! ```
+//! 全部测试合计用几千个 token。测试只使用合成的提示词与临时目录里的文件。
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use zx_ai::openai::{OpenAiCompatible, OpenAiConfig};
-use zx_ai::{Message, Provider, SystemPrompt, SystemUpdates};
+use zx_ai::{Message, SystemPrompt, SystemUpdates};
 use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::builtin::policy::{AutoApprove, Rule, RuleMatcher, RulePolicy};
 use zx_app::builtin::tools::BashTool;
 use zx_core::SessionOptions;
 use zx_core::agent::RunLimits;
-use zx_core::compaction::{Config, Outcome};
 use zx_core::events::{RunOutcome, RunReport};
 use zx_core::policy::PolicyDecision;
-use zx_testing::summary_eval::evaluate;
 use zx_testing::{RunnerSetup, Start, config, fast_retry};
 
 const PAID: &str = "calls a paid model API; needs ZX_E2E_AUTHORIZED=1 and the API owner's consent";
@@ -268,71 +254,4 @@ async fn an_invalid_key_fails_without_retrying() {
     assert_eq!((report.outcome, report.retries), (RunOutcome::Failed, 0));
     let error = report.error.unwrap_or_default();
     assert!(error.starts_with("HTTP 4"), "{error}");
-}
-
-/// `zx_testing::summary_eval` 的编排会话，每一轮之后都做摘要。打印每一轮的得分与最终的事实。
-/// 没有生成摘要时失败，因为此时得分没有意义；除此之外只断言无论模型怎么回答都成立的内容。
-/// 每次摘要使用默认预算，即 `DEFAULT_MAX_SUMMARY_TOKENS` 个输出 token 与 2 分钟，除非
-/// `ZX_E2E_SUMMARY_TOKENS` 设置了输出预算。会话文件保留在临时目录里，最先打印该目录的路径。
-#[tokio::test]
-#[ignore = "calls a paid model API; needs ZX_E2E_AUTHORIZED=1 and the API owner's consent"]
-async fn summaries_over_eight_rounds_of_a_scripted_session() {
-    if std::env::var("ZX_E2E_EVAL").as_deref() != Ok("1") {
-        eprintln!(
-            "[real_api] summary evaluation skipped: its 8 summaries read about 0.5 MiB of records; set ZX_E2E_EVAL=1 to run it"
-        );
-        return;
-    }
-    let endpoint = Endpoint::from_env();
-    // 推理计入输出的模型可能在回答之前就用完默认预算。
-    let max_summary_tokens = match std::env::var("ZX_E2E_SUMMARY_TOKENS") {
-        Ok(value) => value
-            .parse()
-            .unwrap_or_else(|_| panic!("ZX_E2E_SUMMARY_TOKENS must be a number of tokens, not {value:?}")),
-        Err(_) => Config::default().max_summary_tokens,
-    };
-    let budget = Config {
-        max_summary_tokens,
-        ..Config::default()
-    };
-    // 在这里、在任何请求之前拒绝。
-    budget.validate().unwrap();
-    // 运行之后保留，失败时也保留，以便在会话文件里读到每一轮的摘要。
-    let dir = tempfile::Builder::new()
-        .prefix("zx-summary-eval-")
-        .tempdir()
-        .unwrap()
-        .keep();
-    eprintln!(
-        "[summary eval] session files in {}; at most {max_summary_tokens} output tokens per summary",
-        dir.display()
-    );
-    let provider: Arc<dyn Provider> = Arc::new(endpoint.provider(endpoint.api_key()));
-
-    let seed = zx_testing::create_session_file(&dir.join("summaries.jsonl"), zx_testing::header())
-        .await
-        .unwrap();
-    let evaluation = evaluate(provider, &endpoint.model, budget, seed).await;
-    evaluation.print(&endpoint.model);
-
-    // 没有生成的摘要没有得分。
-    let not_made: Vec<String> = evaluation
-        .rounds
-        .iter()
-        .enumerate()
-        .filter(|(_, round)| round.outcome != Outcome::Completed)
-        .map(|(index, round)| {
-            format!(
-                "round {}: {:?}, {}",
-                index + 1,
-                round.outcome,
-                round.error.as_deref().unwrap_or("no error")
-            )
-        })
-        .collect();
-    assert!(
-        not_made.is_empty(),
-        "summaries that were not made:\n{}",
-        not_made.join("\n")
-    );
 }

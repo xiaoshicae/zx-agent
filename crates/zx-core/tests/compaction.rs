@@ -4,19 +4,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{
-    ContentBlock, Message, Provider, ProviderErrorKind, Request, StopReason, ToolResultMessage, Usage, UserMessage,
-};
+use zx_ai::{ContentBlock, Message, Provider, ProviderErrorKind, StopReason, ToolResultMessage, Usage, UserMessage};
 use zx_core::agent::RunLimits;
 use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, MAX_SOURCE_BYTES, Outcome, Report};
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_core::hooks::{ContextEdit, Hook, HookContext};
 use zx_core::session::SessionError;
 use zx_core::transcript::{Entry, EntryKind};
-use zx_testing::summary_eval::{PLANTED, Planted, ROUNDS, evaluate, round, text_of};
 use zx_testing::{
     EchoTool, EditingProvider, NotifyingProvider, RunnerSetup, Seed, config, fast_retry, header, replayed_requests,
     seeded_session, summarize, summary_json,
@@ -1108,134 +1104,4 @@ async fn a_single_large_old_message_does_not_force_the_entire_history_to_be_kept
     let report = runner.run("continue").await;
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
     assert_eq!(report.model_requests, 2);
-}
-
-#[test]
-fn each_planted_fact_of_the_scripted_session_first_appears_in_its_round() {
-    let rounds: Vec<Vec<String>> = (1..=ROUNDS).map(|n| round(n).iter().map(text_of).collect()).collect();
-    let stated = |fact: &Planted, n: usize| rounds[n - 1].iter().any(|text| fact.stated_in(text));
-
-    for fact in PLANTED {
-        assert!(fact.stated_in(fact.text), "{} states itself", fact.id);
-        let first = (1..=ROUNDS).find(|n| stated(fact, *n));
-        assert_eq!(first, Some(fact.round), "{}", fact.id);
-        // 否则摘要可能在事实被替换之后又把它说一遍。
-        if let Some(by) = fact.replacement() {
-            let after = (by.round + 1..=ROUNDS).find(|n| stated(fact, *n));
-            assert_eq!(after, None, "{} after its replacement {}", fact.id, by.id);
-        }
-    }
-}
-
-/// 一个知道预置事实的摘要器。它读到的记录陈述了哪个事实，它就陈述哪个，除非输入里也有该事实的替换：
-/// 陈述时引用那条记录；那条记录是之前的摘要时，引用该摘要为这个事实引用的记录。
-fn oracle(request: &Request) -> FauxStep {
-    let Message::User(UserMessage { content, .. }) = &request.messages[1] else {
-        panic!("a summary request ends with its input");
-    };
-    let records: Vec<Value> = serde_json::from_str(content).unwrap();
-    let facts = oracle_facts(&records);
-    FauxStep::text(json!({"facts": facts, "inferences": ["A scripted incident"], "plans": ["Continue"]}).to_string())
-}
-
-/// [`oracle`] 读到摘要请求的输入 `records` 后陈述的事实。
-fn oracle_facts(records: &[Value]) -> Vec<Value> {
-    // 每条记录的文本，不含条目 ID 与时间戳，因为其中的数字可能与预置的数字相同；摘要的文本也去掉
-    // 每个事实所引用的 ID。
-    let texts: Vec<(&Value, String, String)> = records
-        .iter()
-        .map(|record| {
-            let message = Message::deserialize(&record["message"]).unwrap();
-            let text = text_of(&message);
-            let stated: Vec<&str> = text.lines().map(without_cited_ids).collect();
-            let stated = stated.join("\n");
-            (&record["entryId"], text, stated)
-        })
-        .collect();
-    let source = |fact: &Planted| {
-        texts
-            .iter()
-            .find(|(_, _, stated)| fact.stated_in(stated))
-            .map(|(id, text, _)| (*id, text))
-    };
-    PLANTED
-        .iter()
-        .filter_map(|fact| {
-            let (id, text) = source(fact)?;
-            let replaced = fact.replacement().is_some_and(|by| source(by).is_some());
-            (!replaced).then(|| json!({"text": fact.text, "sourceEntryIds": cited(id, text, fact)}))
-        })
-        .collect()
-}
-
-/// 文本为 `text` 的记录 `id` 所陈述的事实引用什么：引用这条记录；记录是摘要时，引用它在事实后列出的
-/// ID（`- text [id, ...]`）。
-fn cited(id: &Value, text: &str, fact: &Planted) -> Vec<Value> {
-    if !text.starts_with("<context_summary>") {
-        return vec![id.clone()];
-    }
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("- ") && fact.stated_in(without_cited_ids(line)))
-        .expect("a summary states a fact on a line of its own");
-    let (_, ids) = line.rsplit_once(" [").expect("a summary lists the IDs a fact cites");
-    ids.trim_end_matches(']').split(", ").map(Value::from).collect()
-}
-
-/// 摘要中一行事实去掉末尾所引用的 ID（`- text [id, ...]` 的 `text` 部分）；其他行原样返回。
-fn without_cited_ids(line: &str) -> &str {
-    match line.strip_prefix("- ").and_then(|fact| fact.rsplit_once(" [")) {
-        Some((fact, ids)) if ids.ends_with(']') => fact,
-        _ => line,
-    }
-}
-
-#[test]
-fn the_oracle_reads_no_fact_into_the_ids_a_summary_cites() {
-    // F5 那一行引用的 ID 恰好含有替换它的 F13 的关键词 1536：F13 并没有被陈述，F5 仍然成立，
-    // 引用的仍是摘要为 F5 列出的 ID。
-    let summary = "<context_summary>\nEnvironment facts (source entry IDs):\n\
-                   - The checkout-api memory limit is 512Mi [e1536f00]\n</context_summary>";
-    let records = [json!({"entryId": "s1", "message": Message::user(summary)})];
-
-    let facts = oracle_facts(&records);
-
-    assert_eq!(
-        facts,
-        [json!({"text": "The checkout-api memory limit is 512Mi", "sourceEntryIds": ["e1536f00"]})]
-    );
-}
-
-#[tokio::test]
-async fn the_evaluation_scores_a_summarizer_that_keeps_every_fact_as_keeping_them_all() {
-    let provider = Arc::new(FauxProvider::new((0..ROUNDS).map(|_| FauxStep::compute(oracle))));
-
-    let evaluation = evaluate(
-        provider,
-        "faux-model",
-        Config::default(),
-        Seed::in_memory(header()).await,
-    )
-    .await;
-
-    // 捕获下来；断言失败时显示。
-    evaluation.print("faux-model");
-    for (index, round) in evaluation.rounds.iter().enumerate() {
-        let round_number = index + 1;
-        assert_eq!(
-            round.outcome,
-            Outcome::Completed,
-            "round {round_number}: {:?}",
-            round.error
-        );
-        assert!(round.request_bytes > 0, "round {round_number}");
-        assert_eq!(
-            (round.kept, round.stale, round.old_values),
-            (round.expected, 0, 0),
-            "round {round_number}"
-        );
-    }
-    // 24 个预置事实，其中 6 个被替换。
-    assert_eq!(evaluation.rounds[ROUNDS - 1].expected, 18);
-    assert_eq!(evaluation.facts.len(), 18);
 }
