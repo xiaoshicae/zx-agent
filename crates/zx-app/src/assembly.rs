@@ -231,27 +231,6 @@ impl Application {
         self
     }
 
-    /// 为 `model`（通常是 [`Self::model`]）装配名为 `name` 的 agent，其会话存放在 `place`，
-    /// 与宿主的其他 agent 共用启动时读取和连接的东西。这个 agent 是 zx-agent 主目录中用户的
-    /// `agents/<name>.md`；没有这个文件时，是同名的内置
-    /// agent（[`Builtin::name`](crate::config::Builtin::name)）。名字由宿主选择，有多个 agent
-    /// 时取自宿主自己的配置，例如 zx-im 为每个聊天选择；项目内容不能选择。启动时读取；
-    /// 每个会话在创建或打开时得到自己的执行环境。
-    ///
-    /// 以下情况失败：名字含字母、数字、`-` 与 `_` 以外的字符；名字既不是内置 agent 的名字，
-    /// 也没有对应的文件；agent 文件或工具设置无法使用；有花费预算却没有单价；provider 设置无效；
-    /// provider 或执行环境没有登记工厂；在本机执行命令时 agent 批准所有调用；在本机以 root
-    /// 身份跳过审批；宿主的部件与已有部件重名。
-    pub fn build(
-        &self,
-        name: &str,
-        model: &str,
-        place: &SessionPlace,
-        approvals: Approvals,
-    ) -> Result<ConfiguredAgent> {
-        ConfiguredAgent::build(self, name, model, place, approvals)
-    }
-
     /// 启动时确定的模型 ID，确定方式见 [`from_environment`](Self::from_environment)。
     pub fn model(&self) -> &str {
         &self.settings.model

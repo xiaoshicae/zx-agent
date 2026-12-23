@@ -330,7 +330,7 @@ async fn a_host_that_gives_a_negative_or_unbounded_cost_budget_gets_an_error() {
 async fn an_explicit_configuration_is_checked_as_a_file_would_be() {
     let dir = tempfile::tempdir().unwrap();
     let config = Config {
-        approval_timeout_secs: Some(0),
+        approval_timeout: std::time::Duration::ZERO,
         ..configured()
     };
     let refused = Application::from_config(config, Some(dir.path().join("home")), Overrides::default()).await;

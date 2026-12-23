@@ -132,8 +132,8 @@ mod tests {
             model: Some("file-model".into()),
             reasoning: Some(Reasoning::Low),
             max_tokens: Some(512),
-            tool_timeout_secs: Some(30),
-            approval_timeout_secs: Some(60),
+            tool_timeout: Duration::from_secs(30),
+            approval_timeout: Duration::from_secs(60),
             ..Config::default()
         };
         let provider = &mut config.provider;
@@ -161,9 +161,9 @@ mod tests {
         assert_eq!(provider.api_key.as_deref(), Some("${FILE_KEY}"));
         assert_eq!(settings.config.reasoning, Some(Reasoning::Low));
         assert_eq!(settings.config.max_tokens, Some(512));
-        assert_eq!(settings.config.tool_timeout(), Duration::from_secs(30));
+        assert_eq!(settings.config.tool_timeout, Duration::from_secs(30));
         assert_eq!(provider.retry.max_retries, 0);
-        assert_eq!(settings.config.approval_timeout(), Duration::from_secs(60));
+        assert_eq!(settings.config.approval_timeout, Duration::from_secs(60));
     }
 
     #[test]
@@ -174,9 +174,9 @@ mod tests {
         assert!(provider.options.is_empty() && provider.api_key.is_none());
         assert_eq!(settings.config.reasoning, None);
         assert_eq!(settings.config.max_tokens, None);
-        assert_eq!(settings.config.tool_timeout(), Duration::from_secs(120));
+        assert_eq!(settings.config.tool_timeout, Duration::from_secs(120));
         assert_eq!(provider.retry.max_retries, 3);
-        assert_eq!(settings.config.approval_timeout(), Duration::from_secs(600));
+        assert_eq!(settings.config.approval_timeout, Duration::from_secs(600));
     }
 
     #[test]

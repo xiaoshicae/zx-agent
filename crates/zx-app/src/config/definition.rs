@@ -103,7 +103,7 @@ impl AgentDefinition {
         if let Some(path) = &path
             && exists(path)?
         {
-            return Self::from_file(path, config, host);
+            return Self::from_file(name, path, config, host);
         }
         match (Builtin::named(name), path) {
             (Some(builtin), _) => Self::builtin(builtin)?.checked(config, host),
@@ -112,18 +112,13 @@ impl AgentDefinition {
         }
     }
 
-    /// `path` 处文件定义的 agent，叠加在它所扩展的内置 agent 之上，以文件命名，并经过
+    /// `path` 处文件定义的 agent `name`，叠加在它所扩展的内置 agent 之上，并经过
     /// [`checked`](Self::checked) 检查；文件中的错误会写明文件。
-    fn from_file(path: &Path, config: &Config, host: &HostTools) -> Result<Self> {
+    fn from_file(name: &str, path: &Path, config: &Config, host: &HostTools) -> Result<Self> {
         let path = path
             .canonicalize()
             .with_context(|| format!("cannot locate agent {}", path.display()))?;
         let invalid = || format!("invalid agent {}", path.display());
-        let name = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .with_context(|| format!("agent {} has no name", path.display()))?
-            .to_string();
         let file = AgentFile::parse(&read_text(&path)?).with_context(invalid)?;
         let mut agent = match file.extends() {
             Some(builtin) => Self::builtin(builtin)?,
@@ -139,7 +134,7 @@ impl AgentDefinition {
         // 规范化的文件路径总有上级目录，但万一没有，这个错误也要能让人据以处理。
         let parent = path.parent().context("the agent has no parent directory")?;
         file.apply(&mut agent, parent).with_context(invalid)?;
-        agent.name = name;
+        agent.name = name.to_string();
         agent.checked(config, host).with_context(invalid)
     }
 

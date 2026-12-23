@@ -14,7 +14,8 @@ fn load_agent(name: &str, front: &str, body: &str, config: &Config) -> Result<Ag
 
 /// `path` 处文件定义的 agent，对照 `config` 检查，与加载用户 agent 的方式相同。
 fn from_path(path: &Path, config: &Config) -> Result<AgentDefinition> {
-    AgentDefinition::from_file(path, config, &HostTools::default())
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    AgentDefinition::from_file(name, path, config, &HostTools::default())
 }
 
 /// 相对于仓库的 `path` 处的文件，仓库在本 crate 上两级目录。

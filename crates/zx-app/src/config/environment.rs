@@ -20,12 +20,12 @@ use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN
 /// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：相对于每个会话的工作目录。
 const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = ".zx-agent/outputs";
 
-/// `toolTimeoutSecs` 没有另行指定时，bash 命令可以运行、MCP 调用可以等待的秒数。
-const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
+/// `toolTimeoutSecs` 没有另行指定时，bash 命令可以运行、MCP 调用可以等待的时长。
+const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// `approvalTimeoutSecs` 没有另行指定时，人回答审批的时限，单位秒：足够长，让人能注意到 IM
+/// `approvalTimeoutSecs` 没有另行指定时，人回答审批的时限：足够长，让人能注意到 IM
 /// 线程中的卡片；又足够短，让被遗忘的审批不会一直拖住任务。
-const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// 一天，`toolOutput.maxAgeDays` 的单位。
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -122,10 +122,10 @@ pub struct Config {
     pub reasoning: Option<Reasoning>,
     /// 每次回复的输出 token 上限。
     pub max_tokens: Option<u32>,
-    /// bash 命令与 MCP 调用的默认超时，单位秒。
-    pub tool_timeout_secs: Option<u64>,
-    /// 工具调用等待人审批的时长，单位秒；无人回答的请求被拒绝。
-    pub approval_timeout_secs: Option<u64>,
+    /// bash 命令可以运行、没有 `timeoutSecs` 的 MCP 服务器调用可以等待多久。
+    pub tool_timeout: Duration,
+    /// 工具调用等待人审批的时长；无人回答的请求被拒绝。
+    pub approval_timeout: Duration,
     /// 存放要从工具输出中脱敏的密钥的文件，或存放这类文件的目录；加载后是绝对路径。
     pub secret_files: Vec<PathBuf>,
     /// 怎样访问模型。
@@ -164,8 +164,8 @@ impl Default for Config {
             model: None,
             reasoning: None,
             max_tokens: None,
-            tool_timeout_secs: None,
-            approval_timeout_secs: None,
+            tool_timeout: DEFAULT_TOOL_TIMEOUT,
+            approval_timeout: DEFAULT_APPROVAL_TIMEOUT,
             secret_files: Vec::new(),
             provider: ProviderSettings::default(),
             execution: LOCAL.to_string(),
@@ -277,24 +277,12 @@ impl Config {
         Ok(config)
     }
 
-    /// bash 命令可以运行、没有 `timeoutSecs` 的 MCP 服务器调用可以等待多久：`toolTimeoutSecs`，
-    /// 或其默认值。
-    pub(crate) fn tool_timeout(&self) -> Duration {
-        Duration::from_secs(self.tool_timeout_secs.unwrap_or(DEFAULT_TOOL_TIMEOUT_SECS))
-    }
-
-    /// 工具调用等待人审批的时长：`approvalTimeoutSecs`，或其默认值。
-    pub(crate) fn approval_timeout(&self) -> Duration {
-        Duration::from_secs(self.approval_timeout_secs.unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS))
-    }
-
     /// 连接每个 `[[mcp]]` 服务器所用的设置，按条目顺序：其条目中写的内容，没写 `timeoutSecs`
     /// 时调用以 [`tool_timeout`](Self::tool_timeout) 为时限，请求经 `[proxy]` 发送。
     pub(crate) fn mcp_servers(&self) -> impl Iterator<Item = ServerConfig> + '_ {
-        let tool_timeout = self.tool_timeout();
         self.mcp
             .iter()
-            .map(move |server| server.server_config(tool_timeout, &self.proxy))
+            .map(|server| server.server_config(self.tool_timeout, &self.proxy))
     }
 
     /// 模型调用所配置 MCP 工具时用的名字，同时检查 `[[mcp]]` 条目：像 [`ServerConfig::validate`]
@@ -340,12 +328,12 @@ impl Config {
             self.model.as_deref().is_none_or(|model| !model.trim().is_empty()),
             "model must not be empty"
         );
-        for (key, value) in [
-            ("maxTokens", self.max_tokens.map(u64::from)),
-            ("toolTimeoutSecs", self.tool_timeout_secs),
-            ("approvalTimeoutSecs", self.approval_timeout_secs),
+        for (key, zero) in [
+            ("maxTokens", self.max_tokens == Some(0)),
+            ("toolTimeoutSecs", self.tool_timeout.is_zero()),
+            ("approvalTimeoutSecs", self.approval_timeout.is_zero()),
         ] {
-            ensure!(value != Some(0), "{key} must be greater than zero");
+            ensure!(!zero, "{key} must be greater than zero");
         }
         ensure!(!self.execution.trim().is_empty(), "execution must not be empty");
         self.provider.validate(self.reasoning)?;
@@ -469,8 +457,8 @@ impl RawConfig {
             model,
             reasoning: parsed("reasoning", reasoning)?,
             max_tokens,
-            tool_timeout_secs,
-            approval_timeout_secs,
+            tool_timeout: tool_timeout_secs.map_or(DEFAULT_TOOL_TIMEOUT, Duration::from_secs),
+            approval_timeout: approval_timeout_secs.map_or(DEFAULT_APPROVAL_TIMEOUT, Duration::from_secs),
             secret_files: resolved_secret_files(secrets, parent)?,
             provider: ProviderSettings::from_table(provider)?,
             execution: execution.unwrap_or_else(|| LOCAL.to_string()),

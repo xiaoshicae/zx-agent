@@ -51,7 +51,10 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     .unwrap();
     assert_eq!(config.model.as_deref(), Some("m1"));
     assert_eq!(config.reasoning, Some(Reasoning::High));
-    assert_eq!((config.max_tokens, config.tool_timeout_secs), (Some(512), Some(30)));
+    assert_eq!(
+        (config.max_tokens, config.tool_timeout),
+        (Some(512), Duration::from_secs(30))
+    );
     let mut fields = serde_json::Map::new();
     fields.insert("metadata".into(), serde_json::json!({"user_id": "u"}));
     fields.insert("top_k".into(), serde_json::json!(5));
@@ -68,7 +71,7 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     assert_eq!(openai.headers, [("X-Route".to_string(), "eu".to_string())]);
     assert_eq!(openai.idle_timeout, Duration::from_secs(15));
     assert_eq!(provider.retry.max_retries, 0);
-    assert_eq!(config.approval_timeout_secs, Some(60));
+    assert_eq!(config.approval_timeout, Duration::from_secs(60));
 }
 
 #[test]
