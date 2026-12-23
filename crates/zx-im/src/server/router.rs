@@ -246,11 +246,7 @@ impl Router {
                 choice,
             } => {
                 // 卡片发在对话发消息的地方：它的线程，或私聊本身。
-                let key = SessionKey {
-                    platform,
-                    chat: at.chat,
-                    thread: at.thread,
-                };
+                let key = SessionKey::at(platform, at);
                 self.decision(&key, WorkerInput::Decision { user, approval, choice });
             }
         }

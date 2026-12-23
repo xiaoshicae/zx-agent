@@ -6,7 +6,7 @@
 
 mod files;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -73,26 +73,18 @@ pub trait Backlog: Send + Sync {
 
 /// 内存中的 [`Backlog`]，服务的默认实现：进程存活期间能认出再次投递的消息，重启后什么也不保留，
 /// 所以崩溃、被杀或停止会丢失还没处理的消息。
+#[derive(Default)]
 pub struct MemoryBacklog {
     kept: Mutex<Memory>,
 }
 
 /// [`MemoryBacklog`] 保存的内容。
+#[derive(Default)]
 struct Memory {
     /// 待处理的消息，按存入顺序排列。数量以服务的上限允许排队的为限。
     pending: Vec<(MessageKey, String)>,
-    handled: Seen,
-}
-
-impl Default for MemoryBacklog {
-    fn default() -> Self {
-        Self {
-            kept: Mutex::new(Memory {
-                pending: Vec::new(),
-                handled: Seen::new(REMEMBERED),
-            }),
-        }
-    }
+    /// 最近处理过的 [`REMEMBERED`] 条消息，最早的先忘掉。
+    handled: VecDeque<MessageKey>,
 }
 
 #[async_trait]
@@ -109,47 +101,15 @@ impl Backlog for MemoryBacklog {
     async fn complete(&self, key: &MessageKey) -> Result<(), String> {
         let mut kept = lock(&self.kept);
         kept.pending.retain(|(pending, _)| pending != key);
-        kept.handled.insert(key);
+        if kept.handled.len() == REMEMBERED {
+            kept.handled.pop_front();
+        }
+        kept.handled.push_back(key.clone());
         Ok(())
     }
 
     async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
         Ok(lock(&self.kept).pending.clone())
-    }
-}
-
-/// 最近处理过的消息，最早的先忘掉。
-struct Seen {
-    order: VecDeque<MessageKey>,
-    keys: HashSet<MessageKey>,
-    capacity: usize,
-}
-
-impl Seen {
-    /// 记住最近的 `capacity` 条消息。
-    fn new(capacity: usize) -> Self {
-        Self {
-            order: VecDeque::new(),
-            keys: HashSet::new(),
-            capacity,
-        }
-    }
-
-    fn contains(&self, key: &MessageKey) -> bool {
-        self.keys.contains(key)
-    }
-
-    /// 记住 `key`，超出容量时忘掉最早的。
-    fn insert(&mut self, key: &MessageKey) {
-        if !self.keys.insert(key.clone()) {
-            return;
-        }
-        self.order.push_back(key.clone());
-        if self.order.len() > self.capacity
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.keys.remove(&oldest);
-        }
     }
 }
 
@@ -194,16 +154,18 @@ mod tests {
         assert_eq!(backlog.pending().await.unwrap().len(), 1);
     }
 
-    #[test]
-    fn the_oldest_handled_messages_are_forgotten_first() {
-        let mut seen = Seen::new(REMEMBERED);
-        seen.insert(&key("0"));
-        seen.insert(&key("0"));
-        for n in 1..=REMEMBERED {
-            seen.insert(&key(&n.to_string()));
+    #[tokio::test]
+    async fn the_oldest_handled_messages_are_forgotten_first() {
+        let backlog = MemoryBacklog::default();
+        for n in 0..=REMEMBERED {
+            backlog.complete(&key(&n.to_string())).await.unwrap();
         }
-        assert!(!seen.contains(&key("0")), "the oldest key is forgotten");
-        assert!(seen.contains(&key("1")));
+        assert_eq!(
+            backlog.keep(&key("0"), "").await,
+            Ok(Kept::New),
+            "the oldest is forgotten"
+        );
+        assert_eq!(backlog.keep(&key("1"), "").await, Ok(Kept::Again));
     }
 
     #[test]

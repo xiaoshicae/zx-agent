@@ -14,7 +14,7 @@ use zx_util::time::now_ms;
 
 use super::{Backlog, HANDLED_FOR, Kept, MessageKey};
 use crate::files::{
-    RECORD, blocking, create_private_file, read_record, record_paths, remove_record, segment, write_record,
+    RECORD, blocking, create_private_file, message_name, read_record, record_paths, remove_record, write_record,
 };
 use crate::{ChatId, MessageId};
 
@@ -80,14 +80,8 @@ impl BacklogFiles {
     }
 }
 
-/// `<platform>.<chat>.<message>`，每部分都经过编码（[`segment`]），因此不含 `.`。
 fn name(key: &MessageKey) -> String {
-    format!(
-        "{}.{}.{}",
-        segment(&key.platform),
-        segment(&key.chat.0),
-        segment(&key.message.0)
-    )
+    message_name(&key.platform, &key.chat, &key.message)
 }
 
 fn mark_path(handled: &Path, key: &MessageKey) -> PathBuf {

@@ -305,22 +305,22 @@ const STORE_ERROR: &str = "store unavailable";
 /// 内存中的状态消息存储。每次插入与删除（无论成败）也会作为要求通道做的事交给测试，
 /// 让测试看到它们的顺序。
 struct Statuses {
-    kept: Mutex<Vec<(SessionKey, MessageRef)>>,
+    kept: Mutex<Vec<(String, MessageRef)>>,
     sent: mpsc::UnboundedSender<Sent>,
     broken: Option<Broken>,
 }
 
 impl Statuses {
-    fn kept(&self) -> Vec<(SessionKey, MessageRef)> {
+    fn kept(&self) -> Vec<(String, MessageRef)> {
         self.kept.lock().unwrap().clone()
     }
 }
 
 #[async_trait]
 impl StatusStore for Statuses {
-    async fn insert(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String> {
+    async fn insert(&self, platform: &str, status: &MessageRef) -> Result<(), String> {
         if self.broken != Some(Broken::Insert) {
-            self.kept.lock().unwrap().push((key.clone(), status.clone()));
+            self.kept.lock().unwrap().push((platform.to_string(), status.clone()));
         }
         self.sent.send(Sent::Kept(status.clone())).unwrap();
         match self.broken {
@@ -329,7 +329,7 @@ impl StatusStore for Statuses {
         }
     }
 
-    async fn remove(&self, _key: &SessionKey, status: &MessageRef) -> Result<(), String> {
+    async fn remove(&self, _platform: &str, status: &MessageRef) -> Result<(), String> {
         if self.broken != Some(Broken::Remove) {
             self.kept.lock().unwrap().retain(|(_, kept)| kept != status);
         }
@@ -340,7 +340,7 @@ impl StatusStore for Statuses {
         }
     }
 
-    async fn list(&self) -> Result<Vec<(SessionKey, MessageRef)>, String> {
+    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String> {
         match self.broken {
             Some(Broken::List) => Err(STORE_ERROR.into()),
             _ => Ok(self.kept()),
@@ -599,7 +599,7 @@ struct Setup {
     /// 服务器停机时通道转交的事件。
     late: Vec<Inbound>,
     /// 先前进程留下的状态消息；`None` 表示不保存状态消息。
-    statuses: Option<Vec<(SessionKey, MessageRef)>>,
+    statuses: Option<Vec<(String, MessageRef)>>,
     broken: Option<Broken>,
     updates: Updates,
     /// 通道拒绝发出的文本。

@@ -7,13 +7,13 @@ use zx_util::random::random_u64;
 use super::Failure;
 
 /// 本程序创建与读取的表的版本。
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 /// 启动时创建表期间持有的 advisory lock：“zx-im”与 1，其他程序不太可能用这个 key。
 const MAKING: i64 = 0x7a78_2d69_6d01;
 /// 被 [`fence`] 的检查拒绝的写入的 SQLSTATE：自成一类，这样不会把 Postgres 的任何错误误认为它。
 pub(super) const FENCED: &str = "ZXI01";
 
-/// 版本 3 的表。JSON 文本按程序写入的原样保存；时间为自 Unix 纪元以来的毫秒数。
+/// 版本 4 的表。JSON 文本按程序写入的原样保存；时间为自 Unix 纪元以来的毫秒数。
 const TABLES: &str = "
 -- Who leads: the term of the replica that leads, raised as each takes the lead, and the key of
 -- the advisory lock that the replicas of this deployment contend for. One row.
@@ -52,16 +52,12 @@ CREATE TABLE zx_im_backlog (
 CREATE INDEX zx_im_backlog_completed ON zx_im_backlog (completed_ms);
 CREATE TABLE zx_im_statuses (
     platform TEXT NOT NULL,
-    -- The status message: the chat it was posted in, its thread there, NULL for none, and
-    -- its ID.
-    status_chat TEXT NOT NULL,
-    status_thread TEXT,
-    status_id TEXT NOT NULL,
-    -- The conversation of the run: its chat, and its thread, NULL for a direct chat.
     chat TEXT NOT NULL,
+    -- NULL for a direct chat.
     thread TEXT,
+    message TEXT NOT NULL,
     kept_order BIGSERIAL,
-    PRIMARY KEY (platform, status_chat, status_id)
+    PRIMARY KEY (platform, chat, message)
 );
 CREATE TABLE zx_im_usage (
     -- Days since 1970-01-01, UTC.

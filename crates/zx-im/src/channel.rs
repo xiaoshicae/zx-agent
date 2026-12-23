@@ -205,7 +205,8 @@ pub struct Destination {
 }
 
 /// 一条已发出的消息，供 [`ImChannel::update`] 使用。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MessageRef {
     pub at: Destination,
     pub id: MessageId,

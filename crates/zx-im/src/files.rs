@@ -8,9 +8,17 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::{ChatId, MessageId};
+
 /// 记录文件的扩展名；记录先以另一个名字写入。
 pub(crate) const RECORD: &str = "json";
 const PARTIAL: &str = "partial";
+
+/// 平台上一条消息的记录的文件名，不带扩展名：`<platform>.<chat>.<message>`，每部分都经过编码
+/// （[`segment`]），因此不含 `.`。
+pub(crate) fn message_name(platform: &str, chat: &ChatId, message: &MessageId) -> String {
+    [platform, &chat.0, &message.0].map(segment).join(".")
+}
 
 /// 把 `id` 作为文件名的一部分，经过编码，使任何 ID 都不能指向别的文件：ASCII 字母、数字、`-` 与 `_`
 /// 以外的字节变成 `%XX`，空的部分变成 `%`。

@@ -17,7 +17,7 @@ use zx_util::stdio::eprint_line;
 use super::config_file::SessionsIn;
 use crate::backlog::BacklogFiles;
 #[cfg(feature = "postgres")]
-use crate::postgres::{self, Database, Pace, PostgresBacklog, PostgresSessions, PostgresStatuses, PostgresUsage};
+use crate::postgres::{self, Database, Pace, PostgresSessions};
 use crate::server::StatusFiles;
 use crate::{Backlog, StatusStore, UsageStore};
 
@@ -115,9 +115,9 @@ async fn in_postgres(url: &str) -> Result<Stores> {
     let database = Database::open(connection(url)?).await.map_err(anyhow::Error::msg)?;
     Ok(Stores {
         place: SessionPlace::from_store(Arc::new(PostgresSessions::new(Arc::clone(&database)))),
-        statuses: Arc::new(PostgresStatuses::new(Arc::clone(&database))),
-        backlog: Arc::new(PostgresBacklog::new(Arc::clone(&database))),
-        usage_store: Some(Arc::new(PostgresUsage::new(Arc::clone(&database)))),
+        statuses: database.clone(),
+        backlog: database.clone(),
+        usage_store: Some(database.clone()),
         shown: "Postgres".into(),
         leadership: Leadership {
             database: Some(database),

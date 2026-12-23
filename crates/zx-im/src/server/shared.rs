@@ -241,9 +241,11 @@ impl Shared {
     /// 今天的工作是否已用完所有聊天的工作、或 `platform` 上聊天 `chat` 的工作一天可用的量：
     /// 是的话那里不再开始工作。
     pub(super) fn daily_limit_reached(&self, platform: &str, chat: &ChatId) -> bool {
-        let (all, in_chat) = lock(&self.used).used(today(), platform, chat);
+        let mut used = lock(&self.used);
+        let used = used.on(today());
         let own = self.own_chat(platform, chat).map(|own| own.daily);
-        self.daily.reached_by(all) || own.is_some_and(|daily| daily.reached_by(in_chat))
+        let in_chat = used.iter().filter(|used| used.is_in(platform, chat));
+        self.daily.reached_by(used.iter()) || own.is_some_and(|daily| daily.reached_by(in_chat))
     }
 
     /// 把对话 `key` 的工作所用的 `usage` 计入当天，有用量存储时也存进去。保存失败会报告；
@@ -251,7 +253,7 @@ impl Shared {
     pub(super) async fn spend(&self, key: &SessionKey, usage: &Usage) {
         let day = today();
         let used = ChatUsage::of(&key.platform, &key.chat, usage);
-        lock(&self.used).add(day, &used);
+        lock(&self.used).add(day, used.clone());
         if let Some(store) = &self.usage_store {
             self.bounded(Some(key), "keep the day's usage", store.add(day, &used))
                 .await;
@@ -264,10 +266,10 @@ impl Shared {
             return Ok(());
         };
         let day = today();
-        let kept = timed("read the day's usage", store.day(day))
+        let chats = timed("read the day's usage", store.day(day))
             .await
             .map_err(ImError::Config)?;
-        lock(&self.used).load(day, &kept);
+        *lock(&self.used) = DayUsage { day, chats };
         Ok(())
     }
 
@@ -303,7 +305,8 @@ impl Shared {
     pub(super) async fn keep_status(&self, key: &SessionKey, status: &MessageRef) {
         if let Some(statuses) = self.statuses() {
             let act = format!("keep status {}", status.id);
-            self.bounded(Some(key), &act, statuses.insert(key, status)).await;
+            self.bounded(Some(key), &act, statuses.insert(&key.platform, status))
+                .await;
         }
     }
 
@@ -311,7 +314,8 @@ impl Shared {
     pub(super) async fn forget_status(&self, key: &SessionKey, status: &MessageRef) {
         if let Some(statuses) = self.statuses() {
             let act = format!("forget status {}", status.id);
-            self.bounded(Some(key), &act, statuses.remove(key, status)).await;
+            self.bounded(Some(key), &act, statuses.remove(&key.platform, status))
+                .await;
         }
     }
 }

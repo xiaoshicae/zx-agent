@@ -37,11 +37,8 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Config, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-pub(crate) use self::backlog::PostgresBacklog;
 pub(crate) use self::leader::{Pace, lead};
 pub(crate) use self::sessions::PostgresSessions;
-pub(crate) use self::statuses::PostgresStatuses;
-pub(crate) use self::usage::PostgresUsage;
 
 /// 连接最多可用的时长。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -76,6 +73,12 @@ impl fmt::Display for Failure {
             Self::Fenced => formatter.write_str("another replica leads now"),
             Self::Other(error) => formatter.write_str(error),
         }
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        failure.to_string()
     }
 }
 

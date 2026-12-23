@@ -112,6 +112,15 @@ impl SessionKey {
         })
     }
 
+    /// 服务端在 `platform` 上发消息到 `at` 的那个对话：私聊，或线程。
+    pub(crate) fn at(platform: String, at: Destination) -> Self {
+        Self {
+            platform,
+            chat: at.chat,
+            thread: at.thread,
+        }
+    }
+
     /// 服务端为这个对话发消息的地方：私聊，或线程。
     pub(crate) fn destination(&self) -> Destination {
         Destination {
