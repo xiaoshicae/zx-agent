@@ -336,8 +336,8 @@ pub(crate) enum Initiative {
 
 /// `messages` 按模型可能看到的样子（不带工具结果的细节）序列化后的字节数，
 /// 每张图片按 [`IMAGE_BYTES`] 计而不按其数据计；不是 tokenizer，也不保证符合模型的上下文窗口。
-pub fn context_bytes(messages: &[Message]) -> Result<usize> {
-    messages.iter().try_fold(0, |total: usize, message| {
+pub fn context_bytes<'m>(messages: impl IntoIterator<Item = &'m Message>) -> Result<usize> {
+    messages.into_iter().try_fold(0, |total: usize, message| {
         Ok(total.saturating_add(message_bytes(message)?))
     })
 }

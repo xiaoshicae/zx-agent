@@ -37,9 +37,9 @@ pub(crate) fn summary_input(records: &[ProjectedMessage]) -> Result<String> {
 }
 
 impl Transcript {
-    /// 在 `parent` 之后开始、从 `first_kept` 起保留的摘要读什么：
-    /// 分支上 `first_kept` 之前的上下文，其中生效的摘要代替它替换掉的记录，这样新摘要沿用上一份摘
-    /// 要，而不是重新读那些记录。不带工具结果的细节与用量。`first_kept` 不在这段上下文中时报错。
+    /// 在 `parent` 之后开始、从 `first_kept` 起保留的摘要读什么：分支上 `first_kept` 之前的上下文，
+    /// 不带工具结果的细节与用量。其中生效的摘要代替它替换掉的记录，
+    /// 这样新摘要沿用上一份摘要，而不是重新读那些记录。`first_kept` 不在这段上下文中时报错。
     pub(crate) fn summary_reading(&self, parent: Option<&str>, first_kept: &str) -> Result<Vec<ProjectedMessage>> {
         let mut context = self.projection_at(parent);
         let cut = context

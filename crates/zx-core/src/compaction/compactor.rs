@@ -53,21 +53,6 @@ pub(crate) struct Compactor<'a> {
     pub(crate) attempt: u32,
 }
 
-/// 摘要之后的上下文，不含摘要本身。
-struct Kept {
-    /// 边界之前保留下来的：system 消息，以及边界落在最新输入之后时的那条输入。
-    before: Vec<Message>,
-    /// 边界之后的消息。
-    after: Vec<Message>,
-}
-
-impl Kept {
-    /// 把 `summary` 放在边界处的上下文，与会话投影的顺序相同。
-    fn around(&self, summary: &[Message]) -> Vec<Message> {
-        [&self.before, summary, &self.after].concat()
-    }
-}
-
 /// 一份摘要会读取与保留什么，从当前投影中选出。
 struct Candidate {
     first_kept_entry_id: String,
@@ -75,9 +60,12 @@ struct Candidate {
     kept_input_entry_id: Option<String>,
     /// 边界之前的记录：摘要代替它们，事实可以引用它们。
     source_ids: Vec<String>,
-    /// 摘要读取的内容。
+    /// 摘要读取的内容，给宿主的摘要器。
     reading: Vec<ProjectedMessage>,
-    kept: Kept,
+    /// 同一内容写成的摘要请求的输入。
+    input: String,
+    /// 摘要之后的上下文大小，不含摘要本身：system 消息、按原样保留的输入与边界之后的消息。
+    kept_bytes: usize,
 }
 
 /// 请求一份摘要拿回了什么。
@@ -199,12 +187,11 @@ impl Compactor<'_> {
         let cut = self.cut(&raw)?;
         // 在中间被摘要的工作，其输入按发送时的样子保留。
         let kept_input_index = (cut > last_user).then_some(last_user);
-        let source = &raw[..cut];
-        // 边界之前的全部内容都保留在上下文中时，没有可摘要的。
-        let summarized = |(index, item): (usize, &ProjectedMessage)| {
-            !matches!(item.message, Message::System(_)) && Some(index) != kept_input_index
+        // 边界之前、不保留在上下文中的消息；一条都没有时没有可摘要的。
+        let summarized = |&(index, item): &(usize, &ProjectedMessage)| {
+            index < cut && !matches!(item.message, Message::System(_)) && Some(index) != kept_input_index
         };
-        if !source.iter().enumerate().any(summarized) {
+        if !raw.iter().enumerate().any(|item| summarized(&item)) {
             return Ok(None);
         }
         // 按记录顺序：之后的修正可能省略最近摘要边界处的消息。
@@ -217,34 +204,28 @@ impl Compactor<'_> {
         }
         let first_kept = &raw[cut].entry_id;
         let reading = transcript.summary_reading(transcript.leaf_id(), first_kept)?;
+        let input = summary_input(&reading)?;
         // 界限针对的是请求会发送的内容，不论由谁做摘要。
         ensure!(
-            summary_input(&reading)?.len() <= MAX_SOURCE_BYTES,
+            input.len() <= MAX_SOURCE_BYTES,
             "summary source exceeds {MAX_SOURCE_BYTES} bytes; start a new session"
         );
-        let candidate = Candidate {
+        let kept = raw.iter().enumerate().filter(|item| !summarized(item));
+        let kept_bytes = context_bytes(kept.map(|(_, item)| &item.message))?;
+        // 摘要保留的内容已经到了触发点：没有摘要能帮上忙，所以不请求摘要。
+        ensure!(
+            self.trigger()
+                .is_none_or(|trigger| estimated_tokens(kept_bytes) < trigger),
+            "kept system messages and latest input already exceed trigger_tokens; raise it or start a new session"
+        );
+        Ok(Some(Candidate {
             first_kept_entry_id: first_kept.clone(),
             kept_input_entry_id: kept_input_index.map(|index| raw[index].entry_id.clone()),
-            source_ids: source.iter().map(|item| item.entry_id.clone()).collect(),
+            source_ids: raw[..cut].iter().map(|item| item.entry_id.clone()).collect(),
             reading,
-            kept: Kept {
-                before: source
-                    .iter()
-                    .enumerate()
-                    .filter(|item| !summarized(*item))
-                    .map(|(_, item)| item.message.clone())
-                    .collect(),
-                after: raw[cut..].iter().map(|item| item.message.clone()).collect(),
-            },
-        };
-        if let Some(trigger) = self.trigger() {
-            // 摘要保留的内容已经到了触发点：没有摘要能帮上忙，所以不请求摘要。
-            ensure!(
-                estimated_tokens(context_bytes(&candidate.kept.around(&[]))?) < trigger,
-                "kept system messages and latest input already exceed trigger_tokens; raise it or start a new session"
-            );
-        }
-        Ok(Some(candidate))
+            input,
+            kept_bytes,
+        }))
     }
 
     /// 自动摘要要让上下文降到的估算 token 数：所请求模型的触发点。手动摘要没有这个要求，为 `None`；
@@ -283,8 +264,7 @@ impl Compactor<'_> {
                 asked.map_or_else(Made::missing, Made::by_summarizer)
             }
             None => {
-                let input = summary_input(&candidate.reading)?;
-                let (request, entry_id) = self.record_request(&id, input).await?;
+                let (request, entry_id) = self.record_request(&id, candidate.input.clone()).await?;
                 self.announce(input_bytes, Some(entry_id)).await;
                 let answer = self.request_summary(request).await;
                 answer.map_or_else(Made::missing, |message| Made::by_model(message, &candidate.source_ids))
@@ -437,7 +417,9 @@ impl Compactor<'_> {
         input_bytes: usize,
     ) -> Result<(CompactionSummary, usize)> {
         summary.validate(&candidate.source_ids)?;
-        let output_bytes = context_bytes(&candidate.kept.around(&[summary.message(now_ms())]))?;
+        let output_bytes = candidate
+            .kept_bytes
+            .saturating_add(message_bytes(&summary.message(now_ms()))?);
         ensure!(
             output_bytes < input_bytes,
             "summary did not reduce the context: {output_bytes} bytes with it, {input_bytes} before"
