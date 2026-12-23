@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
-use zx_ai::http::client::check_proxy;
+use zx_ai::http_client::check_proxy;
 use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};

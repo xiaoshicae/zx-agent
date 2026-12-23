@@ -28,7 +28,7 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::resource::{EnvResourceDetector, ResourceDetector};
 use opentelemetry_sdk::trace::{self, SdkTracerProvider, SpanData};
 use zx_ai::Proxy;
-use zx_ai::http::client::routed;
+use zx_ai::http_client::routed;
 use zx_util::sync::lock;
 
 use self::spans::Spans;

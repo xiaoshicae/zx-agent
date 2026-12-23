@@ -28,7 +28,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 use zx_ai::Proxy;
-use zx_ai::http::client::with_proxy;
+use zx_ai::http_client::with_proxy;
 use zx_app::config::{Credentials, Holds, expand_table};
 use zx_util::registry::Registry;
 use zx_util::sync::lock;

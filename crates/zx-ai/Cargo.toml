@@ -16,8 +16,8 @@ default = ["openai", "anthropic"]
 openai = ["http"]
 # The Anthropic Messages API provider (`anthropic`).
 anthropic = ["http"]
-# What the HTTP providers share, and the client the program's other HTTP clients send through
-# its proxies with (`http`); hidden, not part of the API.
+# The parts of an HTTP client that the providers share with the program's other clients
+# (`http_client`); hidden, not part of the API. Each provider turns it on.
 http = ["dep:anyhow", "dep:reqwest", "dep:tokio", "tokio/macros", "tokio/time"]
 # The scripted provider `faux::FauxProvider`, for the tests of the crates built on this one;
 # off in every other build. It streams its answers from Tokio tasks.

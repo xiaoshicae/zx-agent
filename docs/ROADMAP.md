@@ -38,7 +38,7 @@
 | D21 | 唯一入口是 `Agent`、`Session` 与由调用方读取的 `Run`；`Runner`、`StepLoop`、`RunnerConfig` 与 `Toolbox` 是内核内部类型 |
 | D22 | 摘要功能统一叫 compaction：操作及其记录、模块、类型与 ID 都叫 compaction；summary 只指 compaction 产出的文本、它的限额与要这段文本的请求（`kind: summary`）；任务请求叫 task（`kind: task`） |
 | D23 | 领域词只有 Session、Run、Step、ToolCall 四层：一次任务请求及其工具调用叫 step，不叫 turn（turn 只指 ACP 与 chat 里一次提问到回答）。运行结果用过去分词：`completed`、`truncated`、`failed`、`cancelled`、`timed_out`；预算用完是 `budget_exhausted` 并写明哪一项，因为退出码与 IM 回复要逐个区分预算。会话的记录树叫 transcript |
-| D24 | 库与接入方式分开（布局按 D62）：库是内核 `zx-core`、模型层 `zx-ai` 与应用层 `zx-app`；命令行、IM 服务与新的接入方式是建在库上的独立 crate，要共用配置的经 `zx-app`，它不依赖命令行解析、ACP 与 IM。`zx-util`（共用小工具）与 `zx_ai::http`（两个 provider 共用的 HTTP 部分）不属于 API；测试设施在只作测试依赖的 `zx-testing`，测试替身经 feature 打开、不进生产 API |
+| D24 | 库与接入方式分开（布局按 D62）：库是内核 `zx-core`、模型层 `zx-ai` 与应用层 `zx-app`；命令行、IM 服务与新的接入方式是建在库上的独立 crate，要共用配置的经 `zx-app`，它不依赖命令行解析、ACP 与 IM。`zx-util`（共用小工具）与 `zx_ai::http_client`（经代理发送的 HTTP 客户端）不属于 API；测试设施在只作测试依赖的 `zx-testing`，测试替身经 feature 打开、不进生产 API |
 | D25 | 会话写入失败、超时或写入中被丢弃后自行关闭，由 `Agent` 从存储重开。文件工具按路径排队修改，队列由宿主传入，一个进程的所有会话共用一个；取消调用不提前让出 |
 | D26 | 预算与计数按整次运行累计，重试与溢出恢复共用；续写是否还有预算由内核判断。配置费用预算后，任务请求在钩子选定最终模型后校验单价，摘要与溢出恢复也校验；无法计价时在发送前失败 |
 | D27 | IM 的路由只分派消息；运行、排队与空闲的会话数以及每个会话待处理消息的数量与字节都有上限。打开会话都要先取得运行名额；运行结束时没读到的插话留给下一次运行；第一次为对话建会话前先读它之前的消息（D16） |

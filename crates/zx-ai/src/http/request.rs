@@ -9,7 +9,7 @@ use crate::{HttpSettings, ProviderErrorKind};
 /// `settings` 为这个请求给出的 key，每次请求都索取，使上次之后过期的 key 得到更换；没有要发送的 key
 /// 时为 `None`。来源在空闲超时内没有回应或给不出 key 时失败，key
 /// 不能作为头部的值时（例如含换行）也失败：请求不发送，再请求也没有用。
-pub async fn resolve_api_key(settings: &HttpSettings) -> Result<Option<String>, Failure> {
+pub(crate) async fn resolve_api_key(settings: &HttpSettings) -> Result<Option<String>, Failure> {
     let idle_timeout = settings.idle_timeout;
     let key = tokio::time::timeout(idle_timeout, settings.api_key.resolve())
         .await
@@ -38,7 +38,10 @@ pub async fn resolve_api_key(settings: &HttpSettings) -> Result<Option<String>, 
 }
 
 /// 发送 `request`，并在 `idle_timeout` 内等待响应头部。
-pub async fn send(request: reqwest::RequestBuilder, idle_timeout: Duration) -> Result<reqwest::Response, Failure> {
+pub(crate) async fn send(
+    request: reqwest::RequestBuilder,
+    idle_timeout: Duration,
+) -> Result<reqwest::Response, Failure> {
     tokio::time::timeout(idle_timeout, request.send())
         .await
         .map_err(|_| {

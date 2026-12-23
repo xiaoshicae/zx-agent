@@ -21,7 +21,8 @@
 //! - [`retry`]：是否重试失败的请求，以及等待多久
 //! - `openai`：OpenAI 兼容的 Chat Completions provider；feature `openai`
 //! - `anthropic`：Anthropic Messages API provider；feature `anthropic`
-//! - `http`：两个 provider 共用的 HTTP 部分，程序的其他 HTTP 客户端也经它的代理发送；feature
+//! - `http`：两个 provider 共用的 HTTP 部分，私有
+//! - `http_client`：经代理发送的 HTTP 客户端，两个 provider 与程序的其他客户端都用它；feature
 //!   `http`（两个 provider 都开启它），隐藏，不属于 API
 //! - `faux`：测试用的脚本化 provider，只在本 crate 的测试中以及开启 feature `testing` 时编译，
 //!   建立在本 crate 之上的各 crate 的测试会开启它
@@ -31,9 +32,11 @@ pub mod anthropic;
 mod error;
 #[cfg(any(test, feature = "testing"))]
 pub mod faux;
+#[cfg(any(feature = "openai", feature = "anthropic"))]
+mod http;
 #[cfg(feature = "http")]
 #[doc(hidden)]
-pub mod http;
+pub mod http_client;
 mod message;
 mod model;
 #[cfg(feature = "openai")]
@@ -47,7 +50,7 @@ mod system_prompt;
 mod usage;
 
 pub use self::error::{ProviderError, ProviderErrorKind};
-#[cfg(feature = "http")]
+#[cfg(any(feature = "openai", feature = "anthropic"))]
 pub use self::http::settings::HttpSettings;
 pub use self::message::{
     AssistantMessage, ContentBlock, Image, InputTransformation, Message, Role, StopReason, ToolCall, ToolResultMessage,

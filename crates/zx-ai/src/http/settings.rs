@@ -3,8 +3,12 @@
 use std::fmt;
 use std::time::Duration;
 
-use super::{DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_SSE_EVENT_BYTES};
+use crate::http_client::{same_origin_redirects, with_proxy};
 use crate::{ApiKey, Proxy};
+
+/// 与服务端建立连接的最长等待。是固定值，不像 provider 的空闲超时那样可配置：
+/// 服务端回应的快慢随模型与请求而变，建立连接的快慢则不会。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 一个 HTTP provider 怎样连接它的服务：这些设置都不随请求记录。Debug 输出隐去 key 与头部的值。
 #[derive(Clone)]
@@ -23,9 +27,9 @@ pub struct HttpSettings {
     pub idle_timeout: Duration,
     /// 请求如何访问网络：默认经环境中的代理。
     pub proxy: Proxy,
-    /// 每个请求的流式响应最多的原始字节数。
+    /// 每个请求的流式响应最多的原始字节数，含推理；默认 16 MiB。
     pub max_response_bytes: usize,
-    /// 单个 SSE 事件最多的字节数，含分帧。
+    /// 单个 SSE 事件最多的字节数，含分帧；默认 1 MiB。
     pub max_sse_event_bytes: usize,
 }
 
@@ -39,9 +43,18 @@ impl HttpSettings {
             headers: Vec::new(),
             idle_timeout: Duration::from_secs(120),
             proxy: Proxy::default(),
-            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
-            max_sse_event_bytes: DEFAULT_MAX_SSE_EVENT_BYTES,
+            max_response_bytes: 16 * 1024 * 1024,
+            max_sse_event_bytes: 1024 * 1024,
         }
+    }
+
+    /// 按这些设置发送的 HTTP 客户端：经它们的代理，在固定的超时内建立连接，只跟随同源的重定向
+    /// （[`same_origin_redirects`]）。代理的地址不能用或客户端无法构建时失败。
+    pub(crate) fn client(&self) -> anyhow::Result<reqwest::Client> {
+        let builder = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .redirect(same_origin_redirects());
+        Ok(with_proxy(builder, &self.proxy).map_err(anyhow::Error::msg)?.build()?)
     }
 
     /// 检查设置，`key_header` 是携带 key 的头部。拒绝空白的 provider 名字、请求无法发往的地址、

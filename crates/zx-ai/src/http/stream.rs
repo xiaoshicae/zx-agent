@@ -10,7 +10,7 @@ use crate::provider::Failure;
 use crate::{HttpSettings, ProviderErrorKind};
 
 /// 流式响应中每个事件的数据，按顺序，在调用方索取时读取。
-pub struct SseEvents {
+pub(crate) struct SseEvents {
     response: reqwest::Response,
     parser: SseParser,
     idle_timeout: Duration,
@@ -24,7 +24,7 @@ pub struct SseEvents {
 
 impl SseEvents {
     /// `response` 的事件，在 `settings` 的字节上限与空闲超时之内。
-    pub fn new(response: reqwest::Response, settings: &HttpSettings) -> Self {
+    pub(crate) fn new(response: reqwest::Response, settings: &HttpSettings) -> Self {
         Self {
             response,
             parser: SseParser::new(settings.max_sse_event_bytes),
@@ -38,7 +38,7 @@ impl SseEvents {
 
     /// 下一个事件的数据，响应体结束时为 `None`。空闲超时内没有数据到达、
     /// 响应体或其中某个事件超过字节上限、读取失败时失败。
-    pub async fn next(&mut self) -> Result<Option<String>, Failure> {
+    pub(crate) async fn next(&mut self) -> Result<Option<String>, Failure> {
         loop {
             if let Some(data) = self.ready.pop_front() {
                 return Ok(Some(data));

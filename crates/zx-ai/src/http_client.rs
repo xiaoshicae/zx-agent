@@ -1,27 +1,10 @@
-//! provider 的客户端（[`provider_client`]）、
-//! 发送凭据的客户端跟随哪些重定向（[`same_origin_redirects`]），以及 HTTP
-//! 客户端经过的代理（[`Proxy`]），供各 provider 以及程序的其他客户端使用：它的 MCP 服务器、
-//! 聊天平台与追踪导出。
-
-use std::time::Duration;
+//! 程序的 HTTP 客户端共用的部分：经过哪个代理（[`Proxy`]），以及发送凭据的客户端跟随哪些重定向
+//! （[`same_origin_redirects`]）。provider、MCP 服务器、聊天平台与追踪导出的客户端都用它们。
 
 use crate::{Proxies, Proxy};
 
-/// 与服务端建立连接的最长等待。是固定值，不像 provider 的空闲超时那样可配置：
-/// 服务端回应的快慢随模型与请求而变，建立连接的快慢则不会。
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-
 /// 一个请求最多跟随的重定向次数（rmcp: `MAX_REDIRECTS`）。
 const MAX_REDIRECTS: usize = 10;
-
-/// provider 的 HTTP 客户端：经 `proxy` 发送（[`with_proxy`]），在固定的超时内建立连接，并按
-/// [`same_origin_redirects`] 跟随重定向。给出的代理被 [`check_proxy`] 拒绝或客户端无法构建时失败。
-pub fn provider_client(proxy: &Proxy) -> anyhow::Result<reqwest::Client> {
-    let builder = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .redirect(same_origin_redirects());
-    Ok(with_proxy(builder, proxy).map_err(anyhow::Error::msg)?.build()?)
-}
 
 /// 跟随指向同源的 307 与 308，最多 `MAX_REDIRECTS` 次，其他重定向原样作为回应返回：301、302 或 303
 /// 会把请求变成不带请求体的 `GET`，而另一个源会拿到请求的凭据、配置的头部与请求体，reqwest

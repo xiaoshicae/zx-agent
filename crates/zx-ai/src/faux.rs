@@ -51,7 +51,7 @@ impl FauxStep {
     }
 
     /// 在开始流式输出前失败，`provider_error` 是一个
-    /// [`ProviderErrorKind`](crate::ProviderErrorKind) 或完整的 [`ProviderError`]，错误文字为
+    /// [`ProviderErrorKind`] 或完整的 [`ProviderError`]，错误文字为
     /// `error_message`。
     pub fn fail(provider_error: impl Into<ProviderError>, error_message: impl Into<String>) -> Self {
         FauxStep::Fail {

@@ -18,20 +18,20 @@ const MAX_ERROR_EXCERPT_CHARS: usize = 2000;
 
 /// 服务端报告的失败：错误状态的响应、成功状态下的 JSON 响应体，或流中的一个事件。
 /// 它属于哪一种失败、错误码是哪个字段，由各 provider 判断。
-pub struct ErrorReport {
+pub(crate) struct ErrorReport {
     /// 响应的错误状态；由成功状态的响应报告时为 `None`。
-    pub status: Option<u16>,
+    pub(crate) status: Option<u16>,
     /// 错误对象；错误状态的响应体里没有时为 `Value::Null`。
-    pub error: Value,
+    pub(crate) error: Value,
     /// 错误对象的 `message`，没有时为响应体或对象本身，取其开头部分。
-    pub text: String,
+    pub(crate) text: String,
     /// 响应要求的等待，单位毫秒。
     retry_after_ms: Option<u64>,
 }
 
 impl ErrorReport {
     /// `body`（响应体或流中的一个事件）里的错误对象所报告的失败，没有错误对象时为 `None`。
-    pub fn in_body(body: &Value) -> Option<Self> {
+    pub(crate) fn in_body(body: &Value) -> Option<Self> {
         let error = body.get("error").filter(|error| !error.is_null())?.clone();
         let text = error["message"]
             .as_str()
@@ -46,7 +46,7 @@ impl ErrorReport {
 
     /// 没有以事件流回应的 `response` 所报告的失败。无法读取的响应体只是少了文字；成功状态的响应体里
     /// 没有错误对象时，说明服务端不会流式回应，这就是失败本身。
-    pub async fn read(response: reqwest::Response, settings: &HttpSettings) -> Result<Self, Failure> {
+    pub(crate) async fn read(response: reqwest::Response, settings: &HttpSettings) -> Result<Self, Failure> {
         let status = response.status();
         let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
         let bytes = diagnostic_body(response, settings).await;
@@ -73,7 +73,7 @@ impl ErrorReport {
     }
 
     /// 这个报告属于 `kind`、错误码为 `code` 时的失败。
-    pub fn into_failure(self, kind: ProviderErrorKind, code: Option<String>) -> Failure {
+    pub(crate) fn into_failure(self, kind: ProviderErrorKind, code: Option<String>) -> Failure {
         let message = match self.status {
             Some(status) => format!("HTTP {status}: {}", self.text),
             None => format!("provider error: {}", self.text),
@@ -107,7 +107,7 @@ pub(crate) fn transport_failure(operation: &str, error: reqwest::Error) -> Failu
 /// 服务端是否以 JSON 文档而不是事件流回应：网关可能在成功状态下放一个错误对象，忽略 `stream: true`
 /// 的服务端会以 JSON 发送完整的回答。其他内容类型以及非文本的类型都按流读取，
 /// 这样给流标了奇怪类型的服务端也能继续工作。
-pub fn answers_json(response: &reqwest::Response) -> bool {
+pub(crate) fn answers_json(response: &reqwest::Response) -> bool {
     response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)

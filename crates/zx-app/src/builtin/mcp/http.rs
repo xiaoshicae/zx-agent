@@ -1,7 +1,7 @@
 //! 服务器的传输层发送请求所用的 HTTP 客户端：rmcp 自带的那个（`default_http_client`）不接受代理，
 //! 这里用服务器的代理重新构建一个。
 
-use zx_ai::http::client::{same_origin_redirects, with_proxy};
+use zx_ai::http_client::{same_origin_redirects, with_proxy};
 
 use crate::builtin::ai::Proxy;
 

@@ -24,7 +24,6 @@ use self::config::VERSION_HEADER;
 pub use self::config::{AnthropicConfig, ApiKeyHeader, BodyOptions, DEFAULT_API_VERSION};
 use self::failure::failure;
 pub use self::request::replay_body;
-use crate::http::client::provider_client;
 use crate::http::failure::{ErrorReport, answers_json};
 use crate::http::request::{resolve_api_key, send};
 use crate::http::stream::SseEvents;
@@ -44,7 +43,7 @@ impl AnthropicMessages {
     pub fn new(config: AnthropicConfig) -> anyhow::Result<Self> {
         config.check()?;
         Ok(Self {
-            client: provider_client(&config.http.proxy)?,
+            client: config.http.client()?,
             config,
         })
     }
