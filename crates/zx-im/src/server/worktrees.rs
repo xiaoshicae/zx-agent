@@ -66,10 +66,9 @@ pub(super) struct Lease {
 }
 
 impl Worktrees {
-    /// 在 `dir`（缺少时创建，只有本用户能读）里为每个对话建 `cwd` 所在仓库的 worktree；超过
-    /// `max_age` 没有打开过其中的会话时删掉它，`None` 时从不删。`hidden_env` 是 git
-    /// 不能看到的变量，例如 agent 的凭据
-    /// （[`ConfiguredAgent::hidden_env`](zx_app::ConfiguredAgent::hidden_env)）。
+    /// 在 `dir`（缺少时创建，只有本用户能读）里为每个对话建 `cwd` 所在仓库的 worktree；超过 `max_age`
+    /// 没有打开过其中的会话时删掉它，`None` 时从不删。`hidden_env` 是 git 不能看到的变量，
+    /// 例如 agent 的凭据（[`ConfiguredAgent::hidden_env`](zx_app::ConfiguredAgent::hidden_env)）。
     ///
     /// `dir` 不能用、不能运行 git、`cwd` 不在仓库里，或不在仓库当前检出的提交里时失败。
     pub async fn open(

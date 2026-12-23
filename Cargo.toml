@@ -46,7 +46,7 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
-# The TLS of zx-im's Postgres connection (D44): aws-lc-rs only, the one backend of the build
+# The TLS of zx-im's Postgres connection: aws-lc-rs only, the one backend of the build
 # (rule 07), and the system's trust store, as reqwest's HTTPS uses.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"

@@ -11,8 +11,7 @@ const TRIGGER_CAPACITY: usize = 16;
 /// `prompt`。该线程里的回答、审批卡片以及之后对机器人的 @，与其他线程一样处理。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trigger {
-    /// `chat` 所在的平台，
-    /// 按其通道给自己起的名字（[`ImChannel::platform`](crate::ImChannel::platform)）。
+    /// `chat` 所在的平台，按其通道给自己起的名字（[`ImChannel::platform`](crate::ImChannel::platform)）。
     pub platform: String,
     /// 服务端所服务的一个频道或群（[`ServerConfig::access`](crate::ServerConfig::access)）。
     pub chat: ChatId,
@@ -25,8 +24,7 @@ pub struct Trigger {
     pub source: String,
 }
 
-/// 向服务端请求 [`Trigger`]；
-/// 每个克隆都向同一个服务端请求（[`Server::triggers`](crate::Server::triggers)）。
+/// 向服务端请求 [`Trigger`]；每个克隆都向同一个服务端请求（[`Server::triggers`](crate::Server::triggers)）。
 #[derive(Clone)]
 pub struct Triggers(mpsc::Sender<Trigger>);
 

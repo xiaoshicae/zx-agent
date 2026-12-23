@@ -88,7 +88,7 @@ pub(super) async fn left_behind(shared: &Shared) -> Vec<(String, MessageRef)> {
         .unwrap_or_default()
 }
 
-/// 把 `left` 中的每个状态替换为 [`Replies::interrupted`]，然后忘掉它。
+/// 把 `left` 中的每个状态替换为 [`Replies::interrupted`](super::Replies::interrupted)，然后忘掉它。
 ///
 /// 每个只试一次，这样平台不再允许机器人编辑的消息不会在每次启动时都去试。停机时放弃剩下的，
 /// 它们仍保存着。

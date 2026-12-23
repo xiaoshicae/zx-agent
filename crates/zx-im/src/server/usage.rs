@@ -90,8 +90,7 @@ impl ChatUsage {
     }
 }
 
-/// 保存每天的工作用了多少（[`ServerConfig::usage_store`]），
-/// 这样重启后或接手的副本能接着计算当天的用量。
+/// 保存每天的工作用了多少（[`ServerConfig::usage_store`]），这样重启后或接手的副本能接着计算当天的用量。
 ///
 /// [`ServerConfig::usage_store`]: super::ServerConfig::usage_store
 #[async_trait]

@@ -12,7 +12,7 @@ use crate::backlog;
 use crate::{MessageKey, Received};
 
 /// 消息在 backlog 中的位置，消息一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
-/// 丢弃回执会把消息标为完成（[`Backlog::complete`]），除非 `left` 已取消或持有它的任务 panic 了：
+/// 丢弃回执会把消息标为完成（[`Backlog::complete`](crate::Backlog::complete)），除非 `left` 已取消或持有它的任务 panic 了：
 /// 那时还没处理的留作待处理，等下次启动，与崩溃留下的一样。
 pub(super) struct Receipt {
     key: MessageKey,

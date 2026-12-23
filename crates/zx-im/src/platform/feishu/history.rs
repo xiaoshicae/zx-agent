@@ -153,7 +153,7 @@ fn items(page: &Value) -> impl Iterator<Item = &Value> {
     page["data"]["items"].as_array().into_iter().flatten()
 }
 
-/// When `item` was sent, in milliseconds ("消息生成的时间戳。单位：毫秒").
+/// `item` 发出的时间，单位毫秒（“消息生成的时间戳。单位：毫秒”）；没有或读不出时为 `None`。
 fn sent_ms(item: &Value) -> Option<u64> {
     item["create_time"].as_str()?.parse().ok()
 }
