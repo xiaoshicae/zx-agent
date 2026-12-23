@@ -8,17 +8,15 @@ use tokio_util::sync::CancellationToken;
 
 use super::RunLink;
 use crate::events::{EVENT_SCHEMA_VERSION, Emit, Event, EventKind};
+use crate::guard::RunContext;
 use crate::hooks::{HookChain, HookContext, HookError};
-use crate::policy::PolicyContext;
 use crate::time::now_ms;
 
 /// 一次运行的追踪。
 pub(crate) struct RunTrace<'a> {
     link: &'a RunLink,
     hooks: &'a HookChain,
-    /// 钩子得知的内容；`policy_context` 是给策略的同一个运行。
-    hook_context: HookContext,
-    policy_context: PolicyContext,
+    context: HookContext,
     /// 已编号的事件数。原子的，因为并行的工具经同一个共享借用发出事件。
     seq: AtomicU64,
 }
@@ -29,38 +27,29 @@ impl<'a> RunTrace<'a> {
         Self {
             link,
             hooks,
-            policy_context: PolicyContext {
-                session_id: context.session_id.clone(),
-                run_id: context.run_id.clone(),
-                cwd: context.cwd.clone(),
-                labels: context.labels.clone(),
-                actor: context.actor.clone(),
-                cancel: context.cancel.clone(),
-            },
-            hook_context: context,
+            context,
             seq: AtomicU64::new(0),
         }
     }
 
     /// 这次运行的每个钩子此刻得知的内容。
     pub(crate) fn hook_context(&self) -> &HookContext {
-        &self.hook_context
+        &self.context
     }
 
     /// 这次运行的每个策略得知的内容：与钩子的是同一个运行。
-    pub(crate) fn policy_context(&self) -> &PolicyContext {
-        &self.policy_context
+    pub(crate) fn policy_context(&self) -> &RunContext {
+        &self.context.run
     }
 
     /// 运行接收 `actor` 发送的输入：从这里起，它的钩子与策略得知这一点。
     pub(crate) fn set_actor(&mut self, actor: Option<&str>) {
-        self.hook_context.actor = actor.map(String::from);
-        self.policy_context.actor = actor.map(String::from);
+        self.context.run.actor = actor.map(String::from);
     }
 
     /// 运行的取消。
     pub(crate) fn cancel(&self) -> &CancellationToken {
-        self.hook_context.cancel.token()
+        self.context.run.cancel.token()
     }
 
     /// 是否由运行自己的时间上限取消：调用方没有取消它。
@@ -75,8 +64,8 @@ impl<'a> RunTrace<'a> {
             schema_version: EVENT_SCHEMA_VERSION,
             seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1,
             at_ms: now_ms(),
-            session_id: self.hook_context.session_id.clone(),
-            run_id: self.hook_context.run_id.clone(),
+            session_id: self.context.run.session_id.clone(),
+            run_id: self.context.run.run_id.clone(),
             event,
         }
     }
@@ -89,7 +78,7 @@ impl<'a> RunTrace<'a> {
         let Some(event) = self.queue(event).await else {
             return;
         };
-        for error in self.hooks.on_event(&event, &self.hook_context).await {
+        for error in self.hooks.on_event(&event, &self.context).await {
             self.report_failure(error).await;
         }
     }
@@ -121,7 +110,7 @@ impl<'a> RunTrace<'a> {
         };
         if let Some(report) = self.queue(report).await {
             // 观察这份报告失败的钩子不再被报告：它在那份报告上同样会失败，没完没了。
-            drop(self.hooks.on_event(&report, &self.hook_context).await);
+            drop(self.hooks.on_event(&report, &self.context).await);
         }
         text
     }
@@ -154,7 +143,11 @@ mod tests {
     }
 
     fn context() -> HookContext {
-        HookContext::new("session".into(), PathBuf::from("."), CancellationToken::new())
+        HookContext::new(RunContext::new(
+            "session".into(),
+            PathBuf::from("."),
+            CancellationToken::new(),
+        ))
     }
 
     #[test]
@@ -162,22 +155,22 @@ mod tests {
         let (link, hooks) = (link(), HookChain::new());
         let mut trace = RunTrace::new(&link, &hooks, context());
         assert_eq!(
-            (&trace.hook_context().actor, &trace.policy_context().actor),
+            (&trace.hook_context().run.actor, &trace.policy_context().actor),
             (&None, &None)
         );
-        assert_eq!(trace.hook_context().run_id, trace.policy_context().run_id);
+        assert_eq!(trace.hook_context().run.run_id, trace.policy_context().run_id);
 
         trace.set_actor(Some("alice"));
         assert_eq!(
             (
-                trace.hook_context().actor.as_deref(),
+                trace.hook_context().run.actor.as_deref(),
                 trace.policy_context().actor.as_deref()
             ),
             (Some("alice"), Some("alice"))
         );
 
         trace.set_actor(None);
-        assert_eq!(trace.hook_context().actor, None);
+        assert_eq!(trace.hook_context().run.actor, None);
     }
 
     #[test]

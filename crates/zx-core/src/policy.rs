@@ -13,18 +13,14 @@
 mod approval;
 mod chain;
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
 
 pub use self::approval::{ApprovalDecision, ApprovalMode};
 pub(crate) use self::approval::{ApprovalEnd, ApprovalGate, NO_HUMAN, new_approval_id};
 pub use self::chain::{DEFAULT_POLICY_TIMEOUT, PolicyChain};
 use crate::ai::ToolCall;
-use crate::guard::CancelSignal;
+use crate::guard::RunContext;
 
 /// 决定工具调用能否运行。注册在循环的 [`PolicyChain`] 中，所有策略中最严的决定生效。
 ///
@@ -41,14 +37,14 @@ use crate::guard::CancelSignal;
 ///
 /// use async_trait::async_trait;
 /// use zx_ai::ToolCall;
-/// use zx_core::AgentConfig;
-/// use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+/// use zx_core::{AgentConfig, RunContext};
+/// use zx_core::policy::{PolicyDecision, ToolPolicy};
 ///
 /// struct AskBeforeDeploy;
 ///
 /// #[async_trait]
 /// impl ToolPolicy for AskBeforeDeploy {
-///     async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+///     async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
 ///         if call.name == "deploy" {
 ///             PolicyDecision::Ask("deploys change production".to_string())
 ///         } else {
@@ -63,44 +59,7 @@ use crate::guard::CancelSignal;
 /// ```
 #[async_trait]
 pub trait ToolPolicy: Send + Sync {
-    async fn check(&self, call: &ToolCall, ctx: &PolicyContext) -> PolicyDecision;
-}
-
-/// 策略知道的、关于调用所属运行的信息。字段只会增加，所以这个结构体是 `#[non_exhaustive]`：
-/// 读取它的字段，在 crate 外用 [`PolicyContext::new`] 构造。
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct PolicyContext {
-    /// 运行所属会话的 ID。
-    pub session_id: String,
-    /// 运行，与事件中的 `runId` 相同。
-    pub run_id: String,
-    /// 工具的工作目录。
-    pub cwd: PathBuf,
-    /// 会话的标签：宿主在创建会话时对它的说明，例如它的租户或所属的聊天。
-    pub labels: BTreeMap<String, String>,
-    /// 运行正在回应的输入由谁发送：
-    /// 会话最近一条提示的发送者（[`Input::User`](crate::input::Input::User)）；宿主没有写明发送者，
-    /// 以及 `finish_step` 钩子要求了后续消息（没有人发送）之后，为 `None`。
-    /// 运行中可能更早有别人发过言：必须对其中每个人都成立的策略，用钩子的 `on_input` 自己记下他们。
-    pub actor: Option<String>,
-    /// 运行被取消时置位；此时链不再等待这个策略。
-    pub cancel: CancelSignal,
-}
-
-impl PolicyContext {
-    /// 会话 `session_id` 的一次新运行的上下文：带新的 ID，随 `cancel` 取消，没有标签，
-    /// 也没有发送者。
-    pub fn new(session_id: String, cwd: PathBuf, cancel: CancellationToken) -> Self {
-        Self {
-            session_id,
-            run_id: uuid::Uuid::new_v4().to_string(),
-            cwd,
-            labels: BTreeMap::new(),
-            actor: None,
-            cancel: CancelSignal::new(cancel),
-        }
-    }
+    async fn check(&self, call: &ToolCall, ctx: &RunContext) -> PolicyDecision;
 }
 
 /// 对一个工具调用的决定。在 JSON 中：`{"decision":"allow"}`，或带 `reason` 的 `deny` / `ask`。

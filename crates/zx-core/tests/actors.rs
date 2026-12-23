@@ -7,10 +7,11 @@ use async_trait::async_trait;
 use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, ToolCall};
+use zx_core::RunContext;
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
-use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::ToolOutput;
 use zx_core::transcript::{CustomMessage, EntryKind, Transcript, TranscriptHeader};
 use zx_testing::{Driven, EchoTool, RunnerSetup, Seed, Start, config, custom_type, header};
@@ -24,7 +25,7 @@ struct ContextRecordingPolicy(Mutex<Vec<Told>>);
 
 #[async_trait]
 impl ToolPolicy for ContextRecordingPolicy {
-    async fn check(&self, _call: &ToolCall, ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &ToolCall, ctx: &RunContext) -> PolicyDecision {
         self.0.lock().unwrap().push((ctx.labels.clone(), ctx.actor.clone()));
         PolicyDecision::Allow
     }
@@ -40,12 +41,12 @@ struct RecordingHook(Arc<Mutex<Vec<Heard>>>);
 #[async_trait]
 impl Hook for RecordingHook {
     async fn on_input(&self, text: String, ctx: &HookContext) -> HookResult<String> {
-        self.0.lock().unwrap().push(("on_input", ctx.actor.clone()));
+        self.0.lock().unwrap().push(("on_input", ctx.run.actor.clone()));
         Ok(text)
     }
 
     async fn after_tool(&self, _call: &ToolCall, output: ToolOutput, ctx: &HookContext) -> HookResult<ToolOutput> {
-        self.0.lock().unwrap().push(("after_tool", ctx.actor.clone()));
+        self.0.lock().unwrap().push(("after_tool", ctx.run.actor.clone()));
         Ok(output)
     }
 }

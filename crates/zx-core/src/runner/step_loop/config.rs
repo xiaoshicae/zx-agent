@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::ai::retry::RetryPolicy;
 use crate::ai::{ModelMeta, Provider, Reasoning, SystemPrompt};
 use crate::compaction::{self, Summarizer};
-use crate::guard::CancelSignal;
+use crate::guard::{CancelSignal, RunContext};
 use crate::hooks::{HookChain, HookContext};
 use crate::input::InputQueues;
 use crate::policy::{ApprovalMode, PolicyChain};
@@ -82,12 +82,14 @@ impl LoopConfig {
     ) -> RunTrace<'a> {
         let header = transcript.header();
         let context = HookContext {
-            session_id: header.id.clone(),
-            run_id: link.id.clone(),
-            cwd: self.cwd.clone(),
-            labels: header.labels.clone(),
-            actor: transcript.latest_actor().map(String::from),
-            cancel: CancelSignal::new(cancel),
+            run: RunContext {
+                session_id: header.id.clone(),
+                run_id: link.id.clone(),
+                cwd: self.cwd.clone(),
+                labels: header.labels.clone(),
+                actor: transcript.latest_actor().map(String::from),
+                cancel: CancelSignal::new(cancel),
+            },
             queues: Arc::clone(&self.queues),
             active_tools: Arc::clone(&self.active_tools),
         };

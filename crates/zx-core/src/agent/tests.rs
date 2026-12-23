@@ -301,7 +301,7 @@ struct Remember(Arc<Mutex<Vec<String>>>);
 #[async_trait]
 impl Hook for Remember {
     async fn on_input(&self, text: String, ctx: &HookContext) -> HookResult<String> {
-        lock(&self.0).push(ctx.session_id.clone());
+        lock(&self.0).push(ctx.run.session_id.clone());
         Ok(text)
     }
 }

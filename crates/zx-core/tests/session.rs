@@ -15,11 +15,11 @@ use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Reasoning, Request, Tool
 use zx_core::events::{Event, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, PendingInput};
-use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyDecision, ToolPolicy};
 use zx_core::session::SessionError;
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::transcript::{EntryKind, TranscriptName};
-use zx_core::{Run, Session};
+use zx_core::{Run, RunContext, Session};
 use zx_testing::{
     Collect, Driven, NotifyingProvider, RunnerSetup, Seed, Start, config, header, summarize, take_queued_inputs,
 };
@@ -572,7 +572,7 @@ struct Ask;
 
 #[async_trait]
 impl ToolPolicy for Ask {
-    async fn check(&self, _call: &zx_ai::ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &zx_ai::ToolCall, _ctx: &RunContext) -> PolicyDecision {
         PolicyDecision::Ask("review".into())
     }
 }

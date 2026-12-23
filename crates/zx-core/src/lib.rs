@@ -6,7 +6,7 @@
 //!
 //! - [`transcript`]：会话只追加的记录树、每种记录的格式与规则、模型看到的投影，
 //!   以及会话记录存在哪里（pi: `SessionManager`）
-//! - `guard`：宿主代码看到的运行取消（[`CancelSignal`]），以及对钩子、策略与摘要器调用的约束
+//! - `guard`：宿主代码看到的运行（[`RunContext`]）与它的取消（[`CancelSignal`]），以及对钩子、策略与摘要器调用的约束
 //! - [`tools`]：工具接口、会话的工具，以及一次运行提供其中哪些
 //! - [`input`]（transcript）：给一次运行的消息，以及运行期间保存它们的队列
 //! - [`policy`]（guard）：决定工具调用能否运行的接口，以及对策略询问的调用的审批
@@ -93,5 +93,5 @@ pub mod tools;
 pub mod transcript;
 
 pub use self::agent::{Agent, AgentConfig};
-pub use self::guard::CancelSignal;
+pub use self::guard::{CancelSignal, RunContext};
 pub use self::session::{Run, Session, SessionOptions};

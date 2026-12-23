@@ -20,10 +20,10 @@ use zx_core::agent::RunLimits;
 use zx_core::events::{ApprovalResult, Budget, Event, EventKind, RunOutcome};
 use zx_core::hooks::{ContextEdit, FinishedStep, Hook, HookContext, HookResult, HookStage, StepDecision};
 use zx_core::input::Input;
-use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyDecision, ToolPolicy};
 use zx_core::tools::{Tool, ToolOutput};
 use zx_core::transcript::EntryKind;
-use zx_core::{CancelSignal, SessionOptions};
+use zx_core::{CancelSignal, RunContext, SessionOptions};
 use zx_testing::{
     Asked, EchoTool, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, refusal, run_approved,
     run_prompt, summarize, take_queued_inputs, tool_call, tool_context,
@@ -33,7 +33,7 @@ struct Decides(PolicyDecision);
 
 #[async_trait]
 impl ToolPolicy for Decides {
-    async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         self.0.clone()
     }
 }
@@ -109,7 +109,7 @@ struct SwitchPolicy(Arc<AtomicBool>);
 
 #[async_trait]
 impl ToolPolicy for SwitchPolicy {
-    async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         if self.0.load(Ordering::SeqCst) {
             PolicyDecision::Deny("revoked".into())
         } else {
@@ -220,7 +220,7 @@ struct CountBefore(Arc<AtomicUsize>);
 
 #[async_trait]
 impl ToolPolicy for CountBefore {
-    async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         self.0.fetch_add(1, Ordering::SeqCst);
         PolicyDecision::Ask("review".into())
     }
@@ -1314,12 +1314,14 @@ struct ContextProbe {
 
 impl ContextProbe {
     fn record(&self, method: &'static str, ctx: &HookContext) {
-        assert!(!ctx.cancel.is_cancelled(), "{method} ran in a cancelled run");
-        self.seen
-            .lock()
-            .unwrap()
-            .push((method, ctx.session_id.clone(), ctx.run_id.clone(), ctx.cwd.clone()));
-        *self.cancel.lock().unwrap() = Some(ctx.cancel.clone());
+        assert!(!ctx.run.cancel.is_cancelled(), "{method} ran in a cancelled run");
+        self.seen.lock().unwrap().push((
+            method,
+            ctx.run.session_id.clone(),
+            ctx.run.run_id.clone(),
+            ctx.run.cwd.clone(),
+        ));
+        *self.cancel.lock().unwrap() = Some(ctx.run.cancel.clone());
     }
 }
 

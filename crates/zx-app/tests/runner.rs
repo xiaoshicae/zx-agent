@@ -10,11 +10,12 @@ use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, ModelCost, ModelMeta, PREAMBLE, ProviderErrorKind, SystemPrompt, ToolCall, Usage, UserMessage};
 use zx_app::builtin::continuation::ContinueOnLength;
+use zx_core::RunContext;
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, EVENT_SCHEMA_VERSION, EventKind, RequestKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
-use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::transcript::{EntryKind, LoadedTranscript};
 use zx_testing::{
     EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, TestStore, config, fast_retry, header, read_lines,
@@ -316,7 +317,7 @@ struct DenyFirstAskSecond;
 
 #[async_trait]
 impl ToolPolicy for DenyFirstAskSecond {
-    async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         match call.id.as_str() {
             "c1" => PolicyDecision::Deny("not here".into()),
             "c2" => PolicyDecision::Ask("check first".into()),

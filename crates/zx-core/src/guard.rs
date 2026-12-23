@@ -1,18 +1,21 @@
-//! 守护内核对宿主代码的调用：宿主代码看到的运行取消，以及对钩子、策略与摘要器调用的约束。
+//! 守护内核对宿主代码的调用：宿主代码看到的运行与它的取消，以及对钩子、策略与摘要器调用的约束。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::FutureExt;
+use serde::Serialize;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 
 /// 宿主代码看到的运行取消：钩子或策略可以等待它、检查它，并为自己的工作派生一个取消令牌，
 /// 但不能取消运行，只有运行的调用方能取消。
 ///
 /// ```compile_fail
-/// fn stop(ctx: &zx_core::hooks::HookContext) {
+/// fn stop(ctx: &zx_core::RunContext) {
 ///     ctx.cancel.cancel();
 /// }
 /// ```
@@ -42,6 +45,47 @@ impl CancelSignal {
     /// 运行自己的取消令牌，供等待宿主代码的内核使用。
     pub(crate) fn token(&self) -> &CancellationToken {
         &self.0
+    }
+}
+
+/// 宿主代码知道的、关于它所属运行的信息：策略得到它，钩子的上下文里也有它。字段只会增加，
+/// 所以这个结构体是 `#[non_exhaustive]`：读取它的字段，在 crate 外用 [`RunContext::new`] 构造。
+/// 在 JSON 中略去取消信号。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct RunContext {
+    /// 运行所属会话的 ID。
+    pub session_id: String,
+    /// 运行：一次提示或一次手动摘要，与事件中的 `runId` 相同。
+    pub run_id: String,
+    /// 工具的工作目录。
+    pub cwd: PathBuf,
+    /// 会话的标签：宿主在创建会话时对它的说明，例如它的租户或所属的聊天。没有标签时不写入 JSON。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+    /// 运行正在回应的输入由谁发送：
+    /// 会话最近一条提示的发送者（[`Input::User`](crate::input::Input::User)）；宿主没有写明发送者，
+    /// 以及 `finish_step` 钩子要求了后续消息（没有人发送）之后，为 `None`。没有时不写入 JSON。
+    /// 运行中可能更早有别人发过言：必须对其中每个人都成立的策略，用钩子的 `on_input` 自己记下他们。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// 运行被取消时置位；此时内核不再等待宿主代码。
+    #[serde(skip)]
+    pub cancel: CancelSignal,
+}
+
+impl RunContext {
+    /// 会话 `session_id` 的一次新运行：带新的 ID，随 `cancel` 取消，没有标签，也没有发送者。
+    pub fn new(session_id: String, cwd: PathBuf, cancel: CancellationToken) -> Self {
+        Self {
+            session_id,
+            run_id: uuid::Uuid::new_v4().to_string(),
+            cwd,
+            labels: BTreeMap::new(),
+            actor: None,
+            cancel: CancelSignal::new(cancel),
+        }
     }
 }
 

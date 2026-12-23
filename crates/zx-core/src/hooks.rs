@@ -5,19 +5,16 @@
 
 mod chain;
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
 
 pub use self::chain::HookChain;
 use crate::ai::{AssistantMessage, Message, Reasoning, ToolCall, UserMessageKind};
 use crate::events::{Event, EventKind, HookPhase};
-use crate::guard::{CancelSignal, Stopped};
+use crate::guard::{RunContext, Stopped};
 use crate::input::InputQueues;
 use crate::tools::{ActiveTools, ToolOutput};
 use crate::transcript::{context_edit_refusal, replace_text};
@@ -28,30 +25,15 @@ pub const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 /// 回调的错误以文本给出；链会加上钩子、阶段与失败种类。
 pub type HookResult<T> = Result<T, String>;
 
-/// 每次钩子调用知道的、关于它所属运行的信息。字段只会增加，所以这个结构体是 `#[non_exhaustive]`：
-/// 读取它的字段，在 crate 外用 [`HookContext::new`] 构造。在 JSON 中略去取消信号、队列与工具集。
+/// 每次钩子调用知道的、关于它所属运行的信息，以及它能用来影响运行的队列与工具集。字段只会增加，
+/// 所以这个结构体是 `#[non_exhaustive]`：读取它的字段，在 crate 外用 [`HookContext::new`] 构造。
+/// 在 JSON 中只有 `run` 的各字段。
 #[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct HookContext {
-    /// 运行所属会话的 ID。
-    pub session_id: String,
-    /// 运行：一次提示或一次手动摘要，与事件中的 `runId` 相同。
-    pub run_id: String,
-    /// 工具的工作目录。
-    pub cwd: PathBuf,
-    /// 会话的标签：宿主在创建会话时对它的说明，例如它的租户或所属的聊天。没有标签时不写入 JSON。
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub labels: BTreeMap<String, String>,
-    /// 运行正在回应的输入由谁发送：
-    /// 会话最近一条提示的发送者（[`Input::User`](crate::input::Input::User)）；宿主没有写明发送者，
-    /// 以及 `finish_step` 钩子要求了后续消息（没有人发送）之后，为 `None`。
-    /// 在 `on_input` 中是那条输入的发送者。没有时不写入 JSON。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub actor: Option<String>,
-    /// 运行被取消时置位；此时链不再等待钩子。
-    #[serde(skip)]
-    pub cancel: CancelSignal,
+    /// 与策略得知的相同；在 `on_input` 中，`actor` 是那条输入的发送者。
+    #[serde(flatten)]
+    pub run: RunContext,
     /// 运行的队列：钩子用 `steer` 或 `follow_up` 给模型发消息（pi: `sendMessage`），
     /// 用 `append_custom_entry` 记录状态（pi: `appendEntry`）。
     /// 在用 [`HookContext::new`] 构造的上下文中，它们不属于任何循环。
@@ -63,16 +45,10 @@ pub struct HookContext {
 }
 
 impl HookContext {
-    /// 会话 `session_id` 的一次新运行的上下文：带新的 ID，随 `cancel` 取消，有自己的队列与工具集，
-    /// 没有标签，也没有发送者。
-    pub fn new(session_id: String, cwd: PathBuf, cancel: CancellationToken) -> Self {
+    /// `run` 的钩子的上下文，有自己的队列与工具集。
+    pub fn new(run: RunContext) -> Self {
         Self {
-            session_id,
-            run_id: uuid::Uuid::new_v4().to_string(),
-            cwd,
-            labels: BTreeMap::new(),
-            actor: None,
-            cancel: CancelSignal::new(cancel),
+            run,
             queues: Arc::default(),
             active_tools: Arc::default(),
         }
@@ -248,7 +224,7 @@ pub enum HookStage {
 /// impl Hook for Audit {
 ///     async fn on_event(&self, event: &Event, ctx: &HookContext) -> HookResult<()> {
 ///         if let EventKind::ToolExecutionStart { tool_name, .. } = &event.event {
-///             eprintln!("session {}: {tool_name}", ctx.session_id);
+///             eprintln!("session {}: {tool_name}", ctx.run.session_id);
 ///         }
 ///         Ok(())
 ///     }

@@ -40,7 +40,7 @@ impl Registered {
         } else {
             Priority::Cancellation
         };
-        match bounded(future, self.timeout, ctx.cancel.token(), priority).await {
+        match bounded(future, self.timeout, ctx.run.cancel.token(), priority).await {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(reason)) => Err(self.error(phase, HookFailure::Rejected(reason))),
             Err(stopped) => Err(self.error(phase, HookFailure::Stopped(stopped))),
@@ -262,11 +262,16 @@ mod tests {
 
     use super::*;
     use crate::ai::{AssistantMessage, StopReason, UserMessage};
+    use crate::guard::RunContext;
     use crate::hooks::StepDisposition;
     use crate::test_support::tool_call;
 
     fn context() -> HookContext {
-        HookContext::new("session".into(), PathBuf::from("."), CancellationToken::new())
+        HookContext::new(RunContext::new(
+            "session".into(),
+            PathBuf::from("."),
+            CancellationToken::new(),
+        ))
     }
 
     struct Suffix(&'static str);
@@ -417,7 +422,7 @@ mod tests {
     async fn cancellation_interrupts_callbacks_before_their_timeout() {
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let ctx = HookContext::new("session".into(), PathBuf::from("."), cancel);
+        let ctx = HookContext::new(RunContext::new("session".into(), PathBuf::from("."), cancel));
         let error = registered(Duration::from_secs(60))
             .run::<()>(HookPhase::AfterTool, std::future::pending(), &ctx)
             .await

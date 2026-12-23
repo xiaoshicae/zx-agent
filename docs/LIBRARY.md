@@ -40,7 +40,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - `Session` 的 `send`、`continue_run` 与 `compact` 返回 `Run`：读它运行才推进，读得慢运行就等，丢弃即取消。同一时间只有一次运行，重叠的调用返回 Busy。
 - 审批默认 `ApprovalMode::Deny`：策略询问的调用立即被拒绝。`AgentConfig::approval_mode` 设为 `Wait(时长)` 时，运行发出 `approval_requested`，宿主用 `Session::resolve_approval` 回答，超时或取消按拒绝处理。不要在读事件的循环里等人回答，否则超时与取消要到下一次读取才生效。
 - 图片先经 `builtin::images::fit`（文件的字节）或 `fit_base64` 适配，再放进提问（`Input::User` 的 `images`）或工具结果（`ToolOutput::with_images`）；没适配的图片可能超出 API 的上限，此后每次请求都失败。模型能否看图写在 `AgentConfig::models` 的 `ModelMeta::takes_images`。
-- 调用者：`SessionOptions::labels`（如租户或所属对话）与 `Input::User` 的 `actor` 经 `PolicyContext`、`HookContext` 交给策略与钩子，内核只记录与传递。
+- 调用者：`SessionOptions::labels`（如租户或所属对话）与 `Input::User` 的 `actor` 经 `RunContext` 交给策略与钩子（钩子的是 `HookContext::run`），内核只记录与传递。
 - 待处理的输入不限量：要计量时用 `PendingInput::held(输入, 凭证)`，凭证在输入离开队列或写入会话后被丢弃。
 - 自动摘要默认关闭：`AgentConfig::compaction` 的 `trigger_tokens` 设为 `Some(阈值)` 开启。窗口写进 `AgentConfig::models`，按会话当时的模型取：上下文先超过窗口的 70% 时提前摘要。
 - 内核给每个任务请求带上会话 ID（`Request::cache_key`），发不发由 provider 的设置决定，如 `OpenAiConfig` 的 `body.prompt_cache_key`。
@@ -78,4 +78,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.56 · 2026年12月
+LIBRARY.md · v0.57 · 2026年12月
