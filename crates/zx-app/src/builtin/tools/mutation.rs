@@ -46,7 +46,7 @@ impl FileMutationQueue {
 pub(super) const CHANGE_CANCELLED: &str = "the change was cancelled before it was written, so the file is unchanged";
 
 /// 在文件的轮次 `turn` 中把 `contents` 写入 `path`，除非调用在此之前已被取消：
-/// 写入前最后检查一次令牌，因为执行环境会把已开始的写入完成，即使这个调用期间被丢弃也一样，
+/// 写入前最后检查一次令牌，因为已开始的写入在自己的任务里做完，即使这个调用期间被丢弃也一样，
 /// 这样不会留下空的或被截断的文件。轮次随写入转移：被取消的调用方既不能中断写入，
 /// 也不能让下一个改动在写入完成前读取文件。
 pub(super) async fn write_locked(
