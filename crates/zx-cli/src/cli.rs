@@ -3,8 +3,7 @@
 
 use std::path::PathBuf;
 
-use clap::error::ErrorKind;
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use zx_app::{Asking, Overrides};
 
 #[derive(Parser)]
@@ -12,38 +11,6 @@ use zx_app::{Asking, Overrides};
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
-}
-
-impl Cli {
-    /// 检查过一项冲突之后的这条命令行；解析器表达不了这项冲突，因为它取决于选项的值：`--deltas`
-    /// 是在 `--output jsonl`
-    /// 的事件之外再加事件，在文本模式下不起作用。错误是解析器针对冲突给出的用法错误。
-    pub(crate) fn checked(self) -> Result<Self, clap::Error> {
-        let (subcommand, output, deltas) = match &self.command {
-            Command::Run(args) => ("run", args.output, args.deltas),
-            Command::Chat(args) => ("chat", args.output, args.deltas),
-            Command::Sessions(_) | Command::Acp(_) => return Ok(self),
-        };
-        if deltas && output != OutputMode::Jsonl {
-            return Err(conflict(
-                subcommand,
-                "the argument '--deltas' can only be used with '--output jsonl'",
-            ));
-        }
-        Ok(self)
-    }
-}
-
-/// `subcommand` 的参数不能同时使用时的用法错误，由 `message`
-/// 指明：与解析器自己的错误显示方式相同，附子命令的用法；没有这个名字的子命令时附整个程序的用法。
-fn conflict(subcommand: &str, message: &str) -> clap::Error {
-    let mut program = Cli::command();
-    // build 之后，每个子命令都知道自己运行时的名字，用法行会显示它。
-    program.build();
-    match program.find_subcommand_mut(subcommand) {
-        Some(named) => named.error(ErrorKind::ArgumentConflict, message),
-        None => program.error(ErrorKind::ArgumentConflict, message),
-    }
 }
 
 #[derive(Subcommand)]
@@ -90,18 +57,16 @@ pub(crate) struct RunArgs {
     pub(crate) agent: AgentArgs,
 
     /// text: progress on stderr, final answer on stdout. jsonl: one event per line on stdout.
+    /// jsonl-deltas: also the streaming message_update events.
     #[arg(long, value_enum, default_value_t = OutputMode::Text)]
     pub(crate) output: OutputMode,
-
-    /// With --output jsonl, also emit streaming message_update events. Refused without it.
-    #[arg(long)]
-    pub(crate) deltas: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum OutputMode {
     Text,
     Jsonl,
+    JsonlDeltas,
 }
 
 #[derive(Args)]
@@ -110,12 +75,9 @@ pub(crate) struct ChatArgs {
     pub(crate) agent: AgentArgs,
 
     /// text: stream replies on stdout. jsonl: emit events and per-prompt reports.
+    /// jsonl-deltas: also the streaming message_update events.
     #[arg(long, value_enum, default_value_t = OutputMode::Text)]
     pub(crate) output: OutputMode,
-
-    /// With --output jsonl, also emit streaming message_update events. Refused without it.
-    #[arg(long)]
-    pub(crate) deltas: bool,
 
     /// Color the text output on stderr. auto: on an interactive terminal unless NO_COLOR is
     /// set or TERM is dumb. always: also when piped, e.g. into `less -R`.
@@ -299,40 +261,6 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    #[test]
-    fn deltas_are_a_conflict_unless_the_output_is_jsonl() {
-        let checked = |args: &[&str]| {
-            let args = ["zx-agent"].iter().chain(args);
-            Cli::try_parse_from(args).unwrap().checked().map(drop)
-        };
-        for (args, usage) in [
-            (&["run", "--deltas", "go"][..], "Usage: zx-agent run"),
-            (&["run", "--output", "text", "--deltas", "go"], "Usage: zx-agent run"),
-            (&["chat", "--deltas"], "Usage: zx-agent chat"),
-        ] {
-            let error = checked(args).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
-            // 用法错误的退出码，与解析器发现冲突时相同。
-            assert_eq!(error.exit_code(), 2, "{args:?}");
-            let shown = error.to_string();
-            assert!(
-                shown.starts_with("error: the argument '--deltas' can only be used with '--output jsonl'"),
-                "{args:?}: {shown}"
-            );
-            assert!(shown.contains(usage), "{args:?}: {shown}");
-        }
-        for args in [
-            &["run", "--output", "jsonl", "--deltas", "go"][..],
-            &["chat", "--deltas", "--output", "jsonl"],
-            &["run", "go"],
-            &["chat"],
-            &["acp"],
-            &["sessions"],
-        ] {
-            assert!(checked(args).is_ok(), "{args:?}");
-        }
     }
 
     #[test]

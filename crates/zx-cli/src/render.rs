@@ -2,7 +2,7 @@
 //! 参数与错误来自模型、工具与服务器，所以这里输出的任何内容都不能操控终端。
 
 use serde_json::Value;
-use zx_ai::{AssistantMessage, StopReason};
+use zx_ai::{AssistantMessage, Message, StopReason};
 use zx_app::builtin::tools::{EDIT_FILE, PATCH_DETAIL, WRITE_FILE};
 use zx_core::events::{EventKind, Interruption};
 use zx_util::text::clip;
@@ -146,10 +146,14 @@ pub(crate) fn answer_end_line(message: &AssistantMessage) -> Option<(Severity, S
 }
 
 /// 文本输出中 `event` 对应的 stderr 行，附其严重程度，由 `run` 与 chat 共用。名字、
-/// 参数与错误来自模型、服务器或钩子，所以要转义。消息由各调用方自己处理，它们各有显示回答的方式。
+/// 参数与错误来自模型、服务器或钩子，所以要转义。回答的文本由各调用方自己显示，这里只说明它的异常结束。
 #[expect(clippy::too_many_lines, reason = "one arm per event variant")]
 pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
     let line = match event {
+        EventKind::MessageEnd {
+            message: Message::Assistant(message),
+            ..
+        } => return answer_end_line(message),
         EventKind::ToolExecutionStart { tool_name, args, .. } => {
             (Severity::Info, format!("[tool] {}", call_label(tool_name, args)))
         }
@@ -170,21 +174,16 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
                 format!("[tool] {} -> {status}{duration}", visible(tool_name)),
             )
         }
+        // 失败的回答刚刚说明了错误（[`answer_end_line`]）：重试与溢出都不重复它。
         EventKind::RetryScheduled {
             retry,
             max_retries,
             delay_ms,
-            error,
-        } => (
+            ..
+        } => (Severity::Warn, format!("[retry] {retry}/{max_retries} in {delay_ms}ms")),
+        EventKind::ContextOverflow { .. } => (
             Severity::Warn,
-            format!("[retry] {retry}/{max_retries} in {delay_ms}ms: {}", visible(error)),
-        ),
-        EventKind::ContextOverflow { error } => (
-            Severity::Warn,
-            format!(
-                "[overflow] context too long; compacting before another attempt: {}",
-                visible(error)
-            ),
+            "[overflow] context too long; compacting before another attempt".to_string(),
         ),
         EventKind::CompactionStart { input_bytes, .. } => (
             Severity::Info,
@@ -226,7 +225,7 @@ pub(crate) fn progress_line(event: &EventKind) -> Option<(Severity, String)> {
         | EventKind::MessageUpdate { .. }
         | EventKind::MessageEnd { .. }
         | EventKind::ToolDecision { .. }
-        | EventKind::ApprovalRequested { .. }
+        | EventKind::ApprovalRequested(_)
         | EventKind::ApprovalResolved { .. }
         | EventKind::StepEnd { .. }
         | EventKind::AttemptEnd { .. }

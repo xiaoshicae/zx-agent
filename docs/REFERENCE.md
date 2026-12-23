@@ -22,8 +22,7 @@
 | `--no-session` | 关闭 | 仅 `chat` 与 `acp`：不写会话文件 |
 | `--resume [ID 前缀]` | 关闭 | 仅 `chat`，不能与 `--session` 同用 |
 | `--continue` | 关闭 | 仅 `run`，须给出已存在的 `--session`，不能再给提示词：不加新输入，让模型接着回答（如崩溃之后）。会话以失败或被取消的回答结尾时先省略它；以完成的回答结尾且没有排队的消息时以 1 结束、不发请求 |
-| `--output` | `text` | 仅 `run` 与 `chat`。`text`：进度与诊断在 stderr，最终回答在 stdout，`run` 没有得到回答时 stdout 为空；`jsonl`：每个事件一行 JSON，输出到 stdout |
-| `--deltas` | 关闭 | 仅 `run` 与 `chat`：另输出流式的 `message_update`；须与 `--output jsonl` 同用，否则以 2 结束 |
+| `--output` | `text` | 仅 `run` 与 `chat`。`text`：进度与诊断在 stderr，最终回答在 stdout，`run` 没有得到回答时 stdout 为空；`jsonl`：每个事件一行 JSON，输出到 stdout；`jsonl-deltas`：同 `jsonl`，另有流式的 `message_update` |
 | `--color` | `auto` | 仅 `chat`：`auto` 在交互终端上着色（设了 `NO_COLOR` 或 `TERM=dumb` 时不着色），`always`、`never` |
 
 ## run 退出码
@@ -258,7 +257,7 @@ HTTP 错误按状态归类，错误码表明上下文过长或凭据、配额问
 
 预算用完时 `outcome` 为 `budget_exhausted`，另带 `budget`（`model_request_limit`、`token_budget` 或 `cost_budget`）与 `truncated`（最后的回答是否在输出 token 上限处被截断）；文本模式的最后一行写作 `outcome=budget_exhausted budget=token_budget truncated=true`。`report.modelRequests` 含摘要请求；`report.usage` 只含模型的用量，失败的尝试也计入，被取消的请求记为 0，配置了单价时有 `totalCost`；工具报告的花费在 `toolUsage`，被拒的调用数在 `deniedCalls`。
 
-其余事件：`attempt_start` / `attempt_end`（每次尝试，含重试与上下文溢出恢复）、`step_start` / `step_end`、`request_start`、`message_start` / `message_update`（需 `--deltas`）/ `message_end`、`tool_execution_start` / `tool_execution_update` / `tool_execution_end`、`tool_decision`（策略的结论）、`approval_requested` / `approval_resolved`、`retry_scheduled`、`context_edited`、`context_overflow`、`compaction_start` / `compaction_end` / `compaction_failed`、`custom_entry`、`hook_failed`、`tool_call_recovered`。chat 中手动 `/compact` 另输出一行不带信封字段的 `compaction_report`。事件包含用户输入、工具参数、脱敏后的工具输出与模型输出。
+其余事件：`attempt_start` / `attempt_end`（每次尝试，含重试与上下文溢出恢复）、`step_start` / `step_end`、`request_start`、`message_start` / `message_update`（需 `--output jsonl-deltas`）/ `message_end`、`tool_execution_start` / `tool_execution_update` / `tool_execution_end`、`tool_decision`（策略的结论）、`approval_requested` / `approval_resolved`、`retry_scheduled`、`context_edited`、`context_overflow`、`compaction_start` / `compaction_end` / `compaction_failed`、`custom_entry`、`hook_failed`、`tool_call_recovered`。chat 中手动 `/compact` 另输出一行不带信封字段的 `compaction_report`。事件包含用户输入、工具参数、脱敏后的工具输出与模型输出。
 
 ### OpenTelemetry 追踪
 
@@ -289,4 +288,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.63 · 2026年12月
+REFERENCE.md · v0.64 · 2026年12月

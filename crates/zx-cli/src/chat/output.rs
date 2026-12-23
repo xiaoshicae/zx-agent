@@ -16,7 +16,7 @@ use zx_util::text::{amount, clip};
 
 use super::term::{Style, Terminal, Tone, elapsed_text};
 use crate::cli::{ColorArg, OutputMode};
-use crate::process::{JsonlEvents, print_json_line};
+use crate::process::{print_event, print_json_line};
 use crate::render::{Severity, answer_end_line, call_label, patch_of, progress_line, visible};
 
 /// 工具结果在其 `[tool]` 行下显示的行数。
@@ -64,12 +64,11 @@ struct TextState {
 
 pub(super) struct Output {
     mode: OutputMode,
-    json: JsonlEvents,
     text: Mutex<TextState>,
 }
 
 impl Output {
-    pub(super) fn new(mode: OutputMode, deltas: bool, color: ColorArg) -> Self {
+    pub(super) fn new(mode: OutputMode, color: ColorArg) -> Self {
         let style = match color {
             ColorArg::Auto => Style::auto(std::io::stderr().is_terminal()),
             ColorArg::Always => Style::new(true),
@@ -78,7 +77,6 @@ impl Output {
         let spaced = std::io::stdout().is_terminal();
         Self {
             mode,
-            json: JsonlEvents { deltas },
             text: Mutex::new(TextState {
                 terminal: Terminal::new(style, spaced),
                 labels: HashMap::new(),
@@ -129,7 +127,7 @@ impl Output {
     pub(super) fn report(&self, report: &RunReport, elapsed: Duration) {
         match self.mode {
             // 已写出的 `run_end` 事件带有报告。
-            OutputMode::Jsonl => {}
+            OutputMode::Jsonl | OutputMode::JsonlDeltas => {}
             OutputMode::Text => {
                 let mut state = lock(&self.text);
                 state.totals.turns = state.totals.turns.saturating_add(1);
@@ -144,7 +142,9 @@ impl Output {
 
     pub(super) fn compaction_report(&self, report: &compaction::Report) {
         match self.mode {
-            OutputMode::Jsonl => print_json_line(&serde_json::json!({"type":"compaction_report","report":report})),
+            OutputMode::Jsonl | OutputMode::JsonlDeltas => {
+                print_json_line(&serde_json::json!({"type":"compaction_report","report":report}))
+            }
             OutputMode::Text => {
                 let mut state = lock(&self.text);
                 // 不论摘要是否被保留，摘要请求都已花费。
@@ -246,8 +246,8 @@ fn custom_message(state: &mut TextState, custom_type: &str, content: &str) {
 impl Output {
     /// 显示进行中运行的 `event`。
     pub(super) fn emit(&self, event: &Event) {
-        if self.mode == OutputMode::Jsonl {
-            self.json.emit(event);
+        if self.mode != OutputMode::Text {
+            print_event(event, self.mode);
             return;
         }
         let mut state = lock(&self.text);

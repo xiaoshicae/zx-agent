@@ -100,7 +100,6 @@ async fn converse(args: ChatArgs, config: Config, traces: Option<TraceHook>) -> 
     let ChatArgs {
         agent,
         output: output_mode,
-        deltas,
         color,
         session,
         no_session,
@@ -113,7 +112,7 @@ async fn converse(args: ChatArgs, config: Config, traces: Option<TraceHook>) -> 
         InputMode::Script
     };
     let chat = Chat {
-        output: Output::new(output_mode, deltas, color),
+        output: Output::new(output_mode, color),
         app,
     };
     let output = &chat.output;

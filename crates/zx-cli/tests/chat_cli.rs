@@ -1151,32 +1151,13 @@ async fn read_terminal_until(terminal: &mut tokio::fs::File, seen: &mut Vec<u8>,
     .unwrap_or_else(|_| panic!("{needle:?} not seen in {:?}", String::from_utf8_lossy(seen)));
 }
 
-#[tokio::test]
-async fn deltas_without_jsonl_output_are_a_usage_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("never sent")]).await;
-    // 输入结束时，已启动的 chat 以退出码 0 结束。
-    let output = chat(&server, dir.path(), &["--tools", "", "--no-session", "--deltas"])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .unwrap();
-    let stderr = stderr(&output);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("error: the argument '--deltas' can only be used with '--output jsonl'"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("Usage: zx-agent chat"), "{stderr}");
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn streamed_output_is_visible_before_cancel_and_the_conversation_can_continue() {
     let dir = tempfile::tempdir().unwrap();
     let partial = text_chunk("partial");
     let server = MockServer::start(vec![Reply::Stall(vec![partial]), Reply::text("after cancellation")]).await;
-    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl", "--deltas"])
+    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl-deltas"])
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
@@ -1352,7 +1333,7 @@ async fn tty_input_steers_a_running_task_and_model_changes_wait_until_idle() {
     ])
     .await;
     let (mut terminal, slave) = pty::open();
-    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl", "--deltas"])
+    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl-deltas"])
         .stdin(Stdio::from(slave))
         .spawn()
         .unwrap();
@@ -1383,7 +1364,7 @@ async fn input_steered_into_a_cancelled_task_is_discarded_not_sent_later() {
     let chunks = vec![text_chunk("partial")];
     let server = MockServer::start(vec![Reply::Stall(chunks), Reply::text("fresh")]).await;
     let (mut terminal, slave) = pty::open();
-    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl", "--deltas"])
+    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl-deltas"])
         .stdin(Stdio::from(slave))
         .spawn()
         .unwrap();
@@ -1448,7 +1429,7 @@ async fn new_while_a_tty_task_runs_cancels_it_and_starts_with_empty_history() {
     let chunks = vec![text_chunk("partial")];
     let server = MockServer::start(vec![Reply::Stall(chunks), Reply::text("fresh")]).await;
     let (mut terminal, slave) = pty::open();
-    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl", "--deltas"])
+    let mut child = chat(&server, dir.path(), &["--tools", "", "--output", "jsonl-deltas"])
         .stdin(Stdio::from(slave))
         .spawn()
         .unwrap();

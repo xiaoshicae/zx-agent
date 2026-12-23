@@ -10,6 +10,7 @@ use zx_app::shutdown::spawn_signal_handler;
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_util::stdio::{eprint_line, print_line};
 
+use crate::cli::OutputMode;
 use crate::render::visible;
 
 /// 退出码，让调度器不必解析输出就能作出反应。
@@ -61,16 +62,9 @@ pub(crate) fn print_json_line(value: &impl serde::Serialize) {
     print_line(&line);
 }
 
-/// 把每个事件写成 stdout 上的一行 JSON。
-pub(crate) struct JsonlEvents {
-    pub(crate) deltas: bool,
-}
-
-impl JsonlEvents {
-    pub(crate) fn emit(&self, event: &Event) {
-        if !self.deltas && matches!(event.event, EventKind::MessageUpdate { .. }) {
-            return;
-        }
+/// 把 `event` 写成 stdout 上的一行 JSON；流式增量只在 `mode` 要求时写。
+pub(crate) fn print_event(event: &Event, mode: OutputMode) {
+    if mode == OutputMode::JsonlDeltas || !matches!(event.event, EventKind::MessageUpdate { .. }) {
         print_json_line(event);
     }
 }

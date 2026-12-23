@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use tokio_util::sync::CancellationToken;
-use zx_ai::{Image, Message};
+use zx_ai::Image;
 use zx_app::builtin::images;
 use zx_app::builtin::tools::DEFAULT_MAX_FILE_BYTES;
 use zx_app::config::Builtin;
 use zx_app::otel::{Telemetry, TraceHook, TraceParent};
 use zx_app::shutdown::next_event;
 use zx_app::{Application, Approvals, SessionPlace};
-use zx_core::events::{Event, EventKind, RunOutcome, RunReport};
+use zx_core::events::{RunOutcome, RunReport};
 use zx_core::input::Input;
 use zx_core::{Run, Session};
 use zx_util::stdio::{eprint_line, print_line};
@@ -20,8 +20,8 @@ use zx_util::text::amount;
 
 use crate::application::{connect, open_or_create};
 use crate::cli::{OutputMode, RunArgs};
-use crate::process::{EXIT_DENIED, JsonlEvents, cancel_on_signals, exit_code, with_telemetry};
-use crate::render::{answer_end_line, progress_line, visible};
+use crate::process::{EXIT_DENIED, cancel_on_signals, exit_code, print_event, with_telemetry};
+use crate::render::{progress_line, visible};
 use crate::session_file;
 
 /// 运行一个任务并返回其退出码。`Err` 是运行开始前发现的配置问题。
@@ -30,25 +30,35 @@ pub(crate) async fn run(args: RunArgs) -> Result<u8> {
         prompt,
         continue_session,
         fail_on_denied,
-        session,
+        session: file,
         agent,
         output,
-        deltas,
     } = args;
-    let task = Task::of(prompt, continue_session, session).await?;
+    // 解析器要么给出提示词，要么给出 `--continue` 与它要继续的 `--session`。
+    let prompt = if continue_session {
+        // 是对一个路径的同步查看：继续一个新会话没有可回答的内容。
+        if let Some(missing) = file.as_deref().filter(|file| !file.exists()) {
+            anyhow::bail!(
+                "--continue needs an existing session file; {} does not exist",
+                missing.display()
+            );
+        }
+        None
+    } else {
+        Some(read_prompt(prompt).await?)
+    };
     with_telemetry(async move |config, telemetry| {
         let app = connect(config, agent.overrides())
             .await?
             .set_traces(telemetry.map(run_traces));
-        let file = task.file().map(Path::to_path_buf);
         let session = build_session(&app, file.as_deref()).await?;
         let cancel = CancellationToken::new();
         cancel_on_signals(cancel.clone());
-        let run = match task {
-            Task::Prompt { prompt, .. } => session.send(prompt)?,
-            Task::Continue { .. } => session.continue_run()?,
+        let run = match prompt {
+            Some(prompt) => session.send(prompt)?,
+            None => session.continue_run()?,
         };
-        let report = read_to_end(&session, run, &cancel, &Progress::of(output, deltas)).await;
+        let report = read_to_end(&session, run, &cancel, output).await;
         print_report(&report, output, file.as_deref());
         Ok(match report.outcome {
             RunOutcome::Completed if fail_on_denied && report.denied_calls > 0 => EXIT_DENIED,
@@ -58,57 +68,21 @@ pub(crate) async fn run(args: RunArgs) -> Result<u8> {
     .await
 }
 
-/// 一次运行要回答的内容，以及保存对话的会话文件。
-enum Task {
-    /// 提示词及其图片；给出 `--session` 时保存在它的文件中，否则在内存中。
-    Prompt { prompt: Input, file: Option<PathBuf> },
-    /// `--continue`：`--session` 的文件中对话末尾的内容。
-    Continue { file: PathBuf },
-}
-
-impl Task {
-    /// 由提示词的 `arguments`、`--continue` 与 `--session` 的 `file` 描述的任务：读到的提示词，
-    /// 以及其 `@` 参数指明的图片（适配到模型 API 的限制）。解析器接受提示词或 `--continue`，
-    /// 不能两者都有，且 `--continue` 只能与 `--session` 一起用；
-    /// 最后那个错误针对的是解析器拒绝的情况。
-    async fn of(arguments: Vec<String>, continue_session: bool, file: Option<PathBuf>) -> Result<Self> {
-        match (arguments.is_empty(), continue_session, file) {
-            (false, false, file) => {
-                let (paths, text) = prompt_arguments(arguments)?;
-                let text = match text {
-                    Some(text) => read_prompt(&text)?,
-                    None => String::new(),
-                };
-                let images = attached_images(&paths).await?;
-                // 内核接受任何输入；空输入会作为一条消息发到模型。
-                anyhow::ensure!(!text.trim().is_empty() || !images.is_empty(), "the prompt is empty");
-                let prompt = Input::User {
-                    text,
-                    images,
-                    actor: None,
-                };
-                Ok(Self::Prompt { prompt, file })
-            }
-            (true, true, Some(file)) => {
-                // 在任何东西启动之前检查，是对一个路径的同步查看：继续一个新会话没有可回答的内容。
-                anyhow::ensure!(
-                    file.exists(),
-                    "--continue needs an existing session file; {} does not exist",
-                    file.display()
-                );
-                Ok(Self::Continue { file })
-            }
-            _ => anyhow::bail!("give a prompt, or --continue with --session"),
-        }
-    }
-
-    /// 给出 `--session` 时它的文件。
-    fn file(&self) -> Option<&Path> {
-        match self {
-            Self::Prompt { file, .. } => file.as_deref(),
-            Self::Continue { file } => Some(file),
-        }
-    }
+/// 提示词的 `arguments` 给出的输入：读到的描述，以及 `@` 参数指明的图片（适配到模型 API 的限制）。
+async fn read_prompt(arguments: Vec<String>) -> Result<Input> {
+    let (paths, text) = prompt_arguments(arguments)?;
+    let text = match text {
+        Some(text) => read_description(text)?,
+        None => String::new(),
+    };
+    let images = attached_images(&paths).await?;
+    // 内核接受任何输入；空输入会作为一条消息发到模型。
+    anyhow::ensure!(!text.trim().is_empty() || !images.is_empty(), "the prompt is empty");
+    Ok(Input::User {
+        text,
+        images,
+        actor: None,
+    })
 }
 
 /// 把提示词的参数分开：以 `@` 开头的参数的路径，即要附加的图片（pi: `@files`），
@@ -132,9 +106,9 @@ fn prompt_arguments(arguments: Vec<String>) -> Result<(Vec<PathBuf>, Option<Stri
 }
 
 /// 参数给出的描述：参数本身；参数为 "-" 时是 stdin 的内容。
-fn read_prompt(arg: &str) -> Result<String> {
+fn read_description(arg: String) -> Result<String> {
     if arg != "-" {
-        return Ok(arg.to_string());
+        return Ok(arg);
     }
     // 启动时的读取：会话与运行时的其他任务都还不存在，所以把 stdin 读到结束时没有什么在等待。
     let mut text = String::new();
@@ -204,11 +178,19 @@ async fn build_session(app: &Application, file: Option<&Path>) -> Result<Session
     open_or_create(&agent, held.as_deref()).await
 }
 
-/// 把 `run` 读到结束，按 `progress` 的方式显示其事件。信号会取消 `cancel`，进而经 `session`
+/// 把 `run` 读到结束，按 `output` 显示其事件。信号会取消 `cancel`，进而经 `session`
 /// 取消运行；运行仍会读到结束，以得到它的报告。运行开始前已收到的信号会立即取消它。
-async fn read_to_end(session: &Session, mut run: Run, cancel: &CancellationToken, progress: &Progress) -> RunReport {
+async fn read_to_end(session: &Session, mut run: Run, cancel: &CancellationToken, output: OutputMode) -> RunReport {
     while let Some(event) = next_event(&mut run, session, cancel).await {
-        progress.emit(&event);
+        match output {
+            // 简短的进度行，格式与 chat 相同；回答随报告一起输出。
+            OutputMode::Text => {
+                if let Some((_, line)) = progress_line(&event.event) {
+                    eprint_line(&line);
+                }
+            }
+            OutputMode::Jsonl | OutputMode::JsonlDeltas => print_event(&event, output),
+        }
     }
     run.wait().await
 }
@@ -255,7 +237,7 @@ fn print_report(report: &RunReport, output: OutputMode, file: Option<&Path>) {
             ));
         }
         // 已经写出的 `run_end` 事件带着报告。
-        OutputMode::Jsonl => {}
+        OutputMode::Jsonl | OutputMode::JsonlDeltas => {}
     }
 }
 
@@ -268,44 +250,5 @@ fn answered(outcome: RunOutcome) -> bool {
         RunOutcome::Completed | RunOutcome::Truncated => true,
         RunOutcome::BudgetExhausted { truncated, .. } => truncated,
         RunOutcome::Failed | RunOutcome::TimedOut | RunOutcome::Cancelled => false,
-    }
-}
-
-/// 运行进行中如何显示它的事件。
-enum Progress {
-    /// 在 stderr 上输出简短的进度行，格式与 chat 相同；回答随报告一起输出。
-    Text,
-    /// 每个事件作为一行 JSON 输出到 stdout。
-    Jsonl(JsonlEvents),
-}
-
-impl Progress {
-    fn of(output: OutputMode, deltas: bool) -> Self {
-        match output {
-            OutputMode::Text => Self::Text,
-            OutputMode::Jsonl => Self::Jsonl(JsonlEvents { deltas }),
-        }
-    }
-
-    fn emit(&self, event: &Event) {
-        match self {
-            Self::Text => print_progress(event),
-            Self::Jsonl(events) => events.emit(event),
-        }
-    }
-}
-
-/// `event` 给进度增加一行时，把这一行输出到 stderr。
-fn print_progress(event: &Event) {
-    if let EventKind::MessageEnd {
-        message: Message::Assistant(message),
-        ..
-    } = &event.event
-    {
-        if let Some((_, line)) = answer_end_line(message) {
-            eprint_line(&line);
-        }
-    } else if let Some((_, line)) = progress_line(&event.event) {
-        eprint_line(&line);
     }
 }
