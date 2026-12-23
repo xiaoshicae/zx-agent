@@ -216,7 +216,7 @@ impl FeishuChannel {
                 Received::Settings(settings) => {
                     config.update(&settings);
                     // 新的间隔从上一次 ping 算起，而不是在旧间隔结束之后。
-                    link.keepalive.set_interval(config.ping_interval);
+                    link.keepalive.interval = config.ping_interval;
                 }
                 Received::Event(frame) => {
                     if let Err(ended) = self.deliver(&mut link, frame, inlet).await {

@@ -502,15 +502,15 @@ async fn pause(wait: Duration, cancel: &CancellationToken) -> bool {
 /// 让断开的连接隐藏几小时，也不能把重连推迟好几天。
 const MAX_INTERVAL: Duration = Duration::from_secs(3600);
 
-/// 下次 ping 连接的时间，以及静默多久算连接已断：距上一帧两倍 ping
-/// 间隔再加一点余量之内应收到下一帧。
+/// 连接的保活：隔多久 ping 一次，静默多久就放弃它。两者都由间隔推出，所以平台在连接期间改了间隔，
+/// 两者一起跟着变。
 struct Keepalive {
+    /// 两次 ping 之间的时长，不超过 [`MAX_INTERVAL`]，所以由它推出的时间不会溢出。
     interval: Duration,
-    last_ping: Instant,
-    /// 下次 ping 的时间。
-    next_ping: Instant,
-    /// 连接算作已断的时间，除非在此之前收到一帧。
-    deadline: Instant,
+    /// 上一次 ping 的时间；第一次立即进行，在那之前为 `None`。
+    pinged: Option<Instant>,
+    /// 上一帧到达的时间。
+    heard: Instant,
 }
 
 impl Keepalive {
@@ -520,43 +520,26 @@ impl Keepalive {
 
     /// 每隔 `interval` ping 一次，第一次立即进行；连接此刻算作存活。
     fn new(interval: Duration) -> Self {
-        let interval = interval.min(MAX_INTERVAL);
-        let now = Instant::now();
         Self {
-            interval,
-            last_ping: now,
-            next_ping: now,
-            deadline: now + Self::silence_for(interval),
+            interval: interval.min(MAX_INTERVAL),
+            pinged: None,
+            heard: Instant::now(),
         }
+    }
+
+    /// 下次 ping 的时间。
+    fn next_ping(&self) -> Instant {
+        self.pinged.map_or(self.heard, |pinged| pinged + self.interval)
     }
 
     /// 静默多久算连接已断。
     fn silence(&self) -> Duration {
-        Self::silence_for(self.interval)
+        self.interval * 2 + Self::MARGIN.min(self.interval)
     }
 
-    /// 此刻发出了一次 ping。
-    fn pinged(&mut self) {
-        self.last_ping = Instant::now();
-        self.next_ping = self.last_ping + self.interval;
-    }
-
-    /// 此刻收到了一帧。
-    fn alive(&mut self) {
-        self.deadline = Instant::now() + self.silence();
-    }
-
-    /// 从现在起每隔 `interval` ping 一次，从上一次 ping 算起。
-    /// 只有服务端会在连接期间改变间隔的平台需要它：飞书。
-    #[cfg(any(feature = "feishu", test))]
-    fn set_interval(&mut self, interval: Duration) {
-        self.interval = interval.min(MAX_INTERVAL);
-        self.next_ping = self.last_ping + self.interval;
-    }
-
-    // 间隔最多为 MAX_INTERVAL，所以这里不会溢出。
-    fn silence_for(interval: Duration) -> Duration {
-        interval * 2 + Self::MARGIN.min(interval)
+    /// 连接算作已断的时间，除非在此之前收到一帧。
+    fn given_up(&self) -> Instant {
+        self.heard + self.silence()
     }
 }
 
@@ -600,15 +583,15 @@ async fn next_message(
                 socket.close(None).await.ok();
                 return Err(Ended::Cancelled);
             }
-            () = tokio::time::sleep_until(keepalive.next_ping) => {
+            () = tokio::time::sleep_until(keepalive.next_ping()) => {
                 if let Err(error) = socket.send(ping.clone()).await {
                     return Err(Ended::Lost(format!("cannot send a ping: {error}")));
                 }
-                keepalive.pinged();
+                keepalive.pinged = Some(Instant::now());
             }
-            () = tokio::time::sleep_until(keepalive.deadline) => return Err(Ended::Silent(keepalive.silence())),
+            () = tokio::time::sleep_until(keepalive.given_up()) => return Err(Ended::Silent(keepalive.silence())),
             message = socket.next() => {
-                keepalive.alive();
+                keepalive.heard = Instant::now();
                 return match message {
                     Some(Ok(message)) => Ok(message),
                     Some(Err(error)) => Err(Ended::Lost(format!("cannot read: {error}"))),
@@ -824,20 +807,22 @@ mod tests {
     fn a_keepalive_pings_at_once() {
         let before = Instant::now();
         let keepalive = Keepalive::new(Duration::from_secs(10));
-        assert!(keepalive.next_ping <= Instant::now());
-        assert!(keepalive.deadline >= before + Duration::from_secs(25));
+        assert!(keepalive.next_ping() <= Instant::now());
+        assert!(keepalive.given_up() >= before + Duration::from_secs(25));
     }
 
     #[test]
-    fn a_new_ping_interval_counts_from_the_last_ping() {
-        let before = Instant::now();
-        let mut keepalive = Keepalive::new(Duration::from_secs(10));
-        keepalive.pinged();
-        let pinged = Instant::now();
-        assert!(keepalive.next_ping >= before + Duration::from_secs(10));
-        assert!(keepalive.next_ping <= pinged + Duration::from_secs(10));
-        keepalive.set_interval(Duration::from_secs(3));
-        assert!(keepalive.next_ping <= pinged + Duration::from_secs(3));
+    fn a_new_ping_interval_counts_from_the_last_ping_and_moves_when_the_connection_is_given_up() {
+        let now = Instant::now();
+        let mut keepalive = Keepalive {
+            interval: Duration::from_secs(10),
+            pinged: Some(now),
+            heard: now,
+        };
+        keepalive.interval = Duration::from_secs(120);
+        assert_eq!(keepalive.next_ping(), now + Duration::from_secs(120));
+        // 晚于下次 ping：否则平台还没机会回应，好连接就被当成断开。
+        assert_eq!(keepalive.given_up(), now + Duration::from_secs(245));
     }
 
     #[test]
