@@ -1,4 +1,4 @@
-//! 经 Socket Mode 到达的内容（消息与按钮点击）、线程的历史，以及通道发出的转义后的文本与 block。
+//! 经 Socket Mode 到达的内容（消息与按钮点击），以及通道发出的转义后的文本与 block。
 
 use serde_json::{Value, json};
 use zx_core::events::ApprovalResult;
@@ -7,7 +7,7 @@ use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
 use crate::platform::split_text;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef, Inbound,
-    MessageId, Received, Said, SenderKind, ThreadId, UserId,
+    MessageId, Received, SenderKind, ThreadId, UserId,
 };
 
 /// 作为图片转交的文件类型：模型 API 接受的那些。
@@ -25,7 +25,7 @@ pub(super) struct Me {
 impl Me {
     /// `message` 是否是别人说的话：不是编辑或加入，不是机器人自己发的；
     /// 另一个机器人的消息只在机器人能把它与自己的区分开时才算。
-    fn hears(&self, message: &Value) -> bool {
+    pub(super) fn hears(&self, message: &Value) -> bool {
         let mine = |own: &Option<String>, field: &str| own.is_some() && message[field].as_str() == own.as_deref();
         let own = mine(&self.user, "user") || mine(&self.bot, "bot_id");
         is_talk(message) && !own && (message.get("bot_id").is_none() || self.bot.is_some())
@@ -115,13 +115,13 @@ fn images(message: &Value) -> Vec<ImageRef> {
 }
 
 /// `message` 的发送者：它的用户；集成没有用户，用其 bot ID。
-fn speaker(message: &Value) -> Option<&str> {
+pub(super) fn speaker(message: &Value) -> Option<&str> {
     message["user"].as_str().or_else(|| message["bot_id"].as_str())
 }
 
 /// `message` 说了什么：它的文本；没有文本时用其附件的内容，集成把内容放在附件里。没有 text 字段时为
 /// `None`。
-fn text_of(message: &Value) -> Option<String> {
+pub(super) fn text_of(message: &Value) -> Option<String> {
     let text = message["text"].as_str()?;
     let attached = if text.trim().is_empty() {
         attached_text(message)
@@ -153,7 +153,7 @@ fn attached_text(message: &Value) -> Option<String> {
 }
 
 /// 按其中 @ 用户的标记（`<@U…>`）判断频道消息是发给谁的。
-fn addressee(text: &str, bot: Option<&str>) -> Addressee {
+pub(super) fn addressee(text: &str, bot: Option<&str>) -> Addressee {
     if bot.is_some_and(|bot| text.contains(&format!("<@{bot}>"))) {
         Addressee::Bot
     } else if text.contains("<@") {
@@ -161,33 +161,6 @@ fn addressee(text: &str, bot: Option<&str>) -> Addressee {
     } else {
         Addressee::Nobody
     }
-}
-
-/// `conversations.replies` 或 `conversations.history` 回应中说过的话，按回应中的顺序，
-/// 包括其他机器人的消息：剔除机器人自己发的消息、编辑与加入，以及没有发送者或文本的消息。
-pub(super) fn history(answer: &Value, me: &Me) -> Vec<Said> {
-    let Some(messages) = answer["messages"].as_array() else {
-        return Vec::new();
-    };
-    messages
-        .iter()
-        .filter(|message| me.hears(message))
-        .filter_map(|message| {
-            let raw = text_of(message)?;
-            // 机器人的消息无论 @ 了谁，都不算发给本机器人（[`Said::addressee`]）。
-            let addressee = if message.get("bot_id").is_some() {
-                Addressee::Others
-            } else {
-                addressee(&raw, me.user.as_deref())
-            };
-            Some(Said {
-                id: MessageId(message["ts"].as_str()?.into()),
-                sender: UserId(speaker(message)?.into()),
-                text: unescape(raw.trim()),
-                addressee,
-            })
-        })
-        .collect()
 }
 
 /// `block_actions` 负载中对卡片按钮的点击。
@@ -244,7 +217,7 @@ fn without_mention(text: &str, bot: Option<&str>) -> String {
 }
 
 /// Slack 在消息文本中把 `&`、`<` 与 `>` 写成实体。
-fn unescape(text: &str) -> String {
+pub(super) fn unescape(text: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
