@@ -54,7 +54,7 @@ use self::status::{left_behind, replace_left_behind};
 pub use self::trigger::{Trigger, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
-use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, ThreadId, UserId};
+use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, Inbound, MemoryBacklog, ThreadId, UserId};
 
 const DEFAULT_MAX_RUNNING: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
 const DEFAULT_MAX_CONVERSATIONS: NonZeroUsize = NonZeroUsize::new(128).expect("128 is not zero");
@@ -378,8 +378,8 @@ impl Server {
         let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
         let mut router = Router::new(channels, Arc::clone(&shared), receipts, self.triggered);
         // 就像它们现在才到达，先于本进程收到的任何内容。
-        for (platform, event) in pending {
-            router.route(platform, event);
+        for (platform, message) in pending {
+            router.route(platform, Inbound::Message(message));
         }
         let result = router.run().await;
         sweeping.abort();

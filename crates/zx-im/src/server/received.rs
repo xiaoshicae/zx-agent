@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Shared;
 use crate::backlog;
-use crate::{Inbound, MessageKey};
+use crate::{MessageKey, Received};
 
 /// 消息在 backlog 中的位置，消息一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
 /// 丢弃回执会把消息标为完成（[`Backlog::complete`]），除非 `left` 已取消或持有它的任务 panic 了：
@@ -70,7 +70,7 @@ pub(super) fn complete_handled(shared: Arc<Shared>) -> (Receipts, JoinHandle<()>
 
 /// 早先的进程留在 backlog 中的待处理内容，按保存的顺序：每条消息连同它到达的平台。
 /// 不是消息的记录会报告并留作待处理；backlog 读不出时为空，并报告。
-pub(super) async fn left_pending(shared: &Shared) -> Vec<(String, Inbound)> {
+pub(super) async fn left_pending(shared: &Shared) -> Vec<(String, Received)> {
     // 失败已报告；待处理的内容留到下次启动。
     let pending = shared
         .bounded(None, "read the backlog", shared.config.backlog.pending())
@@ -79,7 +79,7 @@ pub(super) async fn left_pending(shared: &Shared) -> Vec<(String, Inbound)> {
     let mut left = Vec::with_capacity(pending.len());
     for (key, record) in pending {
         match backlog::message(&key, &record) {
-            Ok(event) => left.push((key.platform, event)),
+            Ok(message) => left.push((key.platform, message)),
             Err(error) => shared.failed(None, error),
         }
     }

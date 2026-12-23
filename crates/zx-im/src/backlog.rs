@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use zx_util::sync::lock;
 
 pub(crate) use self::files::BacklogFiles;
-use crate::{ChatId, Inbound, MessageId, Received};
+use crate::{ChatId, MessageId, Received};
 
 /// [`MemoryBacklog`] 记住的已处理消息数，用来在它们再次投递时认出来：平台只在很短的时间内重新投递，
 /// 而这个数目远超这段时间里到达的消息。
@@ -113,20 +113,15 @@ impl Backlog for MemoryBacklog {
     }
 }
 
-/// 从 `platform` 到达的 `event` 在 backlog 中保存的键与记录；点击返回 `None`，不保存：
-/// 审批随发起它的进程一起结束。
-pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, String)> {
-    let Inbound::Message(message) = event else {
-        return None;
-    };
+/// 从 `platform` 到达的 `message` 在 backlog 中保存的键与记录。
+pub(crate) fn record(platform: &str, message: &Received) -> (MessageKey, String) {
     let record = serde_json::to_string(message).expect("strings and unit variants always encode as JSON");
-    Some((MessageKey::of(platform, message), record))
+    (MessageKey::of(platform, message), record)
 }
 
 /// `record` 描述的消息 `key`，还原为到达时的样子；记录不是消息时报错。
-pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Inbound, String> {
+pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Received, String> {
     serde_json::from_str(record)
-        .map(Inbound::Message)
         .map_err(|error| format!("the backlog's record of message {} is not one: {error}", key.message))
 }
 
@@ -170,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_message_comes_back_from_its_record_as_it_arrived() {
-        let event = Inbound::Message(Received {
+        let received = Received {
             id: MessageId("m1".into()),
             at: Destination {
                 chat: ChatId("C1".into()),
@@ -185,8 +180,8 @@ mod tests {
                 key: "https://files.slack.com/files-pri/T1-F1/shot.png".into(),
                 name: "shot.png".into(),
             }],
-        });
-        let (kept, record) = super::record("slack", &event).unwrap();
+        };
+        let (kept, record) = super::record("slack", &received);
         assert_eq!(kept, key("m1"));
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&record).unwrap(),
@@ -201,7 +196,7 @@ mod tests {
                 "images": [{"key": "https://files.slack.com/files-pri/T1-F1/shot.png", "name": "shot.png"}],
             })
         );
-        assert_eq!(message(&kept, &record), Ok(event));
+        assert_eq!(message(&kept, &record), Ok(received));
         assert!(
             message(&kept, "{}")
                 .unwrap_err()
@@ -212,14 +207,11 @@ mod tests {
     #[test]
     fn the_record_of_a_person_s_message_without_images_names_neither() {
         let record = r#"{"id":"m1","at":{"chat":"C1","thread":null},"chatKind":"direct","addressee":"bot","sender":"U1","text":"hi"}"#;
-        let event = message(&key("m1"), record).unwrap();
-        let Inbound::Message(message) = &event else {
-            panic!("the record is a message");
-        };
+        let message = message(&key("m1"), record).unwrap();
         assert_eq!(
             (message.text.as_str(), message.images.len(), message.sender_kind),
             ("hi", 0, SenderKind::Person)
         );
-        assert_eq!(super::record("slack", &event), Some((key("m1"), record.to_string())));
+        assert_eq!(super::record("slack", &message), (key("m1"), record.to_string()));
     }
 }
