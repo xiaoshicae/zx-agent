@@ -18,9 +18,9 @@ use zx_core::{Run, Session};
 use zx_util::stdio::{eprint_line, print_line, visible};
 use zx_util::text::amount;
 
-use crate::application::{connect, open_or_create};
+use crate::application::{open_or_create, with_application};
 use crate::cli::{OutputMode, RunArgs};
-use crate::process::{EXIT_DENIED, cancel_on_signals, exit_code, print_event, with_telemetry};
+use crate::process::{EXIT_DENIED, cancel_on_signals, exit_code, print_event};
 use crate::render::progress_line;
 use crate::session_file;
 
@@ -47,10 +47,7 @@ pub(crate) async fn run(args: RunArgs) -> Result<u8> {
     } else {
         Some(read_prompt(prompt).await?)
     };
-    with_telemetry(async move |config, telemetry| {
-        let app = connect(config, agent.overrides())
-            .await?
-            .set_traces(telemetry.map(run_traces));
+    with_application(agent.overrides(), run_traces, async move |app| {
         let session = build_session(&app, file.as_deref()).await?;
         let cancel = CancellationToken::new();
         cancel_on_signals(cancel.clone());

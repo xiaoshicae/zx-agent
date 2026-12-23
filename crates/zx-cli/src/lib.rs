@@ -1,14 +1,14 @@
-//! zx-agent 的命令行：程序 `zx-agent` 及其子命令 `run`、`chat`、`acp` 与 `sessions`，建立在库
-//! `zx-agent` 之上。程序本身（`src/main.rs`）只调用 [`main`]。
+//! 程序 `zx-agent` 的命令行：子命令 `run`、`chat`、`acp` 与 `sessions`。程序本身（`src/main.rs`）只调用
+//! [`main`]。
 //!
 //! `run`、`chat` 与 `acp` 从 `zx-app` 得到 agent；`zx-app` 读取 config.toml 与 agent 文件、
 //! 负责进程收尾，既不知道命令行也不知道终端；`sessions` 只用它查找会话目录。各子命令互不引用：
 //!
 //! - `run`、`chat`、`acp`、`sessions`：各子命令
 //! - `cli`：子命令的参数
-//! - `application`：子命令所依托的应用，以及它的 agent 的会话
+//! - `application`：子命令所依托的应用与它的追踪导出，以及它的 agent 的会话
 //! - `session_file`：`--session` 的文件，run 与 chat 继续其中的会话
-//! - `process`：退出码、stdout 上的 JSON 行，以及每个子命令关于信号与追踪导出要说的话
+//! - `process`：退出码、停止信号，以及 stdout 上的 JSON 行
 //! - `render`：调用、结果、时间与会话如何显示
 //! - `test_support`，只在测试时编译：多个模块的单元测试共用的部分
 

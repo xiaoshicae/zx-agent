@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use zx_ai::Reasoning;
-use zx_app::config::{Builtin, Config};
-use zx_app::otel::{Telemetry, TraceHook};
+use zx_app::config::Builtin;
+use zx_app::otel::Telemetry;
 use zx_app::shutdown::{Interrupt, Signals};
 use zx_app::{Application, Approvals, ConfiguredAgent, SessionPlace};
 use zx_core::input::Input;
@@ -37,9 +37,9 @@ use self::output::{Output, Totals};
 use self::storage::{Storage, opening};
 use self::term::Tone;
 use self::turn::drive;
-use crate::application::{connect, open_or_create, open_session};
+use crate::application::{open_or_create, open_session, with_application};
 use crate::cli::ChatArgs;
-use crate::process::{EXIT_CANCELLED, EXIT_COMPLETED, EXIT_ERROR, with_telemetry};
+use crate::process::{EXIT_CANCELLED, EXIT_COMPLETED, EXIT_ERROR};
 
 /// 空闲时在这段时间内第二次按 Ctrl+C 则退出。
 const QUIT_INTERRUPT_WINDOW: Duration = Duration::from_secs(2);
@@ -81,10 +81,6 @@ impl Conversation {
 }
 
 pub(crate) async fn run(args: ChatArgs) -> Result<u8> {
-    with_telemetry(async move |config, telemetry| converse(args, config, telemetry.map(Telemetry::hook)).await).await
-}
-
-async fn converse(args: ChatArgs, config: Config, traces: Option<TraceHook>) -> Result<u8> {
     let ChatArgs {
         agent,
         output: output_mode,
@@ -93,45 +89,47 @@ async fn converse(args: ChatArgs, config: Config, traces: Option<TraceHook>) -> 
         no_session,
         resume,
     } = args;
-    let app = connect(config, agent.overrides()).await?.set_traces(traces);
-    let mode = if std::io::stdin().is_terminal() {
-        InputMode::Terminal
-    } else {
-        InputMode::Script
-    };
-    let mut output = Output::new(output_mode, color);
-    let model = app.model().to_string();
-    let (storage, first) = opening(no_session, session, resume, app.cwd(), &mut output).await?;
-    let conversation = Conversation::open(&app, &model, &storage.place, first.as_deref()).await?;
-    let terminal = TerminalInput {
-        signals: Signals::new().context("cannot register chat signal handlers")?,
-        input: input::spawn(mode)?,
-        next_approval: 1,
-        mode,
-    };
-    banner(&mut output, &model, &conversation)?;
-    let mut repl = Repl {
-        reasoning: app.reasoning(),
-        app,
-        terminal,
-        output,
-        storage,
-        conversation,
-        model,
-        last_interrupt: None,
-    };
-    let mut flow = Flow::Continue;
-    let code = loop {
-        flow = match flow {
-            Flow::Exit(code) => break code,
-            Flow::New => repl.new_conversation().await,
-            next if repl.conversation.session.is_closed() => repl.reopen(next).await,
-            Flow::Continue => repl.next_line().await?,
-            Flow::Prompt(text) => repl.command(Command::Prompt(text)).await?,
+    with_application(agent.overrides(), Telemetry::hook, async move |app| {
+        let mode = if std::io::stdin().is_terminal() {
+            InputMode::Terminal
+        } else {
+            InputMode::Script
         };
-    };
-    repl.output.terminal.finish();
-    Ok(code)
+        let mut output = Output::new(output_mode, color);
+        let model = app.model().to_string();
+        let (storage, first) = opening(no_session, session, resume, app.cwd(), &mut output).await?;
+        let conversation = Conversation::open(&app, &model, &storage.place, first.as_deref()).await?;
+        let terminal = TerminalInput {
+            signals: Signals::new().context("cannot register chat signal handlers")?,
+            input: input::spawn(mode)?,
+            next_approval: 1,
+            mode,
+        };
+        banner(&mut output, &model, &conversation)?;
+        let mut repl = Repl {
+            reasoning: app.reasoning(),
+            app,
+            terminal,
+            output,
+            storage,
+            conversation,
+            model,
+            last_interrupt: None,
+        };
+        let mut flow = Flow::Continue;
+        let code = loop {
+            flow = match flow {
+                Flow::Exit(code) => break code,
+                Flow::New => repl.new_conversation().await,
+                next if repl.conversation.session.is_closed() => repl.reopen(next).await,
+                Flow::Continue => repl.next_line().await?,
+                Flow::Prompt(text) => repl.command(Command::Prompt(text)).await?,
+            };
+        };
+        repl.output.terminal.finish();
+        Ok(code)
+    })
+    .await
 }
 
 /// 输入所有者发来的一行；输入结束后为 `None`。
