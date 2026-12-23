@@ -1,11 +1,11 @@
 //! 各子命令共用的进程相关部分：退出码、stdout 上的 JSON 行，以及子命令在 stderr
-//! 上关于停止信号与追踪导出（由 `zx_app::shutdown` 执行）要说的话。
+//! 上关于停止信号（由 `zx_app::shutdown` 执行）与追踪导出（由 `zx_app::otel` 执行）要说的话。
 
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
 use zx_app::config::Config;
+use zx_app::otel;
 use zx_app::otel::Telemetry;
-use zx_app::shutdown;
 use zx_app::shutdown::spawn_signal_handler;
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_util::stdio::{eprint_line, print_line};
@@ -75,8 +75,8 @@ impl JsonlEvents {
     }
 }
 
-/// 运行子命令 `body`，带上 [`shutdown::with_telemetry`] 的追踪导出，经 config.toml 的代理发送：
-/// 导出追踪数据时在 stderr 上说明，并在 `body` 返回后说明哪些没能导出。遥测从不改变退出码。
+/// 运行子命令 `body`，带上 [`otel::with_telemetry`] 的追踪导出，经 config.toml 的代理发送：
+/// 导出追踪数据时在 stderr 上说明，没能全部导出时在 `body` 返回后说明原因。遥测从不改变退出码。
 ///
 /// 导出器拒绝的端点是配置错误，在 `body` 开始前报告，无法读取的 config.toml 也一样。
 pub(crate) async fn with_telemetry<B>(body: B) -> Result<u8>
@@ -85,16 +85,16 @@ where
 {
     // `body` 连接的应用会再读一次；导出在那之前开始。
     let proxy = Config::from_environment()?.proxy;
-    let (code, end) = shutdown::with_telemetry(SERVICE_NAME, &proxy, async move |telemetry: Option<&Telemetry>| {
+    let (code, exported) = otel::with_telemetry(SERVICE_NAME, &proxy, async move |telemetry: Option<&Telemetry>| {
         if telemetry.is_some() {
-            eprint_line(shutdown::EXPORT_NOTICE);
+            eprint_line(otel::EXPORT_NOTICE);
         }
         body(telemetry).await
     })
     .await?;
-    // 错误中会引用收集器的回答。
-    for notice in end.notices() {
-        eprint_line(&visible(&notice));
+    if let Err(error) = exported {
+        // 错误中会引用收集器的回答。
+        eprint_line(&visible(&format!("[otel] {error:#}")));
     }
     code
 }

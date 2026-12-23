@@ -9,7 +9,7 @@
 //! - [`config`]：`config.toml`，即环境：模型、它的 provider 与命令在哪里执行；以及以文件形式存在的
 //!   agent：说明、工具、权限与上限
 //! - [`otel`]：运行的 OpenTelemetry 追踪，配置了 OTLP 端点时导出
-//! - [`shutdown`]：进程怎样结束：信号取消运行，运行仍被读到结束，追踪导出发送剩下的内容
+//! - [`shutdown`]：进程怎样结束：信号取消运行，运行仍被读到结束
 //!
 //! 内部的 `assembly` 由 config.toml、agent 文件与宿主在其上的设定（[`Overrides`]）做出 agent，
 //! 以及每个会话自己得到的东西；[`Application`] 是它的入口。

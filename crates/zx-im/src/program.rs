@@ -34,7 +34,7 @@ use zx_ai::Proxy;
 use zx_app::config::{Builtin, Config, Credentials};
 use zx_app::otel::{Telemetry, TraceHook};
 use zx_app::shutdown::spawn_signal_handler;
-use zx_app::{Application, Approvals, ConfiguredAgent, NoModel, Overrides, SessionPlace, shutdown};
+use zx_app::{Application, Approvals, ConfiguredAgent, NoModel, Overrides, SessionPlace, otel};
 use zx_core::Agent;
 use zx_util::registry::Registry;
 use zx_util::stdio::eprint_line;
@@ -136,7 +136,7 @@ impl Program {
 /// 服务到收到 SIGINT 或 SIGTERM，或某个平台失败为止，返回退出码。`Err`
 /// 表示服务开始前发现的配置问题。
 ///
-/// 环境指定了 OTLP 端点时导出追踪（[`shutdown`]）；没能导出的内容在服务结束后于 stderr 上说明，
+/// 环境指定了 OTLP 端点时导出追踪（[`otel`]）；没能全部导出时在服务结束后于 stderr 上说明原因，
 /// 从不改变退出码。
 async fn run(args: Args, program: Program) -> Result<u8> {
     let Program {
@@ -162,12 +162,12 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         schedules,
         sources: trigger_sources,
     };
-    let (code, end) = shutdown::with_telemetry(
+    let (code, exported) = otel::with_telemetry(
         SERVICE_NAME,
         &proxy,
         async move |telemetry: Option<&Telemetry>| -> Result<u8> {
             if telemetry.is_some() {
-                eprint_line(shutdown::EXPORT_NOTICE);
+                eprint_line(otel::EXPORT_NOTICE);
             }
             let Stores {
                 place,
@@ -216,8 +216,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         },
     )
     .await?;
-    for notice in end.notices() {
-        eprint_line(&notice);
+    if let Err(error) = exported {
+        eprint_line(&format!("[otel] {error:#}"));
     }
     code
 }

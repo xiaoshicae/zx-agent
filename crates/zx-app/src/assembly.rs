@@ -160,7 +160,7 @@ impl Application {
 
     /// 经宿主的追踪钩子 `traces` 导出每个会话的运行；`None` 不导出任何东西，
     /// 例如宿主没有可导出的收集器时。
-    /// 导出由宿主开始和结束（[`with_telemetry`](crate::shutdown::with_telemetry)）；这里不安装它。
+    /// 导出由宿主开始和结束（[`with_telemetry`](crate::otel::with_telemetry)）；这里不安装它。
     pub fn set_traces(mut self, traces: Option<TraceHook>) -> Self {
         self.traces = traces;
         self

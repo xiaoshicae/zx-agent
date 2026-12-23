@@ -4,51 +4,58 @@ use opentelemetry::trace::{SpanId, TracerProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 use serde_json::json;
 use zx_ai::{AssistantMessage, ContentBlock, Message, ToolCall};
-use zx_core::events::{EventKind, RunReport};
+use zx_core::events::{EVENT_SCHEMA_VERSION, EventKind, RequestKind, RunReport};
 use zx_core::policy::PolicyDecision;
 
 use super::*;
 use crate::otel::TraceParent;
-use crate::otel::test_support::{RUN, event};
 
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+/// 测试事件所属的运行。
+const RUN: &str = "6f1c2c4e-0000-4000-8000-000000000001";
 
 /// 同步构建到内存导出器中的 span；provider 必须一直存活。
 struct Harness {
-    spans: InMemorySpanExporter,
+    exported: InMemorySpanExporter,
     _tracer_provider: SdkTracerProvider,
-    runs: Runs,
+    spans: Spans,
 }
 
 impl Harness {
     fn new() -> Self {
-        let spans = InMemorySpanExporter::default();
-        let tracer_provider = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();
-        let runs = Runs::new(tracer_provider.tracer("test"));
+        let exported = InMemorySpanExporter::default();
+        let tracer_provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exported.clone())
+            .build();
+        let spans = Spans::new(tracer_provider.tracer("test"));
         Self {
-            spans,
+            exported,
             _tracer_provider: tracer_provider,
-            runs,
+            spans,
         }
     }
 
-    fn apply(&mut self, signals: impl IntoIterator<Item = Signal>) {
-        for signal in signals {
-            self.runs.apply(signal);
+    fn apply(&mut self, events: impl IntoIterator<Item = Event>) {
+        for event in events {
+            self.spans.apply(&event, None);
         }
     }
 
     fn spans(&self) -> Vec<SpanData> {
-        self.spans.get_finished_spans().unwrap()
+        self.exported.get_finished_spans().unwrap()
     }
 }
 
-fn at(at_ms: u64, agent_event: EventKind) -> Signal {
-    Signal::of(&event(at_ms, agent_event), None).expect("a span needs this event")
-}
-
-fn under(parent: &TraceParent, at_ms: u64, agent_event: EventKind) -> Signal {
-    Signal::of(&event(at_ms, agent_event), Some(&parent.context)).expect("a span needs this event")
+/// 运行 `RUN` 在 `at_ms` 时的一个事件，位于会话 `s1` 中。
+fn at(at_ms: u64, event: EventKind) -> Event {
+    Event {
+        schema_version: EVENT_SCHEMA_VERSION,
+        seq: at_ms,
+        at_ms,
+        session_id: "s1".into(),
+        run_id: RUN.into(),
+        event,
+    }
 }
 
 fn usage(input: u64, output: u64) -> Usage {
@@ -99,7 +106,7 @@ fn run_end(outcome: RunOutcome, usage: Usage) -> EventKind {
 }
 
 /// 一次运行，含一个请求、一个工具调用与一个回答，从 1000 ms 到 1023 ms。
-fn one_run() -> Vec<Signal> {
+fn one_run() -> Vec<Event> {
     let command = json!({"command": "cat secret.txt"});
     let call = ContentBlock::ToolCall(ToolCall {
         id: "c1".into(),
@@ -219,11 +226,14 @@ fn a_run_is_one_trace_of_nested_spans_that_carry_metadata_only() {
 
 #[test]
 fn tool_usage_is_set_on_the_tool_span() {
-    let mut signals = one_run();
-    assert!(matches!(signals[7].what, What::ToolEnd { .. }), "one_run changed shape");
+    let mut events = one_run();
+    assert!(
+        matches!(events[7].event, EventKind::ToolExecutionEnd { .. }),
+        "one_run changed shape"
+    );
     let mut spent = usage(3, 2);
     spent.total_cost = Some(0.5);
-    signals[7] = at(
+    events[7] = at(
         1020,
         EventKind::ToolExecutionEnd {
             tool_call_id: "c1".into(),
@@ -235,7 +245,7 @@ fn tool_usage_is_set_on_the_tool_span() {
         },
     );
     let mut harness = Harness::new();
-    harness.apply(signals);
+    harness.apply(events);
 
     let spans = harness.spans();
     let tool = span(&spans, "tool bash");
@@ -251,16 +261,9 @@ fn tool_usage_is_set_on_the_tool_span() {
 fn a_run_under_a_traceparent_continues_the_callers_trace() {
     let parent = TraceParent::parse(TRACEPARENT, Some("vendor=x")).unwrap();
     let mut harness = Harness::new();
-    let mut signals = one_run();
-    signals[0] = under(
-        &parent,
-        1000,
-        EventKind::RunStart {
-            model: "m".into(),
-            provider: "p".into(),
-        },
-    );
-    harness.apply(signals);
+    for event in one_run() {
+        harness.spans.apply(&event, Some(&parent.context));
+    }
 
     let spans = harness.spans();
     let run = span(&spans, "run");
@@ -313,7 +316,7 @@ fn spans_left_open_end_when_their_run_does() {
         attribute(span(&spans, "run"), "zx.outcome").as_deref(),
         Some("cancelled")
     );
-    assert!(harness.runs.open.is_empty());
+    assert!(harness.spans.open.is_empty());
 }
 
 #[test]
@@ -359,15 +362,15 @@ fn a_manual_compaction_is_a_trace_of_its_own_and_is_forgotten_when_it_ends() {
         Some("20")
     );
     assert_eq!(attribute(compaction, "zx.usage.input_tokens").as_deref(), Some("7"));
-    assert!(harness.runs.open.is_empty());
+    assert!(harness.spans.open.is_empty());
 }
 
-/// `signal`，作为会话 `session_id` 中运行 `run_id` 的信号。
-fn of(run_id: &str, session_id: &str, signal: Signal) -> Signal {
-    Signal {
+/// `event`，作为会话 `session_id` 中运行 `run_id` 的事件。
+fn of(run_id: &str, session_id: &str, event: Event) -> Event {
+    Event {
         run_id: run_id.into(),
         session_id: session_id.into(),
-        ..signal
+        ..event
     }
 }
 
@@ -379,7 +382,7 @@ fn run_start() -> EventKind {
 }
 
 #[test]
-fn a_run_whose_end_was_lost_ends_when_its_session_starts_the_next() {
+fn a_run_the_host_dropped_ends_when_its_session_starts_the_next() {
     let mut harness = Harness::new();
     harness.apply([
         of("r1", "s1", at(1000, run_start())),
@@ -387,7 +390,7 @@ fn a_run_whose_end_was_lost_ends_when_its_session_starts_the_next() {
         of("r1", "s1", at(1002, EventKind::StepStart { step: 1 })),
         of("other", "s2", at(1003, run_start())),
     ]);
-    // r1 的结束事件因队列满而被丢弃。
+    // 宿主丢弃了 r1：它没有结束事件。
 
     harness.apply([of("r2", "s1", at(1100, run_start()))]);
 
@@ -395,7 +398,8 @@ fn a_run_whose_end_was_lost_ends_when_its_session_starts_the_next() {
     assert_eq!(spans.len(), 3, "{spans:?}");
     assert!(spans.iter().all(|span| ms(span.end_time) == 1100), "{spans:?}");
     assert_eq!(attribute(span(&spans, "run"), "zx.run.id").as_deref(), Some("r1"));
-    let mut open: Vec<&str> = harness.runs.open.keys().map(String::as_str).collect();
+    let mut open: Vec<&str> = harness.spans.open.keys().map(String::as_str).collect();
     open.sort_unstable();
-    assert_eq!(open, ["other", "r2"]);
+    assert_eq!(open, ["s1", "s2"]);
+    assert_eq!(harness.spans.open["s1"].run_id, "r2");
 }
