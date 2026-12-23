@@ -16,6 +16,7 @@ use zx_core::Session;
 use zx_core::compaction::Config;
 use zx_core::events::{Event, EventKind, RunOutcome};
 use zx_core::transcript::TranscriptHeader;
+use zx_testing::http::response;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::{RunnerSetup, Seed, Start, config, fast_retry, request_ids};
 
@@ -86,8 +87,8 @@ async fn sse_event_budget_is_enforced() {
 #[tokio::test]
 async fn a_redirect_to_another_origin_is_not_followed() {
     let elsewhere = MockServer::start(vec![Reply::text("followed")]).await;
-    let location = format!("location: {}/chat/completions\r\n", elsewhere.base_url);
-    let server = MockServer::start(vec![Reply::error(307, &location, "")]).await;
+    let location = format!("{}/chat/completions", elsewhere.base_url);
+    let server = MockServer::start(vec![Reply::error(307, &[("location", &location)], "")]).await;
     let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
 
     let report = runner.run("check").await;
@@ -102,7 +103,12 @@ async fn a_redirect_to_another_origin_is_not_followed() {
 
 #[tokio::test]
 async fn http_status_prevents_retries_from_diagnostic_words() {
-    let server = MockServer::start(vec![Reply::Status(400, r#"{"error":{"message":"connection id 503"}}"#)]).await;
+    let server = MockServer::start(vec![Reply::error(
+        400,
+        &[],
+        r#"{"error":{"message":"connection id 503"}}"#,
+    )])
+    .await;
     let (runner, _) = RunnerSetup {
         retry: fast_retry(3),
         ..setup(&server, Duration::from_secs(10))
@@ -126,8 +132,9 @@ async fn http_status_prevents_retries_from_diagnostic_words() {
 
 #[tokio::test]
 async fn quota_errors_are_not_retried() {
-    let server = MockServer::start(vec![Reply::Status(
+    let server = MockServer::start(vec![Reply::error(
         429,
+        &[],
         r#"{"error":{"message":"rate limit","code":"insufficient_quota"}}"#,
     )])
     .await;
@@ -156,7 +163,7 @@ async fn quota_errors_are_not_retried() {
 async fn numeric_retry_after_is_used_by_the_runner() {
     let server = MockServer::start(vec![Reply::error(
         429,
-        "retry-after: 7\r\n",
+        &[("retry-after", "7")],
         r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
     )])
     .await;
@@ -194,7 +201,7 @@ async fn numeric_retry_after_is_used_by_the_runner() {
 async fn a_retry_after_longer_than_a_retry_waits_ends_the_run_without_retrying() {
     let server = MockServer::start(vec![Reply::error(
         429,
-        "retry-after: 120\r\n",
+        &[("retry-after", "120")],
         r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
     )])
     .await;
@@ -225,7 +232,7 @@ async fn a_retry_after_longer_than_a_retry_waits_ends_the_run_without_retrying()
 #[tokio::test]
 async fn an_http_error_shows_the_servers_message() {
     let body = json!({"error": {"message": "Rate limit reached, slow down", "type": "requests"}});
-    let server = MockServer::start(vec![Reply::error(429, "", &body.to_string())]).await;
+    let server = MockServer::start(vec![Reply::error(429, &[], &body.to_string())]).await;
     let (runner, _) = RunnerSetup {
         retry: fast_retry(0),
         ..setup(&server, Duration::from_secs(10))
@@ -242,7 +249,7 @@ async fn an_http_error_shows_the_servers_message() {
 
 #[tokio::test]
 async fn large_http_errors_keep_bounded_diagnostics() {
-    let server = MockServer::start(vec![Reply::error(400, "", &"x".repeat(128 * 1024))]).await;
+    let server = MockServer::start(vec![Reply::error(400, &[], &"x".repeat(128 * 1024))]).await;
     let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
 
     let report = runner.run("check").await;
@@ -375,11 +382,7 @@ async fn an_error_inside_the_stream_fails_the_request_and_keeps_the_text_receive
 
 /// 带 JSON 正文的完整 `200 OK` 响应，像网关或不支持流式的服务器发送的那样。
 fn json_ok(body: &serde_json::Value) -> Reply {
-    let body = body.to_string();
-    Reply::Raw(format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    ))
+    Reply::Raw(response("200 OK", &[], body.to_string()))
 }
 
 #[tokio::test]
@@ -479,8 +482,8 @@ async fn tool_call_round_trip_over_http() {
 #[tokio::test]
 async fn http_errors_are_retried_then_reported() {
     let server = MockServer::start(vec![
-        Reply::Status(503, "{\"error\":{\"message\":\"overloaded\"}}"),
-        Reply::Status(500, "{\"error\":{\"message\":\"internal\"}}"),
+        Reply::error(503, &[], "{\"error\":{\"message\":\"overloaded\"}}"),
+        Reply::error(500, &[], "{\"error\":{\"message\":\"internal\"}}"),
     ])
     .await;
     let (runner, _) = RunnerSetup {
@@ -555,8 +558,9 @@ async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
     // 经由真实 provider 的带错误码的 HTTP 400。provider 归类的每种状态、错误码与措辞由 zx-ai 的
     // `openai/failure.rs` 中的单元测试覆盖。
     let server = MockServer::start(vec![
-        Reply::Status(
+        Reply::error(
             400,
+            &[],
             r#"{"error":{"message":"Request too large for this model","code":"context_length_exceeded"}}"#,
         ),
         Reply::Dynamic(summary_of_the_first_record),

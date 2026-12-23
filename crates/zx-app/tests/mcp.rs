@@ -387,14 +387,8 @@ async fn an_unreachable_or_silent_server_fails_the_connection() {
     .unwrap();
     assert!(refused.starts_with("MCP server prom:"), "{refused}");
     // 接受连接，但从不应答。
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", silent.local_addr().unwrap());
-    tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = silent.accept().await {
-            held.push(stream);
-        }
-    });
+    let (address, _) = zx_testing::http::silent_listener().await;
+    let url = format!("http://{address}/mcp");
     let error = Server::connect(ServerConfig {
         connect_timeout: Duration::from_millis(300),
         ..ServerConfig::new("prom", url, vec!["query".to_string()])

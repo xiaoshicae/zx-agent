@@ -1293,7 +1293,7 @@ async fn an_upload_may_take_longer_than_the_other_calls() {
         let (mut stream, _) = slow.accept().await.unwrap();
         read_request(&mut stream).await.unwrap();
         tokio::time::sleep(request_timeout * 3 / 2).await;
-        stream.write_all(response("200 OK", &[], "").as_bytes()).await.unwrap();
+        stream.write_all(&response("200 OK", &[], "")).await.unwrap();
     };
     let to = at("C1", None);
     let file = report_file();

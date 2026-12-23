@@ -2,13 +2,15 @@
 //! [`Reply::Sse`] 流出测试给出的事件，例如 Anthropic Messages API 的事件。真实的 HTTP 与 SSE，
 //! 不需要网络访问或 API key。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
+
+use crate::http::{Log, read_request, response};
 
 /// 服务器收到的一个请求。
 #[derive(Clone, Debug)]
@@ -72,17 +74,14 @@ pub enum Reply {
         /// 回答可以结束时由测试通知。
         release: Arc<Notify>,
     },
-    /// 以 HTTP 错误状态与 JSON 响应体作答。
-    Status(u16, &'static str),
     /// 一个完整的 HTTP 响应，用于自定义响应头以及无效或超大的载荷。
-    Raw(String),
+    Raw(Vec<u8>),
 }
 
 impl Reply {
-    /// HTTP 错误 `status`，带 JSON `body`，前面是 `headers`，其中每行以 `\r\n` 结尾，例如
-    /// `retry-after: 2\r\n`。
-    pub fn error(status: u16, headers: &str, body: &str) -> Self {
-        Reply::Raw(error_response(status, headers, body))
+    /// HTTP 错误 `status`，带 `headers` 与 JSON `body`。
+    pub fn error(status: u16, headers: &[(&str, &str)], body: &str) -> Self {
+        Reply::Raw(response(&format!("{status} Error"), headers, body))
     }
 
     /// 一个正常结束的普通回答。
@@ -130,8 +129,7 @@ pub fn text_chunk(text: &str) -> Value {
 pub struct MockServer {
     /// 作为 `base_url` 传入的基础 URL，以 `/v1` 结尾。
     pub base_url: String,
-    requests: Arc<Mutex<Vec<Captured>>>,
-    received: Arc<Notify>,
+    requests: Arc<Log<Captured>>,
 }
 
 impl MockServer {
@@ -139,61 +137,43 @@ impl MockServer {
     pub async fn start(replies: Vec<Reply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let received = Arc::new(Notify::new());
-        let (log, notify) = (requests.clone(), received.clone());
+        let requests = Arc::new(Log::default());
+        let log = requests.clone();
         tokio::spawn(async move {
             for reply in replies {
                 let (stream, _) = listener.accept().await.unwrap();
                 // 每条连接一个任务，这样停住的回复不会阻塞下一个。
-                tokio::spawn(answer(stream, reply, log.clone(), notify.clone()));
+                tokio::spawn(answer(stream, reply, log.clone()));
             }
         });
-        Self {
-            base_url,
-            requests,
-            received,
-        }
+        Self { base_url, requests }
     }
 
     /// 到目前为止收到的请求，按顺序排列。
     pub fn requests(&self) -> Vec<Captured> {
-        self.requests.lock().unwrap().clone()
+        self.requests.matching(|_| true)
     }
 
-    /// 等到至少收到 `count` 个请求；在 [`WAIT`](crate::WAIT) 内没有收到时 panic，
-    /// 并列出已收到的请求。
+    /// 等到至少收到 `count` 个请求；在 [`WAIT`](crate::WAIT) 内没有收到时 panic。
     pub async fn wait_for_requests(&self, count: usize) {
-        let arrived = async {
-            loop {
-                let notified = self.received.notified();
-                if self.requests.lock().unwrap().len() >= count {
-                    return;
-                }
-                notified.await;
-            }
-        };
-        if tokio::time::timeout(crate::WAIT, arrived).await.is_err() {
-            panic!(
-                "the mock model service got {} of {count} requests within {:?}",
-                self.requests.lock().unwrap().len(),
-                crate::WAIT
-            );
-        }
+        self.requests.wait_for("model requests", count, |_| true).await;
     }
 }
 
-async fn answer(mut stream: TcpStream, reply: Reply, log: Arc<Mutex<Vec<Captured>>>, received: Arc<Notify>) {
+async fn answer(mut stream: TcpStream, reply: Reply, log: Arc<Log<Captured>>) {
     // 客户端没有发送任何内容就关闭了，没有什么要回答。
     let Some(request) = read_request(&mut stream).await else {
         return;
+    };
+    let request = Captured {
+        head: request.head_text().to_lowercase(),
+        body: request.json(),
     };
     let reply = match reply {
         Reply::Dynamic(build) => build(&request.body),
         reply => reply,
     };
-    log.lock().unwrap().push(request);
-    received.notify_one();
+    log.push(request);
     let sse_head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
     match reply {
         Reply::Sse(chunks) => {
@@ -216,16 +196,9 @@ async fn answer(mut stream: TcpStream, reply: Reply, log: Arc<Mutex<Vec<Captured
             stream.write_all(response.as_bytes()).await.unwrap();
             stream.shutdown().await.unwrap();
         }
-        Reply::Status(code, body) => {
-            stream
-                .write_all(error_response(code, "", body).as_bytes())
-                .await
-                .unwrap();
-            stream.shutdown().await.unwrap();
-        }
         Reply::Raw(response) => {
             // 上限与取消的测试会有意提前关闭连接。
-            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.write_all(&response).await;
         }
         Reply::Dynamic(_) => panic!("a dynamic reply built another dynamic reply"),
     }
@@ -233,23 +206,4 @@ async fn answer(mut stream: TcpStream, reply: Reply, log: Arc<Mutex<Vec<Captured
 
 fn sse_events(chunks: &[Value]) -> String {
     chunks.iter().map(|chunk| format!("data: {chunk}\n\n")).collect()
-}
-
-/// 一个 HTTP 错误响应：先是 `status`，再是 `headers`（每行以 `\r\n` 结尾），然后是 JSON `body`，
-/// 发送后关闭连接。
-fn error_response(status: u16, headers: &str, body: &str) -> String {
-    format!(
-        "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{headers}connection: close\r\n\r\n{body}",
-        body.len()
-    )
-}
-
-/// 假服务器记录下的一个请求：客户端先关闭了连接时为 `None`。
-async fn read_request(stream: &mut TcpStream) -> Option<Captured> {
-    let request = crate::http::read_request(stream).await?;
-    let body = request.json();
-    Some(Captured {
-        head: request.head_text().to_lowercase(),
-        body,
-    })
 }

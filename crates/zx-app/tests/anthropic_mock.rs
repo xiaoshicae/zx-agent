@@ -83,7 +83,7 @@ fn answer(parts: Vec<Vec<Value>>) -> Reply {
     Reply::Sse(parts.into_iter().flatten().collect())
 }
 
-fn error_reply(status: u16, headers: &str, kind: &str, message: &str) -> Reply {
+fn error_reply(status: u16, headers: &[(&str, &str)], kind: &str, message: &str) -> Reply {
     let body = json!({"type": "error", "error": {"type": kind, "message": message}}).to_string();
     Reply::error(status, headers, &body)
 }
@@ -162,7 +162,7 @@ async fn a_tool_round_trip_sends_thinking_back_with_its_signature() {
 async fn thinking_bound_to_another_conversation_fails_the_request_as_the_api_answered() {
     let refused = error_reply(
         400,
-        "",
+        &[],
         "invalid_request_error",
         "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.",
     );
@@ -198,7 +198,7 @@ async fn a_spend_cap_denies_access_and_is_not_retried() {
         "message": "You have reached your monthly spend limit.",
         "details": {"error_code": "enforced_spend_limit_reached"},
     }});
-    let server = MockServer::start(vec![Reply::error(429, "", &body.to_string())]).await;
+    let server = MockServer::start(vec![Reply::error(429, &[], &body.to_string())]).await;
     let (runner, _) = RunnerSetup {
         retry: fast_retry(2),
         ..setup(&server)
@@ -217,7 +217,7 @@ async fn a_spend_cap_denies_access_and_is_not_retried() {
 async fn an_overloaded_api_is_unavailable_with_its_wait() {
     let server = MockServer::start(vec![error_reply(
         529,
-        "retry-after: 2\r\n",
+        &[("retry-after", "2")],
         "overloaded_error",
         "Overloaded",
     )])

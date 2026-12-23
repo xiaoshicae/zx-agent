@@ -486,7 +486,7 @@ async fn reasoning_command_changes_subsequent_requests() {
 async fn continue_command_answers_again_after_a_failed_answer() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![
-        Reply::Status(400, r#"{"error":{"message":"bad request"}}"#),
+        Reply::error(400, &[], r#"{"error":{"message":"bad request"}}"#),
         Reply::text("second try"),
     ])
     .await;
@@ -794,7 +794,7 @@ async fn resuming_a_session_file_says_how_much_history_it_holds() {
 async fn a_retried_error_is_named_once() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![
-        Reply::Status(500, r#"{"error":{"message":"upstream exploded"}}"#),
+        Reply::error(500, &[], r#"{"error":{"message":"upstream exploded"}}"#),
         Reply::text("recovered"),
     ])
     .await;
@@ -969,7 +969,7 @@ async fn zero_turn_budget_reports_the_limit_and_keeps_the_repl_available() {
 #[tokio::test]
 async fn provider_error_control_sequences_are_displayed_literally() {
     let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::Status(400, "bad\u{1b}[2J")]).await;
+    let server = MockServer::start(vec![Reply::error(400, &[], "bad\u{1b}[2J")]).await;
     let output = run(&server, dir.path(), &["--tools", ""], "go\n/quit\n").await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(

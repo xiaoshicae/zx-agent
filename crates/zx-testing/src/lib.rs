@@ -21,9 +21,10 @@
 //!   [`run_approved`]；以及 [`refusal`]、[`take_queued_inputs`]
 //!
 //! 以下模块由测试按路径引用，因为它们之间有重名：
-//! - [`mock_server`]：本地的假模型服务（[`MockServer`](mock_server::MockServer)）：SSE、HTTP 错误、
+//! - [`http`]：几个假服务器共用的骨架：每条连接回答一个请求的 HTTP 服务器、它们收到的调用与预先编排的
+//!   回答、WebSocket 连接，以及一个从不应答的监听器
+//! - [`mock_server`]（http）：本地的假模型服务（[`MockServer`](mock_server::MockServer)）：SSE、HTTP 错误、
 //!   发出部分数据后停住或在得到通知时结束的流，以及等待一定数量的请求
-//! - [`http`]：读取并回答一个 HTTP 请求，以及一个从不应答的监听器
 //! - [`fake_mcp`]（http）：按规范编写、不用 rmcp 的 MCP 服务器；它可以重启（丢失会话），
 //!   也可以停机一段时间
 //! - [`fake_slack`]、[`fake_feishu`]（http）：假的聊天平台

@@ -15,12 +15,11 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::process::Command;
 use zx_ai::Message;
 use zx_core::transcript::TranscriptHeader;
 use zx_testing::fake_proxy::FakeProxy;
-use zx_testing::http::{Request, read_request, silent_listener};
+use zx_testing::http::{Request, response, serve, silent_listener};
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::program::{
     AgentHome, Home, agent_text, ended, ended_output, fake_model_config, write_agent_file, write_config,
@@ -187,7 +186,7 @@ async fn the_model_and_the_trace_export_are_reached_through_the_proxy_of_config_
 
 #[tokio::test]
 async fn a_provider_error_exits_1() {
-    let server = MockServer::start(vec![Reply::Status(401, "{\"error\":{\"message\":\"bad key\"}}")]).await;
+    let server = MockServer::start(vec![Reply::error(401, &[], "{\"error\":{\"message\":\"bad key\"}}")]).await;
 
     let output = run_once(&server, &["--tools", "", "check"]).await;
 
@@ -551,7 +550,7 @@ async fn progress_and_report_lines_escape_terminal_control_characters() {
     // 模型调用一个不存在的工具，然后服务器以一个试图清屏的响应体失败。两段文本都到达 stderr。
     let server = MockServer::start(vec![
         Reply::tool_call("c1", "x\u{1b}[2J", &json!({})),
-        Reply::Status(400, "bad\u{1b}[2J"),
+        Reply::error(400, &[], "bad\u{1b}[2J"),
     ])
     .await;
     let output = run(&server, dir.path(), &["go"]).output().await.unwrap();
@@ -682,7 +681,7 @@ fn run_continue(server: &MockServer, dir: &Path) -> Command {
 async fn continue_answers_again_after_a_failed_run_without_repeating_the_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![
-        Reply::Status(400, r#"{"error":{"message":"bad request"}}"#),
+        Reply::error(400, &[], r#"{"error":{"message":"bad request"}}"#),
         Reply::text("second try"),
         Reply::text("must not be requested"),
     ])
@@ -975,21 +974,14 @@ async fn fail_on_denied_keeps_exit_code_0_when_nothing_was_denied() {
 
 /// 一个追踪收集器：记录每个 OTLP/HTTP 请求，并回应为已接受。
 async fn collector() -> (String, Arc<Mutex<Vec<Request>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&received);
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            if let Some(request) = read_request(&mut stream).await {
-                log.lock().unwrap().push(request);
-            }
-            let accepted = "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
-            stream.write_all(accepted.as_bytes()).await.ok();
-        }
-    });
-    (endpoint, received)
+    let address = serve(move |request| {
+        log.lock().unwrap().push(request);
+        response("200 OK", &[("content-type", "application/x-protobuf")], "")
+    })
+    .await;
+    (format!("http://{address}"), received)
 }
 
 fn contains(body: &[u8], text: &str) -> bool {
