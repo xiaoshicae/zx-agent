@@ -1,17 +1,17 @@
 //! 把审批转成 `session/request_permission`：客户端以提供的某个选项回答，取消回合后则回答
 //! `cancelled`。
 
-use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::Error;
 use agent_client_protocol::v1::schema::{
-    PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, SessionId,
-    ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest, ToolCallContent,
+    ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
-use agent_client_protocol::{Client, Error};
 use zx_core::Session;
 use zx_core::events::ApprovalRequest;
 use zx_core::policy::ApprovalDecision;
 
 use super::tool_kind;
+use super::updates::ClientSession;
 use crate::render::call_label;
 
 /// 每个权限请求提供的选项 ID，按显示顺序排列。
@@ -19,15 +19,10 @@ const ALLOW_ONCE: &str = "allow-once";
 const ALLOW_SESSION: &str = "allow-session";
 const REJECT_ONCE: &str = "reject-once";
 
-/// 请客户端审批会话 `session_id` 的 `request`，以询问的原因作为调用的内容，调用结束后由其结果替换。
+/// 请客户端审批 `session`（客户端打开的 `client`）的 `request`，以询问的原因作为调用的内容，调用结束后由其结果替换。
 /// 客户端的回答不论何时到来，都由一个单独的任务交给 `session`：在此期间回合继续被读取，
 /// 所以它的超时与取消立即生效。运行已不再等待的请求，回答了也不会改变什么。
-pub(super) fn ask(
-    cx: &ConnectionTo<Client>,
-    session_id: &SessionId,
-    session: &Session,
-    request: ApprovalRequest,
-) -> Result<(), Error> {
+pub(super) fn ask(client: &ClientSession, session: &Session, request: ApprovalRequest) -> Result<(), Error> {
     let fields = ToolCallUpdateFields::new()
         .title(call_label(&request.tool_name, &request.args))
         .kind(tool_kind(&request.tool_name))
@@ -44,13 +39,13 @@ pub(super) fn ask(
         PermissionOption::new(REJECT_ONCE, "Reject", PermissionOptionKind::RejectOnce),
     ];
     let permission = RequestPermissionRequest::new(
-        session_id.clone(),
+        client.id.clone(),
         ToolCallUpdate::new(ToolCallId::new(request.tool_call_id.as_str()), fields),
         options,
     );
     let (session, approval_id) = (session.clone(), request.approval_id);
-    cx.spawn({
-        let cx = cx.clone();
+    client.cx.spawn({
+        let cx = client.cx.clone();
         async move {
             let decision = match cx.send_request(permission).block_task().await {
                 Ok(response) => decision(&response.outcome),

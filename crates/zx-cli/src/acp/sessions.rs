@@ -11,7 +11,7 @@ use zx_core::Session;
 use zx_core::transcript::ListedTranscript;
 use zx_util::stdio::eprint_line;
 
-use super::updates::{ClientSupport, Updates};
+use super::updates::{ClientSession, ClientSupport, Updates};
 use crate::application::open_session;
 use crate::render::{preview_text, utc_time, visible};
 
@@ -57,18 +57,18 @@ pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &P
     Ok(session)
 }
 
-/// 从 `request` 的 `cwd` 对应的会话目录加载它指明的会话，先把对话重放给客户端。
+/// 从 `request` 的 `cwd` 对应的会话目录加载它指明的会话，先把对话重放给客户端；`support` 说明客户端能展示什么。
 ///
 /// 本进程已打开的会话按原样重放，不再打开它的文件。
 pub(super) async fn load(
     configured: &ConfiguredAgent,
     cx: &ConnectionTo<Client>,
-    client: ClientSupport,
+    support: ClientSupport,
     request: &LoadSessionRequest,
 ) -> Result<Session> {
     let id = &request.session_id;
     let session = resume(configured, id, &request.cwd).await?;
-    let updates = Updates::new(cx.clone(), id.clone(), session.cwd().to_path_buf(), client);
+    let updates = Updates::new(ClientSession::new(cx, id), session.cwd().to_path_buf(), support);
     session
         .with_transcript(|transcript| updates.replay(transcript))
         .with_context(|| format!("cannot replay session {}", id.0))?;

@@ -2,6 +2,7 @@
 //! 与推理级别。它们随打开会话的响应一起给出；会话空闲时 `session/set_config_option` 修改其中一项，
 //! 与 chat 的 `/model`、`/reasoning` 一样。
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{
@@ -9,11 +10,9 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::{Error, ErrorCode};
 use anyhow::Result;
-use zx_ai::{Provider, Reasoning};
+use zx_ai::{ModelMeta, Provider, Reasoning};
 use zx_core::Session;
 use zx_core::session::SessionError;
-
-use super::models::Models;
 
 /// 选择模型的选项。
 const MODEL: &str = "model";
@@ -23,7 +22,10 @@ const REASONING: &str = "reasoning";
 const SERVER_DEFAULT: &str = "default";
 
 /// `session` 当前的选项；会话正在运行或已关闭时返回错误。
-pub(super) fn of(session: &Session, models: &Models) -> Result<Vec<SessionConfigOption>, SessionError> {
+pub(super) fn of(
+    session: &Session,
+    models: &HashMap<String, ModelMeta>,
+) -> Result<Vec<SessionConfigOption>, SessionError> {
     Ok(vec![
         model_option(&session.model()?, models),
         reasoning_option(session.reasoning()?),
@@ -35,7 +37,7 @@ pub(super) fn of(session: &Session, models: &Models) -> Result<Vec<SessionConfig
 pub(super) fn set(
     session: &Session,
     provider: &Arc<dyn Provider>,
-    models: &Models,
+    models: &HashMap<String, ModelMeta>,
     request: &SetSessionConfigOptionRequest,
 ) -> Result<Vec<SessionConfigOption>> {
     let option: &str = &request.config_id.0;
@@ -44,7 +46,7 @@ pub(super) fn set(
     };
     match option {
         MODEL => {
-            if !models.lists(value) && session.model().map_err(refusal)? != value {
+            if !models.contains_key(value) && session.model().map_err(refusal)? != value {
                 return Err(invalid(format!("unknown model {value:?}: config.toml lists no such model")).into());
             }
             session.set_model(Arc::clone(provider), value).map_err(refusal)?;
@@ -63,12 +65,9 @@ pub(super) fn set(
 }
 
 /// 模型选项：config.toml 列出的模型中的 `current`。
-fn model_option(current: &str, models: &Models) -> SessionConfigOption {
-    let mut ids: Vec<&str> = models.ids().collect();
-    if !models.lists(current) {
-        ids.push(current);
-        ids.sort_unstable();
-    }
+fn model_option(current: &str, models: &HashMap<String, ModelMeta>) -> SessionConfigOption {
+    let mut ids: BTreeSet<&str> = models.keys().map(String::as_str).collect();
+    ids.insert(current);
     let choices: Vec<SessionConfigSelectOption> = ids
         .into_iter()
         .map(|id| SessionConfigSelectOption::new(id.to_string(), id))
@@ -110,10 +109,7 @@ fn refusal(error: SessionError) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use agent_client_protocol::v1::schema::{SessionConfigKind, SessionConfigSelectOptions};
-    use zx_ai::ModelMeta;
 
     use super::*;
 
@@ -133,10 +129,10 @@ mod tests {
 
     #[test]
     fn the_model_option_offers_the_listed_models_and_the_one_in_use() {
-        let models = Models::new(&HashMap::from([
+        let models = HashMap::from([
             ("b".to_string(), ModelMeta::default()),
             ("a".to_string(), ModelMeta::default()),
-        ]));
+        ]);
         let listed = model_option("b", &models);
         assert_eq!(listed.category, Some(SessionConfigOptionCategory::Model));
         assert_eq!(

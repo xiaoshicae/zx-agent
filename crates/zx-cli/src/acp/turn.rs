@@ -2,12 +2,13 @@
 //! 的停止原因。
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::{ContentBlock, PromptResponse, StopReason};
 use anyhow::Result;
 use tokio_util::sync::CancellationToken;
-use zx_ai::{Image, Message};
+use zx_ai::{Image, Message, ModelMeta};
 use zx_app::builtin::images;
 use zx_app::shutdown::next_event;
 use zx_core::compaction::Outcome;
@@ -15,7 +16,6 @@ use zx_core::events::{Budget, EventKind, RunOutcome, RunReport};
 use zx_core::input::Input;
 use zx_core::{Run, Session, compaction};
 
-use super::models::Models;
 use super::updates::Updates;
 use super::{permissions, usage};
 
@@ -33,13 +33,18 @@ pub(super) struct Turn {
     /// 进程被要求停止时取消。
     stop: CancellationToken,
     /// config.toml 列出的模型，用于查每个回答所用模型的上下文窗口。
-    models: Arc<Models>,
+    models: Arc<HashMap<String, ModelMeta>>,
 }
 
 impl Turn {
     /// `session` 的回合，经 `updates` 向客户端报告；进程被要求停止时取消 `stop`，`models`
     /// 给出上下文窗口。
-    pub(super) fn new(session: Session, updates: Updates, stop: CancellationToken, models: Arc<Models>) -> Self {
+    pub(super) fn new(
+        session: Session,
+        updates: Updates,
+        stop: CancellationToken,
+        models: Arc<HashMap<String, ModelMeta>>,
+    ) -> Self {
         Self {
             session,
             updates,
@@ -66,12 +71,7 @@ impl Turn {
                 compaction_stop(&report)
             }
         };
-        usage::of_session(
-            self.updates.cx(),
-            self.updates.session_id(),
-            &self.session,
-            &self.models,
-        );
+        usage::of_session(self.updates.session(), &self.session, &self.models);
         Ok(PromptResponse::new(reason?))
     }
 
@@ -83,12 +83,11 @@ impl Turn {
             if let EventKind::MessageEnd {
                 message: Message::Assistant(answer),
                 ..
-            } = &event.event
+            } = event.event
             {
-                usage::after_answer(self.updates.cx(), self.updates.session_id(), answer, &self.models);
-            }
-            if let EventKind::ApprovalRequested(request) = event.event {
-                permissions::ask(self.updates.cx(), self.updates.session_id(), &self.session, request)?;
+                usage::after_answer(self.updates.session(), &answer, &self.models);
+            } else if let EventKind::ApprovalRequested(request) = event.event {
+                permissions::ask(self.updates.session(), &self.session, request)?;
             }
         }
         Ok(())

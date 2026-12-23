@@ -10,7 +10,7 @@ use serde::Deserialize;
 use super::MAX_CONFIG_FILE_BYTES;
 
 /// 读取 skill 正文的工具的名字，agent 像启用内置工具一样启用它。
-pub(crate) const READ_SKILL: &str = "read_skill";
+pub const READ_SKILL: &str = "read_skill";
 
 /// agent 最多登记的 skill 数：每个 skill 的名字与描述都进入每个请求。
 const MAX_SKILLS: usize = 64;
