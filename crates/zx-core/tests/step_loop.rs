@@ -598,8 +598,9 @@ impl Provider for SilentProvider {
 }
 
 #[tokio::test]
-async fn a_stream_without_a_final_event_is_an_error() {
-    let config = config(Arc::new(SilentProvider), vec![]);
+async fn a_stream_without_a_final_event_is_an_error_of_the_model_it_asked() {
+    let mut config = config(Arc::new(SilentProvider), vec![]);
+    config.hooks.push("use_model", Arc::new(UseModel("other-model")));
     let mut context = Vec::new();
 
     let (result, _) = run_prompt(config, &mut context, "go").await;
@@ -612,6 +613,7 @@ async fn a_stream_without_a_final_event_is_an_error() {
         answer.error_message.as_deref(),
         Some("provider stream ended without a final event")
     );
+    assert_eq!(answer.model, "other-model");
 }
 
 /// 把每个任务请求发给 `0`，而不是配置的模型。
@@ -629,20 +631,6 @@ impl Hook for UseModel {
             reasoning: None,
         }))
     }
-}
-
-#[tokio::test]
-async fn a_stream_without_a_final_event_fails_for_the_model_it_asked() {
-    let mut config = config(Arc::new(SilentProvider), vec![]);
-    config.hooks.push("use_model", Arc::new(UseModel("other-model")));
-    let mut context = Vec::new();
-
-    run_prompt(config, &mut context, "go").await;
-
-    let Some(Message::Assistant(answer)) = context.last() else {
-        panic!("the failure is recorded as an assistant message: {context:?}");
-    };
-    assert_eq!(answer.model, "other-model");
 }
 
 fn prompt(started: &str) -> SystemPrompt {

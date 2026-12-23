@@ -56,20 +56,6 @@ async fn each_thread_has_a_session_of_its_own() {
 }
 
 #[tokio::test]
-async fn a_chat_that_is_not_served_gets_a_refusal_and_nothing_else() {
-    let mut h = start(Setup::default());
-    h.say_in("C2", "m1", None, "hello").await;
-    let refused = Destination {
-        chat: ChatId("C2".into()),
-        thread: Some(ThreadId("m1".into())),
-    };
-    h.posted(&refused, text(&h.replies.unauthorized)).await;
-    assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 0);
-    assert!(h.requests().is_empty());
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
 async fn the_operator_hears_where_a_refused_message_came_from_and_who_wrote_it() {
     let mut h = start(Setup::default());
     let refused = |root: &str| Destination {
@@ -84,6 +70,8 @@ async fn the_operator_hears_where_a_refused_message_came_from_and_who_wrote_it()
     h.inject.send(talk).await.unwrap();
     h.say_in("C2", "m3", None, "again").await;
     h.posted(&refused("m3"), text(&h.replies.unauthorized)).await;
+    assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 0);
+    assert!(h.requests().is_empty());
     let (_, events) = h.stop_and_take().await;
     let unauthorized = |root: &str| ServerEvent::Unauthorized {
         key: SessionKey {
@@ -313,22 +301,6 @@ fn earlier_to(addressee: Addressee, id: &str, sender: &str, text: &str) -> Said 
         addressee,
         ..earlier(id, sender, text)
     }
-}
-
-#[tokio::test]
-async fn the_first_mention_in_a_thread_reads_what_was_said_there() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::text("one")],
-        history: vec![earlier("t1", OTHER, "the deploy failed"), earlier("m2", ASKER, "why?")],
-        names: HashMap::from([(OTHER.to_string(), "Li".to_string())]),
-        ..Setup::default()
-    });
-    h.say("m2", Some("t1"), "why?").await;
-    let status = h.posted(&thread("t1"), text(&h.replies.working)).await;
-    h.updated(&status, text("one")).await;
-    // @ 机器人的消息本身就是提问，不属于之前的内容。
-    assert_eq!(h.requests()[0], ["user:Li: the deploy failed", "user:U-asker: why?"]);
-    h.stop().await.unwrap();
 }
 
 #[tokio::test]

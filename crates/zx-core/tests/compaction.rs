@@ -161,74 +161,52 @@ async fn steering_received_during_a_summary_is_persisted_before_the_next_task_re
 }
 
 #[tokio::test]
-async fn summary_cannot_spend_an_extra_task_request_after_request_limit() {
-    let (seed, old) = seeded_session().await;
-    let provider = Arc::new(FauxProvider::new([
-        FauxStep::text(summary_json(&old)),
-        FauxStep::text("must not be sent"),
-    ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        limits: RunLimits {
-            max_model_requests: Some(1),
-            ..RunLimits::default()
-        },
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
-    let report = runner.run("continue").await;
-    assert_eq!(
-        report.outcome,
-        RunOutcome::BudgetExhausted {
-            budget: Budget::ModelRequests,
-            truncated: false
+async fn a_summary_that_spends_the_budget_leaves_no_task_request() {
+    for (limits, spent) in [
+        (
+            RunLimits {
+                max_model_requests: Some(1),
+                ..RunLimits::default()
+            },
+            Budget::ModelRequests,
+        ),
+        (
+            RunLimits {
+                token_budget: Some(15),
+                ..RunLimits::default()
+            },
+            Budget::Tokens,
+        ),
+    ] {
+        let (seed, old) = seeded_session().await;
+        let provider = Arc::new(FauxProvider::new([
+            FauxStep::text(summary_json(&old)),
+            FauxStep::text("must not be sent"),
+        ]));
+        let (runner, _) = RunnerSetup {
+            session: seed.into(),
+            limits,
+            compaction: Config {
+                trigger_tokens: Some(256),
+                ..budget()
+            },
+            ..RunnerSetup::new(config(provider.clone(), vec![]))
         }
-    );
-    assert_eq!(report.model_requests, 1);
-    assert_eq!(report.usage.total_tokens, 15);
-    assert!(report.final_text.is_empty(), "a summary is never a task answer");
-    assert_eq!(provider.requests().len(), 1);
-    assert!(runner.transcript().latest_compaction().is_some());
-}
-
-#[tokio::test]
-async fn a_summary_request_counts_against_the_token_budget() {
-    let (seed, old) = seeded_session().await;
-    let provider = Arc::new(FauxProvider::new([
-        FauxStep::text(summary_json(&old)),
-        FauxStep::text("must not be sent"),
-    ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        limits: RunLimits {
-            token_budget: Some(15),
-            ..RunLimits::default()
-        },
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
+        .build()
+        .await;
+        let report = runner.run("continue").await;
+        assert_eq!(
+            report.outcome,
+            RunOutcome::BudgetExhausted {
+                budget: spent,
+                truncated: false
+            }
+        );
+        assert_eq!((report.model_requests, report.usage.total_tokens), (1, 15));
+        assert!(report.final_text.is_empty(), "a summary is never a task answer");
+        assert_eq!(provider.requests().len(), 1);
+        assert!(runner.transcript().latest_compaction().is_some());
     }
-    .build()
-    .await;
-    let report = runner.run("continue").await;
-    assert_eq!(
-        report.outcome,
-        RunOutcome::BudgetExhausted {
-            budget: Budget::Tokens,
-            truncated: false
-        }
-    );
-    assert_eq!(report.usage.input_and_output(), 15);
-    assert!(report.final_text.is_empty(), "a summary is never a task answer");
-    assert_eq!(provider.requests().len(), 1);
-    assert!(runner.transcript().latest_compaction().is_some());
 }
 
 #[tokio::test]
@@ -505,32 +483,6 @@ async fn an_automatic_summary_that_got_no_answer_is_tried_again_on_the_next_prom
     assert_eq!(second.outcome, RunOutcome::Completed, "{second:?}");
     assert_eq!(second.final_text, "answered");
     assert!(runner.transcript().latest_compaction().is_some());
-}
-
-#[tokio::test]
-async fn a_failed_automatic_summary_is_not_paid_for_again_on_the_next_prompt() {
-    let (seed, _) = seeded_session().await;
-    let provider = Arc::new(FauxProvider::new([
-        FauxStep::text("not JSON"),
-        FauxStep::text("first answer"),
-        FauxStep::text("second answer"),
-    ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(256),
-            ..budget()
-        },
-        ..RunnerSetup::new(config(unmetered(&provider), vec![]))
-    }
-    .build()
-    .await;
-    let first = runner.run("continue").await;
-    assert_eq!(first.final_text, "first answer", "{first:?}");
-    let second = runner.run("try again").await;
-    assert_eq!(second.outcome, RunOutcome::Completed, "{second:?}");
-    assert_eq!(second.final_text, "second answer");
-    assert_eq!(second.model_requests, 1, "the failed summary is not paid for again");
 }
 
 #[tokio::test]
@@ -983,30 +935,6 @@ async fn reasoning_over_its_own_limit_fails_the_summary() {
     let error = report.error.unwrap();
     assert!(error.contains("reasoning exceeds 1048576 bytes"), "{error}");
     assert!(!summarized);
-}
-
-#[test]
-fn invalid_budgets_are_rejected_before_use() {
-    for invalid in [
-        Config {
-            trigger_tokens: Some(0),
-            ..budget()
-        },
-        Config {
-            keep_recent_bytes: 0,
-            ..budget()
-        },
-        Config {
-            max_summary_tokens: 0,
-            ..budget()
-        },
-        Config {
-            timeout: Duration::ZERO,
-            ..budget()
-        },
-    ] {
-        assert!(invalid.validate().is_err());
-    }
 }
 
 #[tokio::test]

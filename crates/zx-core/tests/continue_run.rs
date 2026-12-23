@@ -9,12 +9,11 @@ use zx_ai::{AssistantMessage, Message, ProviderErrorKind, StopReason};
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, QueueMode};
-use zx_core::session::SessionError;
 use zx_core::tools::Tool;
 use zx_core::transcript::{CustomMessage, EntryKind};
 use zx_testing::{
-    Collect, Driven, EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, config, custom_type, header,
-    replayed_requests, summarize, take_queued_inputs, tool_call_answer, tool_call_block,
+    Collect, Driven, EchoTool, RunnerSetup, Seed, Start, config, custom_type, header, replayed_requests, summarize,
+    take_queued_inputs, tool_call_answer, tool_call_block,
 };
 
 async fn runner(provider: &Arc<FauxProvider>, session: Start) -> (Driven, Arc<Collect>) {
@@ -252,16 +251,4 @@ async fn continuing_requests_are_rebuilt_from_the_stored_session() {
     runner.continue_run().await.unwrap();
 
     assert_eq!(replayed_requests(&stored.snapshot().await), provider.requests());
-}
-
-#[tokio::test]
-async fn a_running_session_refuses_to_continue() {
-    let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang]));
-    let (session, _) = RunnerSetup::new(config(provider.clone(), vec![])).build().await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-
-    assert_eq!(session.continue_run().await.err(), Some(SessionError::Busy));
-    session.cancel();
-    running.await.unwrap();
 }

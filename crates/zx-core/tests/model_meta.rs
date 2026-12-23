@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{AssistantMessage, Message, ModelCost, ModelMeta, ProviderErrorKind, StopReason, Usage, UserMessage};
+use zx_core::agent::RunLimits;
 use zx_core::compaction;
 use zx_core::compaction::Config;
 use zx_core::events::RunOutcome;
@@ -14,6 +15,7 @@ use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_core::transcript::{EntryKind, Transcript, TranscriptHeader};
 use zx_testing::{
     EchoTool, EditingProvider, RunnerSetup, Seed, answer_reporting, config, header, seeded_session, summary_json,
+    test_limits,
 };
 
 /// 每个输入 token 计 1、每个输出 token 计 2，不限币种：假 provider 报告输入 10、输出 5。
@@ -453,16 +455,21 @@ async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
     assert_eq!(config_line["config"]["cacheKey"], "session-7");
 }
 
+/// 费用预算为 1 的上限。
+fn one_dollar() -> RunLimits {
+    RunLimits {
+        cost_budget: Some(1.0),
+        ..test_limits()
+    }
+}
+
 #[tokio::test]
 async fn a_cost_budget_refuses_an_unpriced_model_after_switching() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("must not request")]));
     let mut config = config(provider.clone(), vec![]);
     config.models.insert("test-model".into(), priced());
     let (runner, _) = RunnerSetup {
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
-        },
+        limits: one_dollar(),
         ..RunnerSetup::new(config)
     }
     .build()
@@ -500,10 +507,7 @@ async fn a_cost_budget_checks_the_model_selected_by_a_request_hook() {
     config.models.insert("test-model".into(), priced());
     config.hooks.push("select_unpriced", Arc::new(SelectModel("unpriced")));
     let (runner, _) = RunnerSetup {
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
-        },
+        limits: one_dollar(),
         ..RunnerSetup::new(config)
     }
     .build()
@@ -520,10 +524,7 @@ async fn a_cost_budget_refuses_an_unpriced_automatic_summary() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("must not request")]));
     let (runner, _) = RunnerSetup {
         session: session.into(),
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
-        },
+        limits: one_dollar(),
         compaction: Config {
             trigger_tokens: Some(256),
             keep_recent_bytes: 1,
@@ -551,10 +552,7 @@ async fn overflow_recovery_checks_the_summary_models_prices() {
     config.hooks.push("priced_task", Arc::new(SelectModel("priced")));
     let (runner, _) = RunnerSetup {
         session: session.into(),
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
-        },
+        limits: one_dollar(),
         compaction: Config {
             trigger_tokens: Some(1_000_000),
             keep_recent_bytes: 1,
@@ -582,10 +580,7 @@ async fn a_cost_budget_refuses_an_unpriced_manual_summary_after_switching() {
     config.models.insert("test-model".into(), priced());
     let (runner, _) = RunnerSetup {
         session: session.into(),
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
-        },
+        limits: one_dollar(),
         compaction: Config {
             keep_recent_bytes: 1,
             ..Config::default()

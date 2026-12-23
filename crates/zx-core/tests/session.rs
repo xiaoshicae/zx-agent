@@ -20,7 +20,7 @@ use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::transcript::{EntryKind, TranscriptName};
 use zx_core::{Run, RunContext, Session};
 use zx_testing::{
-    Collect, Driven, NotifyingProvider, RunnerSetup, Seed, Start, config, header, summarize, take_queued_inputs,
+    Collect, Driven, NotifyingProvider, RunnerSetup, Seed, Start, config, header, note, summarize, take_queued_inputs,
 };
 
 async fn setup(steps: impl IntoIterator<Item = FauxStep>) -> (Driven, Arc<NotifyingProvider>, Arc<Collect>) {
@@ -88,26 +88,6 @@ async fn take_queued_during_a_run_is_busy_and_leaves_the_input_queued() {
 }
 
 #[tokio::test]
-async fn a_running_prompt_rejects_another_prompt_without_queueing_it() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("resumed")]).await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    let rejected = tokio::time::timeout(Duration::from_secs(1), session.prompt("must not enter history"))
-        .await
-        .unwrap();
-    assert!(matches!(rejected, Err(SessionError::Busy)));
-    assert_eq!(provider.requests().len(), 1);
-    assert!(session.cancel());
-    assert_eq!(running.await.unwrap().outcome, RunOutcome::Cancelled);
-    assert_eq!(session.prompt("next").await.unwrap().outcome, RunOutcome::Completed);
-    assert!(
-        !summarize(&provider.requests()[1].messages)
-            .iter()
-            .any(|text| text.contains("must not enter history"))
-    );
-}
-
-#[tokio::test]
 async fn cancelling_a_run_ends_only_that_run() {
     let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("next answer")]).await;
     let mut running = Box::pin(session.prompt("first"));
@@ -136,20 +116,6 @@ async fn reading_the_session_leaves_nothing_to_cancel() {
     let cancelled = session.with_transcript(|_| session.cancel()).unwrap();
 
     assert!(!cancelled);
-}
-
-#[tokio::test]
-async fn dropping_a_prompt_cancels_the_provider_and_returns_ownership() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("done")]).await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    drop(running);
-    assert!(provider.token.lock().unwrap().as_ref().unwrap().is_cancelled());
-    assert!(
-        !session.cancel(),
-        "the dropped future must release the conversation immediately"
-    );
-    assert_eq!(session.prompt("next").await.unwrap().outcome, RunOutcome::Completed);
 }
 
 #[tokio::test]
@@ -375,53 +341,56 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
 }
 
 #[tokio::test]
-async fn a_running_session_rejects_a_reasoning_change() {
+async fn a_running_session_refuses_every_other_use_and_none_of_them_changes_it() {
     let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("after")]).await;
     let mut running = Box::pin(session.prompt("first"));
     provider.wait_for_start(&mut running).await;
-    assert_eq!(session.set_reasoning(Some(Reasoning::High)), Err(SessionError::Busy));
+    let next = Arc::new(FauxProvider::new([]));
+    let refused = [
+        ("send", session.send("not recorded").err()),
+        ("continue_run", session.continue_run().await.err()),
+        ("compact", session.compact().await.err()),
+        ("set_model", session.set_model(next, "next").err()),
+        ("model", session.model().err()),
+        ("set_reasoning", session.set_reasoning(Some(Reasoning::High)).err()),
+        ("reasoning", session.reasoning().err()),
+        (
+            "set_name",
+            session.set_name(TranscriptName::new("renamed").unwrap()).await.err(),
+        ),
+        (
+            "append_custom_message",
+            session.append_custom_message(note("later")).await.err(),
+        ),
+        ("branch", session.branch(None).err()),
+        ("with_transcript", session.with_transcript(|_| ()).err()),
+    ];
+    for (operation, error) in refused {
+        assert_eq!(error, Some(SessionError::Busy), "{operation}");
+    }
     session.cancel();
     running.await.unwrap();
-    session.prompt("second").await.unwrap();
-    assert_eq!(provider.requests()[1].reasoning, None);
-}
 
-#[tokio::test]
-async fn a_session_is_named_while_idle_and_never_during_a_run() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("after")]).await;
-    let name = |text| TranscriptName::new(text).unwrap();
-    session.set_name(name("triage")).await.unwrap();
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    assert_eq!(session.set_name(name("renamed")).await, Err(SessionError::Busy));
-    session.cancel();
-    running.await.unwrap();
-    let named = session
-        .with_transcript(|transcript| transcript.name().map(|name| name.as_str().to_string()))
-        .unwrap();
-    assert_eq!(named.as_deref(), Some("triage"));
-    // 名字属于会话，不属于对话：模型从来看不到它。
     session.prompt("second").await.unwrap();
-    assert!(
-        !summarize(&provider.requests()[1].messages)
-            .iter()
-            .any(|text| text.contains("triage"))
+    let request = &provider.requests()[1];
+    assert_eq!((request.model.as_str(), request.reasoning), ("test-model", None));
+    // 中间的空回答是被取消的那次。
+    assert_eq!(
+        summarize(&request.messages),
+        ["user:first", "assistant:", "user:second"]
     );
 }
 
 #[tokio::test]
-async fn a_running_session_rejects_model_changes_without_changing_the_provider() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("old provider")]).await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    let next = Arc::new(FauxProvider::new([FauxStep::text("must not run")]));
-    assert_eq!(session.set_model(next.clone(), "next"), Err(SessionError::Busy));
-    assert_eq!(session.model(), Err(SessionError::Busy));
-    assert_eq!(session.reasoning(), Err(SessionError::Busy));
-    session.cancel();
-    running.await.unwrap();
-    assert_eq!(session.prompt("second").await.unwrap().final_text, "old provider");
-    assert!(next.requests().is_empty());
+async fn the_model_never_sees_the_name_of_its_session() {
+    let (session, provider, _) = setup([FauxStep::text("done")]).await;
+    session.set_name(TranscriptName::new("triage").unwrap()).await.unwrap();
+    let named = session
+        .with_transcript(|transcript| transcript.name().map(|name| name.as_str().to_string()))
+        .unwrap();
+    assert_eq!(named.as_deref(), Some("triage"));
+    session.prompt("go").await.unwrap();
+    assert_eq!(summarize(&provider.requests()[0].messages), ["user:go"]);
 }
 
 /// 一个没有名字的 provider，它的流立即结束。

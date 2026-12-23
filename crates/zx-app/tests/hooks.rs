@@ -23,7 +23,7 @@ use zx_core::input::Input;
 use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyDecision, ToolPolicy};
 use zx_core::tools::{Tool, ToolOutput};
 use zx_core::transcript::EntryKind;
-use zx_core::{CancelSignal, RunContext, SessionOptions};
+use zx_core::{AgentConfig, CancelSignal, RunContext, SessionOptions};
 use zx_testing::{
     EchoTool, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, refusal, run_approved, run_prompt,
     summarize, take_queued_inputs, tool_call, tool_context,
@@ -61,6 +61,14 @@ async fn a_later_allow_does_not_override_an_ask_without_a_human() {
     );
 }
 
+/// 模型 `provider` 与工具 `tool` 的 agent，其策略对每个调用都询问，理由是 "review"。
+fn asking(provider: Arc<FauxProvider>, tool: Arc<EchoTool>) -> AgentConfig {
+    let mut config = config(provider, vec![tool]);
+    let ask = Decides(PolicyDecision::Ask("review".into()));
+    config.policies.push("decision", Arc::new(ask));
+    config
+}
+
 struct CountingApprover {
     approval: ApprovalDecision,
     calls: AtomicUsize,
@@ -72,36 +80,6 @@ impl zx_testing::Approver for CountingApprover {
         assert_eq!(request.reason, "review");
         self.calls.fetch_add(1, Ordering::SeqCst);
         Some(self.approval.clone())
-    }
-}
-
-#[tokio::test]
-async fn allow_once_and_session_approvals_have_different_scopes() {
-    for (approval, confirmations, executions) in [
-        (ApprovalDecision::AllowOnce, 2, 2),
-        (ApprovalDecision::AllowSession, 1, 2),
-        (ApprovalDecision::Deny("declined".into()), 2, 0),
-    ] {
-        let provider = Arc::new(FauxProvider::new([
-            FauxStep::tool_calls(vec![
-                ("c1", "echo", json!({"text": "same"})),
-                ("c2", "echo", json!({"text": "same"})),
-            ]),
-            FauxStep::text("done"),
-        ]));
-        let tool = Arc::new(EchoTool::new("echo"));
-        let host = Arc::new(CountingApprover {
-            approval,
-            calls: AtomicUsize::new(0),
-        });
-        let mut config = config(provider, vec![tool.clone()]);
-        config
-            .policies
-            .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
-        let (result, _) = run_approved(config, host.clone(), "go").await;
-        assert_eq!(result.outcome, RunOutcome::Completed);
-        assert_eq!(host.calls.load(Ordering::SeqCst), confirmations);
-        assert_eq!(tool.calls.load(Ordering::SeqCst), executions);
     }
 }
 
@@ -173,10 +151,7 @@ async fn an_approval_nobody_answers_in_time_blocks_the_call_and_the_loop_goes_on
         FauxStep::text("handled"),
     ]));
     let tool = Arc::new(EchoTool::new("echo"));
-    let mut config = config(provider.clone(), vec![tool.clone()]);
-    config
-        .policies
-        .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
+    let mut config = asking(provider.clone(), tool.clone());
     config.approval_mode = ApprovalMode::Wait(Duration::from_millis(1));
     let host = Arc::new(WaitingHost(Arc::default()));
     let (result, _) = run_approved(config, host, "go").await;
@@ -191,29 +166,6 @@ async fn an_approval_nobody_answers_in_time_blocks_the_call_and_the_loop_goes_on
 fn nobody_answers_approvals_unless_the_host_says_it_does() {
     let config = config(Arc::new(FauxProvider::new([])), vec![]);
     assert_eq!(config.approval_mode, ApprovalMode::Deny);
-}
-
-#[tokio::test]
-async fn cancellation_interrupts_a_pending_approval() {
-    let provider = Arc::new(FauxProvider::new([FauxStep::tool_call("c", "echo", json!({}))]));
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let tool = Arc::new(EchoTool::new("echo"));
-    let mut config = config(provider, vec![tool.clone()]);
-    config
-        .policies
-        .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
-    let (runner, _) = RunnerSetup {
-        approver: Some(Arc::new(WaitingHost(entered.clone()))),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
-    let mut running = Box::pin(runner.run("go"));
-    tokio::select! { () = entered.notified() => {}, _ = &mut running => panic!("must wait for approval") }
-    runner.cancel();
-    let report = tokio::time::timeout(Duration::from_secs(1), running).await.unwrap();
-    assert_eq!(report.outcome, RunOutcome::Cancelled);
-    assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
 }
 
 struct CountBefore(Arc<AtomicUsize>);
@@ -993,7 +945,7 @@ fn mentions(messages: &[Message], text: &str) -> usize {
 #[tokio::test]
 async fn input_whose_hook_was_cancelled_is_not_recorded() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
-    let (runner, _, hold) = holding_runner(provider.clone()).await;
+    let (runner, events, hold) = holding_runner(provider.clone()).await;
 
     let (report, ()) = tokio::join!(runner.run("hold: rotate the logs"), async {
         hold.holding.notified().await;
@@ -1001,29 +953,14 @@ async fn input_whose_hook_was_cancelled_is_not_recorded() {
     });
 
     assert_eq!(report.outcome, RunOutcome::Cancelled);
+    assert!(
+        !events.kinds().contains(&"hook_failed"),
+        "a cancelled hook did not fail"
+    );
     assert_eq!(mentions(&runner.transcript().messages(), "rotate the logs"), 0);
     let report = runner.run("next").await;
     assert_eq!(report.outcome, RunOutcome::Completed);
     assert_eq!(summarize(&provider.requests()[0].messages), ["user:next"]);
-}
-
-#[tokio::test]
-async fn a_hook_that_the_cancellation_stopped_is_not_reported_as_failed() {
-    let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
-    let (runner, events, hold) = holding_runner(provider).await;
-
-    let (report, ()) = tokio::join!(runner.run("hold: rotate the logs"), async {
-        hold.holding.notified().await;
-        runner.cancel();
-    });
-
-    assert_eq!(report.outcome, RunOutcome::Cancelled);
-    let failed: Vec<EventKind> = events
-        .events()
-        .into_iter()
-        .filter(|event| matches!(event, EventKind::HookFailed { .. }))
-        .collect();
-    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[tokio::test]
@@ -1099,9 +1036,10 @@ async fn the_policy_decision_of_every_call_is_reported_with_its_reason() {
 
 #[tokio::test]
 async fn approvals_are_reported_when_asked_and_when_remembered() {
-    for (approval, expected) in [
+    for (approval, executions, expected) in [
         (
             ApprovalDecision::AllowOnce,
+            2,
             pairs(&[
                 ("c1", r#"Ask("review")"#),
                 ("c1", "requested"),
@@ -1113,6 +1051,7 @@ async fn approvals_are_reported_when_asked_and_when_remembered() {
         ),
         (
             ApprovalDecision::AllowSession,
+            2,
             pairs(&[
                 ("c1", r#"Ask("review")"#),
                 ("c1", "requested"),
@@ -1123,6 +1062,7 @@ async fn approvals_are_reported_when_asked_and_when_remembered() {
         ),
         (
             ApprovalDecision::Deny("declined".into()),
+            0,
             pairs(&[
                 ("c1", r#"Ask("review")"#),
                 ("c1", "requested"),
@@ -1140,10 +1080,8 @@ async fn approvals_are_reported_when_asked_and_when_remembered() {
             ]),
             FauxStep::text("done"),
         ]));
-        let mut config = config(provider, vec![Arc::new(EchoTool::new("echo"))]);
-        config
-            .policies
-            .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
+        let tool = Arc::new(EchoTool::new("echo"));
+        let config = asking(provider, tool.clone());
         let host = Arc::new(CountingApprover {
             approval,
             calls: AtomicUsize::new(0),
@@ -1152,6 +1090,7 @@ async fn approvals_are_reported_when_asked_and_when_remembered() {
         let (_, events) = run_approved(config, host, "go").await;
 
         assert_eq!(approvals(&events), expected);
+        assert_eq!(tool.calls.load(Ordering::SeqCst), executions);
     }
 }
 
@@ -1172,10 +1111,7 @@ async fn a_resolved_approval_reports_how_long_it_waited() {
         FauxStep::tool_call("c1", "echo", json!({})),
         FauxStep::text("done"),
     ]));
-    let mut config = config(provider, vec![Arc::new(EchoTool::new("echo"))]);
-    config
-        .policies
-        .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
+    let config = asking(provider, Arc::new(EchoTool::new("echo")));
     let host = Arc::new(SlowApprover(Duration::from_millis(20)));
 
     let (_, events) = run_approved(config, host, "go").await;
@@ -1202,10 +1138,7 @@ async fn an_approval_ends_as_denied_without_anyone_to_ask_and_as_timed_out_witho
             FauxStep::tool_call("c", "echo", json!({})),
             FauxStep::text("handled"),
         ]));
-        let mut config = config(provider, vec![Arc::new(EchoTool::new("echo"))]);
-        config
-            .policies
-            .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
+        let mut config = asking(provider, Arc::new(EchoTool::new("echo")));
         config.approval_mode = approval_mode;
 
         let (_, events) = run_prompt(config, &mut Vec::new(), "go").await;
@@ -1231,10 +1164,8 @@ async fn an_approval_ends_as_denied_without_anyone_to_ask_and_as_timed_out_witho
 async fn an_approval_interrupted_by_cancellation_is_reported_as_cancelled() {
     let provider = Arc::new(FauxProvider::new([FauxStep::tool_call("c", "echo", json!({}))]));
     let entered = Arc::new(tokio::sync::Notify::new());
-    let mut config = config(provider, vec![Arc::new(EchoTool::new("echo"))]);
-    config
-        .policies
-        .push("decision", Arc::new(Decides(PolicyDecision::Ask("review".into()))));
+    let tool = Arc::new(EchoTool::new("echo"));
+    let config = asking(provider, tool.clone());
     let (runner, events) = RunnerSetup {
         approver: Some(Arc::new(WaitingHost(entered.clone()))),
         ..RunnerSetup::new(config)
@@ -1252,6 +1183,7 @@ async fn an_approval_interrupted_by_cancellation_is_reported_as_cancelled() {
         approvals(&events),
         pairs(&[("c", r#"Ask("review")"#), ("c", "requested"), ("c", "Cancelled")])
     );
+    assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
 }
 
 /// 记录观察到的事件的种类；`all` 时连流式增量也观察。

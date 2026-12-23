@@ -10,7 +10,7 @@ use zx_core::events::RunOutcome;
 use zx_core::session::SessionError;
 use zx_core::tools::Tool;
 use zx_core::transcript::EntryKind;
-use zx_testing::{Driven, EchoTool, NotifyingProvider, RunnerSetup, Seed, StoredSession, config, header, summarize};
+use zx_testing::{Driven, EchoTool, RunnerSetup, Seed, StoredSession, config, header, summarize};
 
 /// 存储中的新会话，以 `provider` 与 `tools` 运行；连同它在存储中的位置返回，供测试重新打开。
 async fn stored_session(provider: Arc<FauxProvider>, tools: Vec<Arc<dyn Tool>>) -> (Driven, StoredSession) {
@@ -140,21 +140,6 @@ async fn branching_to_the_root_starts_the_conversation_over_in_the_same_session(
         .filter(|entry| entry.parent_id.is_none())
         .count();
     assert_eq!(roots, 2);
-}
-
-#[tokio::test]
-async fn branching_and_inspecting_wait_for_the_run() {
-    let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang]));
-    let (session, _) = RunnerSetup::new(config(provider.clone(), vec![])).build().await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    assert_eq!(session.branch(None), Err(SessionError::Busy));
-    assert_eq!(
-        session.with_transcript(|transcript| transcript.entries().len()).err(),
-        Some(SessionError::Busy)
-    );
-    assert!(session.cancel());
-    assert_eq!(running.await.unwrap().outcome, RunOutcome::Cancelled);
 }
 
 #[tokio::test]

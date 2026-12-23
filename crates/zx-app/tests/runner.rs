@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::mpsc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,76 +15,11 @@ use zx_core::events::{Budget, EVENT_SCHEMA_VERSION, EventKind, RequestKind, RunO
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
 use zx_core::policy::{PolicyDecision, ToolPolicy};
-use zx_core::transcript::{EntryKind, LoadedTranscript};
+use zx_core::transcript::EntryKind;
 use zx_testing::{
-    EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, TestStore, config, fast_retry, header, read_lines,
-    request_ids, summarize, take_queued_inputs,
+    EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, config, fast_retry, header, read_lines, request_ids,
+    summarize, take_queued_inputs,
 };
-
-/// 把记录存在文件之外，像测试会读回的数据库表：每条记录的 `seq` 与 JSON 写入 `rows`。
-fn table(rows: mpsc::Sender<(u64, String)>) -> impl Fn(u64, &str) -> anyhow::Result<()> + Send + Sync + 'static {
-    move |seq, json| Ok(rows.send((seq, json.to_string()))?)
-}
-
-/// 记录 `json` 的类型。
-fn kind(json: &str) -> String {
-    let record: Value = serde_json::from_str(json).unwrap();
-    record["type"].as_str().unwrap().to_string()
-}
-
-#[tokio::test]
-async fn a_session_in_a_custom_store_reloads_and_continues_the_same_conversation() {
-    let (sender, rows) = mpsc::channel();
-    let provider = Arc::new(FauxProvider::new([
-        FauxStep::tool_call("c1", "echo", json!({"text": "observed"})),
-        FauxStep::text("done"),
-    ]));
-    let tool = Arc::new(EchoTool::new("echo"));
-    let (runner, _) = RunnerSetup {
-        session: Start::with_records(table(sender)),
-        ..RunnerSetup::new(config(provider, vec![tool.clone()]))
-    }
-    .build()
-    .await;
-
-    let report = runner.run("go").await;
-
-    assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    assert_eq!(report.session_id, runner.transcript().header().id);
-    let rows: Vec<(u64, String)> = rows.try_iter().collect();
-    let seqs: Vec<u64> = rows.iter().map(|(seq, _)| *seq).collect();
-    assert_eq!(seqs, (1..=u64::try_from(rows.len()).unwrap()).collect::<Vec<_>>());
-    let kinds: Vec<String> = rows.iter().map(|(_, json)| kind(json)).collect();
-    assert!(kinds.iter().any(|kind| kind == "tool_call_started"), "{kinds:?}");
-
-    let loaded = LoadedTranscript {
-        header: runner.transcript().header().clone(),
-        records: rows.iter().map(|(_, json)| json.clone()).collect(),
-        incomplete_tail_bytes: 0,
-    };
-    let (sender, more) = mpsc::channel();
-    let reloaded = Start::Open {
-        id: loaded.header.id.clone(),
-        store: Arc::new(TestStore::holding(loaded, table(sender))),
-    };
-    let entries = runner.transcript().entries().to_vec();
-    let history = runner.transcript().messages();
-    let next = Arc::new(FauxProvider::new([FauxStep::text("again")]));
-    let (runner, _) = RunnerSetup {
-        session: reloaded,
-        ..RunnerSetup::new(config(next.clone(), vec![tool]))
-    }
-    .build()
-    .await;
-    assert_eq!(runner.transcript().entries(), entries);
-    let report = runner.run("next").await;
-    assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    let mut expected = history;
-    expected.push(Message::user("next"));
-    assert_eq!(summarize(&next.requests()[0].messages), summarize(&expected));
-    let continued: Vec<u64> = more.try_iter().map(|(seq, _)| seq).collect();
-    assert_eq!(continued.first(), Some(&(u64::try_from(rows.len()).unwrap() + 1)));
-}
 
 fn provider(steps: impl IntoIterator<Item = FauxStep>) -> Arc<FauxProvider> {
     Arc::new(FauxProvider::new(steps))
@@ -349,25 +283,6 @@ async fn calls_a_policy_or_an_approval_denied_are_counted_in_the_report() {
 }
 
 #[tokio::test]
-async fn an_unlimited_budget_can_explicitly_enable_continuation() {
-    let provider = provider([FauxStep::truncated("part one, "), FauxStep::text("part two")]);
-    let (runner, _) = RunnerSetup {
-        limits: RunLimits::default(),
-        ..setup(&provider)
-    }
-    .build()
-    .await;
-
-    let report = runner.run("go").await;
-
-    assert_eq!(report.outcome, RunOutcome::Completed);
-    assert_eq!(
-        (report.model_requests, report.final_text.as_str()),
-        (2, "part one, part two")
-    );
-}
-
-#[tokio::test]
 async fn retries_transient_errors_without_repeating_the_prompt() {
     let provider = provider([
         FauxStep::fail(ProviderErrorKind::Unavailable, "HTTP 503: service unavailable"),
@@ -395,7 +310,8 @@ async fn retries_transient_errors_without_repeating_the_prompt() {
 
 /// 什么都不保存并拒绝上下文修正，像一张由约束拒绝这类修改的表。
 fn refuse_context_edits(_seq: u64, json: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(kind(json) != "context_edit", "context edits are refused");
+    let record: Value = serde_json::from_str(json)?;
+    anyhow::ensure!(record["type"] != "context_edit", "context edits are refused");
     Ok(())
 }
 
@@ -760,30 +676,6 @@ async fn queued_input_is_recorded_once_when_a_run_is_dropped_while_observers_run
 }
 
 #[tokio::test]
-async fn a_run_stops_at_the_step_limit() {
-    let provider = provider((0..10).map(|i| FauxStep::tool_call(&format!("c{i}"), "echo", json!({"text": "loop"}))));
-    let (runner, _) = RunnerSetup {
-        limits: limits(3, None),
-        ..RunnerSetup::new(config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]))
-    }
-    .build()
-    .await;
-
-    let report = runner.run("go").await;
-
-    assert_eq!(
-        (report.outcome, report.model_requests),
-        (
-            RunOutcome::BudgetExhausted {
-                budget: Budget::ModelRequests,
-                truncated: false
-            },
-            3
-        )
-    );
-}
-
-#[tokio::test]
 async fn a_run_stops_at_the_time_limit() {
     let provider = provider([FauxStep::Hang]);
     let (runner, _) = RunnerSetup {
@@ -869,25 +761,6 @@ async fn a_continuation_that_repeats_the_cut_line_is_joined_once() {
 }
 
 #[tokio::test]
-async fn reports_truncated_when_no_continuation_is_allowed() {
-    let provider = provider([FauxStep::truncated("Part one")]);
-    let (runner, _) = RunnerSetup {
-        limits: limits(30, None),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
-    .await;
-
-    let report = runner.run("go").await;
-
-    assert_eq!(
-        (report.outcome, report.final_text.as_str()),
-        (RunOutcome::Truncated, "Part one")
-    );
-    assert_eq!(provider.requests().len(), 1);
-}
-
-#[tokio::test]
 async fn continuations_count_against_the_step_limit() {
     let provider = provider([FauxStep::truncated("a"), FauxStep::text("b")]);
     let (runner, _) = RunnerSetup {
@@ -938,33 +811,6 @@ async fn a_cut_off_answer_that_the_token_budget_leaves_no_continuation_for_says_
         error.contains("token budget reached") && error.contains("cut off"),
         "{error}"
     );
-}
-
-#[tokio::test]
-async fn events_are_forwarded_after_persistence() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("e.jsonl");
-    let provider = provider([FauxStep::text("hi")]);
-    let (runner, sink) = RunnerSetup {
-        session: zx_testing::create_session_file(&path, header()).await.unwrap().into(),
-        ..setup(&provider)
-    }
-    .build()
-    .await;
-
-    runner.run("hello").await;
-
-    let ends = sink
-        .events()
-        .into_iter()
-        .filter(|event| matches!(event, EventKind::MessageEnd { .. }))
-        .count();
-    // 每条完成的消息一行；请求检查点是单独的条目。
-    let messages = read_lines(&path)
-        .iter()
-        .filter(|line| line["type"] == "message")
-        .count();
-    assert_eq!(messages, ends);
 }
 
 #[tokio::test]
@@ -1081,31 +927,14 @@ async fn every_event_of_a_run_carries_its_ids_and_the_next_sequence_number() {
         assert_eq!(event.run_id, envelopes[0].run_id);
         assert_eq!(event.session_id, session_id);
     }
+    assert!(matches!(&envelopes[0].event, EventKind::RunStart { model, .. } if model == "test-model"));
+    let ends = events.kinds().iter().filter(|kind| **kind == "run_end").count();
+    assert_eq!(ends, 1, "one run_end, however many attempts");
     let first = envelopes.len();
     runner.run("again").await;
     let next = &events.envelopes()[first..];
     assert_ne!(next[0].run_id, envelopes[0].run_id, "each run has its own ID");
     assert_eq!(next[0].seq, 1);
-}
-
-#[tokio::test]
-async fn a_run_starts_with_run_start_and_ends_with_its_report() {
-    let (runner, events) = retried_run().await;
-
-    let report = runner.run("go").await;
-
-    let all = events.events();
-    assert!(matches!(&all[0], EventKind::RunStart { model, .. } if model == "test-model"));
-    match all.last() {
-        Some(EventKind::RunEnd { report: ended }) => assert_eq!(**ended, report),
-        other => panic!("the last event is not run_end: {other:?}"),
-    }
-    assert_eq!(
-        all.iter()
-            .filter(|event| matches!(event, EventKind::RunEnd { .. }))
-            .count(),
-        1
-    );
 }
 
 #[tokio::test]

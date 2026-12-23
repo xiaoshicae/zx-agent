@@ -233,28 +233,6 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
 }
 
 #[tokio::test]
-async fn a_conversation_waiting_for_a_run_slot_does_not_set_up_a_session() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::Hang],
-        config: ServerConfig {
-            max_running: NonZeroUsize::new(1).unwrap(),
-            ..Setup::default().config
-        },
-        ..Setup::default()
-    });
-    h.say("m1", None, "run").await;
-    h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.say_directly("d1", "wait").await;
-    h.posted(&direct(), text(&h.replies.queued)).await;
-    let opened = h.sessions.opened.load(Ordering::SeqCst);
-    h.stop().await.unwrap();
-    assert_eq!(
-        opened, 1,
-        "a queued conversation must not start a container or hold a session"
-    );
-}
-
-#[tokio::test]
 async fn the_conversation_limit_refuses_new_workers_before_session_setup() {
     let mut h = start(Setup {
         steps: vec![FauxStep::Hang],
@@ -293,7 +271,11 @@ async fn a_waiting_conversation_bounds_its_messages_and_still_accepts_cancel() {
     h.posted(&direct(), text(&h.replies.cancelled)).await;
     h.say_directly("d4", "wait again").await;
     h.posted(&direct(), text(&h.replies.queued)).await;
-    assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.sessions.opened.load(Ordering::SeqCst),
+        1,
+        "a queued conversation must not start a container or hold a session"
+    );
     h.stop().await.unwrap();
 }
 

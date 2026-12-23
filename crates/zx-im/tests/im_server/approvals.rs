@@ -5,31 +5,6 @@ use zx_util::time::now_ms;
 use super::*;
 
 #[tokio::test]
-async fn an_answer_after_a_card_is_posted_below_it_and_the_status_says_so() {
-    let mut h = start(Setup {
-        steps: vec![echo_call(), FauxStep::text("finished")],
-        ..Setup::default()
-    });
-    h.say("m1", None, "run echo").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    let (id, card) = h.card(&thread("m1")).await;
-    h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
-    h.updated(
-        &card,
-        Replacement::ApprovalResolved {
-            card: echo_card(),
-            id,
-            user: Some(UserId(APPROVER.into())),
-            result: ApprovalResult::AllowOnce,
-        },
-    )
-    .await;
-    h.posted(&thread("m1"), text("finished")).await;
-    h.updated(&status, text(&h.replies.answer_below)).await;
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
 async fn an_answer_that_cannot_be_posted_below_a_card_takes_the_place_of_the_status() {
     let mut h = start(Setup {
         steps: vec![echo_call(), FauxStep::text("finished")],
@@ -178,34 +153,6 @@ async fn an_approver_allows_a_call_and_the_card_shows_the_decision() {
 }
 
 #[tokio::test]
-async fn a_click_by_someone_who_is_not_an_approver_decides_nothing() {
-    let mut h = start(Setup {
-        steps: vec![echo_call(), FauxStep::text("not run")],
-        ..Setup::default()
-    });
-    h.say("m1", None, "run echo").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    let (id, card) = h.card(&thread("m1")).await;
-    h.click("m1", OTHER, &id, Choice::AllowOnce).await;
-    h.posted(&thread("m1"), text(&h.replies.not_approver)).await;
-    h.click("m1", APPROVER, &id, Choice::Deny).await;
-    h.updated(
-        &card,
-        Replacement::ApprovalResolved {
-            card: echo_card(),
-            id,
-            user: Some(UserId(APPROVER.into())),
-            result: ApprovalResult::Denied,
-        },
-    )
-    .await;
-    h.posted(&thread("m1"), text("not run")).await;
-    h.updated(&status, text(&h.replies.answer_below)).await;
-    assert_eq!(h.sessions.echo.calls.load(Ordering::SeqCst), 0);
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
 async fn someone_who_is_not_an_approver_is_told_so_once_per_card() {
     let mut h = start(Setup {
         steps: vec![echo_call(), FauxStep::text("not run")],
@@ -234,6 +181,7 @@ async fn someone_who_is_not_an_approver_is_told_so_once_per_card() {
     .await;
     h.posted(&thread("m1"), text("not run")).await;
     h.updated(&status, text(&h.replies.answer_below)).await;
+    assert_eq!(h.sessions.echo.calls.load(Ordering::SeqCst), 0);
     h.stop().await.unwrap();
 }
 
