@@ -43,7 +43,7 @@ pub(crate) use self::args::Args;
 use self::config_file::{ConfigFile, OwnChat, ServerSections, read_file, server_config};
 use self::log::{Log, failure_log};
 use self::session_tools::ConversationTools;
-use self::stores::{LeadLost, Leadership, Stores};
+use self::stores::{LeadLost, Stores, Turn};
 use crate::platform::{PlatformFactory, PlatformInput};
 use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers, platform};
 
@@ -181,7 +181,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 backlog,
                 usage_store,
                 shown,
-                leadership,
+                turn,
             } = stores::open(&sessions).await?;
             // 整个进程只做一次：每个对话的会话共用这些连接。
             let app = assemble(
@@ -216,7 +216,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
             let serving = Serving {
                 channels,
                 unprompted,
-                leadership,
+                turn,
             };
             serve(config, &agent, serving, files).await
         },
@@ -363,7 +363,7 @@ struct Files<'a> {
 struct Serving {
     channels: Vec<Arc<dyn ImChannel>>,
     unprompted: Unprompted,
-    leadership: Leadership,
+    turn: Turn,
 }
 
 /// 按 `config` 服务，用 `agent` 的会话（存放在 `files` 指定的地方）和 `serving` 给出的内容，
@@ -374,7 +374,7 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
     let Serving {
         channels,
         unprompted,
-        leadership,
+        turn,
     } = serving;
     let names: Vec<String> = channels.iter().map(|channel| channel.platform().to_string()).collect();
     let cancel = CancellationToken::new();
@@ -397,8 +397,13 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
         access,
         cancel.clone(),
     );
-    let served = match leadership.take(&cancel).await {
-        Ok(Some(lead_lost)) => {
+    let turn = tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        turn = turn => Some(turn),
+    };
+    let served = match turn {
+        Some(Ok(lead_lost)) => {
             eprint_line(&format!(
                 "[im] platforms={}; sessions in {}; schedules: {}",
                 names.join(","),
@@ -408,9 +413,9 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
             Ok(serve_turn(server, channels, unprompted, &cancel, lead_lost).await)
         }
         // 信号先到了。
-        Ok(None) => Ok(EXIT_COMPLETED),
-        Err(error) => {
-            eprint_line(&format!("zx-im: {error:#}"));
+        None => Ok(EXIT_COMPLETED),
+        Some(Err(error)) => {
+            eprint_line(&format!("zx-im: {error}"));
             Ok(EXIT_ERROR)
         }
     };

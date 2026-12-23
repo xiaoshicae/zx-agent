@@ -1,4 +1,4 @@
-//! Postgres，程序在这里保存各副本共用的数据（D44）：会话、backlog、运行的状态，以及每天的工作用量，
+//! Postgres，程序在这里保存各副本共用的数据：会话、backlog、运行的状态，以及每天的工作用量，
 //! 表在启动时创建。所有存储共用一个连接，断开后重新打开；语句在连接上以流水线方式发送。
 //! 同一时间只有一个副本为主，只有它的写入能生效：每次写入都检查它为主的任期。
 //!
@@ -60,8 +60,6 @@ pub(crate) struct Database {
 pub(crate) enum Failure {
     /// 已有键相同的行：这条语句本会覆盖它。
     Duplicate,
-    /// 现在由另一个副本为主：本副本的任期已结束，其写入被拒绝。
-    Fenced,
     /// 其他错误，以运维人员读到的形式表示。
     Other(String),
 }
@@ -70,7 +68,6 @@ impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Duplicate => formatter.write_str("a row with the same key exists"),
-            Self::Fenced => formatter.write_str("another replica leads now"),
             Self::Other(error) => formatter.write_str(error),
         }
     }
@@ -86,9 +83,6 @@ impl From<tokio_postgres::Error> for Failure {
     fn from(error: tokio_postgres::Error) -> Self {
         if error.code() == Some(&SqlState::UNIQUE_VIOLATION) {
             return Self::Duplicate;
-        }
-        if error.code().map(SqlState::code) == Some(schema::FENCED) {
-            return Self::Fenced;
         }
         match error.as_db_error() {
             // 服务端自己的原话；客户端的错误只说明它来自服务端。
@@ -122,7 +116,7 @@ impl Database {
 
     /// 执行 `statement`（某个存储的写入），参数为 `params`，最后加上本进程为主的任期，语句用
     /// `zx_im_fence($n)` 检查它，`n` 为 `params` 的个数加一；返回它改动的行数。
-    /// 现在由另一个副本为主时返回 [`Failure::Fenced`]，本进程成为主之前调用则报错。
+    /// 本进程还没有成为主，或现在由另一个副本为主时报错。
     pub(crate) async fn write(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
         let term = self
             .term
