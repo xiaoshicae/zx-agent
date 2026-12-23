@@ -447,18 +447,14 @@ async fn peers_where_the_channel_talks_to_no_bots_are_a_configuration_error() {
     }
 }
 
-#[tokio::test]
-async fn a_server_is_not_made_with_a_peer_given_twice() {
-    let agent = start(Setup::default()).agent.clone();
+#[test]
+fn a_server_is_not_made_with_a_peer_given_twice() {
     let config = ServerConfig {
         peers: vec![reviewer(), reviewer()],
         ..Setup::default().config
     };
-    let Err(error) = Server::new(config, agent, Arc::new(NullServerSink)) else {
-        panic!("a server was made with a peer given twice");
-    };
-    assert!(
-        matches!(&error, ImError::Config(text) if text == "more than one peer on fake has the user \"U-reviewer\""),
-        "{error:?}"
+    assert_eq!(
+        refused_config(config),
+        "more than one peer on fake has the user \"U-reviewer\""
     );
 }

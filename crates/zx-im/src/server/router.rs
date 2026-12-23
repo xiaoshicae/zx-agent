@@ -52,7 +52,7 @@ fn is_control(text: &str) -> bool {
 
 struct WorkerHandle {
     sender: mpsc::Sender<WorkerInput>,
-    budget: Arc<InputBudget>,
+    budget: InputBudget,
     /// 到目前为止交给 worker 的输入数，与 [`Retire::received`] 比较。
     forwarded: u64,
 }
@@ -263,15 +263,15 @@ impl Router {
 
     fn start_worker(&mut self, key: &SessionKey) -> WorkerHandle {
         let (sender, inbox) = mpsc::channel(INBOX_CAPACITY.max(self.shared.config.max_pending_messages.get()));
-        let budget = Arc::new(InputBudget::new(
+        let budget = InputBudget::new(
             self.shared.config.max_pending_messages,
             self.shared.config.max_pending_bytes,
-        ));
+        );
         let channel = Arc::clone(&self.channels[&key.platform]);
         let out = Outlet::new(key.clone(), channel, Arc::clone(&self.shared));
         let task = self
             .tasks
-            .spawn(worker::run(out, inbox, Arc::clone(&budget), self.retire_to.clone()));
+            .spawn(worker::run(out, inbox, budget.clone(), self.retire_to.clone()));
         self.conversations.insert(task.id(), key.clone());
         WorkerHandle {
             sender,

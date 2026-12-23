@@ -79,7 +79,7 @@ pub(super) struct Retire {
 pub(super) async fn run(
     out: Outlet,
     inbox: mpsc::Receiver<WorkerInput>,
-    budget: Arc<InputBudget>,
+    budget: InputBudget,
     retire_to: mpsc::Sender<Retire>,
 ) {
     let (updates, updated) = mpsc::channel(UPDATE_CAPACITY);
@@ -213,7 +213,7 @@ enum OpenFailure {
 struct Worker {
     out: Outlet,
     inbox: mpsc::Receiver<WorkerInput>,
-    budget: Arc<InputBudget>,
+    budget: InputBudget,
     /// 从收件箱取出的输入数，用于 [`Retire::received`]。
     received: u64,
     retire_to: mpsc::Sender<Retire>,

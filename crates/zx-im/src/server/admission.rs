@@ -3,54 +3,34 @@
 //! 直到会话记录下它或它被丢弃。不被接受的消息，告诉运维人员时会指明它碰到的上限。
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use zx_util::sync::lock;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// 一个对话待处理消息及其 UTF-8 文本字节数的上限。router 与 worker 会并发地从中预留。
-#[derive(Debug)]
+/// 一个对话待处理消息的份额：条数，以及其 UTF-8 文本的字节数。
+#[derive(Clone)]
 pub(super) struct InputBudget {
-    max_messages: usize,
-    max_bytes: usize,
-    used: Mutex<Used>,
+    messages: Arc<Semaphore>,
+    bytes: Arc<Semaphore>,
 }
 
-/// 预算当前已预留的量。
-#[derive(Debug, Default)]
-struct Used {
-    messages: usize,
-    /// 其文本的 UTF-8 字节数。
-    bytes: usize,
-}
+/// 一条消息在 [`InputBudget`] 中的份额，丢弃时归还。
+pub(super) type InputPermit = (OwnedSemaphorePermit, OwnedSemaphorePermit);
 
 impl InputBudget {
     pub(super) fn new(max_messages: NonZeroUsize, max_bytes: NonZeroUsize) -> Self {
         Self {
-            max_messages: max_messages.get(),
-            max_bytes: max_bytes.get(),
-            used: Mutex::default(),
+            messages: Arc::new(Semaphore::new(max_messages.get())),
+            bytes: Arc::new(Semaphore::new(max_bytes.get())),
         }
     }
 
-    /// 为一条 `bytes` 字节的消息预留；会超出任一上限时为 `None`。丢弃许可时两者都归还。
-    pub(super) fn try_reserve(self: &Arc<Self>, bytes: usize) -> Option<InputPermit> {
-        let mut used = lock(&self.used);
-        if used.messages >= self.max_messages || bytes > self.max_bytes - used.bytes {
-            return None;
-        }
-        used.messages += 1;
-        used.bytes += bytes;
-        Some(InputPermit {
-            budget: Arc::clone(self),
-            bytes,
-        })
-    }
-
-    /// 此刻已预留的消息数与文本字节数。
-    #[cfg(test)]
-    fn reserved(&self) -> (usize, usize) {
-        let used = lock(&self.used);
-        (used.messages, used.bytes)
+    /// 为一条 `bytes` 字节的消息预留；会超出任一上限时为 `None`。
+    pub(super) fn try_reserve(&self, bytes: usize) -> Option<InputPermit> {
+        let message = Arc::clone(&self.messages).try_acquire_owned().ok()?;
+        let bytes = u32::try_from(bytes).ok()?;
+        let bytes = Arc::clone(&self.bytes).try_acquire_many_owned(bytes).ok()?;
+        Some((message, bytes))
     }
 }
 
@@ -83,118 +63,28 @@ impl Limit {
     }
 }
 
-/// 一条消息在 [`InputBudget`] 中的份额，丢弃时归还。它随消息移动、从不复制，
-/// 所以消息在队列之间移动不会多占份额。
-#[derive(Debug)]
-pub(super) struct InputPermit {
-    budget: Arc<InputBudget>,
-    bytes: usize,
-}
-
-impl InputPermit {
-    /// 把这份额度调整为 `bytes`，即会话将记录的消息文本的大小，可能因加上发送人的名字而变大；
-    /// 预算放不下更大的文本时为 `None`，份额被归还。
-    pub(super) fn resize(mut self, bytes: usize) -> Option<Self> {
-        {
-            let mut used = lock(&self.budget.used);
-            let without = used.bytes - self.bytes;
-            if bytes > self.budget.max_bytes - without {
-                return None;
-            }
-            used.bytes = without + bytes;
-            self.bytes = bytes;
-        }
-        Some(self)
-    }
-}
-
-impl Drop for InputPermit {
-    fn drop(&mut self) {
-        let mut used = lock(&self.budget.used);
-        used.messages -= 1;
-        used.bytes -= self.bytes;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use zx_core::input::{Input, InputQueues, PendingInput};
 
     use super::*;
 
-    fn budget(count: usize, bytes: usize) -> Arc<InputBudget> {
-        Arc::new(InputBudget::new(count.try_into().unwrap(), bytes.try_into().unwrap()))
-    }
-
     #[test]
-    fn moving_between_queues_keeps_one_reservation() {
-        let budget = budget(1, 6);
-        let permit = budget.try_reserve(6).unwrap();
-        assert!(budget.try_reserve(0).is_none());
+    fn a_message_holds_its_share_until_its_session_has_it() {
+        let budget = InputBudget::new(2.try_into().unwrap(), 6.try_into().unwrap());
+        assert!(budget.try_reserve(7).is_none(), "longer than all the bytes");
         let queues = InputQueues::default();
-        queues.steer(PendingInput::held("中文", permit.resize("中文".len()).unwrap()));
-        assert_eq!(budget.reserved(), (1, 6));
+        queues.steer(PendingInput::held("中文", budget.try_reserve(6).unwrap()));
+        assert!(budget.try_reserve(1).is_none(), "no bytes are left");
+        // 在队列之间移动不会归还份额。
         for pending in queues.take_all() {
-            assert!(budget.try_reserve(1).is_none(), "taken back, still reserved");
             queues.follow_up(pending);
         }
-        assert_eq!(budget.reserved(), (1, 6));
+        let empty = budget.try_reserve(0).unwrap();
+        assert!(budget.try_reserve(0).is_none(), "both messages are taken");
+        drop(empty);
         let taken: Vec<Input> = queues.take_all().into_iter().map(PendingInput::into_input).collect();
         assert_eq!(taken, [Input::from("中文")]);
-        assert_eq!(budget.reserved(), (0, 0));
-    }
-
-    #[test]
-    fn a_name_that_does_not_fit_returns_the_reservation() {
-        let budget = budget(2, 6);
-        let first = budget.try_reserve(3).unwrap();
-        let second = budget.try_reserve(3).unwrap();
-        assert!(first.resize("name:abc".len()).is_none());
-        assert_eq!(budget.reserved(), (1, 3));
-        drop(second);
-        assert_eq!(budget.reserved(), (0, 0));
-    }
-
-    #[test]
-    fn a_shrunk_reservation_returns_the_difference() {
-        let budget = budget(2, 6);
-        let shrunk = budget.try_reserve(6).unwrap().resize(1).unwrap();
-        assert_eq!(budget.reserved(), (1, 1));
-        drop(shrunk);
-        assert_eq!(budget.reserved(), (0, 0));
-    }
-
-    #[test]
-    fn withdrawn_input_returns_its_share() {
-        let budget = budget(2, 6);
-        let queues = InputQueues::default();
-        queues.steer(PendingInput::held("a", budget.try_reserve(1).unwrap()));
-        queues.follow_up(PendingInput::held("12345", budget.try_reserve(5).unwrap()));
-        assert!(budget.try_reserve(0).is_none());
-        assert!(queues.withdraw(&"a".into()));
-        assert_eq!(budget.reserved(), (1, 5));
-        drop(queues);
-        assert_eq!(budget.reserved(), (0, 0));
-    }
-
-    #[test]
-    fn concurrent_producers_cannot_pass_either_limit() {
-        let budget = budget(8, 18);
-        let permits = std::thread::scope(|scope| {
-            let producers: Vec<_> = (0..16)
-                .map(|_| {
-                    let budget = Arc::clone(&budget);
-                    scope.spawn(move || budget.try_reserve(3))
-                })
-                .collect();
-            producers
-                .into_iter()
-                .filter_map(|producer| producer.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(permits.len(), 6);
-        assert_eq!(budget.reserved(), (6, 18));
-        drop(permits);
-        assert_eq!(budget.reserved(), (0, 0));
+        assert!(budget.try_reserve(6).is_some());
     }
 }

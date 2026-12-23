@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 use zx_ai::Usage;
 use zx_core::events::{ApprovalResult, RunOutcome};
@@ -333,13 +333,25 @@ impl Server {
     /// 按 `config` 运行的服务端，其对话是 `agent` 的会话（有自己 agent 的聊天除外），并向 `sink`
     /// 报告。
     ///
-    /// [`ServerConfig::idle`] 为零，有同伴（[`ServerConfig::peers`]）的字段为空或重复，或有自己设置的聊天
-    /// （[`ServerConfig::chats`]）不在 [`ServerConfig::access`] 中、或给出了不止一次时，
-    /// 返回配置错误。名单在这里、用它们创建服务端时检查，之后不再检查：之后（服务端运行前或运行中）被
-    /// [`Access::replace`] 从名单中去掉的聊天，只是不再用到它的设置。
+    /// [`ServerConfig::idle`] 为零，某个上限大到无法计数，有同伴（[`ServerConfig::peers`]）
+    /// 的字段为空或重复，或有自己设置的聊天（[`ServerConfig::chats`]）不在
+    /// [`ServerConfig::access`] 中、或给出了不止一次时，返回配置错误。名单只在这里检查：之后（服务端运行前或
+    /// 运行中）被 [`Access::replace`] 从名单中去掉的聊天，只是不再用到它的设置。
     pub fn new(config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
         if config.idle.is_zero() {
             return Err(ImError::Config("the idle time must be greater than zero".into()));
+        }
+        // 这三个上限各由一个信号量计数。
+        let counted = [
+            config.max_running,
+            config.max_pending_messages,
+            config.max_pending_bytes,
+        ];
+        if counted.iter().any(|limit| limit.get() > Semaphore::MAX_PERMITS) {
+            return Err(ImError::Config(format!(
+                "max_running, max_pending_messages and max_pending_bytes must each be at most {}",
+                Semaphore::MAX_PERMITS
+            )));
         }
         check_peers(&config.peers).map_err(ImError::Config)?;
         let (triggers, triggered) = Triggers::channel();

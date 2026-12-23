@@ -62,11 +62,8 @@ impl Worker {
         };
         let text = with_notes(&message.text, &notes);
         let content = self.out.attributed(&message.sender, &text).await;
-        let permit = match permit {
-            Some(permit) => permit.resize(content.len()),
-            None => self.budget.try_reserve(content.len()),
-        };
-        let Some(permit) = permit else {
+        // 写着命令、却不是对机器人下的命令：现在才占份额。
+        let Some(permit) = permit.or_else(|| self.budget.try_reserve(message.text.len())) else {
             self.out.failed(Limit::Pending.refusal().into());
             // 机器人只记录的闲谈被拒绝时，不在对话里回复。
             if answer {

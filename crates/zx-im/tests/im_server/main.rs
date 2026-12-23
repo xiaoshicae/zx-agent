@@ -766,6 +766,17 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     }
 }
 
+/// 服务器不能用 `config` 创建的原因。
+fn refused_config(config: ServerConfig) -> String {
+    let provider = Arc::new(FauxProvider::new(Vec::new()));
+    let agent = Agent::new(zx_testing::config(provider, Vec::new())).unwrap();
+    match Server::new(config, agent, Arc::new(NullServerSink)) {
+        Err(ImError::Config(error)) => error,
+        Err(error) => panic!("expected a configuration error, got {error:?}"),
+        Ok(_) => panic!("a server was made"),
+    }
+}
+
 fn thread(root: &str) -> Destination {
     Destination {
         chat: ChatId(CHAT.into()),

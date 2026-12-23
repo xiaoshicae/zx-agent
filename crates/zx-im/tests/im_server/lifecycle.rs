@@ -298,6 +298,30 @@ async fn a_session_that_cannot_be_opened_is_reported_and_tried_again() {
     h.stop().await.unwrap();
 }
 
+#[test]
+fn a_server_is_not_made_with_an_idle_time_of_zero() {
+    let config = ServerConfig {
+        idle: Duration::ZERO,
+        ..Setup::default().config
+    };
+    assert_eq!(refused_config(config), "the idle time must be greater than zero");
+}
+
+#[test]
+fn a_server_is_not_made_with_a_limit_too_large_to_count() {
+    let limits: [fn(&mut ServerConfig) -> &mut NonZeroUsize; 3] = [
+        |config| &mut config.max_running,
+        |config| &mut config.max_pending_messages,
+        |config| &mut config.max_pending_bytes,
+    ];
+    for limit in limits {
+        let mut config = Setup::default().config;
+        *limit(&mut config) = NonZeroUsize::MAX;
+        let error = refused_config(config);
+        assert!(error.contains("must each be at most"), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn two_channels_with_one_name_are_a_configuration_error() {
     let channel = || -> Arc<dyn ImChannel> {
