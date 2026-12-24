@@ -2,7 +2,8 @@
 //! 内置的有 `local`（本机）与 `container`（每个会话一个 Docker 容器），后者带有所需的检查；宿主用
 //! [`Application::register_executor`](super::Application::register_executor) 登记其他执行环境。
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -11,6 +12,9 @@ use zx_util::registry::Registry;
 
 use crate::builtin::executor::{ContainerExecutor, Executor, LocalExecutor};
 use crate::config::{CONTAINER, Config, ContainerSettings, LOCAL};
+
+/// 查找一条路径最多走几个链接，与 Linux 相同（path_resolution(7)）。
+const MAX_LINKS: u32 = 40;
 
 /// 为指名它的 config.toml `execution` 启动执行环境，每个会话用它执行命令。
 #[async_trait]
@@ -93,7 +97,7 @@ impl ExecutorFactory for Container {
 
     /// 配置错误在容器启动之前报告。
     async fn start(&self, session: ExecutorSession<'_>) -> Result<Arc<dyn Executor>> {
-        // 几次同步读取元数据：两个位置途经的目录的真实路径。
+        // 几十次同步读取元数据：两个位置途经的目录与链接。
         check_outside("the session file", session.location, session.cwd)?;
         check_outside("toolOutput.directory", session.outputs, session.cwd)?;
         let container = ContainerExecutor::start(self.0.container_config()?, session.cwd, session.id)
@@ -111,21 +115,50 @@ fn check_outside(what: &str, path: Option<&Path>, cwd: &Path) -> Result<()> {
         return Ok(());
     };
     let absolute = std::path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))?;
-    // 除 `..` 以外，每一段都按名字在它的上一级目录里查找，还不存在的会建在那里，所以上一级也不能在 `cwd` 中。
-    let searched = absolute
-        .ancestors()
-        .filter(|at| at.file_name().is_some())
-        .filter_map(Path::parent);
-    let inside = std::iter::once(absolute.as_path())
-        .chain(searched)
-        .any(|at| at.canonicalize().is_ok_and(|real| real.starts_with(cwd)));
     anyhow::ensure!(
-        !inside,
+        !passes_through(&absolute, cwd),
         "container execution needs {what} outside the working directory, which the container can read: {}; keep it outside {}",
         path.display(),
         cwd.display()
     );
     Ok(())
+}
+
+/// 像系统那样逐段查找绝对路径 `path`，沿途的链接也照走：有没有哪一段是在 `cwd` 中查找的，
+/// 或者最后到了那里。还不存在的会建在查找它的目录里，所以同样算。链接多过 [`MAX_LINKS`] 时（如成环）
+/// 说不清通向哪里，也算。
+fn passes_through(path: &Path, cwd: &Path) -> bool {
+    let within = |at: &Path| at.canonicalize().is_ok_and(|real| real.starts_with(cwd));
+    let mut at = PathBuf::new();
+    let mut rest = segments_backwards(path);
+    let mut links = 0;
+    while let Some(segment) = rest.pop() {
+        if segment == ".." {
+            at.pop();
+            continue;
+        }
+        if within(&at) {
+            return true;
+        }
+        at.push(segment);
+        if let Ok(target) = at.read_link() {
+            links += 1;
+            if links > MAX_LINKS {
+                return true;
+            }
+            at.pop();
+            rest.extend(segments_backwards(&target));
+        }
+    }
+    within(&at)
+}
+
+/// `path` 的各段，最后一段在前；绝对路径的根也是一段。
+fn segments_backwards(path: &Path) -> Vec<OsString> {
+    path.components()
+        .rev()
+        .map(|segment| segment.as_os_str().to_owned())
+        .collect()
 }
 
 #[cfg(all(test, unix))]
@@ -144,6 +177,12 @@ mod tests {
         // 工作目录里指向外面的链接，与外面指向工作目录的链接。
         symlink(root.join("home"), cwd.join("out")).unwrap();
         symlink(&cwd, root.join("in")).unwrap();
+        // 外面的链接，途经工作目录里的链接再出来，或者指向那里还不存在之处；与工作目录无关的；
+        // 成环的。
+        symlink("work/out", root.join("through")).unwrap();
+        symlink("work/later", root.join("dangling")).unwrap();
+        symlink("home", root.join("alias")).unwrap();
+        symlink("circle", root.join("circle")).unwrap();
         let check = |path: &str| check_outside("the file", Some(&root.join(path)), &cwd);
 
         for inside in [
@@ -153,6 +192,11 @@ mod tests {
             "work/nested/../../home/file",
             "in",
             "in/file",
+            "through",
+            "through/file",
+            "dangling",
+            "dangling/file",
+            "circle/file",
         ] {
             let error = check(inside).unwrap_err().to_string();
             assert!(
@@ -160,7 +204,14 @@ mod tests {
                 "{inside}: {error}"
             );
         }
-        for outside in ["home/file", "home/missing/file", "work/../home/file", "workshop"] {
+        for outside in [
+            "home/file",
+            "home/missing/file",
+            "work/../home/file",
+            "in/../home/file",
+            "alias/file",
+            "workshop",
+        ] {
             assert!(check(outside).is_ok(), "{outside}");
         }
         check_outside("the file", None, &cwd).unwrap();
