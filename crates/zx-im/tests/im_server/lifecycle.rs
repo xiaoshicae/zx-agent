@@ -279,6 +279,43 @@ async fn a_session_that_cannot_be_opened_is_reported_and_tried_again() {
     h.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_conversation_whose_session_cannot_be_opened_after_waiting_goes_on() {
+    let gate = Gate::new();
+    let mut h = start(Setup {
+        config: ServerConfig {
+            max_running: NonZeroUsize::MIN,
+            ..Setup::default().config
+        },
+        setup_gate: Some(gate.clone()),
+        fail_open: Some("disk full".into()),
+        ..Setup::default()
+    });
+    let refused: Post = text(&format!(
+        "{}cannot set up the session: disk full",
+        h.replies.cannot_open
+    ));
+    // 第一个对话打开会话时占着唯一的名额，第二个等着它。
+    h.say("m1", Some("slow-thread"), "hello").await;
+    gate.reached().await;
+    h.say("b", None, "task b").await;
+    h.posted(&thread("b"), text(&h.replies.queued)).await;
+    gate.release.cancel();
+    h.posted(&thread("slow-thread"), refused.clone()).await;
+    h.posted(&thread("b"), refused.clone()).await;
+
+    h.say("b2", Some("b"), "again").await;
+    h.posted(&thread("b"), refused).await;
+
+    for _ in 0..3 {
+        match h.event().await {
+            ServerEvent::Failed { error, .. } => assert!(error.contains("disk full"), "{error}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+    h.stop().await.unwrap();
+}
+
 #[test]
 fn a_server_is_not_made_with_an_idle_time_of_zero() {
     let config = ServerConfig {

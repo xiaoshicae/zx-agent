@@ -201,7 +201,10 @@ async fn step(phase: &mut Phase, idle: Duration) -> Step {
         }
         Phase::Waiting { slot, open } => {
             let slot = slot.as_mut().await.expect("the server never closes the run slots");
-            Step::Slot(slot, open.take())
+            let open = open.take();
+            // 完成的等待不能再等一次：处理代码可能不设置接下来的阶段就返回。
+            *phase = Phase::idle(None);
+            Step::Slot(slot, open)
         }
         Phase::Running(running) => {
             let ended = match (&mut running.task).await {
