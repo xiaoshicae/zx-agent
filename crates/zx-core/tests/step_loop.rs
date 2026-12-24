@@ -865,6 +865,45 @@ async fn the_tool_gets_the_call_id_and_progress_after_the_call_is_dropped() {
     assert!(!sink.kinds().contains(&"tool_execution_update"));
 }
 
+/// 取消交给它的 token，就像工具为了停止自己的工作可能做的那样。
+struct CancelsItself;
+
+#[async_trait]
+impl Tool for CancelsItself {
+    fn name(&self) -> &str {
+        "stop"
+    }
+
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: "stop".into(),
+            description: "Test tool".into(),
+            parameters: json!({"type": "object"}),
+        }
+    }
+
+    async fn execute(&self, _args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
+        ctx.cancel.cancel();
+        Ok(ToolOutput::ok("stopped its own work"))
+    }
+}
+
+#[tokio::test]
+async fn a_tool_cancelling_its_token_stops_only_itself() {
+    let provider = provider([FauxStep::tool_call("c1", "stop", json!({})), FauxStep::text("done")]);
+    let config = config(provider, vec![Arc::new(CancelsItself)]);
+    let mut context = Vec::new();
+
+    let (result, _) = run_prompt(config, &mut context, "go").await;
+
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert!(
+        summarize(&context).contains(&"tool:c1=stopped its own work".to_string()),
+        "{:?}",
+        summarize(&context)
+    );
+}
+
 fn end_details(session: &Driven) -> Vec<Option<Value>> {
     session
         .events()

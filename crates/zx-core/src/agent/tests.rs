@@ -9,6 +9,7 @@ use super::*;
 use crate::ai::faux::{FauxProvider, FauxStep};
 use crate::ai::provider::event_channel;
 use crate::ai::{EventReceiver, Message, ModelCost, Request, ToolDef};
+use crate::compaction::{Summarized, SummarySource};
 use crate::events::RunOutcome;
 use crate::hooks::{Hook, HookContext, HookResult};
 use crate::session::SessionError;
@@ -392,6 +393,20 @@ impl Provider for Called {
     }
 }
 
+/// 名字是空白的摘要器。
+struct Nameless;
+
+#[async_trait]
+impl Summarizer for Nameless {
+    fn name(&self) -> &str {
+        " "
+    }
+
+    async fn summarize(&self, _source: &SummarySource<'_>) -> Result<Summarized, String> {
+        unreachable!("no agent has this summarizer")
+    }
+}
+
 /// 使用模型 `m`、费用预算为 `budget` 的 agent。
 fn budgeted(budget: f64) -> AgentConfig {
     AgentConfig {
@@ -441,6 +456,13 @@ fn unusable() -> Vec<(AgentConfig, &'static str)> {
                 ..config()
             },
             "keep_recent_bytes must be greater than zero",
+        ),
+        (
+            AgentConfig {
+                summarizer: Some(Arc::new(Nameless)),
+                ..config()
+            },
+            "the summarizer has no name",
         ),
         (budgeted(f64::NAN), "the cost budget must be"),
         (budgeted(f64::INFINITY), "the cost budget must be"),

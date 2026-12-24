@@ -18,7 +18,7 @@
 //! - `runner`（sessions）：驱动会话：[`driven`]、[`driven_in`]、[`driven_by`] 由带默认值的角色
 //!   （[`config`]、[`test_limits`]、[`fast_retry`]）给出 [`Driven`]，它把每次运行读到结束、收集事件，
 //!   并由 [`Approver`] 回答运行的审批请求；简写 [`run_prompt`]、[`run_prompt_with`]、
-//!   [`run_approved`]；以及 [`refusal`]、[`take_queued_inputs`]
+//!   [`run_approved`]；以及 [`take_queued_inputs`]
 //!
 //! 以下模块由测试按路径引用，因为它们之间有重名：
 //! - [`http`]：几个假服务器共用的骨架：每条连接回答一个请求的 HTTP 服务器、它们收到的调用与预先编排的
@@ -64,8 +64,8 @@ pub use self::records::{
     summary_json, summary_of_the_source, tool_call, tool_call_answer, tool_call_block,
 };
 pub use self::runner::{
-    Approver, Driven, config, driven, driven_by, driven_in, fast_retry, refusal, run_approved, run_prompt,
-    run_prompt_with, take_queued_inputs, test_limits,
+    Approver, Driven, config, driven, driven_by, driven_in, fast_retry, run_approved, run_prompt, run_prompt_with,
+    take_queued_inputs, test_limits,
 };
 pub use self::sessions::{
     Seed, Start, StoredSession, TestStore, header, header_in, read_session_file, refuse_every_record, seeded_session,

@@ -55,7 +55,7 @@ pub fn fast_retry(max_retries: u32) -> RetryPolicy {
     }
 }
 
-/// 角色为 `config` 的 agent 在内存中的一个新会话。无法构造出会话时 panic；[`refusal`] 则给出原因。
+/// 角色为 `config` 的 agent 在内存中的一个新会话。无法构造出会话时 panic。
 pub async fn driven(config: AgentConfig) -> Driven {
     driven_in(config, Start::default()).await
 }
@@ -95,14 +95,6 @@ async fn session_of(mut config: AgentConfig, start: Start) -> anyhow::Result<Ses
             config.store = store;
             Agent::new(config)?.open_session(&id).await
         }
-    }
-}
-
-/// 为什么无法由 `config` 构造 agent。
-pub fn refusal(config: AgentConfig) -> String {
-    match Agent::new(config) {
-        Ok(_) => panic!("an agent was made from the configuration"),
-        Err(error) => format!("{error:#}"),
     }
 }
 

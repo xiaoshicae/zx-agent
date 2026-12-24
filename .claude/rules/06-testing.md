@@ -18,7 +18,7 @@ paths:
 
 ## 约定
 
-- 循环测试参照 `crates/zx-core/tests/step_loop.rs` 的 `runs_tools_until_the_model_answers`：用 `run_prompt` 跑完后断言 `result.outcome`，再用 `summarize(&context)` 断言消息序列。运行层测试参照 `crates/zx-app/tests/runner.rs`，写成 `driven(AgentConfig { retry: fast_retry(3), ..setup(&provider) }).await`。
+- 循环测试参照 `crates/zx-core/tests/step_loop.rs` 的 `runs_tools_until_the_model_answers`：用 `run_prompt` 跑完后断言 `result.outcome`，再用 `summarize(&context)` 断言消息序列。运行层测试参照 `crates/zx-core/tests/runner.rs`，写成 `driven(AgentConfig { retry: fast_retry(3), ..config(provider.clone(), vec![]) }).await`。
 - 驱动程序的测试经 `zx_agent_in` 或 `zx_im_in`（即 `zx_testing::program::command`）启动，开发者的配置与家目录进不了测试。权限、上下文、摘要、模型元数据、执行环境与 provider 设置没有命令行参数，经 `zx_testing::program` 的 `AgentHome` 与 `fake_model_config` 设置。
 - 只能在 Unix 上运行的测试（如进程组、信号）加 `#[cfg(unix)]`。
 

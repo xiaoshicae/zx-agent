@@ -13,14 +13,13 @@ use zx_core::agent::RunLimits;
 use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, Outcome, Summarized, Summarizer, SummarySource};
 use zx_core::events::RunOutcome;
 use zx_core::transcript::{CompactionSummary, EntryKind, SummarizedBy, SummaryFact, Transcript};
-use zx_testing::{Driven, config, driven_in, refusal, seeded_session};
+use zx_testing::{Driven, config, driven_in, seeded_session};
 
 /// 编排好的摘要器对一次调用的回答。
 type Answer = dyn Fn(&SummarySource<'_>) -> Result<Summarized, String> + Send + Sync;
 
 /// 按编排作答并记住被问了什么的摘要器。
 struct Scripted {
-    name: &'static str,
     answer: Box<Answer>,
     /// 永远等待而不回答。
     hangs: bool,
@@ -33,7 +32,6 @@ struct Scripted {
 impl Scripted {
     fn answering(answer: impl Fn(&SummarySource<'_>) -> Result<Summarized, String> + Send + Sync + 'static) -> Self {
         Self {
-            name: "notes",
             answer: Box::new(answer),
             hangs: false,
             asked: Mutex::new(Vec::new()),
@@ -53,7 +51,7 @@ impl Scripted {
 #[async_trait]
 impl Summarizer for Scripted {
     fn name(&self) -> &str {
-        self.name
+        "notes"
     }
 
     async fn summarize(&self, source: &SummarySource<'_>) -> Result<Summarized, String> {
@@ -273,15 +271,4 @@ async fn a_summarizer_that_panics_fails_the_compaction_and_not_the_process() {
 
     assert_eq!(compact.outcome, Outcome::Failed);
     assert_eq!(compact.error.as_deref(), Some("summarizer notes panicked"));
-}
-
-#[test]
-fn a_summarizer_without_a_name_refuses_the_agent() {
-    let mut config = config(Arc::new(FauxProvider::new(Vec::new())), vec![]);
-    config.summarizer = Some(Arc::new(Scripted {
-        name: " ",
-        ..Scripted::answering(citing_first)
-    }));
-
-    assert_eq!(refusal(config), "the summarizer has no name");
 }

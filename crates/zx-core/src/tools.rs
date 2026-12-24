@@ -486,6 +486,60 @@ mod tests {
         assert!(toolbox.declared("another").is_none());
     }
 
+    /// 被称为 "tool" 的工具，它的声明由函数给出。
+    struct Declaring(fn() -> ToolDef);
+
+    #[async_trait]
+    impl Tool for Declaring {
+        fn name(&self) -> &str {
+            "tool"
+        }
+
+        fn definition(&self) -> ToolDef {
+            (self.0)()
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
+            unreachable!("no toolbox takes this tool")
+        }
+    }
+
+    fn definition(name: &str, parameters: Value) -> ToolDef {
+        ToolDef {
+            name: name.to_string(),
+            description: "Test tool".to_string(),
+            parameters,
+        }
+    }
+
+    /// 工具箱为什么不收以 `declare` 声明自己的工具。
+    fn refused(declare: fn() -> ToolDef) -> String {
+        Toolbox::new(vec![Arc::new(Declaring(declare))]).err().unwrap()
+    }
+
+    #[test]
+    fn a_tool_that_cannot_describe_itself_under_its_name_is_refused() {
+        assert_eq!(
+            refused(|| definition("other", json!({"type": "object"}))),
+            "tool \"tool\" declares itself as \"other\"; the model calls a tool by the name it declares"
+        );
+        assert_eq!(
+            refused(|| panic!("definition is broken")),
+            "tool 0 panicked while describing itself"
+        );
+    }
+
+    #[cfg(feature = "json-schema")]
+    #[test]
+    fn a_tool_whose_parameters_are_not_a_json_schema_is_refused() {
+        let error = refused(|| definition("tool", json!({"type": "no such type"})));
+
+        assert!(
+            error.starts_with("tool \"tool\" has an invalid parameter schema: "),
+            "{error}"
+        );
+    }
+
     fn observed(capacity: usize) -> (ToolContext, tokio::sync::mpsc::Receiver<String>) {
         let (progress, updates) = tokio::sync::mpsc::channel(capacity);
         let ctx = ToolContext {
