@@ -12,10 +12,8 @@ workspace = true
 
 [features]
 default = ["json-schema"]
-# Check the arguments of every tool call against the JSON Schema the tool declares, and the
-# declaration itself when a session is made. Without it the kernel only checks that the
-# arguments are a JSON object, and each tool checks its own; the validator is most of what
-# the kernel would otherwise depend on.
+# 按工具声明的 JSON Schema 校验每次调用的参数，创建会话时也校验声明本身。不带它时，
+# 内核只检查参数是 JSON 对象，其余由各工具自己检查；内核的依赖大部分来自这个校验器，所以可以关掉。
 json-schema = ["dep:jsonschema"]
 
 [dependencies]
@@ -34,12 +32,12 @@ tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# The tests script the model with `ai::faux::FauxProvider`; `tests/request_audit.rs` rebuilds
-# the OpenAI-compatible provider's request bodies.
+# 测试用 `ai::faux::FauxProvider` 作脚本化的模型；
+# `tests/request_audit.rs` 还原 OpenAI 兼容的请求体。
 zx-ai = { workspace = true, features = ["openai", "testing"] }
-# The helpers the integration tests of the workspace share, without the session files of
-# `jsonl`: they come from zx-app, which would bring this crate's default features back.
+# 各 crate 的集成测试共用的辅助。不打开它的 `jsonl`（会话文件）：那要用 zx-app，
+# 会重新打开本 crate 的默认 feature。
 zx-testing.workspace = true
 
-# The doctests start their runtime with `#[tokio::main]`; the tests of a time limit pause the clock.
+# 文档测试用 `#[tokio::main]` 启动运行时；时间上限的测试暂停时钟。
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

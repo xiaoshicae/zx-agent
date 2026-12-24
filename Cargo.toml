@@ -1,8 +1,8 @@
-# The root is a workspace and no package: every crate is under crates/, so commands run at the
-# root (build, test, clippy, doc) cover them all.
+# 根目录只是 workspace，不是包：crate 都在 crates/ 下，在根目录运行的命令（build、test、clippy、
+# doc）覆盖全部。
 [workspace]
 members = ["crates/*"]
-# What edition 2024 implies for a package; a virtual manifest has no edition and must say it.
+# edition 2024 的包默认用它；虚拟清单没有 edition，要写明。
 resolver = "3"
 
 [workspace.package]
@@ -13,12 +13,11 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-# Without its providers: each crate turns on those it uses (`openai`, `anthropic`, `http`), so
-# the kernel builds without an HTTP client.
+# 不带 provider：各 crate 打开自己用的（`openai`、`anthropic`、`http`），内核不编译 HTTP 客户端。
 zx-ai = { path = "crates/zx-ai", default-features = false }
 zx-app = { path = "crates/zx-app" }
-# Without the check of tool arguments against their schemas (`json-schema`): zx-app turns it on.
-# A crate whose tests use zx-testing must not turn on its own default features through it.
+# 不带按 schema 校验工具参数（`json-schema`），由 zx-app 打开。测试用到 zx-testing 的 crate，
+# 不能经它重新打开自己的默认 feature。
 zx-core = { path = "crates/zx-core", default-features = false }
 zx-testing = { path = "crates/zx-testing" }
 zx-util = { path = "crates/zx-util" }
@@ -29,34 +28,33 @@ async-trait = "0.1"
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 futures = "0.3"
-# The dates of `Retry-After`; opentelemetry-otlp brings it into the programs anyway.
+# 解析 `Retry-After` 里的日期；opentelemetry-otlp 本来就会把它带进程序。
 httpdate = "1"
-# Images are fitted to the models' limits before they are stored: decoded, scaled down and
-# encoded again. Only the formats the model APIs take.
+# 图片在存入之前处理到模型的限制以内：解码、缩小、重新编码。只带模型 API 接受的格式。
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-# Local times: the system's time zone, looked up by name in its time zone database.
+# 本地时间：系统的时区，按名字在系统的时区数据库里查。
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2"
 jsonschema = { version = "0.64", default-features = false }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
-# Property tests of the parsers (dev-dependency only); without the default `fork` and
-# `timeout`, which run each case in a child process.
+# 解析器的性质测试（只作 dev-dependency）；不带默认的 `fork` 与 `timeout`，
+# 它们让每个用例在子进程里运行。
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
-# The TLS of zx-im's Postgres connection: aws-lc-rs only, the one backend of the build
-# (rule 07), and the system's trust store, as reqwest's HTTPS uses.
+# zx-im 连接 Postgres 的 TLS，与 reqwest 的 HTTPS 一样：只用 aws-lc-rs，它是整个构建唯一的加密后端
+# （规则 07）；信任库用系统的。
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
-# JSON objects keep their keys in the order written, in the whole build and in a crate built
-# alone; tests that compare JSON text rely on it.
+# JSON 对象的键保持写入时的顺序，构建整个工作区与单独构建一个 crate 都一样；
+# 比较 JSON 文本的测试依赖它。
 serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 thiserror = "2"
-# tokio has no default features; each crate turns on those its code and its tests use.
+# tokio 没有默认 feature；各 crate 打开自己的代码与测试要用的。
 tokio = "1"
 tokio-postgres = "0.7.18"
 tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"] }
@@ -65,23 +63,22 @@ tokio-util = "0.7"
 toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
 uuid = { version = "1", features = ["v4"] }
 
-# Lints beyond clippy's defaults; clippy runs with `-D warnings`, so each is an error. The
-# thresholds are in clippy.toml; .claude/rules/08-size-and-duplication.md says what to do
-# with a hit.
+# 在 clippy 默认之外打开的 lint；clippy 以 `-D warnings` 运行，所以每一条都是错误。
+# 阈值在 clippy.toml，命中后怎么办见 .claude/rules/08-size-and-duplication.md。
 [workspace.lints.rust]
-# `pub` only where something outside the crate can reach it.
+# `pub` 只用在 crate 之外够得到的地方。
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
-# Size.
+# 尺寸。
 too_many_lines = "warn"
 cognitive_complexity = "warn"
-# Numbers: no silent truncation, wrap or sign change.
+# 数值：不悄悄截断、回绕或变号。
 cast_possible_truncation = "warn"
 cast_possible_wrap = "warn"
 cast_sign_loss = "warn"
 cast_lossless = "warn"
-# Readability.
+# 可读性。
 enum_glob_use = "warn"
 wildcard_imports = "warn"
 match_same_arms = "warn"
@@ -97,6 +94,6 @@ unnested_or_patterns = "warn"
 manual_let_else = "warn"
 needless_continue = "warn"
 ignored_unit_patterns = "warn"
-# Layout: one module file style, the one the Rust Reference encourages. The exception is
-# `tests/common/mod.rs` of crates/zx-cli and crates/zx-im, which Cargo needs under that name.
+# 布局：模块文件只用一种写法，即 Rust Reference 推荐的那种。
+# 例外是 crates/zx-cli 与 crates/zx-im 的 `tests/common/mod.rs`，Cargo 要求它叫这个名字。
 mod_module_files = "warn"

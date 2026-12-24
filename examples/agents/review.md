@@ -1,7 +1,6 @@
 +++
-# A read-only code reviewer. To use it, copy the files of this directory, skills/ included,
-# into the agents/ directory of a zx-agent home and rename this file assistant.md, as
-# docs/CONFIGURATION.md describes: chat, acp and zx-im then use it in place of the built-in one.
+# 只读的代码评审 agent。使用时把这个目录里的文件（含 skills/）复制到 zx-agent 主目录的 agents/ 下，
+# 并把本文件改名为 assistant.md（见 docs/CONFIGURATION.md）：chat、acp 与 zx-im 就会用它代替内置的。
 extends = "assistant"
 tools = ["read_file", "read_skill"]
 continueOnLength = 0

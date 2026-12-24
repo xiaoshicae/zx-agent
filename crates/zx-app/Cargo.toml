@@ -11,10 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# The providers that `provider.api` names, and the HTTP client of `[proxy]`'s checks, of the MCP
-# client and of the trace export.
+# `provider.api` 按名字选用的 provider，以及 `[proxy]` 的检查、MCP 与追踪导出用的 HTTP 客户端。
 zx-ai = { workspace = true, features = ["anthropic", "openai"] }
-# Every agent it assembles checks tool arguments against their schemas.
+# 它装配的每个 agent 都按 schema 校验工具参数。
 zx-core = { workspace = true, features = ["json-schema"] }
 zx-util.workspace = true
 
@@ -27,8 +26,8 @@ jiff.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true
-# The trace export's client when it sends through `[proxy]`: the blocking one the exporter
-# would make itself (opentelemetry-otlp's `reqwest-blocking-client`), with the proxies.
+# 追踪导出经 `[proxy]` 发送时用的客户端：与导出器自己会建的一样是阻塞的
+# （opentelemetry-otlp 的 `reqwest-blocking-client`），另带代理。
 reqwest = { workspace = true, features = ["blocking"] }
 rmcp.workspace = true
 serde.workspace = true
@@ -40,7 +39,7 @@ toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# The tests script the model with `faux::FauxProvider`.
+# 测试用 `faux::FauxProvider` 作脚本化的模型。
 zx-ai = { workspace = true, features = ["testing"] }
 zx-testing = { workspace = true, features = ["jsonl"] }
 
@@ -49,7 +48,7 @@ proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 
-# A second signal ends the process by that signal (`shutdown`); the built-in parts open files
-# without waiting on a FIFO, lock session files and end the process groups of their commands.
+# 收到第二个信号时以该信号结束进程（`shutdown`）；内置部件打开文件时不等 FIFO、给会话文件加锁、
+# 结束命令的进程组。
 [target."cfg(unix)".dependencies]
 libc.workspace = true

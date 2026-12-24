@@ -11,7 +11,7 @@ use std::time::Duration;
 /// （写文件，其输入保存为 `write.in`；有 `write.held` 时先不读输入）。清扫时最近一条命令的客户端
 /// （进程号在 `cmd.pid`）还在，就写下 `sweep.early`。
 const FAKE_DOCKER: &str = r#"#!/bin/sh
-# The readiness check of FakeDocker::install, not recorded as a call.
+# `FakeDocker::install` 的就绪检查，不记为一次调用。
 if [ "$1" = "--zx-ready" ]; then exit 0; fi
 dir=$(cd "$(dirname "$0")" && pwd)
 call=$(mktemp "$dir/calls/call.XXXXXX")
@@ -24,8 +24,7 @@ case "$1" in
     ;;
   exec)
     shift
-    # Skip the options before the container name: --user, --workdir for commands and
-    # --interactive, which takes no value, for writes.
+    # 跳过容器名之前的选项：命令的 `--user`、`--workdir`，以及写文件的 `--interactive`，它不带值。
     while [ "${1#--}" != "$1" ]; do
       if [ "$1" = --interactive ]; then shift; else shift 2; fi
     done
@@ -33,7 +32,7 @@ case "$1" in
     label=$1
     case "$label" in
       zx-agent-probe)
-        # Like Docker, exec fails until the container runs.
+        # 与 Docker 一样，容器运行之前 `exec` 失败。
         if [ ! -f "$dir/run.pid" ]; then echo "container is not running" >&2; exit 1; fi
         if [ -f "$dir/probe.code" ]; then cat "$dir/probe.err" >&2; exit "$(cat "$dir/probe.code")"; fi
         printf 'arch=x86_64\nkernel=6.0.0-fake\n--- os-release\nPRETTY_NAME="Fake Linux 1"\n'

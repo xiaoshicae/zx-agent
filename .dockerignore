@@ -1,4 +1,4 @@
-# Build context of deploy/kubernetes/Dockerfile, which copies only the sources it compiles.
+# deploy/kubernetes/Dockerfile 的构建上下文，它只复制要编译的源码。
 target
 .git
 .claude

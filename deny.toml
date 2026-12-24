@@ -1,14 +1,12 @@
-# Supply-chain checks for `cargo deny check`, run in CI: known advisories, licenses, banned
-# crates and features, and where crates come from. The keys and their defaults: `cargo deny init`.
+# `cargo deny check` 的供应链检查，在 CI 里运行：已知的安全公告、许可证、禁用的 crate 与 feature、
+# crate 的来源。各个键与默认值见 `cargo deny init` 生成的模板。
 
 [advisories]
-# A newly published advisory fails the check until the dependency is upgraded, or the advisory
-# is listed here with a reason.
+# 新发布的公告会让检查失败，直到升级那个依赖，或者带着理由把公告列在这里。
 ignore = []
 
 [licenses]
-# The licenses the dependency tree needs; a dependency under another one is reviewed before
-# its license is added.
+# 依赖树用到的许可证；依赖用了别的许可证时，先审查再加进来。
 allow = [
     "Apache-2.0",
     "BSD-3-Clause",
@@ -21,12 +19,12 @@ allow = [
 ]
 
 [bans]
-# Several versions of one crate come from dependencies the workspace does not control.
+# 同一个 crate 的几个版本来自工作区管不到的依赖。
 multiple-versions = "allow"
 
 [[bans.features]]
-# rustls has one crypto backend, aws-lc-rs from reqwest; with `ring` as well it picks no process
-# default and wss:// connections panic (.claude/rules/07-dependencies.md).
+# rustls 只有一个加密后端，即 reqwest 带来的 aws-lc-rs；再加上 `ring`，它就选不出进程的默认后端，
+# wss:// 连接会 panic（.claude/rules/07-dependencies.md）。
 crate = "rustls"
 deny = ["ring"]
 

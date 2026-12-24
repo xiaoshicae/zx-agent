@@ -1,5 +1,4 @@
-# Optional: other clusters, through a kubeconfig whose users read their tokens from files
-# (README.md, "多集群").
+# 可选：访问其他集群，经一个 kubeconfig，其中各用户从文件读取 token（README.md 的“多集群”）。
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:

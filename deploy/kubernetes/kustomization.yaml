@@ -1,4 +1,4 @@
-# The steps, and the objects to create before applying: README.md, "部署".
+# 步骤与应用之前要创建的对象见 README.md 的“部署”。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: zx-agent
@@ -8,30 +8,28 @@ resources:
   - pvc.yaml
   - deployment.yaml
   - cronjob.yaml
-# Writes for the resident Pod's account are a separate step, granted per namespace:
-# operator.yaml (README.md, "权限").
-# On every object and Pod, to select them in a NetworkPolicy or a log query. Not on selectors,
-# which cannot change once the Deployment exists.
+# 常驻 Pod 账号的写权限另外授予，按命名空间给：operator.yaml（README.md 的“权限”）。
+# 加在每个对象与 Pod 上，供 NetworkPolicy 或日志查询选择。不加到 `selector` 上：
+# Deployment 创建之后它不能再改。
 labels:
   - pairs:
       app.kubernetes.io/part-of: zx-agent
     includeTemplates: true
-# Optional components (README.md, "多集群", "IM 服务" and "IM 服务的多副本"): create their
-# ConfigMap and Secret first, then uncomment `components:` and the ones wanted; im-replicas
-# goes with im.
+# 可选的组件（README.md 的“多集群”“IM 服务”“IM 服务的多副本”）：先创建它们的 ConfigMap 与 Secret，
+# 再取消 `components:` 与所需各行的注释；im-replicas 要与 im 一起启用。
 # components:
 #   - multicluster
 #   - im
 #   - im-replicas
-# Mounted at /data/.zx-agent/agents, the agents directory of the zx-agent home (HOME is /data),
-# where they replace the built-in agents of the same names.
+# 挂载到 /data/.zx-agent/agents，即 zx-agent 主目录的 agents 目录（`HOME` 是 /data），
+# 在那里替换同名的内置 agent。
 configMapGenerator:
   - name: zx-agent-agents
     files:
       - agents/assistant.md
       - agents/unattended.md
 images:
-  # The image built and pushed in README.md, "部署", step 1.
+  # README.md 的“部署”第 1 步构建并推送的镜像。
   - name: zx-agent
     newName: zx-agent
     newTag: latest

@@ -1,4 +1,4 @@
-# Rust build output and coverage
+# Rust 的构建产物与覆盖率
 /target/
 **/*.rs.bk
 *.profraw
@@ -6,13 +6,13 @@
 /coverage/
 /lcov.info
 
-# Local credentials (keep shareable examples)
+# 本地凭据（可以共享的示例除外）
 .env
 .env.*
 !.env.example
 !.env.sample
 
-# Editor state and temporary files
+# 编辑器状态与临时文件
 .idea/
 .vscode/
 *.swp
@@ -21,11 +21,11 @@
 *.tmp
 *.bak
 
-# Local agent worktrees
+# 本地的 agent worktree
 /.claude/worktrees/
 /.worktrees/
 
-# Operating system metadata
+# 操作系统的元数据
 .DS_Store
 ._*
 Thumbs.db

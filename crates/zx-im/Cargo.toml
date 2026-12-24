@@ -10,8 +10,7 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The program is not documented: its pages would take the place of the library's of the
-# same name.
+# 程序不生成文档：它的页面会占掉同名的库的。
 [[bin]]
 name = "zx-im"
 path = "src/main.rs"
@@ -19,15 +18,14 @@ doc = false
 
 [features]
 default = ["feishu", "postgres"]
-# The Feishu platform (`platform::feishu`) and its im.toml section. A build
-# without it refuses that section by name.
+# 飞书平台（`platform::feishu`）与它在 im.toml 里的段。不带它的构建遇到这一段时报错，并写出段名。
 feishu = []
-# The sessions and the server's records kept in Postgres (`postgres`), for several replicas.
-# A build without it refuses `postgresUrl` in im.toml.
+# 会话与服务的记录存在 Postgres（`postgres`），供多副本使用。
+# 不带它的构建拒绝 im.toml 里的 `postgresUrl`。
 postgres = ["dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 
 [dependencies]
-# The proxies of the platforms' HTTP clients.
+# 各平台的 HTTP 客户端要用的代理。
 zx-ai = { workspace = true, features = ["http"] }
 zx-app.workspace = true
 zx-core.workspace = true
@@ -35,7 +33,7 @@ zx-util.workspace = true
 
 anyhow.workspace = true
 async-trait.workspace = true
-# The proxy's credentials on a WebSocket's tunnel (`Proxy-Authorization: Basic`).
+# WebSocket 隧道上的代理凭据（`Proxy-Authorization: Basic`）。
 base64.workspace = true
 clap.workspace = true
 futures.workspace = true
@@ -45,8 +43,8 @@ rustls-platform-verifier = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# `#[tokio::main]` runs the program on the multi-thread runtime; a WebSocket's tunnel speaks to
-# the proxy itself (`io-util`); the worktrees of the conversations are made by git (`process`).
+# `#[tokio::main]` 让程序运行在多线程运行时上；WebSocket 的隧道自己与代理对话（`io-util`）；
+# 各对话的 worktree 由 git 创建（`process`）。
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-postgres = { workspace = true, optional = true }
 tokio-postgres-rustls = { workspace = true, optional = true }
@@ -55,16 +53,16 @@ tokio-util.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-# The tests script the model with `faux::FauxProvider`.
+# 测试用 `faux::FauxProvider` 作脚本化的模型。
 zx-ai = { workspace = true, features = ["testing"] }
 zx-testing.workspace = true
 
-# The images that the tests attach to messages.
+# 测试附在消息里的图片。
 image.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
 
-# The Feishu channel's tests need its platform.
+# 飞书通道的测试需要它的平台。
 [[test]]
 name = "im_feishu"
 required-features = ["feishu"]

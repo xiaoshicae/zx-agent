@@ -1,6 +1,6 @@
 +++
-# A neutral agent for runs that nobody attends. read_output is opt-in here: unattended runs
-# keep tool results inline and never write into a working directory that may be read-only.
+# 无人值守的运行用的 agent，不针对任何场景。不启用 read_output：长工具结果保持内联，
+# 不往主目录写文件。
 tools = ["bash", "read_file", "read_skill"]
 continueOnLength = 1
 
@@ -9,7 +9,7 @@ maxModelRequests = 30
 timeoutSecs = 900
 
 [context]
-# Unattended runs do not read repository instructions unless asked explicitly.
+# 无人值守的运行默认不读仓库里的说明，要明确打开。
 discover = false
 
 [compaction]

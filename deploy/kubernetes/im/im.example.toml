@@ -1,11 +1,11 @@
-# The im.toml of zx-im in the resident Pod (README.md, "IM 服务", step 2). The credentials
-# come from the Secret zx-agent-im, never from this file.
+# 常驻 Pod 里 zx-im 的 im.toml（README.md 的“IM 服务”第 2 步）。凭据来自 Secret zx-agent-im，
+# 不写在这个文件里。
 
 [slack]
 
-# ⚠ COMPLIANCE REVIEW: [Feishu: conversations, command output and user IDs go to the platform]
-# Subject to Legal/Export Compliance approval. Add its keys to the Secret as well, and write its
-# chats and users as feishu:oc_... and feishu:ou_...
+# ⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台]
+# Subject to Legal/Export Compliance approval。启用时也要在 Secret 里加上它的键；
+# 聊天与用户写成 `feishu:oc_...` 与 `feishu:ou_...`
 # [feishu]
 
 [access]
@@ -15,16 +15,14 @@ approvers = ["slack:U0123456789"]
 [sessions]
 dir = "/data/sessions"
 
-# Another agent, a Slack app with a zx-im of its own: the two can mention each other in a
-# thread (docs/IM_SETUP.md, "两个 agent 协作"). maxPeerTurns in [limits] says how often
-# they may do so with no person speaking.
+# 另一个 agent（docs/IM_SETUP.md 的“两个 agent 协作”）：有自己的 Slack 应用与 zx-im，
+# 两者可以在线程里互相 @。没有人说话时最多来回几次，由 `[limits]` 的 `maxPeerTurns` 决定。
 # [[peers]]
 # user = "slack:U0222222222"
 # name = "reviewer"
 # description = "审代码，只读：告诉它分支名和要重点看什么。"
 
-# The texts the service posts besides answers, and those of approval cards, are English
-# unless set here; any field may be left out. These are Chinese versions.
+# 服务除回答以外发的话与审批卡片上的文字默认是英文，在这里改；各项都可以省略。下面是中文版本。
 [replies]
 working = "处理中…"
 answerBelow = "已完成，回答见下方。"

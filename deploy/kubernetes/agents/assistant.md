@@ -1,17 +1,15 @@
 +++
-# Replaces the built-in assistant for chat and zx-im in the resident Pod. zx-agent knows
-# nothing about kubectl, so this file adds its read-only commands to those that run without
-# asking, and limits their options. The body below the front matter is empty: the
-# instructions are the assistant's.
+# 在常驻 Pod 里替换内置的 assistant，供 chat 与 zx-im 使用。zx-agent 不了解 kubectl，
+# 所以这个文件把它的只读命令加进不经审批直接执行的命令，并限制它们的选项。
+# 正文留空，沿用 assistant 的提示词。
 extends = "assistant"
-# Without edit_file and write_file, since the Pod is for looking at clusters, not for changing
-# files, and without grep, find and ls, which would search without asking: searches go through
-# bash and its checks (docs/SECURITY.md, "工具").
+# 不带 edit_file 与 write_file：这个 Pod 用来查看集群，不用来改文件。也不带 grep、find 与 ls，
+# 它们不经审批就能搜索：搜索走 bash 与它的检查（docs/SECURITY.md 的“工具”）。
 tools = ["bash", "read_file", "read_skill", "read_output"]
 
 [permissions]
 ask = ["bash"]
-# Replaces the assistant's list, so its commands are repeated here.
+# 替换 assistant 的列表，所以在这里重复它的命令。
 allow = [
   "bash(kubectl get)",
   "bash(kubectl describe)",
@@ -29,15 +27,13 @@ allow = [
   "bash(wc)",
   "bash(jq)",
 ]
-# allowExcept is inherited from the assistant: its "secret" makes any command that
-# names Secrets ask.
+# `allowExcept` 沿用 assistant 的：其中的 `"secret"` 让提到 Secret 的命令都要审批。
 
-# The kubectl options that a command run without asking may pass: they choose what to read
-# and how to show it. Every other option asks, among them those that send the request
-# elsewhere (--server), use other credentials (--kubeconfig, --token, --user, --as), skip
-# certificate checks (--insecure-skip-tls-verify), write files (--profile-output,
-# --cache-dir), read any API path (--raw) or read manifests (--filename). Checked against
-# kubectl v1.36.1, which sent the kubeconfig token to an HTTPS address given with --server.
+# kubectl 的命令不经审批时可以带的选项：它们决定读什么、怎样显示。带其他选项的都要审批，
+# 其中有把请求发往别处的（`--server`）、换用别的凭据的（`--kubeconfig`、`--token`、`--user`、
+# `--as`）、跳过证书检查的（`--insecure-skip-tls-verify`）、写文件的（`--profile-output`、
+# `--cache-dir`）、读任意 API 路径的（`--raw`）与读清单的（`--filename`）。
+# 按 kubectl v1.36.1 核对过：它会把 kubeconfig 的 token 发往 `--server` 给出的 HTTPS 地址。
 [permissions.allowOptions.kubectl]
 long = [
   "namespace",
