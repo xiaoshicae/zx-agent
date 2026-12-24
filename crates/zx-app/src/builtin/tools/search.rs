@@ -90,6 +90,11 @@ struct Searched {
 }
 
 impl Searched {
+    /// 是否由 ripgrep 搜索。
+    fn by_ripgrep(&self) -> bool {
+        self.engine.as_deref() == Some(RIPGREP)
+    }
+
     /// 系统程序代替 ripgrep 搜索时的说明：由谁搜索，以及除 `.gitignore` 外还有什么（`also`）没有应用。
     fn engine_note(&self, also: Option<&str>) -> Option<String> {
         let program = self.engine.as_deref().filter(|name| *name != RIPGREP)?;
@@ -452,6 +457,28 @@ mod tests {
         let with_ripgrep = grep_printing(b"", b"zx-engine=rg\n");
         let output = with_ripgrep.execute(json!({"pattern": "hit"}), &ctx()).await.unwrap();
         assert_eq!(output.content, "No matches found.");
+    }
+
+    #[tokio::test]
+    async fn finding_no_files_with_ripgrep_says_that_it_leaves_out_ignored_ones() {
+        let nothing_from = |stderr: &[u8]| FindTool {
+            executor: Arc::new(Scripted {
+                stdout: Vec::new(),
+                stderr: stderr.to_vec(),
+            }),
+        };
+        let found = async |tool: FindTool| tool.execute(json!({"pattern": ".env"}), &ctx()).await.unwrap().content;
+
+        let with_ripgrep = found(nothing_from(b"zx-engine=rg\n")).await;
+        assert_eq!(
+            with_ripgrep,
+            "No files found.\n[ripgrep leaves out files that .gitignore lists]"
+        );
+        let with_find = found(nothing_from(b"zx-engine=find\n")).await;
+        assert!(
+            with_find.starts_with("No files found.\n[ripgrep is not installed, so find searched"),
+            "{with_find}"
+        );
     }
 
     #[tokio::test]

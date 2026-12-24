@@ -192,11 +192,16 @@ impl Tool for FindTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let (args, limit) = Args::parse(&args)?;
         let searched = search(self.executor.as_ref(), &args.script(limit)?, ctx).await?;
+        let empty = if searched.by_ripgrep() {
+            "No files found.\n[ripgrep leaves out files that .gitignore lists]"
+        } else {
+            "No files found."
+        };
         finish(
             &searched,
             limit,
             Wording {
-                empty: "No files found.",
+                empty,
                 more: "more files match",
                 advice: "narrow the pattern or path, or raise limit",
                 long_lines: "long paths were truncated",
