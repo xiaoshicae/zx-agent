@@ -8,7 +8,8 @@ use serde_json::json;
 use zx_ai::openai::{BodyOptions, MaxTokensField, OpenAiCompatible, OpenAiConfig};
 use zx_ai::retry::RetryPolicy;
 use zx_ai::{
-    ApiKey, ApiKeySource, Message, PREAMBLE, ProviderError, ProviderErrorKind, Proxy, StopReason, SystemPrompt,
+    ApiKey, ApiKeySource, HttpSettings, Message, PREAMBLE, ProviderError, ProviderErrorKind, Proxy, StopReason,
+    SystemPrompt,
 };
 use zx_app::builtin::tools::BashTool;
 use zx_core::Session;
@@ -20,21 +21,22 @@ use zx_testing::{RunnerSetup, Seed, Start, config, fast_retry, request_ids};
 
 /// 一个 runner，其 provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
 fn setup(server: &MockServer, idle_timeout: Duration) -> RunnerSetup {
-    setup_with_provider(
-        server,
-        OpenAiConfig {
-            idle_timeout,
-            ..OpenAiConfig::default()
-        },
-    )
+    setup_with_http(server, |http| http.idle_timeout = idle_timeout)
+}
+
+/// 连接设置经 `change` 改过的 [`setup_with_provider`]。
+fn setup_with_http(server: &MockServer, change: impl FnOnce(&mut HttpSettings)) -> RunnerSetup {
+    let mut settings = OpenAiConfig::default();
+    change(&mut settings.http);
+    setup_with_provider(server, settings)
 }
 
 fn setup_with_provider(server: &MockServer, mut settings: OpenAiConfig) -> RunnerSetup {
-    settings.base_url = server.base_url.clone();
-    if matches!(settings.api_key, ApiKey::None) {
-        settings.api_key = "test-key".into();
+    settings.http.base_url = server.base_url.clone();
+    if matches!(settings.http.api_key, ApiKey::None) {
+        settings.http.api_key = "test-key".into();
     }
-    settings.proxy = Proxy::Direct;
+    settings.http.proxy = Proxy::Direct;
     let provider = OpenAiCompatible::new(settings).unwrap();
     let mut config = config(Arc::new(provider), vec![Arc::new(BashTool::default())]);
     config.model = "mock-model".into();
@@ -48,13 +50,7 @@ async fn response_budget_failure_is_not_retried() {
     let server = MockServer::start(vec![Reply::text(&"x".repeat(256))]).await;
     let (runner, _) = RunnerSetup {
         retry: fast_retry(3),
-        ..setup_with_provider(
-            &server,
-            OpenAiConfig {
-                max_response_bytes: 64,
-                ..OpenAiConfig::default()
-            },
-        )
+        ..setup_with_http(&server, |http| http.max_response_bytes = 64)
     }
     .build()
     .await;
@@ -73,15 +69,9 @@ async fn response_budget_failure_is_not_retried() {
 #[tokio::test]
 async fn sse_event_budget_is_enforced() {
     let server = MockServer::start(vec![Reply::text("small text in an oversized event")]).await;
-    let (runner, _) = setup_with_provider(
-        &server,
-        OpenAiConfig {
-            max_sse_event_bytes: 32,
-            ..OpenAiConfig::default()
-        },
-    )
-    .build()
-    .await;
+    let (runner, _) = setup_with_http(&server, |http| http.max_sse_event_bytes = 32)
+        .build()
+        .await;
 
     let report = runner.run("check").await;
 
@@ -359,6 +349,30 @@ async fn an_unknown_finish_reason_is_a_provider_error_not_a_completed_answer() {
     );
 }
 
+#[tokio::test]
+async fn an_error_inside_the_stream_fails_the_request_and_keeps_the_text_received_so_far() {
+    let server = MockServer::start(vec![Reply::Sse(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "partial"}}]}),
+        json!({"error": {"message": "overloaded", "code": "server_overloaded"}}),
+    ])])
+    .await;
+    let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
+
+    let report = runner.run("check").await;
+
+    assert_eq!(report.outcome, RunOutcome::Failed);
+    assert_eq!(report.final_text, "partial");
+    assert_eq!(report.error.as_deref(), Some("provider error: overloaded"));
+    // 错误码未知，所以由措辞说明是哪一种失败。
+    assert_eq!(
+        runner.provider_error(),
+        ProviderError {
+            code: Some("server_overloaded".into()),
+            ..ProviderError::from(ProviderErrorKind::Unavailable)
+        }
+    );
+}
+
 /// 带 JSON 正文的完整 `200 OK` 响应，像网关或不支持流式的服务器发送的那样。
 fn json_ok(body: &serde_json::Value) -> Reply {
     let body = body.to_string();
@@ -539,7 +553,7 @@ fn summary_of_the_first_record(body: &serde_json::Value) -> Reply {
 #[tokio::test]
 async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
     // 经由真实 provider 的带错误码的 HTTP 400。provider 归类的每种状态、错误码与措辞由 zx-ai 的
-    // `openai/failure/kind.rs` 中的单元测试覆盖。
+    // `openai/failure.rs` 中的单元测试覆盖。
     let server = MockServer::start(vec![
         Reply::Status(
             400,
@@ -590,17 +604,13 @@ impl ApiKeySource for RotatingKeys {
 #[tokio::test]
 async fn custom_headers_and_a_dynamic_api_key_reach_every_request() {
     let server = MockServer::start(vec![Reply::text("one"), Reply::text("two")]).await;
-    let (runner, _) = setup_with_provider(
-        &server,
-        OpenAiConfig {
-            headers: vec![("X-Route".into(), "blue".into())],
-            api_key: ApiKey::Dynamic(Arc::new(RotatingKeys {
-                issued: Default::default(),
-                until: 9,
-            })),
-            ..OpenAiConfig::default()
-        },
-    )
+    let (runner, _) = setup_with_http(&server, |http| {
+        http.headers = vec![("X-Route".into(), "blue".into())];
+        http.api_key = ApiKey::Dynamic(Arc::new(RotatingKeys {
+            issued: Default::default(),
+            until: 9,
+        }));
+    })
     .build()
     .await;
 
@@ -634,14 +644,10 @@ async fn a_key_source_that_does_not_answer_fails_the_request_within_the_idle_tim
     let server = MockServer::start(vec![Reply::text("never")]).await;
     let (runner, _) = RunnerSetup {
         retry: fast_retry(3),
-        ..setup_with_provider(
-            &server,
-            OpenAiConfig {
-                api_key: ApiKey::Dynamic(Arc::new(SilentKeys)),
-                idle_timeout: Duration::from_millis(50),
-                ..OpenAiConfig::default()
-            },
-        )
+        ..setup_with_http(&server, |http| {
+            http.api_key = ApiKey::Dynamic(Arc::new(SilentKeys));
+            http.idle_timeout = Duration::from_millis(50);
+        })
     }
     .build()
     .await;
@@ -668,16 +674,12 @@ async fn a_failing_api_key_source_fails_the_request_without_sending_or_retrying(
     let server = MockServer::start(vec![Reply::text("never")]).await;
     let (runner, _) = RunnerSetup {
         retry: fast_retry(3),
-        ..setup_with_provider(
-            &server,
-            OpenAiConfig {
-                api_key: ApiKey::Dynamic(Arc::new(RotatingKeys {
-                    issued: Default::default(),
-                    until: 0,
-                })),
-                ..OpenAiConfig::default()
-            },
-        )
+        ..setup_with_http(&server, |http| {
+            http.api_key = ApiKey::Dynamic(Arc::new(RotatingKeys {
+                issued: Default::default(),
+                until: 0,
+            }));
+        })
     }
     .build()
     .await;

@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
-use zx_ai::http::client::check_proxy;
+use zx_ai::http_client::check_proxy;
 use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
-use super::{CONFIG_FILE, env_value, parsed, read_text};
+use super::{CONFIG_FILE, env_value, read_text};
 use crate::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
 use crate::builtin::mcp::ServerConfig;
 use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig};
@@ -476,7 +476,10 @@ impl RawConfig {
         let mut config = Config {
             home: Some(home.to_path_buf()),
             model,
-            reasoning: parsed("reasoning", reasoning)?,
+            reasoning: reasoning
+                .map(|level| level.parse())
+                .transpose()
+                .map_err(|error: String| anyhow!("reasoning: {error}"))?,
             max_tokens,
             tool_timeout: tool_timeout_secs.map_or(DEFAULT_TOOL_TIMEOUT, Duration::from_secs),
             approval_timeout: approval_timeout_secs.map_or(DEFAULT_APPROVAL_TIMEOUT, Duration::from_secs),

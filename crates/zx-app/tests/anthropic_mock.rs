@@ -14,14 +14,13 @@ use zx_testing::{RunnerSetup, config, fast_retry};
 
 /// 用 key `test-key` 与 `server` 通信的 provider 的设置。
 fn settings(server: &MockServer) -> AnthropicConfig {
-    AnthropicConfig {
-        // 假服务器响应任何路径；provider 会在地址后加上 `/v1/messages`。
-        base_url: server.base_url.trim_end_matches("/v1").to_string(),
-        api_key: "test-key".into(),
-        proxy: Proxy::Direct,
-        idle_timeout: Duration::from_secs(10),
-        ..AnthropicConfig::default()
-    }
+    let mut settings = AnthropicConfig::default();
+    // 假服务器响应任何路径；provider 会在地址后加上 `/v1/messages`。
+    settings.http.base_url = server.base_url.trim_end_matches("/v1").to_string();
+    settings.http.api_key = "test-key".into();
+    settings.http.proxy = Proxy::Direct;
+    settings.http.idle_timeout = Duration::from_secs(10);
+    settings
 }
 
 /// 一个 runner，其 Anthropic provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
@@ -268,6 +267,25 @@ async fn a_stream_that_ends_without_a_stop_reason_broke_off_and_is_tried_again()
     );
     assert_eq!(report.final_text, "whole");
     assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn an_error_event_fails_the_request_as_its_type() {
+    let error = json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
+    let server = MockServer::start(vec![answer(vec![started(), text(0, "partial"), vec![error]])]).await;
+    let (runner, _) = setup(&server).build().await;
+
+    let report = runner.run("check").await;
+
+    assert_eq!(report.outcome, RunOutcome::Failed);
+    assert_eq!(report.final_text, "partial");
+    assert_eq!(
+        runner.provider_error(),
+        ProviderError {
+            code: Some("overloaded_error".into()),
+            ..ProviderError::from(ProviderErrorKind::Unavailable)
+        }
+    );
 }
 
 #[tokio::test]

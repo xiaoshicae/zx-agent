@@ -1,13 +1,15 @@
-//! 失败的响应在状态码之外说明了什么：响应体的摘录，以及它要求的等待，按毫秒、秒或 HTTP
-//! 日期读取（pi: provider-retry.ts）；以及连接的失败与不以流式回应的服务端的失败。状态码、
-//! 错误码或措辞属于哪一种失败，由各 provider 判断。
+//! 服务端报告的失败（[`ErrorReport`]）：错误对象、文字，以及它要求的等待，按毫秒、秒或 HTTP
+//! 日期读取（pi: provider-retry.ts）；以及连接的失败。状态码、错误码或措辞属于哪一种失败，
+//! 由各 provider 判断。
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
+use serde_json::Value;
 use zx_util::text::clip;
+use zx_util::time::duration_ms;
 
-use crate::ProviderErrorKind;
 use crate::provider::Failure;
+use crate::{HttpSettings, ProviderError, ProviderErrorKind};
 
 /// 错误响应体只补充诊断细节；它占用的内存不应取决于服务端。
 const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
@@ -15,14 +17,76 @@ const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 /// 失败消息最多保留服务端文字的多少个字符。
 const MAX_ERROR_EXCERPT_CHARS: usize = 2000;
 
-/// 错误状态为 `status` 的响应所报告的失败的消息，带上取自响应体的 `text`。
-pub fn status_message(status: u16, text: &str) -> String {
-    format!("HTTP {status}: {text}")
+/// 服务端报告的失败：错误状态的响应、成功状态下的 JSON 响应体，或流中的一个事件。
+/// 它属于哪一种失败、错误码是哪个字段，由各 provider 判断。
+pub(crate) struct ErrorReport {
+    /// 响应的错误状态；由成功状态的响应报告时为 `None`。
+    pub(crate) status: Option<u16>,
+    /// 错误对象；错误状态的响应体里没有时为 `Value::Null`。
+    pub(crate) error: Value,
+    /// 错误对象的 `message`，没有时为响应体或对象本身，取其开头部分。
+    pub(crate) text: String,
+    /// 响应要求的等待，单位毫秒。
+    retry_after_ms: Option<u64>,
 }
 
-/// 服务端的错误对象（在响应体或流中）所报告的失败的消息，带上取自它的 `text`。
-pub fn error_object_message(text: &str) -> String {
-    format!("provider error: {text}")
+impl ErrorReport {
+    /// `body`（响应体或流中的一个事件）里的错误对象所报告的失败，没有错误对象时为 `None`。
+    pub(crate) fn in_body(body: &Value) -> Option<Self> {
+        let error = body.get("error").filter(|error| !error.is_null())?.clone();
+        let text = error["message"]
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_string);
+        Some(Self {
+            status: None,
+            text: excerpt(&text),
+            error,
+            retry_after_ms: None,
+        })
+    }
+
+    /// 没有以事件流回应的 `response` 所报告的失败。无法读取的响应体只是少了文字；成功状态的响应体里
+    /// 没有错误对象时，说明服务端不会流式回应，这就是失败本身。
+    pub(crate) async fn read(response: reqwest::Response, settings: &HttpSettings) -> Result<Self, Failure> {
+        let status = response.status();
+        let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());
+        let bytes = diagnostic_body(response, settings).await;
+        let body = String::from_utf8_lossy(&bytes);
+        let report = serde_json::from_slice(&bytes).ok().as_ref().and_then(Self::in_body);
+        if status.is_success() {
+            return report.ok_or_else(|| {
+                Failure::error(
+                    ProviderErrorKind::Protocol,
+                    format!(
+                        "the server answered with JSON instead of an event stream; it may not support streaming: {}",
+                        excerpt(&body)
+                    ),
+                )
+            });
+        }
+        let error = report.map(|report| report.error).unwrap_or_default();
+        Ok(Self {
+            status: Some(status.as_u16()),
+            text: excerpt(error["message"].as_str().unwrap_or(&body)),
+            error,
+            retry_after_ms,
+        })
+    }
+
+    /// 这个报告属于 `kind`、错误码为 `code` 时的失败。
+    pub(crate) fn into_failure(self, kind: ProviderErrorKind, code: Option<String>) -> Failure {
+        let message = match self.status {
+            Some(status) => format!("HTTP {status}: {}", self.text),
+            None => format!("provider error: {}", self.text),
+        };
+        let provider_error = ProviderError {
+            kind,
+            status: self.status,
+            code,
+            retry_after_ms: self.retry_after_ms,
+        };
+        Failure::error(provider_error, message)
+    }
 }
 
 /// 被 `error` 结束的 `operation`（请求或读流）的失败。地址只说明源：它的路径与查询可能含有凭据，
@@ -44,7 +108,7 @@ pub(crate) fn transport_failure(operation: &str, error: reqwest::Error) -> Failu
 /// 服务端是否以 JSON 文档而不是事件流回应：网关可能在成功状态下放一个错误对象，忽略 `stream: true`
 /// 的服务端会以 JSON 发送完整的回答。其他内容类型以及非文本的类型都按流读取，
 /// 这样给流标了奇怪类型的服务端也能继续工作。
-pub fn answers_json(response: &reqwest::Response) -> bool {
+pub(crate) fn answers_json(response: &reqwest::Response) -> bool {
     response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -52,31 +116,16 @@ pub fn answers_json(response: &reqwest::Response) -> bool {
         .is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"))
 }
 
-/// 服务端以不含错误的 JSON 文档 `body` 而不是事件流回应时的失败（[`answers_json`]）。
-pub fn unstreamed_failure(body: &[u8]) -> Failure {
-    Failure::error(
-        ProviderErrorKind::Protocol,
-        format!(
-            "the server answered with JSON instead of an event stream; it may not support streaming: {}",
-            excerpt(&String::from_utf8_lossy(body))
-        ),
-    )
-}
-
 /// 服务端文字的开头部分，用于失败消息。
-pub fn excerpt(text: &str) -> String {
+fn excerpt(text: &str) -> String {
     clip(text.trim(), MAX_ERROR_EXCERPT_CHARS)
 }
 
-/// 只为说明失败而读取的响应体的开头部分，读取限于 `idle_timeout` 与 provider 的
-/// `max_response_bytes` 之内。不能及时读完的响应体只是少了说明，所以按空读取。
-pub async fn diagnostic_body(
-    response: reqwest::Response,
-    idle_timeout: Duration,
-    max_response_bytes: usize,
-) -> Vec<u8> {
-    let read = read_error_body(response, MAX_ERROR_BODY_BYTES.min(max_response_bytes));
-    match tokio::time::timeout(idle_timeout, read).await {
+/// 只为说明失败而读取的响应体的开头部分，读取限于 `settings` 的空闲超时与字节上限之内。
+/// 不能及时读完的响应体只是少了说明，所以按空读取。
+async fn diagnostic_body(response: reqwest::Response, settings: &HttpSettings) -> Vec<u8> {
+    let read = read_error_body(response, MAX_ERROR_BODY_BYTES.min(settings.max_response_bytes));
+    match tokio::time::timeout(settings.idle_timeout, read).await {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) | Err(_) => Vec::new(),
     }
@@ -97,7 +146,7 @@ async fn read_error_body(mut response: reqwest::Response, max_bytes: usize) -> R
 /// 服务端要求的等待，单位毫秒：`retry-after-ms` 以毫秒计；否则 `retry-after` 以秒计（允许小数），
 /// 或为 HTTP 日期（RFC 9110 的 IMF-fixdate，`Sun, 06 Nov 1994 08:49:37 GMT`），从 `now` 算起；
 /// 已过去的日期等待为 0。无法读取的值为 `None`，等待交给本地的退避决定。
-pub fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<u64> {
+fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<u64> {
     let text = |name: &str| {
         headers
             .get(name)
@@ -112,9 +161,8 @@ pub fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> 
     if let Ok(seconds) = value.parse::<f64>() {
         return whole_milliseconds(seconds * 1000.0);
     }
-    let at = http_date_epoch_secs(value)?;
-    let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    Some(at.saturating_sub(now).saturating_mul(1000))
+    let at = httpdate::parse_http_date(value).ok()?;
+    Some(duration_ms(at.duration_since(now).unwrap_or_default()))
 }
 
 /// 有限、非负的 `value` 换算成的整毫秒数。
@@ -125,61 +173,6 @@ pub fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> 
 )]
 fn whole_milliseconds(value: f64) -> Option<u64> {
     (value.is_finite() && value >= 0.0).then(|| value.round() as u64)
-}
-
-/// IMF-fixdate（`Sun, 06 Nov 1994 08:49:37 GMT`）自 Unix 纪元以来的秒数，
-/// 这是服务端必须发送的唯一日期格式（RFC 9110 §5.6.7）；两种过时的格式不读。其中的数字宽度固定，
-/// 年份为四位，这也使下面的运算远不会溢出。
-fn http_date_epoch_secs(text: &str) -> Option<u64> {
-    let mut parts = text.split_ascii_whitespace();
-    let weekday = parts.next()?;
-    let day = fixed_digits(parts.next()?, 2)?;
-    let month = parts.next()?;
-    let year = fixed_digits(parts.next()?, 4)?;
-    let time = parts.next()?;
-    let zone = parts.next()?;
-    if parts.next().is_some() || !weekday.ends_with(',') || zone != "GMT" {
-        return None;
-    }
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .iter()
-    .position(|name| *name == month)?;
-    let month = i64::try_from(month).ok()? + 1;
-    let mut clock = time.split(':').map(|field| fixed_digits(field, 2));
-    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
-    if clock.next().is_some()
-        || !(1..=31).contains(&day)
-        || !(0..24).contains(&hour)
-        || !(0..60).contains(&minute)
-        || !(0..61).contains(&second)
-    {
-        return None;
-    }
-    // 预推公历日期自 1970-01-01 以来的天数，按从 3 月 1 日开始的 400 年周期计算（Howard Hinnant 的
-    // days_from_civil；zx-app 的 `builtin/calendar.rs` 有其逆运算）。
-    let (year_from_march, month_from_march) = if month <= 2 {
-        (year - 1, month + 9)
-    } else {
-        (year, month - 3)
-    };
-    let cycle = year_from_march.div_euclid(400);
-    let year_of_cycle = year_from_march - cycle * 400;
-    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
-    let day_of_cycle = year_of_cycle * 365 + year_of_cycle / 4 - year_of_cycle / 100 + day_of_year;
-    let days = cycle * 146_097 + day_of_cycle - 719_468;
-    u64::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).ok()
-}
-
-/// `text` 以恰好 `width` 个 ASCII 数字写出的数。
-fn fixed_digits(text: &str, width: usize) -> Option<i64> {
-    if text.len() != width {
-        return None;
-    }
-    text.bytes().try_fold(0, |value: i64, byte| {
-        byte.is_ascii_digit().then(|| value * 10 + i64::from(byte - b'0'))
-    })
 }
 
 /// `error` 后接它的各层原因。库自己的消息常常省略原因，例如 "Connection refused"，
@@ -270,7 +263,7 @@ mod tests {
     #[test]
     fn retry_after_hints_are_read_as_milliseconds_seconds_or_a_date() {
         use reqwest::header::{HeaderMap, HeaderValue};
-        let now = UNIX_EPOCH + Duration::from_secs(784_111_777);
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
         let headers = |name: &str, value: &str| {
             let mut headers = HeaderMap::new();
             headers.insert(
@@ -298,41 +291,5 @@ mod tests {
         let mut both = headers("retry-after-ms", "250");
         both.insert("retry-after", HeaderValue::from_static("9"));
         assert_eq!(retry_after_ms(&both, now), Some(250));
-    }
-
-    #[test]
-    fn http_dates_parse_to_epoch_seconds() {
-        assert_eq!(http_date_epoch_secs("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
-        assert_eq!(http_date_epoch_secs("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
-        assert_eq!(
-            http_date_epoch_secs("Tue, 29 Feb 2028 23:59:60 GMT"),
-            Some(1_835_481_600)
-        );
-        for bad in [
-            "Sun, 06 Nov 1994 08:49:37 PST",
-            "Sunday, 06-Nov-94 08:49:37 GMT",
-            "Sun Nov  6 08:49:37 1994",
-            "Sun, 32 Nov 1994 08:49:37 GMT",
-            "Sun, 06 Foo 1994 08:49:37 GMT",
-            "Sun, 06 Nov 1994 24:00:00 GMT",
-            "",
-        ] {
-            assert_eq!(http_date_epoch_secs(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_date_whose_fields_are_not_of_their_fixed_widths_is_unreadable() {
-        for bad in [
-            // 足够遥远的将来，其秒数放不进 i64。
-            "Sun, 06 Nov 99999999999999 08:49:37 GMT",
-            "Sun, 06 Nov 994 08:49:37 GMT",
-            "Sun, 06 Nov +994 08:49:37 GMT",
-            "Sun, 6 Nov 1994 08:49:37 GMT",
-            "Sun, 06 Nov 1994 8:49:37 GMT",
-            "Sun, 06 Nov 1994 08:49:037 GMT",
-        ] {
-            assert_eq!(http_date_epoch_secs(bad), None, "{bad}");
-        }
     }
 }

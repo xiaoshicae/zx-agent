@@ -1,9 +1,6 @@
 //! Server-Sent Events：流中每个事件的 `data` 载荷，增量读取，每个事件有字节上限。
 //! [`SseEvents`](crate::http::stream::SseEvents) 用它读取响应。
 
-/// 一个 SSE 事件默认最多的字节数，含分帧。
-pub const DEFAULT_MAX_SSE_EVENT_BYTES: usize = 1024 * 1024;
-
 /// 每个事件有字节上限的增量解析器。解析出错后丢弃它。
 pub(crate) struct SseParser {
     buffer: Vec<u8>,
@@ -82,7 +79,7 @@ mod tests {
 
     #[test]
     fn splits_events_across_chunks() {
-        let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
+        let mut parser = SseParser::new(1024);
         assert!(parser.push(b"data: {\"a\":").unwrap().is_empty());
         assert_eq!(
             parser.push(b"1}\n\ndata: [DONE]\n\n").unwrap(),
@@ -93,14 +90,14 @@ mod tests {
     #[test]
     fn keeps_multibyte_characters_split_across_chunks() {
         let bytes = "data: 中文\n\n".as_bytes();
-        let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
+        let mut parser = SseParser::new(1024);
         assert!(parser.push(&bytes[..8]).unwrap().is_empty());
         assert_eq!(parser.push(&bytes[8..]).unwrap(), vec!["中文"]);
     }
 
     #[test]
     fn ignores_comments_and_handles_crlf_and_unterminated_tail() {
-        let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
+        let mut parser = SseParser::new(1024);
         assert_eq!(
             parser
                 .push(b": keep-alive\r\ndata: x\r\n\r\ndata: y\r\ndata: {\"cut")
@@ -146,7 +143,7 @@ mod tests {
             at.extend([0, bytes.len()]);
             at.sort_unstable();
             at.dedup();
-            let mut parser = SseParser::new(DEFAULT_MAX_SSE_EVENT_BYTES);
+            let mut parser = SseParser::new(1024);
             let mut events = Vec::new();
             for chunk in at.windows(2) {
                 events.extend(parser.push(&bytes[chunk[0]..chunk[1]]).unwrap());

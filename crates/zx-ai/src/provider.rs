@@ -21,14 +21,10 @@ pub use self::api_key::{ApiKey, ApiKeySource};
 pub use self::convert::{
     EMPTY_TOOL_RESULT, MISSING_TOOL_RESULT, TOOL_IMAGES_OMITTED, USER_IMAGES_OMITTED, api_identifier, with_note,
 };
-pub use self::end::{Answer, Failure, end};
+pub use self::end::{Failure, end};
 pub use self::options::{record_options, recorded_options};
 use crate::request::Request;
 use crate::stream::StreamEvent;
-
-/// 响应因请求被取消（`StopReason::Aborted`）而结束时的错误消息，每个 provider 都这样写；措辞取自
-/// pi。
-pub const ABORTED_MESSAGE: &str = "Request was aborted";
 
 /// 每个响应在生产者等待消费者之前可缓冲的事件数。
 pub(crate) const STREAM_EVENT_BUFFER: usize = 64;

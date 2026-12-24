@@ -3,13 +3,7 @@ use serde_json::json;
 use super::*;
 
 fn apply_all(acc: &mut Accumulator, events: &[Value]) -> Vec<Delta> {
-    events
-        .iter()
-        .flat_map(|event| {
-            acc.apply(event)
-                .unwrap_or_else(|failure| panic!("{failure:?} at {event}"))
-        })
-        .collect()
+    events.iter().flat_map(|event| acc.apply(event)).collect()
 }
 
 fn ended(reason: &str) -> Value {
@@ -26,7 +20,7 @@ fn an_empty_id_or_model_names_nothing() {
             ended("end_turn"),
         ],
     );
-    let message = acc.finish().unwrap();
+    let message = acc.answer();
     assert_eq!((message.response_id, message.response_model), (None, None));
 }
 
@@ -47,7 +41,8 @@ fn text_answer() -> (Vec<Delta>, AssistantMessage) {
             json!({"type": "message_stop"}),
         ],
     );
-    (deltas, acc.finish().unwrap())
+    assert_eq!(acc.outcome().unwrap(), StopReason::Stop);
+    (deltas, acc.answer())
 }
 
 #[test]
@@ -57,7 +52,6 @@ fn a_text_answer_streams_its_deltas() {
         deltas,
         [Delta::Text { text: "Hel".into() }, Delta::Text { text: "lo".into() }]
     );
-    assert_eq!(message.stop_reason, StopReason::Stop);
     assert_eq!(message.text(), "Hello");
 }
 
@@ -102,7 +96,8 @@ fn thinking_then_a_call() -> (Vec<Delta>, AssistantMessage) {
             ended("tool_use"),
         ],
     );
-    (deltas, acc.finish().unwrap())
+    assert_eq!(acc.outcome().unwrap(), StopReason::ToolUse);
+    (deltas, acc.answer())
 }
 
 #[test]
@@ -149,7 +144,6 @@ fn a_tool_call_keeps_its_streamed_arguments() {
             },
         ]
     );
-    assert_eq!(message.stop_reason, StopReason::ToolUse);
     assert_eq!(
         message.content[2..],
         [ContentBlock::ToolCall(ToolCall {
@@ -167,63 +161,59 @@ fn a_server_tools_block_is_not_kept() {
     assert_eq!((deltas.len(), message.content.len()), (4, 3));
 }
 
-/// 以 `reason` 结束、`stop_details` 为 `details` 的响应的消息。
-fn finished(reason: &str, details: &Value) -> AssistantMessage {
+/// 以 `reason` 结束、`stop_details` 为 `details` 的响应的结果。
+fn outcome(reason: &str, details: &Value) -> Result<StopReason, Failure> {
     let mut acc = Accumulator::new("anthropic", "m");
-    acc.apply(&json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_details": details}}))
-        .unwrap_or_else(|failure| panic!("{failure:?}"));
-    acc.finish().unwrap()
+    acc.apply(&json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_details": details}}));
+    acc.outcome()
+}
+
+/// 以 `reason` 结束的响应失败的归类与文字，错误码就是该原因。
+fn failed(reason: &str, details: &Value) -> (ProviderErrorKind, String) {
+    let Err(Failure::Error {
+        provider_error,
+        error_message,
+    }) = outcome(reason, details)
+    else {
+        panic!("{reason} is a failure");
+    };
+    assert_eq!(provider_error.code.as_deref(), Some(reason));
+    (provider_error.kind, error_message)
 }
 
 #[test]
 fn an_answer_cut_off_at_the_output_limit_is_long() {
-    assert_eq!(finished("max_tokens", &Value::Null).stop_reason, StopReason::Length);
+    assert_eq!(outcome("max_tokens", &Value::Null).unwrap(), StopReason::Length);
 }
 
 #[test]
 fn a_paused_turn_ends_the_answer() {
-    assert_eq!(finished("pause_turn", &Value::Null).stop_reason, StopReason::Stop);
+    assert_eq!(outcome("pause_turn", &Value::Null).unwrap(), StopReason::Stop);
 }
 
 #[test]
 fn a_full_context_window_is_an_overflow() {
     // 续写也放不下：能做摘要时对对话做摘要。
-    let full = finished("model_context_window_exceeded", &Value::Null);
-    assert_eq!(full.stop_reason, StopReason::Error);
-    let provider_error = full.provider_error.unwrap();
-    assert_eq!(
-        (provider_error.kind, provider_error.code.as_deref()),
-        (
-            ProviderErrorKind::ContextOverflow,
-            Some("model_context_window_exceeded")
-        )
-    );
+    let (kind, _) = failed("model_context_window_exceeded", &Value::Null);
+    assert_eq!(kind, ProviderErrorKind::ContextOverflow);
 }
 
 #[test]
 fn a_refusal_is_a_failure_of_its_own_kind_with_the_apis_explanation() {
-    let refused = finished(
-        "refusal",
-        &json!({"type": "refusal", "category": "cyber", "explanation": "Declined."}),
-    );
-    assert_eq!(refused.stop_reason, StopReason::Error);
+    let details = json!({"type": "refusal", "category": "cyber", "explanation": "Declined."});
     assert_eq!(
-        refused.error_message.as_deref(),
-        Some("the model refused the request (cyber): Declined.")
-    );
-    let provider_error = refused.provider_error.unwrap();
-    assert_eq!(
-        (provider_error.kind, provider_error.code.as_deref()),
-        (ProviderErrorKind::Refused, Some("refusal"))
+        failed("refusal", &details),
+        (
+            ProviderErrorKind::Refused,
+            "the model refused the request (cyber): Declined.".into()
+        )
     );
 }
 
 #[test]
 fn a_stop_reason_added_to_the_api_since_is_a_refusal() {
     // 不当作成功，因此也不重试。
-    let unknown = finished("sensitive", &Value::Null);
-    assert_eq!(unknown.stop_reason, StopReason::Error);
-    assert_eq!(unknown.provider_error.unwrap().kind, ProviderErrorKind::Refused);
+    assert_eq!(failed("sensitive", &Value::Null).0, ProviderErrorKind::Refused);
 }
 
 /// 一个响应的开头，API 按 `listed` 所述改动了它的请求。
@@ -236,7 +226,7 @@ fn started_with(listed: &Value) -> Value {
 fn transformations(events: &[Value]) -> Vec<InputTransformation> {
     let mut acc = Accumulator::new("anthropic", "m");
     apply_all(&mut acc, events);
-    acc.finish().unwrap().input_transformations
+    acc.answer().input_transformations
 }
 
 fn dropped(path: &str, reason: &str) -> InputTransformation {
@@ -296,23 +286,14 @@ fn cut_off_text() -> Accumulator {
 }
 
 #[test]
-fn a_stream_without_a_stop_reason_does_not_finish() {
-    assert_eq!(
-        cut_off_text().finish().unwrap_err(),
-        "stream ended without a stop_reason"
-    );
+fn a_stream_without_a_stop_reason_broke_off() {
+    let Err(Failure::Error { provider_error, .. }) = cut_off_text().outcome() else {
+        panic!("a stream that says no reason did not finish");
+    };
+    assert_eq!(provider_error.kind, ProviderErrorKind::Transport);
 }
 
 #[test]
 fn a_failed_answer_keeps_what_streamed() {
-    assert_eq!(cut_off_text().message(StopReason::Error).text(), "par");
-}
-
-#[test]
-fn an_error_event_fails_the_response_as_its_type() {
-    let error = json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
-    let Failure::Error { provider_error, .. } = cut_off_text().apply(&error).unwrap_err() else {
-        panic!("an error event fails the response");
-    };
-    assert_eq!(provider_error.kind, ProviderErrorKind::Unavailable);
+    assert_eq!(cut_off_text().answer().text(), "par");
 }

@@ -21,17 +21,17 @@ use tokio_util::sync::CancellationToken;
 
 use self::accumulate::Accumulator;
 use self::config::VERSION_HEADER;
-pub use self::config::{AnthropicConfig, ApiKeyHeader, BodyOptions, DEFAULT_API_VERSION, SystemUpdates};
-use self::failure::{http_failure, json_body_failure};
+pub use self::config::{AnthropicConfig, ApiKeyHeader, BodyOptions, DEFAULT_API_VERSION};
+use self::failure::failure;
 pub use self::request::replay_body;
-use crate::http::client::provider_client;
-use crate::http::failure::answers_json;
+use crate::http::failure::{ErrorReport, answers_json};
 use crate::http::request::{resolve_api_key, send};
 use crate::http::stream::SseEvents;
 use crate::provider::{EventSender, Failure, end, event_channel, send_event};
-use crate::{EventReceiver, Provider, ProviderErrorKind, Request, StreamEvent};
+use crate::{EventReceiver, Provider, Request, StopReason, StreamEvent};
 
 /// Anthropic Messages API 的流式 provider。
+#[derive(Clone)]
 pub struct AnthropicMessages {
     config: AnthropicConfig,
     client: reqwest::Client,
@@ -43,7 +43,7 @@ impl AnthropicMessages {
     pub fn new(config: AnthropicConfig) -> anyhow::Result<Self> {
         config.check()?;
         Ok(Self {
-            client: provider_client(&config.proxy)?,
+            client: config.http.client()?,
             config,
         })
     }
@@ -51,7 +51,7 @@ impl AnthropicMessages {
 
 impl Provider for AnthropicMessages {
     fn name(&self) -> &str {
-        &self.config.provider_name
+        &self.config.http.provider_name
     }
 
     fn provider_options(&self) -> Value {
@@ -60,122 +60,77 @@ impl Provider for AnthropicMessages {
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
         let (tx, rx) = event_channel();
-        let client = self.client.clone();
-        let config = self.config.clone();
+        let provider = self.clone();
         // 不等待：任务随响应结束，即发出最终事件时、接收端被丢弃时或 `cancel` 触发时（`Provider`
         // 的契约）。
-        tokio::spawn(async move { run(client, config, request, cancel, tx).await });
+        tokio::spawn(async move { provider.run(request, cancel, tx).await });
         rx
     }
 }
 
-/// 一个请求：发送它，把流式回答汇入消息，不论发生了什么都以这条消息结束流。
-async fn run(
-    client: reqwest::Client,
-    config: AnthropicConfig,
-    request: Request,
-    cancel: CancellationToken,
-    mut tx: EventSender,
-) {
-    let started = Instant::now();
-    let mut acc = Accumulator::new(&config.provider_name, &request.model);
-    let post = Post {
-        client: &client,
-        config: &config,
-        url: format!("{}/v1/messages", config.base_url.trim_end_matches('/')),
-        body: request::build_body(&request, &config.body, &config.provider_name),
-    };
-
-    let outcome = tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(Failure::Aborted),
-        result = stream_response(&post, &mut acc, &mut tx) => result,
-    };
-    end(outcome, &acc, started, &mut tx).await;
-}
-
-/// 一个准备发送的请求：客户端、provider 的设置、发往哪里以及请求体。
-struct Post<'a> {
-    client: &'a reqwest::Client,
-    config: &'a AnthropicConfig,
-    url: String,
-    body: Value,
-}
-
-/// 发送请求，检查回应，把流式回答汇入 `acc`，并把每个增量经 `tx` 转发。
-async fn stream_response(post: &Post<'_>, acc: &mut Accumulator, tx: &mut EventSender) -> Result<(), Failure> {
-    let config = post.config;
-    let response = send_request(post).await?;
-    if !response.status().is_success() {
-        return Err(http_failure(response, config).await);
-    }
-    if answers_json(&response) {
-        return Err(json_body_failure(response, config).await);
-    }
-    send_event(tx, StreamEvent::Start).await?;
-    read_stream(response, config, acc, tx).await
-}
-
-/// 发送请求，API 版本与 API key 放在各自的头部中，并在空闲超时内等待响应头部。
-async fn send_request(post: &Post<'_>) -> Result<reqwest::Response, Failure> {
-    let config = post.config;
-    let mut request = post.client.post(&post.url).json(&post.body);
-    if !config.names_version() {
-        request = request.header(VERSION_HEADER, DEFAULT_API_VERSION);
-    }
-    for (name, value) in &config.headers {
-        request = request.header(name.as_str(), value.as_str());
-    }
-    if let Some(key) = resolve_api_key(&config.api_key, config.idle_timeout).await? {
-        let value = match config.api_key_header {
-            ApiKeyHeader::XApiKey => key,
-            ApiKeyHeader::Authorization => format!("Bearer {key}"),
+impl AnthropicMessages {
+    /// 一个请求：发送它，把流式回答汇入消息，不论发生了什么都以这条消息结束流。
+    async fn run(self, request: Request, cancel: CancellationToken, mut tx: EventSender) {
+        let started = Instant::now();
+        let mut acc = Accumulator::new(&self.config.http.provider_name, &request.model);
+        let outcome = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(Failure::Aborted),
+            result = self.stream_response(&request, &mut acc, &mut tx) => result,
         };
-        let mut value =
-            reqwest::header::HeaderValue::from_str(&value).expect("`resolve_api_key` gives keys a header can carry");
-        // 不出现在 Debug 输出中，与 `bearer_auth` 对 OpenAI 兼容 provider 的 key 的处理一样。
-        value.set_sensitive(true);
-        request = request.header(config.api_key_header.name(), value);
+        end(outcome, acc.answer(), started, &mut tx).await;
     }
-    send(request, config.idle_timeout).await
-}
 
-/// 把事件流读入 `acc` 并转发每个增量，直到 `message_stop` 或流结束。这是 `openai` 的那个循环，
-/// 换成本 provider 的事件：要共用它就得引入回调。
-async fn read_stream(
-    response: reqwest::Response,
-    config: &AnthropicConfig,
-    acc: &mut Accumulator,
-    tx: &mut EventSender,
-) -> Result<(), Failure> {
-    let mut events = SseEvents::new(
-        response,
-        config.idle_timeout,
-        config.max_response_bytes,
-        config.max_sse_event_bytes,
-    );
-    while let Some(data) = events.next().await? {
-        if handle_data(&data, acc, tx).await? {
-            return Ok(());
+    /// 发送请求，检查回应，把流式回答汇入 `acc` 并把每个增量经 `tx` 转发；得出回答怎样结束。
+    async fn stream_response(
+        &self,
+        request: &Request,
+        acc: &mut Accumulator,
+        tx: &mut EventSender,
+    ) -> Result<StopReason, Failure> {
+        let http = &self.config.http;
+        let response = self.send(request).await?;
+        if !response.status().is_success() || answers_json(&response) {
+            return Err(failure(ErrorReport::read(response, http).await?));
         }
+        let mut events = SseEvents::new(response, http);
+        while let Some(event) = events.next().await? {
+            if let Some(report) = ErrorReport::in_body(&event) {
+                return Err(failure(report));
+            }
+            if let Some(delta) = acc.apply(&event) {
+                send_event(tx, StreamEvent::Delta(delta)).await?;
+            }
+            if event["type"] == "message_stop" {
+                break;
+            }
+        }
+        acc.outcome()
     }
-    Ok(())
-}
 
-/// 应用一个 SSE 载荷。遇到 `message_stop`（响应的结束）或某些同协议服务端用来结尾的 `[DONE]` 时返回
-/// true。
-async fn handle_data(data: &str, acc: &mut Accumulator, tx: &mut EventSender) -> Result<bool, Failure> {
-    let data = data.trim();
-    if data == "[DONE]" {
-        return Ok(true);
+    /// 发送请求，API 版本与 API key 放在各自的头部中，并在空闲超时内等待响应头部。
+    async fn send(&self, request: &Request) -> Result<reqwest::Response, Failure> {
+        let http = &self.config.http;
+        let url = format!("{}/v1/messages", http.base_url.trim_end_matches('/'));
+        let body = request::build_body(request, &self.config.body, &http.provider_name);
+        let mut request = self.client.post(url).json(&body);
+        if !self.config.names_version() {
+            request = request.header(VERSION_HEADER, DEFAULT_API_VERSION);
+        }
+        for (name, value) in &http.headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        if let Some(key) = resolve_api_key(http).await? {
+            let value = match self.config.api_key_header {
+                ApiKeyHeader::XApiKey => key,
+                ApiKeyHeader::Authorization => format!("Bearer {key}"),
+            };
+            let mut value = reqwest::header::HeaderValue::from_str(&value)
+                .expect("`resolve_api_key` gives keys a header can carry");
+            // 不出现在 Debug 输出中，与 `bearer_auth` 对 OpenAI 兼容 provider 的 key 的处理一样。
+            value.set_sensitive(true);
+            request = request.header(self.config.api_key_header.name(), value);
+        }
+        send(request, http.idle_timeout).await
     }
-    if data.is_empty() {
-        return Ok(false);
-    }
-    let event: Value = serde_json::from_str(data)
-        .map_err(|error| Failure::error(ProviderErrorKind::Protocol, format!("invalid stream event: {error}")))?;
-    for delta in acc.apply(&event)? {
-        send_event(tx, StreamEvent::Delta(delta)).await?;
-    }
-    Ok(event["type"] == "message_stop")
 }

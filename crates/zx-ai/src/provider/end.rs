@@ -1,14 +1,17 @@
-//! provider 流的结束：请求为什么没有以完整的回答结束（[`Failure`]），provider
-//! 如何处理已收到的回答（[`Answer`]），以及不论发生了什么 [`end`] 都会发出的唯一一个最终事件。
+//! provider 流的结束：请求为什么没有以完整的回答结束（[`Failure`]），以及不论发生了什么 [`end`]
+//! 都会发出的唯一一个最终事件。
 
 use std::time::Instant;
 
 use zx_util::time::duration_ms;
 
-use super::{ABORTED_MESSAGE, EventSender, send_event};
-use crate::error::{ProviderError, ProviderErrorKind};
+use super::{EventSender, send_event};
+use crate::error::ProviderError;
 use crate::message::{AssistantMessage, StopReason};
 use crate::stream::StreamEvent;
+
+/// 响应因请求被取消而结束时的错误消息，措辞取自 pi。
+const ABORTED_MESSAGE: &str = "Request was aborted";
 
 /// 请求为什么没有以完整的回答结束。
 #[derive(Debug)]
@@ -34,43 +37,33 @@ impl Failure {
     }
 }
 
-/// provider 如何处理到目前为止流式收到的回答。
-pub trait Answer {
-    /// 完整的消息。流没有说明回答如何结束就结束时失败，[`end`] 把这种情况报告为中途断开。
-    fn finish(&self) -> Result<AssistantMessage, String>;
-
-    /// 到目前为止的消息，以 `stop_reason` 结束，不带错误：失败时由 [`end`] 加上错误。
-    fn message(&self, stop_reason: StopReason) -> AssistantMessage;
-}
-
-/// 以 `outcome` 从 `answer` 得出的消息结束 provider 的流，耗时从 `started` 算起：要么是完整的消息，
-/// 要么是到目前为止的回答加上结束它的原因，保留失败前流式收到的内容。消费方已离开时什么也不发送。
-pub async fn end(outcome: Result<(), Failure>, answer: &impl Answer, started: Instant, tx: &mut EventSender) {
-    let mut message = match outcome {
-        // 没有说明回答如何结束就结束的流是中途断开了，例如被网关或代理切断：
-        // 再请求一次可能得到完整的回答（pi: `connection.?closed`）。
-        Ok(()) => answer.finish().unwrap_or_else(|error| AssistantMessage {
-            error_message: Some(error),
-            provider_error: Some(ProviderErrorKind::Transport.into()),
-            ..answer.message(StopReason::Error)
-        }),
-        Err(Failure::Aborted) => AssistantMessage {
-            error_message: Some(ABORTED_MESSAGE.to_string()),
-            ..answer.message(StopReason::Aborted)
-        },
+/// 以 `outcome` 结束 provider 的流：回答停止的原因，或请求为什么失败。`answer` 是到目前为止收到的回答，
+/// 失败时也保留；它的停止原因与错误由这里填写，耗时从 `started` 算起。消费方已离开时什么也不发送。
+pub async fn end(
+    outcome: Result<StopReason, Failure>,
+    mut answer: AssistantMessage,
+    started: Instant,
+    tx: &mut EventSender,
+) {
+    match outcome {
+        Ok(stop_reason) => answer.stop_reason = stop_reason,
+        Err(Failure::Aborted) => {
+            answer.stop_reason = StopReason::Aborted;
+            answer.error_message = Some(ABORTED_MESSAGE.to_string());
+        }
         Err(Failure::Closed) => return,
         Err(Failure::Error {
             provider_error,
             error_message,
-        }) => AssistantMessage {
-            error_message: Some(error_message),
-            provider_error: Some(provider_error),
-            ..answer.message(StopReason::Error)
-        },
-    };
-    message.duration_ms = Some(duration_ms(started.elapsed()));
+        }) => {
+            answer.stop_reason = StopReason::Error;
+            answer.error_message = Some(error_message);
+            answer.provider_error = Some(provider_error);
+        }
+    }
+    answer.duration_ms = Some(duration_ms(started.elapsed()));
     // 消费方关闭后，最终事件就没有人可以报告了。
-    let _ = send_event(tx, StreamEvent::End(Box::new(message))).await;
+    let _ = send_event(tx, StreamEvent::End(Box::new(answer))).await;
 }
 
 #[cfg(test)]
@@ -81,37 +74,14 @@ mod tests {
     use crate::message::ContentBlock;
     use crate::provider::event_channel;
 
-    /// 流式发来了一些文字、却没有说明如何结束的回答。
-    struct Partial;
-
-    impl Answer for Partial {
-        fn finish(&self) -> Result<AssistantMessage, String> {
-            Err("the stream ended without a finish reason".into())
-        }
-
-        fn message(&self, stop_reason: StopReason) -> AssistantMessage {
-            let content = vec![ContentBlock::Text { text: "so far".into() }];
-            AssistantMessage::new("p", "m", stop_reason, content)
-        }
-    }
-
-    /// 以 `outcome` 结束流时发出的事件。
-    async fn ended(outcome: Result<(), Failure>) -> Vec<StreamEvent> {
+    /// 收到 "so far" 之后以 `outcome` 结束流时发出的事件。
+    async fn ended(outcome: Result<StopReason, Failure>) -> Vec<StreamEvent> {
         let (mut tx, rx) = event_channel();
-        end(outcome, &Partial, Instant::now(), &mut tx).await;
+        let content = vec![ContentBlock::Text { text: "so far".into() }];
+        let answer = AssistantMessage::new("p", "m", StopReason::Stop, content);
+        end(outcome, answer, Instant::now(), &mut tx).await;
         drop(tx);
         rx.collect().await
-    }
-
-    #[tokio::test]
-    async fn a_stream_that_never_says_how_the_answer_ended_broke_off() {
-        let events = ended(Ok(())).await;
-        let [StreamEvent::End(message)] = events.as_slice() else {
-            panic!("{events:?}");
-        };
-        assert_eq!(message.stop_reason, StopReason::Error);
-        assert_eq!(message.provider_error, Some(ProviderErrorKind::Transport.into()));
-        assert!(message.duration_ms.is_some());
     }
 
     #[tokio::test]

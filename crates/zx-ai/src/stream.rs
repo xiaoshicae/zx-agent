@@ -28,8 +28,6 @@ pub enum Delta {
 /// 一个流恰好以一个 `End` 结束。
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
-    /// 服务端接受了请求。请求在此之前失败时没有这个事件。
-    Start,
     /// 回答的下一片。
     Delta(Delta),
     /// 响应，不论是什么结束了它：它的 `stop_reason` 说明回答是完成、失败还是被取消。装箱，

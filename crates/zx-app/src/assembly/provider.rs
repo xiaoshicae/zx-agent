@@ -65,8 +65,8 @@ impl ProviderFactory for OpenAi {
 
     fn build(&self, input: ProviderInput<'_>) -> Result<Arc<dyn Provider>> {
         let mut config = openai_config(input.options, input.reasoning)?;
-        config.api_key = input.api_key.into();
-        config.proxy = input.proxy.clone();
+        config.http.api_key = input.api_key.into();
+        config.http.proxy = input.proxy.clone();
         let provider = OpenAiCompatible::new(config).with_context(invalid_settings)?;
         Ok(Arc::new(provider))
     }
@@ -82,8 +82,8 @@ impl ProviderFactory for Anthropic {
 
     fn build(&self, input: ProviderInput<'_>) -> Result<Arc<dyn Provider>> {
         let mut config = anthropic_config(input.options, input.reasoning)?;
-        config.api_key = input.api_key.into();
-        config.proxy = input.proxy.clone();
+        config.http.api_key = input.api_key.into();
+        config.http.proxy = input.proxy.clone();
         let provider = AnthropicMessages::new(config).with_context(invalid_settings)?;
         Ok(Arc::new(provider))
     }

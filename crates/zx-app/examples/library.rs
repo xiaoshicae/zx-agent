@@ -62,11 +62,12 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let api_key = std::env::var("OPENAI_API_KEY").ok();
-    let provider = OpenAiCompatible::new(OpenAiConfig {
-        base_url: std::env::var("ZX_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
-        api_key: api_key.clone().into(),
-        ..OpenAiConfig::default()
-    })?;
+    let mut settings = OpenAiConfig::default();
+    if let Ok(url) = std::env::var("ZX_BASE_URL") {
+        settings.http.base_url = url;
+    }
+    settings.http.api_key = api_key.clone().into();
+    let provider = OpenAiCompatible::new(settings)?;
     let mut config = AgentConfig {
         system_prompt,
         tools: vec![Arc::new(bash), Arc::new(read_file)],

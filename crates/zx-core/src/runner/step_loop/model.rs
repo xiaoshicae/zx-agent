@@ -81,7 +81,6 @@ impl StepLoop<'_, '_> {
                 self.emit(EventKind::MessageStart { role: Role::Assistant }).await;
             }
             match event {
-                StreamEvent::Start => {}
                 StreamEvent::Delta(delta) => self.emit(EventKind::MessageUpdate { delta }).await,
                 StreamEvent::End(message) => return *message,
             }

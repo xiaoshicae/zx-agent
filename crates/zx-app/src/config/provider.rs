@@ -6,14 +6,12 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use zx_ai::Reasoning;
-use zx_ai::anthropic::{AnthropicConfig, ApiKeyHeader};
+use zx_ai::anthropic::AnthropicConfig;
 use zx_ai::openai::OpenAiConfig;
 use zx_ai::retry::RetryPolicy;
-
-use super::parsed;
+use zx_ai::{HttpSettings, Reasoning};
 
 /// 访问 OpenAI 兼容服务的内置 provider；`provider.api` 没有指名其他 provider 时，config.toml
 /// 指的就是它。
@@ -52,14 +50,12 @@ impl ProviderSettings {
     /// `[provider]` 表给出的设置，叠加在默认值之上。
     pub(super) fn from_table(mut table: toml::Table) -> Result<Self> {
         let mut settings = Self::default();
-        if let Some(api) = take_text(&mut table, "api")? {
+        if let Some(api) = take(&mut table, "api")? {
             settings.api = api;
         }
-        settings.api_key = take_text(&mut table, "apiKey")?;
-        if let Some(retries) = table.remove("maxRetries") {
-            settings.retry.max_retries = retries
-                .try_into()
-                .context("provider.maxRetries must be a count of retries")?;
+        settings.api_key = take(&mut table, "apiKey")?;
+        if let Some(retries) = take(&mut table, "maxRetries")? {
+            settings.retry.max_retries = retries;
         }
         settings.options = table;
         Ok(settings)
@@ -77,81 +73,54 @@ impl ProviderSettings {
     }
 }
 
-/// 从 `table` 中取出的 `key` 的文本。
-fn take_text(table: &mut toml::Table, key: &str) -> Result<Option<String>> {
-    match table.remove(key) {
-        None => Ok(None),
-        Some(toml::Value::String(text)) => Ok(Some(text)),
-        Some(_) => anyhow::bail!("provider.{key} must be a string"),
-    }
+/// 从 `table` 中取出的 `key` 的值。
+fn take<T: DeserializeOwned>(table: &mut toml::Table, key: &str) -> Result<Option<T>> {
+    let value = table.remove(key).map(toml::Value::try_into);
+    value.transpose().with_context(|| format!("provider.{key}"))
 }
 
-/// 内置 provider 读取的 `[provider]` 键。两者共用一个类型，因为 serde
-/// 只有在类型列出了所有键时才拒绝未知的键：只属于 OpenAI 兼容 provider 的键，对另一个 provider
-/// 另行拒绝（[`BuiltInKeys::refuse_openai_keys`]）。
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-struct BuiltInKeys {
-    base_url: Option<String>,
-    extra_fields: Map<String, Value>,
-    headers: BTreeMap<String, String>,
-    idle_timeout_secs: Option<u64>,
-    system_updates: Option<String>,
-    reasoning_format: Option<String>,
-    max_tokens_field: Option<String>,
-    fill_missing_reasoning: bool,
-    prompt_cache_key: bool,
-    api_key_header: Option<String>,
-}
-
-impl BuiltInKeys {
-    /// 检查过的 `options` 的键：非空的地址、为正的空闲超时，以及有名字的请求字段与请求头。
-    fn read(options: &toml::Table) -> Result<Self> {
-        let keys: Self = toml::Value::Table(options.clone())
-            .try_into()
-            .context("invalid [provider] settings")?;
-        ensure!(
-            keys.base_url.as_deref().is_none_or(|url| !url.trim().is_empty()),
-            "provider.baseUrl must not be empty"
-        );
-        ensure!(
-            keys.idle_timeout_secs != Some(0),
-            "provider.idleTimeoutSecs must be greater than zero"
-        );
-        ensure!(
-            keys.extra_fields.keys().all(|field| !field.trim().is_empty()),
-            "provider.extraFields: a field has no name"
-        );
-        for name in keys.headers.keys() {
-            ensure!(!name.trim().is_empty(), "provider.headers: a header has no name");
-        }
-        Ok(keys)
+/// 从 `keys` 中取出怎样连接服务的设置，写进 `http`；`key_header` 携带 API key，不能再作为请求头给出。
+fn connect(http: &mut HttpSettings, keys: &mut toml::Table, key_header: &str) -> Result<()> {
+    if let Some(url) = take::<String>(keys, "baseUrl")? {
+        ensure!(!url.trim().is_empty(), "provider.baseUrl must not be empty");
+        http.base_url = url;
     }
-
-    /// 对 provider `api` 拒绝只有 OpenAI 兼容 provider 才读取的键。
-    fn refuse_openai_keys(&self, api: &str) -> Result<()> {
-        for (key, set) in [
-            ("reasoningFormat", self.reasoning_format.is_some()),
-            ("maxTokensField", self.max_tokens_field.is_some()),
-            ("fillMissingReasoning", self.fill_missing_reasoning),
-            ("promptCacheKey", self.prompt_cache_key),
-        ] {
-            ensure!(
-                !set,
-                "provider.{key} is a setting of the {OPENAI} provider, not of {api}"
-            );
-        }
-        Ok(())
+    if let Some(secs) = take(keys, "idleTimeoutSecs")? {
+        ensure!(secs > 0, "provider.idleTimeoutSecs must be greater than zero");
+        http.idle_timeout = Duration::from_secs(secs);
     }
-}
-
-/// 拒绝 `headers` 中名为 `key_header` 的请求头，它携带 API key。
-fn refuse_key_header(headers: &BTreeMap<String, String>, key_header: &str) -> Result<()> {
-    for name in headers.keys() {
+    let headers: BTreeMap<String, String> = take(keys, "headers")?.unwrap_or_default();
+    for name in headers.keys().map(|name| name.trim()) {
+        ensure!(!name.is_empty(), "provider.headers: a header has no name");
         ensure!(
-            !name.trim().eq_ignore_ascii_case(key_header),
+            !name.eq_ignore_ascii_case(key_header),
             "provider.headers: {key_header} comes from the API key (provider.apiKey); it cannot be set as a header"
         );
+    }
+    http.headers = headers.into_iter().collect();
+    Ok(())
+}
+
+/// 取走连接设置之后剩下的 `keys`：provider 自己的请求体设置，它的类型拒绝不认识的键。
+fn body<T: DeserializeOwned>(keys: toml::Table) -> Result<T> {
+    toml::Value::Table(keys)
+        .try_into()
+        // 错误只列出请求体的键，所以说明还有别的。
+        .context("invalid [provider] settings (besides connection keys such as baseUrl)")
+}
+
+/// 检查加进请求体的字段 `fields`：都有名字；推理强度已给出时，没有一个（`overlap`）也由它设置。
+fn check_extra_fields(
+    fields: &Map<String, Value>,
+    overlap: Option<String>,
+    reasoning: Option<Reasoning>,
+) -> Result<()> {
+    ensure!(
+        fields.keys().all(|field| !field.trim().is_empty()),
+        "provider.extraFields: a field has no name"
+    );
+    if let (Some(_), Some(field)) = (reasoning, overlap) {
+        anyhow::bail!("provider.extraFields.{field} conflicts with reasoning, which sets it; use one of them");
     }
     Ok(())
 }
@@ -159,103 +128,33 @@ fn refuse_key_header(headers: &BTreeMap<String, String>, key_header: &str) -> Re
 /// `options` 给出的 OpenAI 兼容 provider 设置，叠加在其默认值之上并经过检查，也对照 `reasoning`
 /// 强度检查；不含 API key，它由装配读取。
 pub(crate) fn openai_config(options: &toml::Table, reasoning: Option<Reasoning>) -> Result<OpenAiConfig> {
-    let BuiltInKeys {
-        base_url,
-        extra_fields,
-        headers,
-        idle_timeout_secs,
-        system_updates,
-        reasoning_format,
-        max_tokens_field,
-        fill_missing_reasoning,
-        prompt_cache_key,
-        api_key_header,
-    } = BuiltInKeys::read(options)?;
-    refuse_key_header(&headers, "Authorization")?;
-    ensure!(
-        api_key_header.is_none(),
-        "provider.apiKeyHeader is a setting of the {ANTHROPIC} provider, not of {OPENAI}"
-    );
+    let mut keys = options.clone();
     let mut config = OpenAiConfig::default();
-    if let Some(url) = base_url {
-        config.base_url = url;
-    }
-    if let Some(updates) = parsed("provider.systemUpdates", system_updates)? {
-        config.body.system_updates = updates;
-    }
-    if let Some(format) = parsed("provider.reasoningFormat", reasoning_format)? {
-        config.body.reasoning_format = format;
-    }
-    if let Some(field) = parsed("provider.maxTokensField", max_tokens_field)? {
-        config.body.max_tokens_field = field;
-    }
-    config.body.fill_missing_reasoning = fill_missing_reasoning;
-    config.body.prompt_cache_key = prompt_cache_key;
-    config.body.extra_fields = extra_fields;
-    config.headers = headers.into_iter().collect();
-    if let Some(secs) = idle_timeout_secs {
-        config.idle_timeout = Duration::from_secs(secs);
-    }
-    if reasoning.is_some()
-        && let Some(field) = config.body.reasoning_overlap()
-    {
-        anyhow::bail!(
-            "provider.extraFields.{field} conflicts with reasoning, which sets it with provider.reasoningFormat {}; use one of them",
-            config.body.reasoning_format
-        );
-    }
+    connect(&mut config.http, &mut keys, "Authorization")?;
+    config.body = body(keys)?;
+    check_extra_fields(&config.body.extra_fields, config.body.reasoning_overlap(), reasoning)?;
     Ok(config)
 }
 
 /// `options` 给出的 Anthropic Messages API provider 设置，叠加在其默认值之上并经过检查，也对照
 /// `reasoning` 强度检查；不含 API key，它由装配读取。
 pub(crate) fn anthropic_config(options: &toml::Table, reasoning: Option<Reasoning>) -> Result<AnthropicConfig> {
-    let keys = BuiltInKeys::read(options)?;
-    keys.refuse_openai_keys(ANTHROPIC)?;
-    let BuiltInKeys {
-        base_url,
-        extra_fields,
-        headers,
-        idle_timeout_secs,
-        system_updates,
-        // 上面已拒绝：只属于 OpenAI 兼容 provider 的键。
-        reasoning_format: _,
-        max_tokens_field: _,
-        fill_missing_reasoning: _,
-        prompt_cache_key: _,
-        api_key_header,
-    } = keys;
-    let api_key_header: ApiKeyHeader = parsed("provider.apiKeyHeader", api_key_header)?.unwrap_or_default();
-    refuse_key_header(&headers, api_key_header.name())?;
+    let mut keys = options.clone();
     let mut config = AnthropicConfig {
-        api_key_header,
+        api_key_header: take(&mut keys, "apiKeyHeader")?.unwrap_or_default(),
         ..AnthropicConfig::default()
     };
-    // 地址、请求字段、请求头与空闲超时的设置方式与 OpenAI 兼容 provider 相同：
-    // 两种配置没有可以共用来设置它们的类型。
-    if let Some(url) = base_url {
-        config.base_url = url;
-    }
-    if let Some(updates) = parsed("provider.systemUpdates", system_updates)? {
-        config.body.system_updates = updates;
-    }
-    config.body.extra_fields = extra_fields;
-    config.headers = headers.into_iter().collect();
-    if let Some(secs) = idle_timeout_secs {
-        config.idle_timeout = Duration::from_secs(secs);
-    }
-    if reasoning.is_some()
-        && let Some(field) = config.body.reasoning_overlap()
-    {
-        anyhow::bail!("provider.extraFields.{field} conflicts with reasoning, which sets it; use one of them");
-    }
+    connect(&mut config.http, &mut keys, config.api_key_header.name())?;
+    config.body = body(keys)?;
+    check_extra_fields(&config.body.extra_fields, config.body.reasoning_overlap(), reasoning)?;
     Ok(config)
 }
 
 #[cfg(test)]
 mod tests {
-    use zx_ai::anthropic;
-    use zx_ai::openai::{MaxTokensField, ReasoningFormat, SystemUpdates};
+    use zx_ai::SystemUpdates;
+    use zx_ai::anthropic::ApiKeyHeader;
+    use zx_ai::openai::{MaxTokensField, ReasoningFormat};
 
     use super::*;
 
@@ -285,10 +184,7 @@ mod tests {
             "{:#}",
             openai_config(&table("apiKeyHeader = 'authorization'"), None).unwrap_err()
         );
-        assert!(
-            error.contains("provider.apiKeyHeader is a setting of the anthropic provider"),
-            "{error}"
-        );
+        assert!(error.contains("unknown field `apiKeyHeader`"), "{error}");
     }
 
     #[test]
@@ -316,14 +212,14 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(config.base_url, "http://localhost:8000/v1");
+        assert_eq!(config.http.base_url, "http://localhost:8000/v1");
         assert_eq!(config.body.system_updates, SystemUpdates::Inline);
         assert_eq!(config.body.reasoning_format, ReasoningFormat::Thinking);
         assert_eq!(config.body.max_tokens_field, MaxTokensField::MaxCompletionTokens);
         assert!(config.body.fill_missing_reasoning && config.body.prompt_cache_key);
         assert_eq!(config.body.extra_fields.get("top_k"), Some(&serde_json::json!(5)));
-        assert_eq!(config.headers, [("X-Route".to_string(), "eu".to_string())]);
-        assert_eq!(config.idle_timeout, Duration::from_secs(15));
+        assert_eq!(config.http.headers, [("X-Route".to_string(), "eu".to_string())]);
+        assert_eq!(config.http.idle_timeout, Duration::from_secs(15));
     }
 
     #[test]
@@ -336,11 +232,11 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(config.base_url, "https://gateway.example/anthropic");
-        assert_eq!(config.body.system_updates, anthropic::SystemUpdates::Inline);
-        assert_eq!(config.idle_timeout, Duration::from_secs(30));
+        assert_eq!(config.http.base_url, "https://gateway.example/anthropic");
+        assert_eq!(config.body.system_updates, SystemUpdates::Inline);
+        assert_eq!(config.http.idle_timeout, Duration::from_secs(30));
         assert!(config.body.extra_fields.contains_key("metadata"));
-        assert_eq!(config.headers, [("anthropic-beta".to_string(), "x".to_string())]);
+        assert_eq!(config.http.headers, [("anthropic-beta".to_string(), "x".to_string())]);
     }
 
     #[test]
@@ -349,12 +245,18 @@ mod tests {
             "{:#}",
             anthropic_config(&table("reasoningFormat = 'thinking'"), None).unwrap_err()
         );
-        assert!(
-            error.contains("provider.reasoningFormat is a setting of the openai provider"),
-            "{error}"
-        );
+        assert!(error.contains("unknown field `reasoningFormat`"), "{error}");
         let error = format!("{:#}", anthropic_config(&table("typo = 1"), None).unwrap_err());
         assert!(error.contains("unknown field `typo`"), "{error}");
+        // 列出的键里没有连接的键，错误另外提到它们。
+        let error = format!(
+            "{:#}",
+            openai_config(&table("base_url = 'http://x'"), None).unwrap_err()
+        );
+        assert!(
+            error.contains("unknown field `base_url`") && error.contains("baseUrl"),
+            "{error}"
+        );
         let error = format!(
             "{:#}",
             anthropic_config(&table("headers = { X-Api-Key = 'k' }"), None).unwrap_err()
@@ -364,7 +266,10 @@ mod tests {
             "{:#}",
             anthropic_config(&table("systemUpdates = 'merge'"), None).unwrap_err()
         );
-        assert!(error.contains("provider.systemUpdates: unknown variant"), "{error}");
+        assert!(
+            error.contains("unknown variant `merge`") && error.contains("in `systemUpdates`"),
+            "{error}"
+        );
         let error = format!(
             "{:#}",
             anthropic_config(&table("apiKeyHeader = 'bearer'"), None).unwrap_err()
