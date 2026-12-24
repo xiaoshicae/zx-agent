@@ -21,7 +21,7 @@ mod session_tools;
 mod stores;
 mod worktrees;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -149,7 +149,6 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     // 平台与追踪导出先于应用启动，应用会再读一次 config.toml。
     let proxy = Config::from_environment()?.proxy;
     let (channels, credentials) = build_channels(&file, &registered, &path, &proxy)?;
-    let names: HashSet<&str> = channels.iter().map(|channel| channel.platform()).collect();
     let ServerSections {
         served_chats,
         approvers,
@@ -158,7 +157,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         daily,
         schedules,
         sessions,
-    } = file.server_sections(&names)?;
+    } = file.server_sections()?;
     let unprompted = Unprompted {
         schedules,
         sources: trigger_sources,
@@ -366,7 +365,7 @@ struct Serving {
 /// 按 `config` 服务，用 `agent` 的会话（存放在 `files` 指定的地方）和 `serving` 给出的内容，
 /// 等轮到本进程时开始，直到收到信号、某个平台失败或失去主的身份；退出码说明是哪一种。
 /// 等待轮到自己期间也响应信号：SIGINT 与 SIGTERM 结束等待，SIGHUP 重读名单。服务端拒绝 `config`
-/// 时，以及无法等待轮到自己（例如连不上数据库）时返回 `Err`。
+/// 时返回 `Err`；等待期间断开数据库与主断开数据库一样，是服务开始后的失败。
 async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, files: Files<'_>) -> Result<u8> {
     let Serving {
         channels,
@@ -387,7 +386,6 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
     let reloading = reload::on_hangup(
         reload::Started {
             path: files.im_toml.to_path_buf(),
-            platforms: names.clone(),
             chats: files.own_chats,
         },
         server.access(),
@@ -405,7 +403,10 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
         }
         // 信号先到了。
         Ok(None) => Ok(EXIT_COMPLETED),
-        Err(error) => Err(error),
+        Err(error) => {
+            eprint_line(&format!("zx-im: {error:#}"));
+            Ok(EXIT_ERROR)
+        }
     };
     #[cfg(unix)]
     if let Some(reloading) = reloading {

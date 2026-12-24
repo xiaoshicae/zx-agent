@@ -5,7 +5,6 @@
 //! 文件新加服务的聊天，若其 `[[chats]]` 条目与生效中的不同，在重启前不进名单。
 //! 文件改了已服务聊天的设置时，该聊天继续按生效中的设置服务。日志会指明这两种情况（[`plan`]）。
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -16,11 +15,10 @@ use super::config_file::{OwnChat, ServerSections, read_file};
 use super::log;
 use crate::{Access, ChatId, UserId};
 
-/// 启动时确定、每次重读都依据的内容：im.toml 在哪里、服务端运行的 `platforms`，以及 `[[chats]]`
-/// 给各聊天的自己的设置，重启前一直生效。
+/// 启动时确定、每次重读都依据的内容：im.toml 在哪里，以及 `[[chats]]` 给各聊天的自己的设置，
+/// 重启前一直生效。
 pub(super) struct Started {
     pub(super) path: PathBuf,
-    pub(super) platforms: Vec<String>,
     pub(super) chats: Vec<OwnChat>,
 }
 
@@ -60,9 +58,8 @@ async fn reload_on(mut hangups: Signal, started: Started, access: Access, cancel
 /// 重读 `started` 的 im.toml，把它规划的名单交给 `access`，否则记录原因；
 /// 日志指明每个自己的设置要等重启的聊天。
 fn reload(started: &Started, access: &Access) {
-    let Started { path, platforms, chats } = started;
-    let names: HashSet<&str> = platforms.iter().map(String::as_str).collect();
-    match read_file(path).and_then(|file| file.server_sections(&names)) {
+    let Started { path, chats } = started;
+    match read_file(path).and_then(|file| file.server_sections()) {
         Ok(sections) => {
             let Plan {
                 served_chats,
@@ -151,11 +148,10 @@ mod tests {
     fn file(chats: &[&str], own: &str) -> ServerSections {
         let listed: Vec<String> = chats.iter().map(|chat| format!("\"slack:{chat}\"")).collect();
         let text = format!(
-            "[access]\nchats = [{}]\napprovers = [\"slack:U1\"]\n[sessions]\ndir = \"d\"\n{own}",
+            "[slack]\n[access]\nchats = [{}]\napprovers = [\"slack:U1\"]\n[sessions]\ndir = \"d\"\n{own}",
             listed.join(", ")
         );
-        let file = ConfigFile::parse(&text).unwrap();
-        file.server_sections(&HashSet::from(["slack"])).unwrap()
+        ConfigFile::parse(&text).unwrap().server_sections().unwrap()
     }
 
     /// 在 slack 上服务 `served`、以 `start` 启动的服务端里，重读 `file` 会做什么。

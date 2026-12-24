@@ -208,7 +208,7 @@ fn tool_result(state: &mut TextState, result: &ToolResultMessage) {
     let label = state
         .labels
         .remove(&result.tool_call_id)
-        .unwrap_or_else(|| result.tool_name.clone());
+        .unwrap_or_else(|| visible(&result.tool_name));
     let style = state.terminal.style();
     let status = if result.is_error {
         style.paint(Tone::Error, "error")

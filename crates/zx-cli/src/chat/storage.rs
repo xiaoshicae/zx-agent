@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use zx_app::{SessionPlace, resolve_cwd};
 use zx_core::transcript::{ListedTranscript, TranscriptList};
+use zx_util::stdio::eprint_line;
 
 use crate::render::visible;
 use crate::session_file;
@@ -109,10 +110,17 @@ pub(super) async fn opening(keeping: Keeping<'_>, cwd: Option<&Path>) -> Result<
     Ok((Storage { place, original }, first))
 }
 
-/// `--resume` 在本工作目录中启动的会话里打开的那个，或没有可恢复会话的原因。
+/// `--resume` 在本工作目录中启动的会话里打开的那个，或没有可恢复会话的原因。读不出的会话不在选择之列，
+/// 有这样的会话时说明：最近的那个可能正在其中。
 async fn resume_target(place: &SessionPlace, cwd: Option<&Path>, resume: Resume<'_>) -> Result<First> {
     let cwd = resolve_cwd(cwd)?;
     let list = place.started_in(&cwd).await?;
+    if !list.unreadable.is_empty() {
+        eprint_line(&format!(
+            "[chat] --resume passes over {} session(s) that cannot be read; `zx-agent sessions` says why",
+            list.unreadable.len()
+        ));
+    }
     let directory = place.location(&cwd).unwrap_or_default();
     match resume {
         Resume::Prefix(id) => {

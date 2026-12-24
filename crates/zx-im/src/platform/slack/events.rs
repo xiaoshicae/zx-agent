@@ -14,7 +14,6 @@ use crate::{
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /// `auth.test` 给出的机器人身份，用来区分它自己发的消息与其他人发的。
-#[derive(Default)]
 pub(super) struct Me {
     /// 它的用户 ID，@ 它时用的就是这个。
     pub(super) user: Option<String>,

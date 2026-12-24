@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use zx_ai::{Proxies, Proxy};
 use zx_core::events::ApprovalResult;
@@ -17,7 +19,7 @@ use zx_im::{
 use zx_testing::WAIT;
 use zx_testing::fake_proxy::FakeProxy;
 use zx_testing::fake_slack::{Answer, BOT_TOKEN, FakeSlack};
-use zx_testing::http::silent_listener;
+use zx_testing::http::{read_request, response, silent_listener};
 
 use self::common::im::{FullBacklog, at, earlier, run_channel, run_channel_with};
 
@@ -872,13 +874,13 @@ async fn a_mention_that_arrives_as_both_events_is_passed_on_once() {
 }
 
 #[tokio::test]
-async fn a_thread_is_read_without_the_messages_of_bots_or_edits() {
+async fn a_thread_is_read_without_the_bots_own_messages_or_edits() {
     let slack = FakeSlack::start().await;
     slack.script(
         "conversations.replies",
         vec![Answer::Json(json!({"ok": true, "messages": [
             {"type": "message", "user": "U1", "text": "root &amp; all", "ts": "8.0", "thread_ts": "8.0"},
-            {"type": "message", "bot_id": "B9", "text": "a bot says", "ts": "8.1"},
+            {"type": "message", "bot_id": "BBOT", "text": "an earlier answer", "ts": "8.1"},
             {"type": "message", "subtype": "channel_join", "user": "U3", "text": "joined", "ts": "8.2"},
             {"type": "message", "user": "U2", "text": "me too", "ts": "8.3"},
         ]}))],
@@ -906,8 +908,8 @@ async fn a_thread_is_read_without_the_messages_of_bots_or_edits() {
 }
 
 #[tokio::test]
-async fn a_thread_is_read_with_what_other_bots_said_once_the_bot_knows_itself() {
-    let mut slack = FakeSlack::start().await;
+async fn a_thread_read_before_the_channel_connects_has_what_other_bots_said() {
+    let slack = FakeSlack::start().await;
     slack.script(
         "conversations.replies",
         vec![Answer::Json(json!({"ok": true, "messages": [
@@ -923,12 +925,11 @@ async fn a_thread_is_read_with_what_other_bots_said_once_the_bot_knows_itself() 
             {"type": "message", "user": "U2", "text": "what is this?", "ts": "8.4"},
         ]}))],
     );
-    let channel = channel(&slack);
-    // 连上之后，通道已经向 Slack 问过自己是谁。
-    let running = run_channel(channel.clone(), WAIT);
-    let _socket = slack.socket().await;
-
-    let read = channel.thread_history(&at("C1", Some("8.0")), 50).await.unwrap();
+    // 服务启动时一边重放上次留下的消息，一边连接，所以历史可能在连接之前读取。
+    let read = channel(&slack)
+        .thread_history(&at("C1", Some("8.0")), 50)
+        .await
+        .unwrap();
 
     assert_eq!(
         read,
@@ -943,6 +944,17 @@ async fn a_thread_is_read_with_what_other_bots_said_once_the_bot_knows_itself() 
             earlier("8.4", "U2", "what is this?", Addressee::Nobody),
         ]
     );
+}
+
+#[tokio::test]
+async fn slack_is_asked_who_the_bot_is_once_for_all_that_needs_it() {
+    let mut slack = FakeSlack::start().await;
+    let channel = channel(&slack);
+    channel.thread_history(&at("C1", Some("8.0")), 50).await.unwrap();
+    let running = run_channel(channel.clone(), WAIT);
+    let _socket = slack.socket().await;
+    channel.chat_history(&mention_at("9.0"), 50).await.unwrap();
+    assert_eq!(slack.calls("auth.test").len(), 1);
     running.stop().await.unwrap();
 }
 
@@ -1248,15 +1260,18 @@ async fn a_sign_in_page_in_place_of_the_file_points_at_the_missing_scope() {
     );
 }
 
+fn report_file() -> Attachment {
+    Attachment {
+        name: "report.md".into(),
+        bytes: b"# Report".to_vec(),
+    }
+}
+
 #[tokio::test]
 async fn a_file_is_uploaded_then_shared_in_its_thread() {
     let slack = FakeSlack::start().await;
-    let file = Attachment {
-        name: "report.md".into(),
-        bytes: b"# Report".to_vec(),
-    };
     channel(&slack)
-        .send_file(&at("C1", Some("1700000001.000100")), &file)
+        .send_file(&at("C1", Some("1700000001.000100")), &report_file())
         .await
         .unwrap();
     let ticket = &slack.calls("files.getUploadURLExternal")[0];
@@ -1285,14 +1300,60 @@ async fn a_file_is_uploaded_then_shared_in_its_thread() {
 async fn a_file_slack_refuses_fails_with_the_refusal_and_is_not_shared() {
     let slack = FakeSlack::start().await;
     slack.script("files.getUploadURLExternal", vec![Answer::Error("missing_scope")]);
-    let file = Attachment {
-        name: "report.md".into(),
-        bytes: b"# Report".to_vec(),
-    };
-    let error = channel(&slack).send_file(&at("C1", None), &file).await.unwrap_err();
+    let error = channel(&slack)
+        .send_file(&at("C1", None), &report_file())
+        .await
+        .unwrap_err();
     assert!(
         error.to_string().contains("files.getUploadURLExternal: missing_scope"),
         "{error}"
     );
     assert!(slack.calls("files.completeUploadExternal").is_empty());
+}
+
+/// 上传的地址本身就授权了上传，而报错会进操作日志和模型看到的工具结果。
+#[tokio::test]
+async fn a_failed_upload_is_reported_without_the_address_that_authorizes_it() {
+    let slack = FakeSlack::start().await;
+    // 没有服务在这个端口上：监听器随即关闭。
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let ticket = json!({"ok": true, "file_id": "F1", "upload_url": format!("http://{closed}/upload/v1/TICKET")});
+    slack.script("files.getUploadURLExternal", vec![Answer::Json(ticket)]);
+    let error = channel(&slack)
+        .send_file(&at("C1", None), &report_file())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("slack file upload"), "{error}");
+    assert!(!error.contains("TICKET"), "{error}");
+}
+
+/// 大文件走慢速链路时，上传比别的调用都久。
+#[tokio::test]
+async fn an_upload_may_take_longer_than_the_other_calls() {
+    let slack = FakeSlack::start().await;
+    let request_timeout = Duration::from_secs(1);
+    let channel = SlackChannel::new(SlackConfig {
+        request_timeout,
+        ..config(&slack)
+    })
+    .unwrap();
+    let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ticket = json!({
+        "ok": true,
+        "file_id": "F1",
+        "upload_url": format!("http://{}/upload/v1/F1", slow.local_addr().unwrap()),
+    });
+    slack.script("files.getUploadURLExternal", vec![Answer::Json(ticket)]);
+    let answer_late = async {
+        let (mut stream, _) = slow.accept().await.unwrap();
+        read_request(&mut stream).await.unwrap();
+        tokio::time::sleep(request_timeout * 3 / 2).await;
+        stream.write_all(response("200 OK", &[], "").as_bytes()).await.unwrap();
+    };
+    let to = at("C1", None);
+    let file = report_file();
+    let (posted, ()) = tokio::join!(channel.send_file(&to, &file), answer_late);
+    posted.unwrap();
+    assert_eq!(slack.calls("files.completeUploadExternal").len(), 1);
 }

@@ -68,9 +68,11 @@ impl Args {
         Ok((args, limit))
     }
 
-    /// 模型给出的 glob（如果有），转成两个程序都接受的形式。
+    /// 模型给出的 glob（如果有），转成两个程序都接受的形式。匹配一切的等于没有给：ripgrep 的
+    /// `--glob` 优先于 `.gitignore`，会带着搜索进入它列出的目录。
     fn glob(&self) -> Option<&str> {
-        self.glob.as_deref().map(glob_of).filter(|glob| !glob.is_empty())
+        let everything = |glob: &str| matches!(glob, "" | "*" | "**" | "**/*");
+        self.glob.as_deref().map(glob_of).filter(|glob| !everything(glob))
     }
 
     /// shell 脚本：装有 ripgrep 时用它，否则用系统的 grep；路径不带 `./`，每行截短，最多 `lines`
@@ -195,9 +197,9 @@ mod tests {
 
     #[test]
     fn version_control_is_excluded_after_the_models_glob() {
-        let (args, _) = Args::parse(&json!({"pattern": "x", "glob": "*"})).unwrap();
+        let (args, _) = Args::parse(&json!({"pattern": "x", "glob": "*.rs"})).unwrap();
         let script = args.script(10).unwrap();
-        let model = script.find("--glob '*'").unwrap();
+        let model = script.find("--glob '*.rs'").unwrap();
         let excluded = script.find("--glob '!.git'").unwrap();
         assert!(model < excluded, "{script}");
     }

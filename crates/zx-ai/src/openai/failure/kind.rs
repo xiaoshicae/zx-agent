@@ -62,27 +62,19 @@ const UNAVAILABLE_TEXT: &[&str] = &[
     "network error",
 ];
 
-/// 错误状态为 `status`、错误码为 `code`、响应体为 `text` 的响应属于哪一种失败。
-/// 请求对模型过长的判断最先：413、表示溢出的错误码，或在状态码没有另作说明时出现的溢出措辞。
-/// 然后是按状态码或错误码判断的凭据、权限或配额被拒；其余由状态码决定。
+/// 错误状态为 `status`、错误码为 `code`、响应体为 `text` 的响应属于哪一种失败。请求对模型过长、
+/// 凭据或配额被拒可以由状态码说明，也可以由错误码说明；其余由状态码决定。状态码说明不了时
+/// （如 400）才看措辞：别的失败与请求的大小无关，不论措辞里提到什么。
 pub(crate) fn of_status(status: u16, code: Option<&str>, text: &str) -> ProviderErrorKind {
-    let by_code = code.and_then(of_code);
-    // 凭据被拒、超时、限频与服务端出错都与请求的大小无关，不论措辞里提到什么。
-    let status_decides = matches!(status, 401 | 403 | 408 | 429 | 500..=599);
-    if status == 413
-        || by_code == Some(ProviderErrorKind::ContextOverflow)
-        || (!status_decides && says_overflow(&text.to_lowercase()))
-    {
-        ProviderErrorKind::ContextOverflow
-    } else if matches!(status, 401 | 403) || by_code == Some(ProviderErrorKind::AccessDenied) {
-        ProviderErrorKind::AccessDenied
-    } else {
-        match status {
-            408 => ProviderErrorKind::Timeout,
-            429 => ProviderErrorKind::RateLimited,
-            500..=599 => ProviderErrorKind::Unavailable,
-            _ => ProviderErrorKind::Other,
-        }
+    use ProviderErrorKind::{AccessDenied, ContextOverflow, Other, RateLimited, Timeout, Unavailable};
+    match (status, code.and_then(of_code)) {
+        (413, _) | (_, Some(ContextOverflow)) => ContextOverflow,
+        (401 | 403, _) | (_, Some(AccessDenied)) => AccessDenied,
+        (408, _) => Timeout,
+        (429, _) => RateLimited,
+        (500..=599, _) => Unavailable,
+        _ if says_overflow(&text.to_lowercase()) => ContextOverflow,
+        _ => Other,
     }
 }
 
@@ -197,6 +189,16 @@ mod tests {
         assert_eq!(of_status(429, None, "slow down"), ProviderErrorKind::RateLimited);
         assert_eq!(of_status(408, None, "slow down"), ProviderErrorKind::Timeout);
         assert_eq!(of_status(401, None, "bad key"), ProviderErrorKind::AccessDenied);
+    }
+
+    #[test]
+    fn an_access_denied_code_wins_over_overflow_wording() {
+        let text = "your plan does not include this context window";
+        assert_eq!(
+            of_status(400, Some("insufficient_quota"), text),
+            ProviderErrorKind::AccessDenied
+        );
+        assert_eq!(of_status(400, None, text), ProviderErrorKind::ContextOverflow);
     }
 
     #[test]

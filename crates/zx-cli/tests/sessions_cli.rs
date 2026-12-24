@@ -213,6 +213,29 @@ async fn resume_and_the_listing_pass_over_a_session_in_which_nothing_was_said() 
 }
 
 #[tokio::test]
+async fn resume_says_that_it_passes_over_a_session_that_cannot_be_read() {
+    let dirs = Dirs::new();
+    let dir = dirs.session_dir();
+    write_session_file(&dir, "aaaa0001", &dirs.cwd(), 1_000, "older");
+    let newest = write_session_file(&dir, "bbbb0002", &dirs.cwd(), 2_000, "newest");
+    let damaged = std::fs::read_to_string(&newest)
+        .unwrap()
+        .replacen("\n", "\nnot json\n", 1);
+    std::fs::write(&newest, damaged).unwrap();
+    let server = MockServer::start(vec![Reply::text("ok")]).await;
+
+    let output = dirs.chat(&server, &["--resume"], "next\n/quit\n").await;
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(server.requests()[0].user_texts(), ["older", "next"]);
+    assert!(
+        stderr(&output).contains("[chat] --resume passes over 1 session(s) that cannot be read"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[tokio::test]
 async fn resume_takes_a_session_id_prefix_that_names_one_session() {
     let dirs = Dirs::new();
     let dir = dirs.session_dir();

@@ -409,3 +409,27 @@ async fn startup_stops_when_an_mcp_server_cannot_be_used() {
     }
     assert!(model.requests().is_empty());
 }
+
+#[tokio::test]
+async fn an_approval_shows_argument_names_with_control_characters_escaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = prom().await;
+    let model = MockServer::start(vec![
+        Reply::tool_call("c1", "prom__range", &json!({"q": "up", "x\u{1b}[1A\u{1b}[2Ky": "z"})),
+        Reply::text("done"),
+    ])
+    .await;
+    let mut child = program("chat", &model, dir.path(), &agent_home(dir.path(), &fake.url, "[]"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"go\n3\n/quit\n").await.unwrap();
+    stdin.shutdown().await.unwrap();
+    drop(stdin);
+    let stderr = stderr(&ended_output(child).await);
+    assert!(stderr.contains("  x\\u{1b}[1A\\u{1b}[2Ky: z"), "{stderr:?}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}

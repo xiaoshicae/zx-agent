@@ -11,13 +11,14 @@ mod api;
 mod connection;
 mod events;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 use zx_ai::Proxy;
 
@@ -171,8 +172,8 @@ pub struct SlackChannel {
     api_base: ApiBase,
     http: reqwest::Client,
     posts: Pacer,
-    /// 机器人是谁，`run` 问过之后才知道：在那之前读取的线程会把所有机器人都排除在外。
-    me: OnceLock<Me>,
+    /// 机器人是谁，由 [`SlackChannel::me`] 给出。
+    me: OnceCell<Me>,
 }
 
 impl SlackChannel {
@@ -184,8 +185,22 @@ impl SlackChannel {
             http: http_client(config.request_timeout, &config.proxy)?,
             posts: Pacer::new(config.post_interval),
             config,
-            me: OnceLock::new(),
+            me: OnceCell::new(),
         })
+    }
+
+    /// 机器人是谁：第一次用到时问 Slack。连接与读历史都可能先用到它：服务启动时一边重放上次留下的消息，
+    /// 一边连接。
+    async fn me(&self) -> Result<&Me, ImError> {
+        let ask = async || {
+            let answer = self.call("auth.test", &self.config.bot_token, &[], None).await?;
+            let id = |field: &str| answer[field].as_str().map(String::from);
+            Ok(Me {
+                user: id("user_id"),
+                bot: id("bot_id"),
+            })
+        };
+        self.me.get_or_try_init(ask).await
     }
 }
 
@@ -197,39 +212,14 @@ impl ImChannel for SlackChannel {
 
     async fn run(&self, inlet: Inlet, cancel: &CancellationToken) -> Result<(), ImError> {
         let mut backoff = Backoff::default();
-        // 靠机器人自己的 ID 区分它的消息；询问的同时也检查了 bot token。
-        let me = loop {
-            let answer = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Ok(()),
-                answer = self.call("auth.test", &self.config.bot_token, &[], None) => answer,
-            };
-            match answer.map_err(ImError::from) {
-                Ok(answer) => {
-                    let id = |field: &str| answer[field].as_str().map(String::from);
-                    break Me {
-                        user: id("user_id"),
-                        bot: id("bot_id"),
-                    };
-                }
-                Err(error @ ImError::Config(_)) => return Err(error),
-                Err(error @ ImError::Transport(_)) => {
-                    report(self.config.on_error.as_ref(), &error);
-                    if !backoff.wait(cancel).await {
-                        return Ok(());
-                    }
-                }
-            }
-        };
-        let me = self.me.get_or_init(|| me);
         loop {
             let connected = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Ok(()),
                 connected = self.connect() => connected?,
             };
-            let socket = match connected {
-                Connection::Open(socket) => socket,
+            let (socket, me) = match connected {
+                Connection::Open(opened) => *opened,
                 Connection::Later(reason) => {
                     report(self.config.on_error.as_ref(), &ImError::Transport(reason));
                     if !backoff.wait(cancel).await {
@@ -238,7 +228,7 @@ impl ImChannel for SlackChannel {
                     continue;
                 }
             };
-            let why = match self.receive(*socket, &inlet, me, cancel).await {
+            let why = match self.receive(socket, &inlet, me, cancel).await {
                 Ended::Cancelled => return Ok(()),
                 // Slack 每隔几小时刷新连接；立即重连。
                 Ended::Closed => None,
@@ -349,8 +339,7 @@ impl ImChannel for SlackChannel {
         let Some(thread) = &at.thread else {
             return Ok(Vec::new());
         };
-        let unknown = Me::default();
-        let me = self.me.get().unwrap_or(&unknown);
+        let me = self.me().await?;
         let mut latest = Vec::new();
         let mut cursor = String::new();
         for page in 0..MAX_HISTORY_PAGES {
@@ -387,8 +376,7 @@ impl ImChannel for SlackChannel {
     /// 条消息。这个方法把线程留给 `conversations.replies`（“To retrieve a message from a thread,
     /// check out conversations.replies”）。
     async fn chat_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
-        let unknown = Me::default();
-        let me = self.me.get().unwrap_or(&unknown);
+        let me = self.me().await?;
         let answer = self.history_page(mention).await?;
         let mut latest = history(&answer, me);
         latest.truncate(limit);

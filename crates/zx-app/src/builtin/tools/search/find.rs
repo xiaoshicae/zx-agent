@@ -58,63 +58,46 @@ impl Args {
         Ok((args, limit))
     }
 
-    /// 在搜索目录中运行的 shell 脚本：装有 `rg --files` 时用它，否则用 `find`，排序，最多
-    /// `limit + 1` 个路径。环境中的 `CDPATH` 会让带相对路径的 `cd` 跳到别处，并打印出跳到了哪里。
+    /// 在搜索目录中运行的 shell 脚本：装有 `rg` 时用它列出文件，否则用 `find`，排序，最多 `limit + 1` 个路径。
+    /// 环境中的 `CDPATH` 会让带相对路径的 `cd` 跳到别处，并打印出跳到了哪里。
     fn script(&self, limit: usize) -> Result<String, String> {
         let directory = quote(search_path(self.path.as_deref()));
-        let glob = glob_of(&self.pattern);
+        let regex = quote(&regex_of(glob_of(&self.pattern))?);
         Ok(format!(
             "unset CDPATH; cd -- {directory} || exit 2; {} | LC_ALL=C sort | {}",
-            choose_engine(&ripgrep(glob), "find", &posix_find(glob)?),
+            choose_engine(&ripgrep(&regex), "find", &posix_find(&regex)),
             first_lines(limit)
         ))
     }
 }
 
-/// 用 `rg --files` 找出 `glob` 匹配的路径。
-fn ripgrep(glob: &str) -> String {
+/// 用 `rg --files` 列出路径匹配 `regex` 的文件。glob 不交给 `--glob`：它的优先级高于 `.gitignore`，
+/// `*` 会因此列出被忽略目录里的一切。
+fn ripgrep(regex: &str) -> String {
     format!(
-        "rg --no-config --files --hidden --color=never --glob {} {}",
-        quote(glob),
+        "rg --no-config --files --hidden --color=never {} | rg --no-config --color=never -e {regex} -",
         ripgrep_excludes()
     )
 }
 
-/// 用 POSIX find 找出 `glob` 匹配的路径，按 ripgrep 的方式打印，不带 `./`。
-fn posix_find(glob: &str) -> Result<String, String> {
-    let globs = alternatives(glob)?;
-    // find 把不含斜杠的模式与文件名匹配。它的 `-path` 会让 `*` 也匹配 `/`，
-    // 所以含斜杠的模式改为事后逐个路径匹配，与管道中的 sed 一样按字节读取。
-    let (test, filter) = if glob.contains('/') {
-        let regexes: Vec<String> = globs.iter().map(|glob| path_regex(glob)).collect();
-        (
-            String::new(),
-            format!(" | LC_ALL=C grep -E {}", quote(&regexes.join("|"))),
-        )
-    } else {
-        (format!("{} ", any_name(&globs)), String::new())
-    };
-    let prune = any_name(&VCS_DIRECTORIES);
-    Ok(format!(
-        "find . {prune} -prune -o {test}-type f -print | {WITHOUT_DOT_SLASH}{filter}"
-    ))
+/// 用 POSIX find 列出路径匹配 `regex` 的文件，按 ripgrep 的方式打印，不带 `./`；与管道中的 sed 一样按字节匹配。
+fn posix_find(regex: &str) -> String {
+    let skipped = VCS_DIRECTORIES.map(|name| format!("-name {name}")).join(" -o ");
+    format!("find . \\( {skipped} \\) -prune -o -type f -print | {WITHOUT_DOT_SLASH} | LC_ALL=C grep -E {regex}")
 }
 
-/// find 的条件：名字匹配 `globs` 中的任一个。
-fn any_name(globs: &[impl AsRef<str>]) -> String {
-    let names: Vec<String> = globs
-        .iter()
-        .map(|glob| format!("-name {}", quote(glob.as_ref())))
-        .collect();
-    format!("\\( {} \\)", names.join(" -o "))
+/// 从搜索目录起、`glob` 所匹配路径的正则表达式，两个程序都接受。花括号展开出太多时返回错误。
+fn regex_of(glob: &str) -> Result<String, String> {
+    let regexes: Vec<String> = alternatives(glob)?.iter().map(|glob| path_regex(glob)).collect();
+    Ok(regexes.join("|"))
 }
 
-/// 从搜索目录起、`glob` 按 ripgrep 的方式所匹配路径的扩展正则表达式：`*` 与 `?` 不跨出一个名字，
+/// 没有花括号的 `glob` 的正则表达式：不含斜杠时匹配任意层的文件名，开头的斜杠指搜索目录；`*` 与 `?` 不跨出一个名字，
 /// 方括号表达式匹配集合中的一个字符（`[!…]` 匹配集合外的），[`ANY_DEPTH`] 表示任意层目录，末尾的
 /// [`EVERYTHING_BELOW`] 表示其下的一切，`\` 让下一个字符按字面处理。
 fn path_regex(glob: &str) -> String {
-    let mut regex = String::from("^");
-    let mut rest = glob;
+    let mut regex = String::from(if glob.contains('/') { "^" } else { "^(.*/)?" });
+    let mut rest = glob.trim_start_matches('/');
     // `rest` 是否位于一个名字的开头：glob 的开头以及 `/` 之后。
     let mut name_starts = true;
     while let Some(next) = rest.chars().next() {
@@ -173,7 +156,8 @@ impl Tool for FindTool {
             description: format!(
                 "Find files by glob, such as '*.rs', '**/*.json' or 'src/**/*.spec.ts'; returns paths relative to the \
                  searched directory, sorted. A pattern without '/' matches file names at any depth. Respects .gitignore \
-                 when ripgrep is installed. Shows at most {DEFAULT_LIMIT} paths by default. Read-only."
+                 when ripgrep is installed; to look inside an ignored directory, give it as path. Shows at most \
+                 {DEFAULT_LIMIT} paths by default. Read-only."
             ),
             parameters: json!({
                 "type": "object",
@@ -227,15 +211,14 @@ mod tests {
             let (args, _) = Args::parse(&json!({"pattern": pattern})).unwrap();
             args.script(10).unwrap()
         };
-        assert!(script("*.rs").contains("-name '*.rs'"));
+        assert!(script("*.rs").contains(r"grep -E '^(.*/)?[^/]*\.rs$'"));
         assert!(script("src/**/*.ts").contains(r"grep -E '^src/(.*/)?[^/]*\.ts$'"));
     }
 
     #[test]
-    fn a_glob_that_starts_at_the_search_directory_reaches_both_programs_without_the_dot() {
+    fn a_glob_that_starts_at_the_search_directory_is_matched_without_the_dot() {
         let (args, _) = Args::parse(&json!({"pattern": "./a/*.txt"})).unwrap();
         let script = args.script(10).unwrap();
-        assert!(script.contains("--glob 'a/*.txt'"), "{script}");
         assert!(script.contains(r"grep -E '^a/[^/]*\.txt$'"), "{script}");
     }
 
@@ -254,7 +237,10 @@ mod tests {
             std::fs::write(path, "").unwrap();
         }
         let output = std::process::Command::new("sh")
-            .args(["-c", &format!("{} | LC_ALL=C sort", posix_find(glob).unwrap())])
+            .args([
+                "-c",
+                &format!("{} | LC_ALL=C sort", posix_find(&quote(&regex_of(glob).unwrap()))),
+            ])
             .current_dir(dir.path())
             .output()
             .unwrap();
@@ -315,15 +301,6 @@ mod tests {
             ["src/a.ts", "tests/d.ts"]
         );
         assert_eq!(found_by_find(&files, "src/{*.tsx,x/*.js}"), ["src/b.tsx", "src/x/c.js"]);
-    }
-
-    #[test]
-    fn version_control_is_excluded_after_the_models_glob() {
-        let (args, _) = Args::parse(&json!({"pattern": "*"})).unwrap();
-        let script = args.script(10).unwrap();
-        let model = script.find("--glob '*'").unwrap();
-        let excluded = script.find("--glob '!.git'").unwrap();
-        assert!(model < excluded, "{script}");
     }
 
     #[test]

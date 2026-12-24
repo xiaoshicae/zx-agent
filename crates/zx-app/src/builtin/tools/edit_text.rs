@@ -135,7 +135,7 @@ pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<Stri
     } else {
         content
     };
-    let replacements = locate(&edits, &tolerant_old, base, &tolerant_content, path)?;
+    let replacements = locate(&edits, &tolerant_old, base, path)?;
     check_overlaps(&replacements, path)?;
     let changed = replace_touched_lines(text, base, &replacements);
     if changed == text {
@@ -147,12 +147,11 @@ pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<Stri
 }
 
 /// `edits` 中每一个在 `base` 中匹配的位置，按位置排序；`tolerant_old` 存放每个 oldText 的宽松形式。
-/// 错误指出没有找到的编辑，或在内容的宽松形式中找到不止一次的编辑。
+/// 错误指出没有找到的编辑，或找到不止一次的编辑。
 fn locate<'a>(
     edits: &'a [Edit],
     tolerant_old: &[String],
     base: &str,
-    tolerant_content: &str,
     path: &str,
 ) -> Result<Vec<Replacement<'a>>, String> {
     let total = edits.len();
@@ -164,7 +163,7 @@ fn locate<'a>(
                 which(index, total, "the text")
             ));
         };
-        let occurrences = occurrences(tolerant_content, tolerant_old);
+        let occurrences = occurrences(base, &base[start..start + len]);
         if occurrences > 1 {
             return Err(format!(
                 "found {occurrences} occurrences of {} in {path}; oldText must be unique, so include more of the surrounding text",
@@ -475,6 +474,24 @@ mod tests {
         Edit {
             old_text: old.into(),
             new_text: new.into(),
+        }
+    }
+
+    #[test]
+    fn an_exact_match_is_unique_even_when_other_text_only_resembles_it() {
+        for (text, edit, expected) in [
+            (
+                "x = 'a'\ny = \u{2018}a\u{2019}\n",
+                edit("'a'", "'b'"),
+                "x = 'b'\ny = \u{2018}a\u{2019}\n",
+            ),
+            (
+                "let foo = 1;\nlet foobar = 2;\n",
+                edit("foo ", "bar "),
+                "let bar = 1;\nlet foobar = 2;\n",
+            ),
+        ] {
+            assert_eq!(apply_edits(text, &[edit], "f").unwrap(), expected);
         }
     }
 

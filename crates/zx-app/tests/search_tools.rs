@@ -245,6 +245,58 @@ async fn find_includes_dotfiles_skips_version_control_and_shows_at_most_the_limi
     assert!(!missing.is_empty());
 }
 
+/// 一个 git 仓库，`.gitignore` 列出了它的构建目录与日志；每个文件的内容都是一行 `hello`。
+fn project_with_ignored_files() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status();
+    assert!(git.unwrap().success());
+    std::fs::write(dir.path().join(".gitignore"), "/target/\n*.log\n").unwrap();
+    for file in ["src/main.rs", "target/debug/built.rs", "run.log"] {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "hello\n").unwrap();
+    }
+    dir
+}
+
+/// 没有 ripgrep 时不应用 `.gitignore`，结果里会这样说明。
+#[tokio::test]
+async fn find_leaves_out_what_gitignore_lists_whatever_the_glob() {
+    let dir = project_with_ignored_files();
+    for (glob, expected) in [
+        ("*", [".gitignore", "src/main.rs"].as_slice()),
+        ("**/*", [".gitignore", "src/main.rs"].as_slice()),
+        ("*.log", ["No files found."].as_slice()),
+        ("target/**", ["No files found."].as_slice()),
+    ] {
+        let found = find(dir.path(), json!({"pattern": glob})).await.unwrap();
+        if found.details.as_ref().is_some_and(|details| details["engine"] == "rg") {
+            assert_eq!(lines(&found), expected, "{glob}");
+        }
+    }
+    let inside = find(dir.path(), json!({"pattern": "*", "path": "target"}))
+        .await
+        .unwrap();
+    assert_eq!(lines(&inside), ["debug/built.rs"]);
+}
+
+/// 没有 ripgrep 时不应用 `.gitignore`，结果里会这样说明。
+#[tokio::test]
+async fn grep_with_a_glob_for_everything_leaves_out_what_gitignore_lists() {
+    let dir = project_with_ignored_files();
+    for glob in ["*", "**", "**/*"] {
+        let found = grep(dir.path(), json!({"pattern": "hello", "glob": glob}))
+            .await
+            .unwrap();
+        if found.details.as_ref().is_some_and(|details| details["engine"] == "rg") {
+            assert_eq!(lines(&found), ["src/main.rs:1:hello"], "{glob}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn ls_lists_entries_with_directories_marked() {
     let dir = project();

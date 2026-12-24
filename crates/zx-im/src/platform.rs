@@ -112,6 +112,8 @@ const UNSAID_RATE_LIMIT_WAIT: Duration = Duration::from_secs(1);
 /// 每次平台调用与打开连接的时限，除非通道的设置另有规定：足以等到慢的回应，又足够短，
 /// 使不再响应的平台很快被重试。
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// 发送一个文件的时限，上传的请求以它代替通道的请求时限：大文件走慢速链路的情况。
+pub(crate) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// 平台投递事件所用的连接：WebSocket，`wss://` 时带 TLS。
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
