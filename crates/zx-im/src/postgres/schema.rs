@@ -12,9 +12,18 @@ const VERSION: i32 = 4;
 const MAKING: i64 = 0x7a78_2d69_6d01;
 
 /// 版本 4 的表，以及写入要用的函数。JSON 文本按程序写入的原样保存；时间为自 Unix 纪元以来的毫秒数。
+/// 各项的说明写在这里而不是 SQL 里：编码不是 UTF-8 的库会拒绝带中文的语句。
+///
+/// - `zx_im_leader`：谁为主，只有一行。`term` 是任期，每次有副本成为主时提高；`lock_key` 是本部署的
+///   各副本争用的 advisory lock 的 key。
+/// - `zx_im_sessions`：`header` 是头部的 JSON；`cwd` 与 `labels` 取自头部，供按它们列出会话。
+/// - `zx_im_records`：`record` 是会话文件里的一行；每个 `seq` 只有一条，第二个写入者的追加因此失败。
+/// - `zx_im_backlog`：`record` 是服务为消息保存的内容，处理完后清空；`completed_ms` 在处理完之前为 NULL。
+/// - `zx_im_statuses`：`thread` 在私聊里为 NULL。
+/// - `zx_im_usage`：`day` 是自 1970-01-01 起的天数（UTC）。
+/// - `zx_im_fence`：存储的每次写入都用它检查：在任期 `expected` 内返回 true，另一个任期开始之后报错。
+///   它持有任期所在的行直到写入的事务结束，所以成为主的副本要等那次写入之后才提高任期。
 const TABLES: &str = "
--- Who leads: the term of the replica that leads, raised as each takes the lead, and the key of
--- the advisory lock that the replicas of this deployment contend for. One row.
 CREATE TABLE zx_im_leader (
     one BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (one),
     term BIGINT NOT NULL,
@@ -22,27 +31,21 @@ CREATE TABLE zx_im_leader (
 );
 CREATE TABLE zx_im_sessions (
     id TEXT PRIMARY KEY,
-    -- The header, as JSON.
     header TEXT NOT NULL,
-    -- The header's, for the listings that ask for them.
     cwd TEXT NOT NULL,
     labels JSONB NOT NULL
 );
 CREATE TABLE zx_im_records (
     session_id TEXT NOT NULL REFERENCES zx_im_sessions (id),
     seq BIGINT NOT NULL,
-    -- The record, as JSON: a line of a session file.
     record TEXT NOT NULL,
-    -- One record per seq: a second writer's append fails.
     PRIMARY KEY (session_id, seq)
 );
 CREATE TABLE zx_im_backlog (
     platform TEXT NOT NULL,
     chat TEXT NOT NULL,
     message TEXT NOT NULL,
-    -- What the server keeps of the message; emptied once it is handled.
     record TEXT NOT NULL,
-    -- NULL while the message is pending.
     completed_ms BIGINT,
     kept_order BIGSERIAL,
     PRIMARY KEY (platform, chat, message)
@@ -51,14 +54,12 @@ CREATE INDEX zx_im_backlog_completed ON zx_im_backlog (completed_ms);
 CREATE TABLE zx_im_statuses (
     platform TEXT NOT NULL,
     chat TEXT NOT NULL,
-    -- NULL for a direct chat.
     thread TEXT,
     message TEXT NOT NULL,
     kept_order BIGSERIAL,
     PRIMARY KEY (platform, chat, message)
 );
 CREATE TABLE zx_im_usage (
-    -- Days since 1970-01-01, UTC.
     day BIGINT NOT NULL,
     platform TEXT NOT NULL,
     chat TEXT NOT NULL,
@@ -66,9 +67,6 @@ CREATE TABLE zx_im_usage (
     cost DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (day, platform, chat)
 );
--- What each write of the stores checks: true in the term `expected`, and an error once another
--- term has begun. It holds the row of the term until the write's transaction ends, so a replica
--- that takes the lead raises the term only after that write.
 CREATE FUNCTION zx_im_fence(expected BIGINT) RETURNS BOOLEAN LANGUAGE plpgsql AS $fence$
 BEGIN
     PERFORM 1 FROM zx_im_leader WHERE term = expected FOR SHARE;
