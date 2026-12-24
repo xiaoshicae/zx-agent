@@ -129,3 +129,39 @@ async fn a_chat_that_used_up_its_day_leaves_the_other_chats_their_work() {
     h.answered(&thread("m1"), "in the group").await;
     h.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_session_made_only_for_what_was_heard_starts_with_the_thread_too() {
+    // 线程 a 的两次请求用完当天的用量；线程 b 的第一次 @ 在等它的名额。
+    let mut setup = answering(vec![echo_call(), FauxStep::text("a done")]);
+    setup.config.max_running = NonZeroUsize::MIN;
+    setup.config.daily = tokens(2 * ONE_ANSWER);
+    setup.history = vec![Said {
+        id: MessageId("b".into()),
+        sender: UserId(OTHER.into()),
+        text: "the deploy failed".into(),
+        addressee: Addressee::Nobody,
+    }];
+    let mut h = start(setup);
+    h.say("a", None, "task a").await;
+    let status = h.posted(&thread("a"), text(&h.replies.working)).await;
+    let (id, card) = h.card(&thread("a")).await;
+    h.say("b1", Some("b"), "why?").await;
+    h.posted(&thread("b"), text(&h.replies.queued)).await;
+    h.say_as(OTHER, "b2", "b", Addressee::Nobody, "fixed it").await;
+
+    h.click("a", APPROVER, &id, Choice::AllowOnce).await;
+    h.closed(&card, id, Some(APPROVER), ApprovalResult::AllowOnce).await;
+    h.posted(&thread("a"), text("a done")).await;
+    h.updated(&status, text(&h.replies.answer_below)).await;
+    h.posted(&thread("b"), text(&h.replies.daily_limit)).await;
+
+    let sessions = h.sessions.clone();
+    h.stop().await.unwrap();
+    let made = sessions.of(&key("b")).await.unwrap().remove(0);
+    let stored = Transcript::snapshot(sessions.store.read(&made).await.unwrap()).unwrap();
+    assert_eq!(
+        summarize(&stored.messages()),
+        ["user:U-other: the deploy failed", "user:U-other: fixed it"]
+    );
+}

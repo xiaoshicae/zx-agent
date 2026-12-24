@@ -51,7 +51,7 @@ use super::peers::Asker;
 use super::received::Receipt;
 use super::talk::Asked;
 use super::{ApprovalRecord, ServerEvent, SessionKey};
-use crate::{ApprovalId, Choice, Received, UserId};
+use crate::{ApprovalId, Choice, MessageRef, Received, UserId};
 
 /// 等待 worker 处理的运行更新；满了时运行等着。
 const UPDATE_CAPACITY: usize = 16;
@@ -317,6 +317,8 @@ impl Worker {
     /// 除非 `open` 已持有会话，否则打开会话，把听到的内容写进去，再在其中运行等着的提问；
     /// 没有提问，或当天用量已用完时，名额只用于记录，随即释放。
     async fn open_and_start(&mut self, open: Option<Opened>, slot: OwnedSemaphorePermit) {
+        // 新建的会话从这次 @ 之前说过的内容开始，提问接着被丢弃时也一样。
+        let mention = self.asked.first().and_then(|asked| asked.message.clone());
         // 当天用量用完后，提问被丢弃，与 `/cancel` 之后一样；听到的内容仍会写入。
         if !self.asked.is_empty() && self.out.daily_limit_refuses().await {
             self.asked.clear();
@@ -325,7 +327,7 @@ impl Worker {
                 return;
             }
         }
-        let open = match self.opened(open).await {
+        let open = match self.opened(open, mention.as_ref()).await {
             Ok(open) => open,
             Err(OpenFailure::Stopped) => return,
             // 没有人提问，所以只告诉运维人员。
@@ -350,18 +352,16 @@ impl Worker {
         self.start(open, slot, run, asker).await;
     }
 
-    /// 写入了听到的内容的对话会话；若 `open` 仍持有它则不重新打开。打开要等多久，取决于它等的东西：
+    /// 写入了听到的内容的对话会话；若 `open` 仍持有它则不重新打开。`mention` 是在等回答的 @，
+    /// 新建的会话从它之前说过的内容开始。打开要等多久，取决于它等的东西：
     /// 平台的调用（每次都有上限）与会话的设置。
-    async fn opened(&mut self, open: Option<Opened>) -> Result<Opened, OpenFailure> {
+    async fn opened(&mut self, open: Option<Opened>, mention: Option<&MessageRef>) -> Result<Opened, OpenFailure> {
         let open = match open.filter(Opened::still_open) {
             Some(open) => open,
-            None => {
-                let mention = self.asked.first().and_then(|asked| asked.message.clone());
-                tokio::select! {
-                    () = self.out.shared.stop.cancelled() => return Err(OpenFailure::Stopped),
-                    opened = self.out.open(mention.as_ref()) => opened.map_err(OpenFailure::Failed)?,
-                }
-            }
+            None => tokio::select! {
+                () = self.out.shared.stop.cancelled() => return Err(OpenFailure::Stopped),
+                opened = self.out.open(mention) => opened.map_err(OpenFailure::Failed)?,
+            },
         };
         self.record_in(&open.session).await;
         Ok(open)

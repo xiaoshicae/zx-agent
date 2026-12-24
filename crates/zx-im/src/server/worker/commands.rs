@@ -108,7 +108,7 @@ impl Worker {
             self.out.post(self.out.replies().busy.clone()).await;
             return;
         };
-        let open = match self.opened(open).await {
+        let open = match self.opened(open, None).await {
             Ok(open) => open,
             Err(OpenFailure::Stopped) => return,
             Err(OpenFailure::Failed(error)) => return self.out.cannot_open(&error).await,
