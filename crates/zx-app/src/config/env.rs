@@ -59,38 +59,44 @@ pub(crate) fn expand(text: &str) -> Result<Expanded, Unexpandable> {
     expand_with(text, |name| std::env::var(name).ok())
 }
 
-/// [`expand`]，由 `lookup` 给出变量的值：未设置时为 `None`，已设置但为空时为空字符串。
-fn expand_with(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<Expanded, Unexpandable> {
-    let mut expanded = Expanded {
-        value: String::with_capacity(text.len()),
-        variables: Vec::new(),
-    };
-    for part in parts(text)? {
-        match part {
-            Part::Text(text) => expanded.value.push_str(text),
-            Part::Variable(name, fallback) => {
-                expanded.value.push_str(&fallback.replacing(name, lookup(name))?);
-                if !expanded.variables.iter().any(|known| known == name) {
-                    expanded.variables.push(name.to_string());
-                }
-            }
-        }
+/// [`expand`]，但某个变量既没有值也没有默认值时，整个值为空而不是失败；引用的变量照样全部列出。
+pub(crate) fn expand_optional(text: &str) -> Result<Expanded, Unexpandable> {
+    match expand(text) {
+        Err(Unexpandable::Unset(_)) => Ok(Expanded {
+            value: String::new(),
+            variables: variables(&parts(text)?),
+        }),
+        expanded => expanded,
     }
-    Ok(expanded)
 }
 
-/// `text` 引用的变量，按书写顺序，每个一次，不论是否已设置、是否有默认值。占位符写法不合法或出现
-/// `$NAME` 时失败。
-pub(crate) fn variables(text: &str) -> Result<Vec<String>, Unexpandable> {
+/// [`expand`]，由 `lookup` 给出变量的值：未设置时为 `None`，已设置但为空时为空字符串。
+fn expand_with(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<Expanded, Unexpandable> {
+    let parts = parts(text)?;
+    let mut value = String::with_capacity(text.len());
+    for part in &parts {
+        match part {
+            Part::Text(text) => value.push_str(text),
+            Part::Variable(name, fallback) => value.push_str(&fallback.replacing(name, lookup(name))?),
+        }
+    }
+    Ok(Expanded {
+        value,
+        variables: variables(&parts),
+    })
+}
+
+/// `parts` 引用的变量，按书写顺序，每个一次。
+fn variables(parts: &[Part<'_>]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for part in parts(text)? {
+    for part in parts {
         if let Part::Variable(name, _) = part
             && !names.iter().any(|known| known == name)
         {
-            names.push(name.to_string());
+            names.push((*name).to_string());
         }
     }
-    Ok(names)
+    names
 }
 
 /// 值的一个片段：原样的文本，或变量所占的位置。
@@ -119,14 +125,6 @@ impl Fallback<'_> {
             (_, Self::Required) => Err(Unexpandable::Unset(name.to_string())),
         }
     }
-
-    /// 默认值；没有时为空。
-    fn default(&self) -> &str {
-        match self {
-            Self::Required => "",
-            Self::IfUnsetOrEmpty(default) | Self::IfUnset(default) => default,
-        }
-    }
 }
 
 /// `text` 的各个片段，`$$` 表示一个 `$`。变量名前的 `$` 被拒绝。
@@ -149,7 +147,7 @@ fn parts(text: &str) -> Result<Vec<Part<'_>>, Unexpandable> {
                 placeholder(within).ok_or_else(|| Unexpandable::Malformed(format!("${{{within}}}")))?;
             parts.push(Part::Variable(name, fallback));
             rest = &inside[end + 1..];
-        } else if let Some(name) = unbraced_name(after) {
+        } else if let Some((name, _)) = leading_name(after) {
             return Err(Unexpandable::Unbraced(name.to_string()));
         } else {
             parts.push(Part::Text("$"));
@@ -162,11 +160,11 @@ fn parts(text: &str) -> Result<Vec<Part<'_>>, Unexpandable> {
 
 /// 占位符 `${within}` 的变量与默认值（如果它是占位符）。
 fn placeholder(within: &str) -> Option<(&str, Fallback<'_>)> {
-    let name_end = within
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-        // 只有变量名。
-        .unwrap_or(within.len());
-    let (name, rest) = within.split_at(name_end);
+    let (name, rest) = leading_name(within)?;
+    // 默认值中的 `$` 看起来像其中的占位符，而它并不会展开。
+    if rest.contains('$') {
+        return None;
+    }
     let fallback = if rest.is_empty() {
         Fallback::Required
     } else if let Some(default) = rest.strip_prefix(":-") {
@@ -174,30 +172,17 @@ fn placeholder(within: &str) -> Option<(&str, Fallback<'_>)> {
     } else {
         Fallback::IfUnset(rest.strip_prefix('-')?)
     };
-    // 默认值中的 `$` 看起来像其中的占位符，而它并不会展开。
-    (is_name(name) && !fallback.default().contains('$')).then_some((name, fallback))
+    Some((name, fallback))
 }
 
-/// `after`（`$` 之后的内容）开头的变量名，与 shell 读取 `$NAME` 的方式相同：一个字母或 `_`，
+/// `text` 开头的变量名与其后的文本，与 shell 读取 `$NAME` 的方式相同：一个字母或 `_`，
 /// 之后是字母、数字与 `_`。
-fn unbraced_name(after: &str) -> Option<&str> {
-    let first = after.chars().next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return None;
-    }
-    let end = after
+fn leading_name(text: &str) -> Option<(&str, &str)> {
+    let end = text
         .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
-        .unwrap_or(after.len());
-    Some(&after[..end])
-}
-
-/// `name` 在这里能否作为环境变量名：由字母、数字与 `_` 组成，不以数字开头。
-fn is_name(name: &str) -> bool {
-    let mut characters = name.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+        .unwrap_or(text.len());
+    let (name, rest) = text.split_at(end);
+    (!name.is_empty() && !name.starts_with(|first: char| first.is_ascii_digit())).then_some((name, rest))
 }
 
 #[cfg(test)]
@@ -219,7 +204,6 @@ mod tests {
         let expanded = expand_with("http://${HOST}:3128/${KEY}?k=${KEY}", lookup).unwrap();
         assert_eq!(expanded.value, "http://proxy.internal:3128/sk-1?k=sk-1");
         assert_eq!(expanded.variables, ["HOST", "KEY"]);
-        assert_eq!(variables("${KEY}${HOST}${KEY}").unwrap(), ["KEY", "HOST"]);
     }
 
     #[test]
@@ -239,7 +223,6 @@ mod tests {
         // 有默认值的变量同样算作被引用，以便凭据隐藏它。
         let expanded = expand_with("${MISSING:-x}${KEY-y}", lookup).unwrap();
         assert_eq!(expanded.variables, ["MISSING", "KEY"]);
-        assert_eq!(variables("${MISSING:-x}${KEY-y}").unwrap(), ["MISSING", "KEY"]);
         // 环境：PATH 已设置，ZX_APP_TEST_UNSET 未设置。
         assert_eq!(expand("${ZX_APP_TEST_UNSET:-d}").unwrap().value, "d");
         assert_eq!(expand("${PATH-d}").unwrap().value, std::env::var("PATH").unwrap());
@@ -266,7 +249,6 @@ mod tests {
                 Err(Unexpandable::Unbraced(name.into())),
                 "{text}"
             );
-            assert_eq!(variables(text), Err(Unexpandable::Unbraced(name.into())), "{text}");
         }
         assert_eq!(
             Unexpandable::Unbraced("KEY".into()).to_string(),
@@ -296,9 +278,6 @@ mod tests {
             Unexpandable::Unset("KEY".into()).to_string(),
             "names ${KEY}, which is not set"
         );
-        // 是否设置不影响引用了哪些变量。
-        assert_eq!(variables("${MISSING}").unwrap(), ["MISSING"]);
-        assert!(variables("${MISSING").is_err());
     }
 
     proptest::proptest! {

@@ -10,8 +10,7 @@ use zx_ai::openai::OpenAiCompatible;
 use zx_ai::{Provider, Proxy, Reasoning};
 use zx_util::registry::Registry;
 
-use super::settings::BASE_URL_ENV;
-use crate::config::{ANTHROPIC, OPENAI, anthropic_config, openai_config};
+use crate::config::{ANTHROPIC, BASE_URL_ENV, OPENAI, anthropic_config, openai_config};
 
 /// 构建 config.toml 在 `provider.api` 中指名的 provider。
 pub trait ProviderFactory: Send + Sync {

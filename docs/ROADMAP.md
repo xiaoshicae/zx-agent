@@ -68,7 +68,7 @@
 | D51 | 内核不提供打包的接口与斜杠命令：部件只有两处给出，所有会话共用的进 `AgentConfig`，属于一个会话的由 `SessionSetup` 给出、随会话释放；一组部件一起交付时由宿主的注册代码完成，不重新编译的扩展走 MCP。理由：打包的接口只是建 agent 时取一次的几张清单，运行中的能力都在 `HookContext` 上；斜杠命令是各入口自己的输入约定。以后要按配置选用包或运行时加载，形状是安装函数，放在应用层 |
 | D52 | 会话的缓存键只有 provider 一个开关：内核给每个任务请求带上会话 ID（`Request::cache_key`），发不发由 provider 的设置决定，会话 ID 随请求配置记入会话。`Agent::new` 拒绝空的模型名与不是有限非负数的花费预算 |
 | D53 | 一条规则在每个入口都检查：① 请求带推理强度时，请求体里由强度写入的字段只由它决定（`off` 也一样）；② 自定义记录的类型是 `transcript::CustomType`，拒绝空白；③ provider 名不能为空（`Agent::new`、`Session::set_model` 与建 provider 时检查）；④ 模型单价须是不小于零的有限数，规则只在 `ModelCost::is_valid`；⑤ 为零的时长与上限由收下它的一方拒绝；⑥ `TranscriptQuery::arrange_headers` 去掉其他格式的会话 |
-| D54 | 应用层的规则：① 哪些工具要审批只决定一次，策略与提示词的 `<approvals>` 段读同一份清单；② `from_config` 给的 `Config` 与 `config.toml` 同样保护凭据，占位符只在读文件时展开；③ 不起作用的设置要说出来（登记了 skill 却没有 `read_skill` 报错，`[container]` 没被用到时提示）；④ `build(名字, 模型, …)` 是唯一入口，凭据经 `add_credentials` 给出；⑤ `[[mcp]]` 到 `mcp::ServerConfig` 的转换只写一处；⑥ `${NAME}` 的解析只有 zx-app 用，在它的 `config::env` |
+| D54 | 应用层的规则：① 哪些工具要审批只决定一次，策略与提示词的 `<approvals>` 段读同一份清单，有人回答时的 bash 也在其中；② 宿主自己构建的 `Config` 与 `config.toml` 同样保护凭据，占位符只在读文件时展开；③ 不起作用的设置要说出来（登记了 skill 却没有 `read_skill` 报错，`[container]` 没被用到时提示）；④ `build(名字, 模型, …)` 是唯一入口，凭据经 `add_credentials` 给出；⑤ `[[mcp]]` 到 `mcp::ServerConfig` 的转换只写一处；⑥ `${NAME}` 的解析只有 zx-app 用，在它的 `config::env` |
 | D55 | IM 服务与命令行的规则：① 聊天自己的设置只在建服务时核对一次（`Server::new` 返回 `Result`），换名单时不再核对；② 平台的地址在建 channel 时检查，错误里不写地址本身；③ `DailyLimit` 自己校验（`DailyLimit::new`）；④ 平台调用的出站时限是常量 30 秒；⑤ `--deltas` 须与 `--output jsonl` 同用 |
 | D56 | 重读名单不让聊天按别的设置开始服务：重读时比较文件给聊天的 `[[chats]]` 项与生效中的那一项，重读前不在名单里、两项不同的聊天等重启才服务，已在名单里的聊天仍用生效中的设置，都记 `deferred`。理由：否则本该用只读 agent、只让值班的人审批的聊天，会先按默认的 agent 与审批人服务，日志里看不出来。库的 `Access::replace` 不核对设置，由宿主决定 |
 | D57 | 会话格式版本 16：删去头部的 `model`、`compaction` 记录的 `firstKeptEntryId` 与摘要请求里重复的 provider、模型与输出上限，这些事实各有一处原本；版本 15 及更早的会话被拒绝，不写升级代码（还没有使用者）。此后的规则见 D15 |
@@ -180,4 +180,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.101 · 2026年12月
+ROADMAP.md · v0.102 · 2026年12月

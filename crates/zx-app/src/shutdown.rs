@@ -1,18 +1,13 @@
 //! 宿主的进程怎样结束：SIGINT 与 SIGTERM 取消正在运行的东西，它仍被读到结束以得到报告；
-//! 第二个信号立即结束进程；追踪导出在宿主退出前发送剩下的内容。这里不打印任何东西：
-//! 宿主可以显示的内容作为返回值给出。
+//! 第二个信号立即结束进程。
 
 use std::io;
 
-use anyhow::Result;
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_util::sync::CancellationToken;
-use zx_ai::Proxy;
 use zx_core::events::Event;
 use zx_core::{Run, Session};
-
-use crate::otel::Telemetry;
 
 /// 收到的是哪个信号。
 #[derive(Clone, Copy)]
@@ -116,84 +111,5 @@ pub async fn next_event<T>(run: &mut Run<T>, session: &Session, stop: &Cancellat
             run.next().await
         }
         event = run.next() => event,
-    }
-}
-
-/// 开启追踪导出时宿主在工作开始时说的话：[`with_telemetry`] 为这项工作提供了导出。
-pub const EXPORT_NOTICE: &str = "[otel] exporting traces over OTLP/HTTP";
-
-/// 追踪导出怎样结束，供宿主报告：没有导出任何东西或全部导出时为空。
-#[derive(Debug, Default)]
-pub struct ExportEnd {
-    /// 没有导出的事件数：队列已满，或导出已停止。
-    pub dropped: u64,
-    /// 剩下的 span 未能全部发送时，未能发送的原因。
-    pub error: Option<anyhow::Error>,
-}
-
-impl ExportEnd {
-    /// 宿主关于导出怎样结束要说的话，每项一行：没有导出的事件，以及其余未能全部发送的原因，
-    /// 后者可能引用收集器的话。全部导出时为空。
-    pub fn notices(&self) -> Vec<String> {
-        let mut notices = Vec::new();
-        if self.dropped > 0 {
-            notices.push(format!(
-                "[otel] {} event(s) were not exported: the queue was full, or the export had stopped",
-                self.dropped
-            ));
-        }
-        if let Some(error) = &self.error {
-            notices.push(format!("[otel] {error:#}"));
-        }
-        notices
-    }
-}
-
-/// 在启动了追踪导出的情况下运行 `body`：环境变量指定了 OTLP 端点时，以服务名
-/// `service_name`（宿主的名字）导出，经 config.toml 的 `proxy` 发送（[`Telemetry::from_env`]）；
-/// `body` 返回后，不论返回什么，本函数都在返回前把剩下要导出的内容发送出去。`body` 得到这个导出，
-/// 没有导出时为 `None`，用它的钩子观察各 agent
-/// 的运行（[`Application::set_traces`](crate::Application::set_traces)）。
-///
-/// 导出器拒绝其配置（例如端点无效）时，在 `body` 开始之前失败。导出从不改变 `body` 的返回值：
-/// 导出怎样结束与它一并给出。
-pub async fn with_telemetry<B, T>(service_name: &str, proxy: &Proxy, body: B) -> Result<(T, ExportEnd)>
-where
-    B: AsyncFnOnce(Option<&Telemetry>) -> T,
-{
-    let telemetry = Telemetry::from_env(service_name, proxy)?;
-    let value = body(telemetry.as_ref()).await;
-    let end = match telemetry {
-        Some(telemetry) => ExportEnd {
-            dropped: telemetry.dropped(),
-            error: telemetry.shutdown().await.err(),
-        },
-        None => ExportEnd::default(),
-    };
-    Ok((value, end))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_export_that_lost_nothing_has_nothing_to_say() {
-        assert!(ExportEnd::default().notices().is_empty());
-    }
-
-    #[test]
-    fn an_export_that_lost_events_says_how_many_and_why_the_rest_failed() {
-        let end = ExportEnd {
-            dropped: 2,
-            error: Some(anyhow::anyhow!("refused").context("cannot export")),
-        };
-        assert_eq!(
-            end.notices(),
-            [
-                "[otel] 2 event(s) were not exported: the queue was full, or the export had stopped",
-                "[otel] cannot export: refused",
-            ]
-        );
     }
 }

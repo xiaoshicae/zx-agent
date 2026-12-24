@@ -1,5 +1,5 @@
-//! `config.toml`：agent 在哪里、用什么运行。这个文件可以没有，其中的每个键也都可以不写：
-//! 没写的保持内置默认值。宿主与环境变量在其上的设定由装配（`crate::assembly`）叠加。
+//! `config.toml` 叠加环境变量：agent 在哪里、用什么运行。这个文件可以没有，其中的每个键也都可以不写：
+//! 没写的保持内置默认值。宿主在其上的设定由装配（`crate::assembly`）叠加。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
-use super::{parsed, read_text};
+use super::{CONFIG_FILE, env_value, parsed, read_text};
 use crate::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
 use crate::builtin::mcp::ServerConfig;
 use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig};
@@ -20,12 +20,20 @@ use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN
 /// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：相对于每个会话的工作目录。
 const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = ".zx-agent/outputs";
 
-/// `toolTimeoutSecs` 没有另行指定时，bash 命令可以运行、MCP 调用可以等待的秒数。
-const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
+/// `toolTimeoutSecs` 没有另行指定时，bash 命令可以运行、MCP 调用可以等待的时长。
+const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// `approvalTimeoutSecs` 没有另行指定时，人回答审批的时限，单位秒：足够长，让人能注意到 IM
+/// `approvalTimeoutSecs` 没有另行指定时，人回答审批的时限：足够长，让人能注意到 IM
 /// 线程中的卡片；又足够短，让被遗忘的审批不会一直拖住任务。
-const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// 指定模型的变量。
+const MODEL_ENV: &str = "ZX_MODEL";
+/// 指定 provider 地址的变量。
+pub(crate) const BASE_URL_ENV: &str = "ZX_BASE_URL";
+/// 要脱敏的密钥文件，逗号分隔，加在 config.toml 的 `secretFiles` 之外；由部署设置，例如设为平台为
+/// agent 自己的账号挂载的 token。
+const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
 
 /// 一天，`toolOutput.maxAgeDays` 的单位。
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -109,23 +117,21 @@ impl McpServerSettings {
 }
 
 /// 检查过的 `config.toml`：这个用户的每个 agent 运行所在的环境。宿主自己构建的配置中是最终的值：
-/// 只有读取文件时才替换 `${NAME}` 占位符，但 [`ProviderSettings::api_key`] 例外，
-/// 不论来自哪里都要展开。
+/// 只有读取文件时才替换 `${NAME}` 占位符。
 #[derive(Debug)]
 pub struct Config {
-    /// 文件所在或应在的位置；没有主目录时为 `None`。
-    pub path: Option<PathBuf>,
-    /// 模型 ID，除非宿主或 `ZX_MODEL`
-    /// 指定了一个（[`Application::from_environment`](crate::Application::from_environment)）。
+    /// zx-agent 主目录，用户的 agent 文件（`agents/`）在其中；没有主目录时为 `None`。
+    pub home: Option<PathBuf>,
+    /// 模型 ID，除非宿主指定了一个（[`Overrides::model`](crate::Overrides::model)）。
     pub model: Option<String>,
     /// 推理模型思考的强度。
     pub reasoning: Option<Reasoning>,
     /// 每次回复的输出 token 上限。
     pub max_tokens: Option<u32>,
-    /// bash 命令与 MCP 调用的默认超时，单位秒。
-    pub tool_timeout_secs: Option<u64>,
-    /// 工具调用等待人审批的时长，单位秒；无人回答的请求被拒绝。
-    pub approval_timeout_secs: Option<u64>,
+    /// bash 命令可以运行、没有 `timeoutSecs` 的 MCP 服务器调用可以等待多久。
+    pub tool_timeout: Duration,
+    /// 工具调用等待人审批的时长；无人回答的请求被拒绝。
+    pub approval_timeout: Duration,
     /// 存放要从工具输出中脱敏的密钥的文件，或存放这类文件的目录；加载后是绝对路径。
     pub secret_files: Vec<PathBuf>,
     /// 怎样访问模型。
@@ -146,11 +152,10 @@ pub struct Config {
     /// agent 执行的命令看到的是原样的环境。
     pub proxy: Proxy,
     /// 配置中的凭据：命令不继承它们的变量，它们的值以及这些变量的值都要从工具输出中脱敏。读取
-    /// config.toml 时会列出它们：MCP 服务器的 token、引用变量的请求头值（原样写出的不算凭据），
-    /// 以及带用户名或密码的代理，连同它们引用的变量。
+    /// config.toml 时会列出它们：API key、MCP 服务器的 token、引用变量的请求头值与服务器地址
+    /// （原样写出的不算凭据）、`ZX_BASE_URL` 给出的地址，以及带用户名或密码的代理，连同它们引用的变量。
     /// 自己构建配置的宿主要列出从值本身看不出来的部分：它取凭据所用的变量，以及携带凭据的请求头；
-    /// token 与上述代理不论是否列出都会脱敏。API key 不在其中：装配会展开它，
-    /// 并以同样的方式保护它及其引用的变量。宿主用
+    /// API key、token 与上述代理不论是否列出都会脱敏。宿主用
     /// [`Application::add_credentials`](crate::Application::add_credentials) 添加自己的凭据，例如
     /// IM 服务的 token。
     pub credentials: Credentials,
@@ -160,12 +165,12 @@ impl Default for Config {
     /// 文件不存在意味着什么：内置默认值，且没有文件。
     fn default() -> Self {
         Self {
-            path: None,
+            home: None,
             model: None,
             reasoning: None,
             max_tokens: None,
-            tool_timeout_secs: None,
-            approval_timeout_secs: None,
+            tool_timeout: DEFAULT_TOOL_TIMEOUT,
+            approval_timeout: DEFAULT_APPROVAL_TIMEOUT,
             secret_files: Vec::new(),
             provider: ProviderSettings::default(),
             execution: LOCAL.to_string(),
@@ -237,28 +242,44 @@ enum ModelInput {
 }
 
 impl Config {
-    /// 读取并检查 zx-agent 主目录（[`home`](super::home)）中的 config.toml；
-    /// 没有主目录时为内置默认值。这正是
-    /// [`Application::from_environment`](crate::Application::from_environment) 读取的文件，
-    /// 供宿主在此之前启动的部件使用：它的聊天平台与追踪导出，它们经 [`proxy`](Self::proxy) 发送。
+    /// 环境的配置：zx-agent 主目录（[`home`](super::home)）中的 config.toml，没有主目录时为内置默认值；
+    /// 在其上，`ZX_MODEL` 给出模型，`ZX_BASE_URL` 给出 provider 的地址，`ZX_SECRET_FILES`
+    /// 添加要脱敏的文件：config.toml 中的文件不能让部署登记的文件失效。
+    ///
+    /// 主目录或 config.toml 无法读取、文件中的值无效时失败；错误写明文件。
     pub fn from_environment() -> Result<Self> {
-        match super::home()? {
-            Some(home) => Self::load(&home.join(super::CONFIG_FILE)),
-            None => Ok(Self::default()),
+        let mut config = super::home()?.map_or_else(|| Ok(Self::default()), |home| Self::load(&home))?;
+        config.model = env_value(MODEL_ENV).or(config.model);
+        if let Some(url) = env_value(BASE_URL_ENV) {
+            // 与文件中引用变量的地址一样是凭据（`holds`）。
+            config.credentials.extend(Credentials {
+                variables: vec![BASE_URL_ENV.to_string()],
+                values: vec![url.clone()],
+            });
+            config.provider.options.insert("baseUrl".into(), url.into());
         }
+        if let Some(files) = std::env::var_os(SECRET_FILES_ENV) {
+            let files = files
+                .to_str()
+                .with_context(|| format!("{SECRET_FILES_ENV} is not valid UTF-8"))?;
+            let named = files.split(',').filter(|file| !file.is_empty());
+            config.secret_files.extend(named.map(PathBuf::from));
+        }
+        Ok(config)
     }
 
-    /// 读取并检查 `path` 处的文件；不存在的文件视为空文件。文件中的路径相对于它所在的目录。
-    pub fn load(path: &Path) -> Result<Self> {
-        let text = match std::fs::symlink_metadata(path) {
+    /// 读取并检查主目录 `home` 中的 config.toml；不存在的文件视为空文件。文件中的路径相对于 `home`。
+    pub(super) fn load(home: &Path) -> Result<Self> {
+        let path = home.join(CONFIG_FILE);
+        let text = match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            _ => Some(read_text(path)?),
+            _ => Some(read_text(&path)?),
         };
-        Self::parse(text.as_deref(), path).with_context(|| format!("invalid {}", path.display()))
+        Self::parse(text.as_deref(), home).with_context(|| format!("invalid {}", path.display()))
     }
 
-    /// `text` 中的配置，即 `path` 处的文件；`None` 表示空文件。其中的占位符会被替换。
-    fn parse(text: Option<&str>, path: &Path) -> Result<Self> {
+    /// `text` 中的配置，即主目录 `home` 中的 config.toml；`None` 表示空文件。其中的占位符会被替换。
+    fn parse(text: Option<&str>, home: &Path) -> Result<Self> {
         let (raw, credentials) = match text {
             Some(text) => {
                 // 先按原样读取，这样错误能指出所在行。
@@ -269,32 +290,18 @@ impl Config {
             }
             None => (RawConfig::default(), Credentials::default()),
         };
-        // 文件路径总有上级目录；没有时用根目录代替。
-        let parent = path.parent().unwrap_or_else(|| Path::new("/"));
-        let mut config = raw.into_config(path, parent)?;
+        let mut config = raw.into_config(home)?;
         config.credentials = credentials;
         config.validate()?;
         Ok(config)
     }
 
-    /// bash 命令可以运行、没有 `timeoutSecs` 的 MCP 服务器调用可以等待多久：`toolTimeoutSecs`，
-    /// 或其默认值。
-    pub(crate) fn tool_timeout(&self) -> Duration {
-        Duration::from_secs(self.tool_timeout_secs.unwrap_or(DEFAULT_TOOL_TIMEOUT_SECS))
-    }
-
-    /// 工具调用等待人审批的时长：`approvalTimeoutSecs`，或其默认值。
-    pub(crate) fn approval_timeout(&self) -> Duration {
-        Duration::from_secs(self.approval_timeout_secs.unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS))
-    }
-
     /// 连接每个 `[[mcp]]` 服务器所用的设置，按条目顺序：其条目中写的内容，没写 `timeoutSecs`
     /// 时调用以 [`tool_timeout`](Self::tool_timeout) 为时限，请求经 `[proxy]` 发送。
     pub(crate) fn mcp_servers(&self) -> impl Iterator<Item = ServerConfig> + '_ {
-        let tool_timeout = self.tool_timeout();
         self.mcp
             .iter()
-            .map(move |server| server.server_config(tool_timeout, &self.proxy))
+            .map(|server| server.server_config(self.tool_timeout, &self.proxy))
     }
 
     /// 模型调用所配置 MCP 工具时用的名字，同时检查 `[[mcp]]` 条目：像 [`ServerConfig::validate`]
@@ -316,9 +323,10 @@ impl Config {
         Ok(names)
     }
 
-    /// 因其本身性质而属于凭据的值，不论来自文件还是宿主：每个 MCP 服务器的 token，
+    /// 因其本身性质而属于凭据的值，不论来自文件还是宿主：API key、每个 MCP 服务器的 token，
     /// 以及每个带用户名或密码的代理。
     pub(crate) fn credential_values(&self) -> Vec<String> {
+        let key = self.provider.api_key.clone();
         let tokens = self.mcp.iter().filter_map(|server| server.token.clone());
         let proxies = match &self.proxy {
             Proxy::Through(Proxies {
@@ -328,24 +336,25 @@ impl Config {
             }) => [http.clone(), https.clone()],
             Proxy::FromEnvironment | Proxy::Direct => [None, None],
         };
-        tokens
+        key.into_iter()
+            .chain(tokens)
             .chain(proxies.into_iter().flatten().filter(|url| carries_user(url)))
             .collect()
     }
 
-    /// 检查每个值：[`load`](Self::load) 读完文件后检查的内容，
+    /// 检查每个值：读完 config.toml 后检查的内容，
     /// 也是宿主自己构建的配置在投入使用之前必须通过的检查。错误写明存放该值的 config.toml 键。
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.model.as_deref().is_none_or(|model| !model.trim().is_empty()),
             "model must not be empty"
         );
-        for (key, value) in [
-            ("maxTokens", self.max_tokens.map(u64::from)),
-            ("toolTimeoutSecs", self.tool_timeout_secs),
-            ("approvalTimeoutSecs", self.approval_timeout_secs),
+        for (key, zero) in [
+            ("maxTokens", self.max_tokens == Some(0)),
+            ("toolTimeoutSecs", self.tool_timeout.is_zero()),
+            ("approvalTimeoutSecs", self.approval_timeout.is_zero()),
         ] {
-            ensure!(value != Some(0), "{key} must be greater than zero");
+            ensure!(!zero, "{key} must be greater than zero");
         }
         ensure!(!self.execution.trim().is_empty(), "execution must not be empty");
         self.provider.validate(self.reasoning)?;
@@ -447,8 +456,8 @@ fn tool_output_error(error: &InvalidOutputStoreConfig) -> anyhow::Error {
 }
 
 impl RawConfig {
-    /// 这个文件描述的配置；`parent` 是它所在的目录。
-    fn into_config(self, path: &Path, parent: &Path) -> Result<Config> {
+    /// 主目录 `home` 中的这个文件描述的配置。
+    fn into_config(self, home: &Path) -> Result<Config> {
         let Self {
             model,
             reasoning,
@@ -465,17 +474,17 @@ impl RawConfig {
             proxy,
         } = self;
         let mut config = Config {
-            path: Some(path.to_path_buf()),
+            home: Some(home.to_path_buf()),
             model,
             reasoning: parsed("reasoning", reasoning)?,
             max_tokens,
-            tool_timeout_secs,
-            approval_timeout_secs,
-            secret_files: resolved_secret_files(secrets, parent)?,
+            tool_timeout: tool_timeout_secs.map_or(DEFAULT_TOOL_TIMEOUT, Duration::from_secs),
+            approval_timeout: approval_timeout_secs.map_or(DEFAULT_APPROVAL_TIMEOUT, Duration::from_secs),
+            secret_files: resolved_secret_files(secrets, home)?,
             provider: ProviderSettings::from_table(provider)?,
             execution: execution.unwrap_or_else(|| LOCAL.to_string()),
             container,
-            tool_output: tool_output.into_config(parent)?,
+            tool_output: tool_output.into_config(home)?,
             models: HashMap::new(),
             mcp,
             proxy: proxy.map_or(Proxy::FromEnvironment, |RawProxy { http, https, no_proxy }| {
@@ -509,12 +518,11 @@ impl RawConfig {
     }
 }
 
-/// config.toml 中每个字符串存放的是什么：API key 留给装配，装配以 provider
-/// 自己的变量为默认值展开它；MCP 服务器的 token 是凭据，引用了变量的请求头与服务器 URL、
-/// 带用户名或密码的代理也是。
+/// config.toml 中每个字符串存放的是什么：API key 是可以没有的凭据；MCP 服务器的 token 是凭据，
+/// 引用了变量的请求头与服务器 URL、带用户名或密码的代理也是。
 fn holds(keys: &[&str]) -> Holds {
     match keys {
-        ["provider", "apiKey"] => Holds::Kept,
+        ["provider", "apiKey"] => Holds::OptionalCredential,
         ["mcp", "token"] => Holds::Credential,
         ["provider" | "mcp", "headers", _] | ["provider", "baseUrl"] | ["mcp", "url"] => Holds::Named,
         ["proxy", "http" | "https"] => Holds::Address,

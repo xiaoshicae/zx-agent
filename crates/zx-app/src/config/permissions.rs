@@ -13,13 +13,13 @@ use serde::Deserialize;
 
 use crate::builtin::policy::{AutoApprove, ProgramOptions};
 
-/// `allow` 或 `deny` 中的一个条目。
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Entry {
-    /// 一个工具，按模型调用它时用的名字。
-    Tool(String),
+/// `allow` 或 `deny` 中的条目。
+#[derive(Debug, Default)]
+pub(crate) struct Entries {
+    /// 工具，按模型调用它们时用的名字。
+    pub(crate) tools: Vec<String>,
     /// bash 命令，按一段文本：在 `allow` 中是前缀，在 `deny` 中是子串。
-    Bash(String),
+    pub(crate) commands: Vec<String>,
 }
 
 /// agent 检查过的 `[permissions]`。
@@ -28,14 +28,14 @@ pub(crate) struct Permissions {
     /// 调用需要人审批的工具；在没有人能回答的地方被拒绝。
     pub(crate) ask: Vec<String>,
     /// 不经询问就执行的命令（按前缀），以及不经询问就执行的 MCP 工具。
-    allow: Vec<Entry>,
+    pub(crate) allow: Entries,
     /// 让允许的命令仍然要询问的文本，比较时不区分大小写，例如 `secret`。
     pub(crate) allow_except: Vec<String>,
     /// 对某个程序（例如 kubectl），允许的命令可以传的选项；其他选项要询问。
     /// 未列出的程序可以传任何选项。
     pub(crate) allow_options: BTreeMap<String, ProgramOptions>,
     /// 不论其他设置怎么说都拒绝的工具，以及含有某段文本的命令。
-    deny: Vec<Entry>,
+    pub(crate) deny: Entries,
     /// 不询问任何人：本该等待审批的调用直接执行，拒绝规则与命令策略仍然生效。
     /// 只能用在执行环境隔离命令的地方（例如容器，由装配检查），且不能与 `ask` 同时使用。
     pub(crate) approve_all: bool,
@@ -76,7 +76,7 @@ impl RawPermissions {
             permissions.ask = ask;
         }
         if let Some(allow) = allow {
-            permissions.allow = entries("allow", allow)?;
+            permissions.allow = Entries::parse("allow", allow)?;
         }
         if let Some(texts) = allow_except {
             ensure!(
@@ -87,7 +87,7 @@ impl RawPermissions {
         }
         permissions.allow_options.extend(allow_options);
         if let Some(deny) = deny {
-            permissions.deny = entries("deny", deny)?;
+            permissions.deny = Entries::parse("deny", deny)?;
         }
         if let Some(approve_all) = approve_all {
             permissions.approve_all = approve_all;
@@ -96,57 +96,39 @@ impl RawPermissions {
     }
 }
 
-/// `permissions.<key>` 的条目。
-fn entries(key: &str, values: Vec<String>) -> Result<Vec<Entry>> {
-    values.into_iter().map(|value| entry(key, value)).collect()
-}
-
-/// 工具名或 `bash(<text>)`，文本不能为空。
-fn entry(key: &str, value: String) -> Result<Entry> {
-    let trimmed = value.trim();
-    ensure!(!trimmed.is_empty(), "permissions.{key}: an entry must not be empty");
-    if let Some(inner) = trimmed.strip_prefix("bash(") {
-        let Some(text) = inner.strip_suffix(')') else {
-            bail!("permissions.{key}: {value:?} has no closing parenthesis; write bash(<command>)");
-        };
-        ensure!(
-            !text.trim().is_empty(),
-            "permissions.{key}: {value:?} names no command; write bash(<command>)"
-        );
-        return Ok(Entry::Bash(text.to_string()));
+impl Entries {
+    /// `permissions.<key>` 的 `values`，每个是工具名或 `bash(<text>)`，文本不能为空。
+    fn parse(key: &str, values: Vec<String>) -> Result<Self> {
+        let mut entries = Self::default();
+        for value in values {
+            let trimmed = value.trim();
+            ensure!(!trimmed.is_empty(), "permissions.{key}: an entry must not be empty");
+            if let Some(inner) = trimmed.strip_prefix("bash(") {
+                let Some(text) = inner.strip_suffix(')') else {
+                    bail!("permissions.{key}: {value:?} has no closing parenthesis; write bash(<command>)");
+                };
+                ensure!(
+                    !text.trim().is_empty(),
+                    "permissions.{key}: {value:?} names no command; write bash(<command>)"
+                );
+                entries.commands.push(text.to_string());
+            } else {
+                ensure!(
+                    !trimmed.contains(['(', ')']),
+                    "permissions.{key}: {value:?} is neither a tool name nor bash(<command>)"
+                );
+                entries.tools.push(value);
+            }
+        }
+        Ok(entries)
     }
-    ensure!(
-        !trimmed.contains(['(', ')']),
-        "permissions.{key}: {value:?} is neither a tool name nor bash(<command>)"
-    );
-    Ok(Entry::Tool(value))
 }
 
 impl Permissions {
-    /// 不经询问就执行的命令前缀。
-    pub(crate) fn allowed_commands(&self) -> Vec<String> {
-        bash_texts(&self.allow)
-    }
-
-    /// 不经询问就运行的工具：MCP 工具，否则它们要询问。
-    pub(crate) fn allowed_tools(&self) -> Vec<String> {
-        tool_names(&self.allow)
-    }
-
-    /// 含有这些文本的命令被拒绝。
-    pub(crate) fn denied_commands(&self) -> Vec<String> {
-        bash_texts(&self.deny)
-    }
-
-    /// 被拒绝的工具。
-    pub(crate) fn denied_tools(&self) -> Vec<String> {
-        tool_names(&self.deny)
-    }
-
     /// 这些权限允许不经询问就执行的 bash 命令，供审批规则使用。
     pub(crate) fn auto_approval(&self) -> AutoApprove {
         self.allow_options.iter().fold(
-            AutoApprove::new(self.allowed_commands()).except(&self.allow_except),
+            AutoApprove::new(&self.allow.commands).except(&self.allow_except),
             |list, (program, options)| list.options(program, options.clone()),
         )
     }
@@ -163,27 +145,29 @@ impl Permissions {
         for tool in &self.ask {
             ensure!(registered(tool), "permissions.ask: unknown tool {tool:?}");
         }
-        for tool in self.allowed_tools() {
+        for tool in &self.allow.tools {
             ensure!(
-                !known(&tool),
+                !known(tool),
                 "permissions.allow: {tool:?} runs without asking unless it is in permissions.ask"
             );
-            ensure!(registered(&tool), "permissions.allow: unknown tool {tool:?}");
+            ensure!(registered(tool), "permissions.allow: unknown tool {tool:?}");
             ensure!(
-                !self.ask.contains(&tool),
+                !self.ask.contains(tool),
                 "permissions.allow: {tool:?} is in permissions.ask as well"
             );
         }
-        for tool in self.denied_tools() {
-            ensure!(registered(&tool), "permissions.deny: unknown tool {tool:?}");
+        for tool in &self.deny.tools {
+            ensure!(registered(tool), "permissions.deny: unknown tool {tool:?}");
         }
-        let commands = self.allowed_commands();
         for (program, options) in &self.allow_options {
             check_program_options(program, options)?;
             // 选项按命令的第一个词查找：对于只允许跟在另一个词（例如 `sudo` 或其目录）
             // 后面出现的程序，这些选项看似有限制，实际什么也限制不了。
             ensure!(
-                commands.iter().any(|command| begins_with_program(command, program)),
+                self.allow
+                    .commands
+                    .iter()
+                    .any(|command| begins_with_program(command, program)),
                 "permissions.allowOptions.{program}: no bash(...) entry of permissions.allow begins with {program}, so these options would limit nothing; allow the program's commands by its name"
             );
         }
@@ -197,26 +181,6 @@ fn begins_with_program(command: &str, program: &str) -> bool {
         .split_whitespace()
         .next()
         .is_some_and(|word| word.to_lowercase() == program)
-}
-
-fn bash_texts(entries: &[Entry]) -> Vec<String> {
-    entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Bash(text) => Some(text.clone()),
-            Entry::Tool(_) => None,
-        })
-        .collect()
-}
-
-fn tool_names(entries: &[Entry]) -> Vec<String> {
-    entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Tool(name) => Some(name.clone()),
-            Entry::Bash(_) => None,
-        })
-        .collect()
 }
 
 /// `permissions.allowOptions` 中的程序名是一个词，与命令中的程序一样；且是小写，
@@ -253,10 +217,10 @@ mod tests {
              deny = ['bash(rm -rf)', 'write_file']",
         )
         .unwrap();
-        assert_eq!(permissions.allowed_commands(), ["kubectl get"]);
-        assert_eq!(permissions.allowed_tools(), ["prom__query"]);
-        assert_eq!(permissions.denied_commands(), ["rm -rf"]);
-        assert_eq!(permissions.denied_tools(), ["write_file"]);
+        assert_eq!(permissions.allow.commands, ["kubectl get"]);
+        assert_eq!(permissions.allow.tools, ["prom__query"]);
+        assert_eq!(permissions.deny.commands, ["rm -rf"]);
+        assert_eq!(permissions.deny.tools, ["write_file"]);
         assert!(permissions.auto_approval().uncovered("kubectl get pods").is_none());
         assert!(permissions.auto_approval().uncovered("kubectl get secret x").is_some());
         permissions.validate(known, &["prom__query".into()]).unwrap();

@@ -34,7 +34,7 @@ use zx_ai::Proxy;
 use zx_app::config::{Builtin, Config, Credentials};
 use zx_app::otel::{Telemetry, TraceHook};
 use zx_app::shutdown::spawn_signal_handler;
-use zx_app::{Application, Approvals, ConfiguredAgent, NoModel, Overrides, SessionPlace, shutdown};
+use zx_app::{Application, Approvals, ConfiguredAgent, NoModel, Overrides, SessionPlace, otel};
 use zx_core::Agent;
 use zx_util::registry::Registry;
 use zx_util::stdio::eprint_line;
@@ -136,7 +136,7 @@ impl Program {
 /// 服务到收到 SIGINT 或 SIGTERM，或某个平台失败为止，返回退出码。`Err`
 /// 表示服务开始前发现的配置问题。
 ///
-/// 环境指定了 OTLP 端点时导出追踪（[`shutdown`]）；没能导出的内容在服务结束后于 stderr 上说明，
+/// 环境指定了 OTLP 端点时导出追踪（[`otel`]）；没能全部导出时在服务结束后于 stderr 上说明原因，
 /// 从不改变退出码。
 async fn run(args: Args, program: Program) -> Result<u8> {
     let Program {
@@ -146,9 +146,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
     } = program;
     let (path, overrides) = args.into_parts();
     let file = read_file(&path)?;
-    // 平台与追踪导出先于应用启动，应用会再读一次 config.toml。
-    let proxy = Config::from_environment()?.proxy;
-    let (channels, credentials) = build_channels(&file, &registered, &path, &proxy)?;
+    let config = Config::from_environment()?;
+    let (channels, credentials) = build_channels(&file, &registered, &path, &config.proxy)?;
     let ServerSections {
         served_chats,
         approvers,
@@ -162,12 +161,12 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         schedules,
         sources: trigger_sources,
     };
-    let (code, end) = shutdown::with_telemetry(
+    let (code, exported) = otel::with_telemetry(
         SERVICE_NAME,
-        &proxy,
+        &config.proxy.clone(),
         async move |telemetry: Option<&Telemetry>| -> Result<u8> {
             if telemetry.is_some() {
-                eprint_line(shutdown::EXPORT_NOTICE);
+                eprint_line(otel::EXPORT_NOTICE);
             }
             let Stores {
                 place,
@@ -179,7 +178,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
             } = stores::open(&sessions).await?;
             // 整个进程只做一次：每个对话的会话共用这些连接。
             let app = assemble(
-                connect(overrides).await?,
+                connect(config, overrides).await?,
                 customizations,
                 credentials,
                 telemetry.map(Telemetry::hook),
@@ -216,19 +215,17 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         },
     )
     .await?;
-    for notice in end.notices() {
-        eprint_line(&notice);
+    if let Err(error) = exported {
+        eprint_line(&format!("[otel] {error:#}"));
     }
     code
 }
 
-/// 进程共用的部分，只读取、连接一次，启动提示写到 stderr。没有模型时，
+/// 进程共用的部分，以环境的配置 `config` 只连接一次，启动提示写到 stderr。没有模型时，
 /// 错误说明程序给出模型的几种方式。zx-agent 的子命令以同样的方式连接：zx-app 既不打印，
 /// 也不提程序的选项，两个程序也不共用代码。
-async fn connect(overrides: Overrides) -> Result<Application> {
-    let app = Application::from_environment(overrides)
-        .await
-        .map_err(with_model_hint)?;
+async fn connect(config: Config, overrides: Overrides) -> Result<Application> {
+    let app = Application::connect(config, overrides).await.map_err(with_model_hint)?;
     for notice in app.notices() {
         eprint_line(notice);
     }
@@ -342,7 +339,7 @@ async fn conversations_agent(app: &Application, place: &SessionPlace, name: &str
 /// 对话所用的 agent `name`，会话与 chat 子命令的一样存在 `place`，审批在对话里进行：
 /// 服务端为每个请求发一张卡片，审批人点击后解决该请求。
 fn build_agent(app: &Application, name: &str, place: &SessionPlace) -> Result<ConfiguredAgent> {
-    let approvals = Approvals::Person("shell commands require approval in the chat");
+    let approvals = Approvals::Person;
     app.build(name, app.model(), place, approvals)
 }
 

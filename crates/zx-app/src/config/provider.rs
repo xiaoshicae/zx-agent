@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use zx_ai::Reasoning;
@@ -13,7 +13,6 @@ use zx_ai::anthropic::{AnthropicConfig, ApiKeyHeader};
 use zx_ai::openai::OpenAiConfig;
 use zx_ai::retry::RetryPolicy;
 
-use super::env::variables;
 use super::parsed;
 
 /// 访问 OpenAI 兼容服务的内置 provider；`provider.api` 没有指名其他 provider 时，config.toml
@@ -31,8 +30,8 @@ pub struct ProviderSettings {
     pub api: String,
     /// provider 自己的键，按 config.toml 的写法：表中除 `api`、`apiKey` 与 `maxRetries` 外的全部。
     pub options: toml::Table,
-    /// 按原样写出的 API key，占位符未替换，例如 `${OPENAI_API_KEY}`，或 key 本身；`None` 表示用
-    /// provider 自己的变量。引用的变量没有值时表示没有 key，因为本地模型服务不需要 key。
+    /// API key，空的表示没有 key，因为本地模型服务不需要它；`None` 表示用 provider 自己的变量
+    /// （[`ProviderFactory::api_key_env`](crate::ProviderFactory::api_key_env)）。
     pub api_key: Option<String>,
     /// provider 的临时性错误怎样重试；文件只设置次数。
     pub retry: RetryPolicy,
@@ -69,11 +68,6 @@ impl ProviderSettings {
     /// 检查 zx-app 读取的值与内置 provider 的键，同时对照 config.toml 的 `reasoning` 强度检查。
     pub(super) fn validate(&self, reasoning: Option<Reasoning>) -> Result<()> {
         ensure!(!self.api.trim().is_empty(), "provider.api must not be empty");
-        if let Some(key) = &self.api_key {
-            ensure!(!key.trim().is_empty(), "provider.apiKey must not be empty");
-            // 它的变量在构建 provider 时读取；它引用了什么在这里检查。
-            variables(key).map_err(|error| anyhow!("provider.apiKey: {error}"))?;
-        }
         match self.api.as_str() {
             OPENAI => openai_config(&self.options, reasoning).map(drop),
             ANTHROPIC => anthropic_config(&self.options, reasoning).map(drop),
@@ -300,32 +294,15 @@ mod tests {
     #[test]
     fn the_common_keys_are_read_out_and_the_rest_left_to_the_provider() {
         let settings = ProviderSettings::from_table(table(
-            "api = 'anthropic'\napiKey = '${KEY}'\nmaxRetries = 0\nbaseUrl = 'http://x'",
+            "api = 'anthropic'\napiKey = 'sk-1'\nmaxRetries = 0\nbaseUrl = 'http://x'",
         ))
         .unwrap();
         assert_eq!(settings.api, ANTHROPIC);
-        assert_eq!(settings.api_key.as_deref(), Some("${KEY}"));
+        assert_eq!(settings.api_key.as_deref(), Some("sk-1"));
         assert_eq!(settings.retry.max_retries, 0);
         assert_eq!(settings.options, table("baseUrl = 'http://x'"));
         let defaults = ProviderSettings::default();
         assert_eq!((defaults.api.as_str(), defaults.api_key), (OPENAI, None));
-    }
-
-    #[test]
-    fn an_api_key_that_names_no_variable_as_it_should_is_refused() {
-        let broken = ProviderSettings::from_table(table("apiKey = '${KEY'")).unwrap();
-        let error = format!("{:#}", broken.validate(None).unwrap_err());
-        assert!(error.starts_with("provider.apiKey: ${KEY is no placeholder"), "{error}");
-        // shell 写法的变量会被当作 key 本身发送。
-        let unbraced = ProviderSettings::from_table(table("apiKey = '$OPENAI_API_KEY'")).unwrap();
-        let error = format!("{:#}", unbraced.validate(None).unwrap_err());
-        assert!(
-            error.starts_with("provider.apiKey: $OPENAI_API_KEY is no placeholder: write ${OPENAI_API_KEY}"),
-            "{error}"
-        );
-        // 原样写出时，key 按原样使用。
-        let literal = ProviderSettings::from_table(table("apiKey = 'sk-1'")).unwrap();
-        assert!(literal.validate(None).is_ok());
     }
 
     #[test]

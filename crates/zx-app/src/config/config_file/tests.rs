@@ -9,7 +9,7 @@ fn load_text(text: &str) -> Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, text).unwrap();
-    Config::load(&path)
+    Config::load(dir.path())
 }
 
 fn error(text: &str) -> String {
@@ -19,9 +19,8 @@ fn error(text: &str) -> String {
 #[test]
 fn a_missing_file_is_an_empty_one() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    let config = Config::load(&path).unwrap();
-    assert_eq!(config.path.as_deref(), Some(path.as_path()));
+    let config = Config::load(dir.path()).unwrap();
+    assert_eq!(config.home.as_deref(), Some(dir.path()));
     assert_eq!(config.model, None);
     assert_eq!(config.provider.api, OPENAI);
     assert_eq!(config.provider.api_key, None);
@@ -42,7 +41,7 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     let config = load_text(
         "model = 'm1'\nreasoning = 'high'\nmaxTokens = 512\ntoolTimeoutSecs = 30\napprovalTimeoutSecs = 60\n\
          [provider]\nbaseUrl = 'http://localhost:8000/v1'\n\
-         apiKey = '${LOCAL_KEY}'\nsystemUpdates = 'inline'\nreasoningFormat = 'thinking'\n\
+         apiKey = 'sk-local'\nsystemUpdates = 'inline'\nreasoningFormat = 'thinking'\n\
          maxTokensField = 'max_completion_tokens'\n\
          fillMissingReasoning = true\npromptCacheKey = true\nidleTimeoutSecs = 15\nmaxRetries = 0\n\
          extraFields = { metadata = { user_id = 'u' }, top_k = 5 }\n\
@@ -51,15 +50,17 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     .unwrap();
     assert_eq!(config.model.as_deref(), Some("m1"));
     assert_eq!(config.reasoning, Some(Reasoning::High));
-    assert_eq!((config.max_tokens, config.tool_timeout_secs), (Some(512), Some(30)));
+    assert_eq!(
+        (config.max_tokens, config.tool_timeout),
+        (Some(512), Duration::from_secs(30))
+    );
     let mut fields = serde_json::Map::new();
     fields.insert("metadata".into(), serde_json::json!({"user_id": "u"}));
     fields.insert("top_k".into(), serde_json::json!(5));
     let provider = &config.provider;
     let openai = openai_config(&provider.options, config.reasoning).unwrap();
     assert_eq!(openai.base_url, "http://localhost:8000/v1");
-    // 按原样保留：装配会展开它，而它的变量可能没有值。
-    assert_eq!(provider.api_key.as_deref(), Some("${LOCAL_KEY}"));
+    assert_eq!(provider.api_key.as_deref(), Some("sk-local"));
     assert_eq!(openai.body.system_updates, SystemUpdates::Inline);
     assert_eq!(openai.body.reasoning_format, ReasoningFormat::Thinking);
     assert_eq!(openai.body.max_tokens_field, MaxTokensField::MaxCompletionTokens);
@@ -68,7 +69,7 @@ fn the_model_and_its_provider_are_read_from_the_file() {
     assert_eq!(openai.headers, [("X-Route".to_string(), "eu".to_string())]);
     assert_eq!(openai.idle_timeout, Duration::from_secs(15));
     assert_eq!(provider.retry.max_retries, 0);
-    assert_eq!(config.approval_timeout_secs, Some(60));
+    assert_eq!(config.approval_timeout, Duration::from_secs(60));
 }
 
 #[test]
@@ -76,7 +77,7 @@ fn secret_files_are_relative_to_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "secretFiles = ['token', '/run/secrets/other']").unwrap();
-    let config = Config::load(&path).unwrap();
+    let config = Config::load(dir.path()).unwrap();
     assert_eq!(
         config.secret_files,
         [dir.path().join("token"), PathBuf::from("/run/secrets/other")]
@@ -225,7 +226,7 @@ fn an_output_directory_is_relative_to_the_file_and_settings_validate() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(&path, "[toolOutput]\ndirectory = 'results'\nthresholdBytes = 0").unwrap();
-    let config = Config::load(&path).unwrap();
+    let config = Config::load(dir.path()).unwrap();
     assert_eq!(config.tool_output.directory, dir.path().join("results"));
     assert_eq!(config.tool_output.threshold_bytes, None);
     // 结果按整天保留，为 0 时永久保留。
@@ -386,12 +387,12 @@ fn a_server_url_that_names_a_variable_is_a_credential() {
 }
 
 #[test]
-fn every_string_of_the_file_may_name_a_variable_but_the_api_key_waits_for_the_assembly() {
+fn every_string_of_the_file_may_name_a_variable_and_only_the_api_key_may_be_unset() {
     let path = std::env::var("PATH").unwrap();
     let config = load_text("model = 'm-${PATH}-$$'\n[provider]\napiKey = '${ZX_APP_TEST_UNSET_KEY}'\n").unwrap();
     assert_eq!(config.model, Some(format!("m-{path}-$")));
-    assert_eq!(config.provider.api_key.as_deref(), Some("${ZX_APP_TEST_UNSET_KEY}"));
-    assert!(config.credentials.variables.is_empty());
+    assert_eq!(config.provider.api_key.as_deref(), Some(""));
+    assert_eq!(config.credentials.variables, ["ZX_APP_TEST_UNSET_KEY"]);
     let unset = error("model = '${ZX_APP_TEST_UNSET_MODEL}'");
     assert!(
         unset.contains("model: names ${ZX_APP_TEST_UNSET_MODEL}, which is not set"),
@@ -459,10 +460,12 @@ fn malformed_mcp_settings_are_refused() {
 #[test]
 fn the_file_is_read_within_bounds() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(Config::load(dir.path()).is_err());
     let path = dir.path().join("config.toml");
+    std::fs::create_dir(&path).unwrap();
+    assert!(Config::load(dir.path()).is_err());
+    std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, format!("# {}", "x".repeat(64 * 1024))).unwrap();
-    assert!(format!("{:#}", Config::load(&path).unwrap_err()).contains("exceeds"));
+    assert!(format!("{:#}", Config::load(dir.path()).unwrap_err()).contains("exceeds"));
 }
 
 #[test]

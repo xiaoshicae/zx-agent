@@ -50,7 +50,7 @@ input = ["text", "image"]                                  # 这个模型能看�
 | `toolTimeoutSecs` | bash 命令与 MCP 调用的默认超时，秒，至少 1，默认 120。模型可以为单条 bash 命令申请更长时间，上限为该值与 600 秒中较大的一个 |
 | `secretFiles` | 存放密钥的文件或目录（目录中以 `.` 开头的文件跳过），其内容在工具输出中替换为 `[REDACTED]`；相对路径相对 `config.toml` 所在目录，启动时须存在，每个文件至多 64 KiB。`ZX_SECRET_FILES`（逗号分隔）中的文件另外加上。见 [SECURITY.md](SECURITY.md#密钥) |
 | `provider.api` | 由哪个 provider 访问模型：`openai`（默认，OpenAI 兼容的 Chat Completions）、`anthropic`（Anthropic Messages API），或宿主经 `register_provider` 注册的名字；没有注册的名字以 2 报错。标明“仅 `openai`”的键对 `anthropic` 是配置错误；宿主注册的 provider 自己检查 `api`、`apiKey`、`maxRetries` 以外的键 |
-| `provider.baseUrl` | 服务地址，请求的路径接在它后面：`openai` 不含 `/chat/completions`，默认 `https://api.openai.com/v1`；`anthropic` 不含 `/v1/messages`，默认 `https://api.anthropic.com`。须是 `http://` 或 `https://` 开头、以路径结尾的地址，不带查询串与片段（`ZX_BASE_URL` 也一样）；引用了变量时是凭据 |
+| `provider.baseUrl` | 服务地址，请求的路径接在它后面：`openai` 不含 `/chat/completions`，默认 `https://api.openai.com/v1`；`anthropic` 不含 `/v1/messages`，默认 `https://api.anthropic.com`。须是 `http://` 或 `https://` 开头、以路径结尾的地址，不带查询串与片段（`ZX_BASE_URL` 也一样）。引用了变量时是凭据，`ZX_BASE_URL` 给出的也是，见 [SECURITY.md](SECURITY.md#密钥) |
 | `provider.apiKey` | API key，通常写成 `"${变量名}"`，也可以直接写 key。不写时为 `${OPENAI_API_KEY}`（`openai`）或 `${ANTHROPIC_API_KEY}`（`anthropic`）。引用的变量没有值时请求不带认证头（本地模型服务不要 key）。是凭据，见 [SECURITY.md](SECURITY.md#密钥) |
 | `provider.apiKeyHeader` | 仅 `anthropic`。API key 放在哪个请求头：`x-api-key`（默认）或 `authorization`（发 `Authorization: Bearer <key>`，如 OpenRouter 的 Anthropic 兼容接口）。不按服务地址推断 |
 | `provider.systemUpdates` | 续接会话时系统提示词的变化怎样发送：`collapse`（默认）合进开头的系统提示词；`inline` 发在变化发生的位置，保留提示词缓存，但服务必须接受对话中间的 system 消息 |
@@ -188,7 +188,7 @@ noProxy = ["localhost", "127.0.0.1", ".svc.cluster.local", "10.0.0.0/8"]
 |---|---|---|
 | 说明 | 没有人值守：只用工具收集证据，最后给出结果 | 和人对话，审批由人回答 |
 | 工具 | `bash`、`read_file`、`read_skill` | `bash`、`read_file`、`edit_file`、`write_file`、`grep`、`find`、`ls`、`read_skill`、`read_output` |
-| 权限 | 没有 `[permissions]`：bash 命令除内置的拒绝规则外都直接执行 | bash、`edit_file`、`write_file` 要审批；`grep`、`head`、`tail`、`wc`、`jq` 开头的命令直接执行（`allowExcept = ["secret"]`） |
+| 权限 | 没有 `[permissions]`：没有人回答审批时，bash 命令除内置的拒绝规则外都直接执行 | bash、`edit_file`、`write_file` 要审批；`grep`、`head`、`tail`、`wc`、`jq` 开头的命令直接执行（`allowExcept = ["secret"]`） |
 | 上限 | 30 次模型请求、900 秒 | 不限 |
 | 截断后续写（`continueOnLength`） | 1 次 | 不续写 |
 | 项目 `AGENTS.md`（`context.discover`） | 不加载 | 加载 |
@@ -257,7 +257,7 @@ shortFlags = ["A"]
 
 | 键 | 语义 |
 |---|---|
-| `ask` | 要审批的工具名，不能写 `bash(...)`。run 没有人审批而拒绝，chat 在终端询问，zx-im 发审批卡片，acp 交给客户端 |
+| `ask` | 要审批的工具名，不能写 `bash(...)`。run 没有人审批而拒绝，chat 在终端询问，zx-im 发审批卡片，acp 交给客户端。有人审批时（后三者），bash 不写在这里也要审批 |
 | `allow` | `bash(<前缀>)`：以该前缀开头的命令不经审批直接执行，只在 bash 需要审批时起作用，匹配规则见 [SECURITY.md](SECURITY.md#自动放行)。MCP 工具名：该工具直接执行（MCP 工具默认都要审批）。写内置工具名，或同一工具同时在 `ask` 与 `allow` 中，报错 |
 | `allowExcept` | 命令中出现其中的字词（不分大小写）时，`allow` 放行的命令仍要审批 |
 | `allowOptions.<程序>` | 该程序的命令不经审批时可以带的选项：`long`（不带 `--` 的长选项名）、`shortWithValue`（带值的单字母选项，如 `-oyaml`）、`shortFlags`（不带值、须单独出现，如 `-A`）。其他选项一律审批，没有列出的程序不限选项。程序须是 `allow` 中某条 `bash(...)` 的第一个词，否则以 2 报错 |
@@ -411,4 +411,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.64 · 2026年12月
+CONFIGURATION.md · v0.65 · 2026年12月
