@@ -184,9 +184,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 telemetry.map(Telemetry::hook),
                 ConversationTools::new(&channels, peers.clone()),
             );
-            let app = worktrees::explain(file.worktrees.as_ref(), app)?;
             priced_for_daily_cost(&app, daily, &chats)?;
-            let worktrees = worktrees::open(file.worktrees.as_ref(), &app, &place).await?;
+            let (app, worktrees) = worktrees::set_up(file.worktrees.as_ref(), app, &place).await?;
             // 聊天自己的设置在这里构建进服务端，另外按文件给出的原样保留一份，供重读的文件与它比较。
             let (agent, built_chats) = conversations_agents(&app, &place, chats.clone()).await?;
             let access = Access::new(served_chats, approvers);
