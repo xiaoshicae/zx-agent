@@ -302,8 +302,8 @@ impl Executor for ContainerExecutor {
         let mut child = command.spawn().map_err(|e| format!("cannot start docker exec: {e}"))?;
         let stdout = Capture::spawn(child.stdout.take());
         let stderr = Capture::spawn(child.stderr.take());
-        // 丢弃这个 future（被取消的运行会丢弃它的调用）等于取消命令：清扫必须比它活得更久，所以命令在
-        // 自己的任务里等到清扫结束才让出轮次，下一条命令不会遇到这一条留下的进程。
+        // 丢弃这个 future（被取消的运行会丢弃它的调用）等于取消命令：清扫必须比它活得更久，
+        // 所以命令在自己的任务里等到清扫结束才让出轮次，下一条命令不会遇到这一条留下的进程。
         let stop = cancel.child_token();
         let _stop_when_dropped = stop.clone().drop_guard();
         let (target, timeout) = (self.target.clone(), request.timeout);

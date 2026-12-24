@@ -1,5 +1,5 @@
-//! 容器测试用的 Docker：不需要 Docker 就能用的假 `docker` 程序（[`FakeDocker`]），以及对真实 Docker 的测试
-//! 用的镜像、工作区与查询（[`real_image`]、[`real_workspace`]、[`owner`]、[`lists`]）。
+//! 容器测试用的 Docker：不需要 Docker 就能用的假 `docker` 程序（[`FakeDocker`]），以及对真实 Docker
+//! 的测试用的镜像、工作区与查询（[`real_image`]、[`real_workspace`]、[`owner`]、[`lists`]）。
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -67,9 +67,9 @@ pub struct FakeDocker {
     workspace: tempfile::TempDir,
 }
 
-/// 运行刚写好的脚本，直到它启动。一个测试线程在另一个线程写脚本时 fork，会让子进程得到写描述符的副本；
-/// 在该子进程执行自己的程序之前，运行脚本会以 ETXTBSY 失败。脚本一旦启动，就不再有任何地方以写方式
-/// 打开它的描述符。没有可以等待的事件，所以短暂停顿后重试检查。
+/// 运行刚写好的脚本，直到它启动。一个测试线程在另一个线程写脚本时 fork，
+/// 会让子进程得到写描述符的副本；在该子进程执行自己的程序之前，运行脚本会以 ETXTBSY 失败。
+/// 脚本一旦启动，就不再有任何地方以写方式打开它的描述符。没有可以等待的事件，所以短暂停顿后重试检查。
 fn wait_until_runnable(program: &Path) {
     const ATTEMPTS: u32 = 200;
     for _ in 0..ATTEMPTS {

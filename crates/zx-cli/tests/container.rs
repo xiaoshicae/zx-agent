@@ -1,6 +1,6 @@
-//! 程序在容器模式下的行为：命令在容器里执行、审批、启动前的检查与失败时的说明。用假 `docker` 程序的测试总会
-//! 运行；`real_*` 只在设置了 `ZX_DOCKER_TEST_IMAGE` 时对真实 Docker 运行。容器执行环境自己的测试在
-//! `crates/zx-app/tests/container.rs`。
+//! 程序在容器模式下的行为：命令在容器里执行、审批、启动前的检查与失败时的说明。用假 `docker`
+//! 程序的测试总会运行；`real_*` 只在设置了 `ZX_DOCKER_TEST_IMAGE` 时对真实 Docker 运行。
+//! 容器执行环境自己的测试在 `crates/zx-app/tests/container.rs`。
 
 #![cfg(unix)]
 

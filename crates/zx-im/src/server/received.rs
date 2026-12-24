@@ -17,8 +17,8 @@ use crate::{MessageKey, Received};
 pub(super) struct Receipt {
     key: MessageKey,
     handled: mpsc::UnboundedSender<MessageKey>,
-    /// 取消后才丢弃的，是没有处理的。先是服务端停机的令牌；worker 收下要回答或记录的消息后，换成它自己收尾时
-    /// 取消的，因为它停机后还在把手里的写进会话。
+    /// 取消后才丢弃的，是没有处理的。先是服务端停机的令牌；worker 收下要回答或记录的消息后，
+    /// 换成它自己收尾时取消的，因为它停机后还在把手里的写进会话。
     pub(super) left: CancellationToken,
 }
 

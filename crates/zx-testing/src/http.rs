@@ -1,5 +1,5 @@
-//! 各个假服务器共用的部分：每条连接读取并回答一个 HTTP/1.1 请求（`serve`），收到的调用（`Log`）与
-//! 预先编排的回答（`Script`）；接受 WebSocket 连接（`Sockets`）并读它的帧；一个从不应答的监听器。
+//! 各个假服务器共用的部分：每条连接读取并回答一个 HTTP/1.1 请求（`serve`），收到的调用（`Log`）
+//! 与预先编排的回答（`Script`）；接受 WebSocket 连接（`Sockets`）并读它的帧；一个从不应答的监听器。
 //! 所有等待都最多 `WAIT`。
 
 use std::collections::{HashMap, VecDeque};

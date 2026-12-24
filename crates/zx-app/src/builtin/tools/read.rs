@@ -16,8 +16,7 @@ use crate::builtin::images;
 
 /// 按大小有限的页读取文本文件；图片整体读取，并按模型 API 的限制调整。
 pub struct ReadFileTool {
-    /// 更大的文件会被拒绝；模型应该用 `bash` 配合 head、tail 或 grep。默认为
-    /// [`DEFAULT_MAX_FILE_BYTES`](super::DEFAULT_MAX_FILE_BYTES)。
+    /// 更大的文件会被拒绝；模型应该用 `bash` 配合 head、tail 或 grep。默认为 [`DEFAULT_MAX_FILE_BYTES`]。
     pub max_file_bytes: u64,
     /// 读取文件的地方。默认为本机。
     pub executor: Arc<dyn Executor>,

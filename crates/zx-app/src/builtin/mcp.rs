@@ -335,8 +335,8 @@ async fn connect_and_list(
     checked: &Checked,
 ) -> Result<(Client, Vec<rmcp::model::Tool>), String> {
     let server = config.name.as_str();
-    // 服务器应答 404 时（丢失会话后它就会这样），rmcp
-    // 会开一个新会话并重发请求（`reinit_on_expired_session`，默认开启）。
+    // 服务器应答 404 时（丢失会话后它就会这样），rmcp 会开一个新会话并重发请求
+    // （`reinit_on_expired_session`，默认开启）。
     let mut transport_config =
         StreamableHttpClientTransportConfig::with_uri(config.url.as_str()).custom_headers(checked.headers.clone());
     if let Some(token) = &config.token {

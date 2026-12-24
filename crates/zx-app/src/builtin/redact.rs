@@ -200,8 +200,8 @@ fn redact_json(value: &mut Value, secrets: &[&str]) {
 /// 不是 UTF-8 的内容没有问题。不存在或这个进程无权读取的文件在这里不算错误：脱敏时会跳过它们。
 /// 错误是一条列出所有不能使用的文件的消息；之后才变得不能用的文件则会让脱敏失败。
 ///
-/// 返回值短于 [`MIN_SECRET_CHARS`] 个字符的文件，用于在启动时提示：这样的值仍会脱敏，工具输出中同样文本的
-/// 其他每一处也会。空白的值不脱敏任何东西，不列入。
+/// 返回值短于 [`MIN_SECRET_CHARS`] 个字符的文件，用于在启动时提示：这样的值仍会脱敏，
+/// 工具输出中同样文本的其他每一处也会。空白的值不脱敏任何东西，不列入。
 pub fn check_secret_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let (mut short, mut problems) = (Vec::new(), Vec::new());
     for path in paths {

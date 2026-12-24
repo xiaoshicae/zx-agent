@@ -23,8 +23,8 @@
 //! 等待最多 [`WAIT`]；没有事件可等时用 [`eventually`]。
 //!
 //! 以下模块由测试按路径引用，因为它们之间有重名：
-//! - [`http`]：几个假服务器共用的骨架：每条连接回答一个请求的 HTTP 服务器、它们收到的调用与预先编排的
-//!   回答、WebSocket 连接，以及一个从不应答的监听器
+//! - [`http`]：几个假服务器共用的骨架：每条连接回答一个请求的 HTTP 服务器、
+//!   它们收到的调用与预先编排的回答、WebSocket 连接，以及一个从不应答的监听器
 //! - [`mock_server`]（http）：本地的假模型服务（[`MockServer`](mock_server::MockServer)）：SSE、HTTP 错误、
 //!   发出部分数据后停住或在得到通知时结束的流，以及等待一定数量的请求
 //! - [`fake_mcp`]（http）：按规范编写、不用 rmcp 的 MCP 服务器；它可以重启（丢失会话），
@@ -39,8 +39,8 @@
 //! 其他位置：编排好的模型 `FauxProvider`（`crates/zx-ai/src/faux.rs`；用它的 crate 在自己的
 //! `[dev-dependencies]` 里打开 `zx-ai` 的 feature `testing`）；不用文件的会话存储 `MemoryStore`；
 //! 只有程序的测试才能有的东西（`crates/zx-cli/tests/common/`：编译出的 `zx-agent`，以及 `pty.rs`
-//! 中的伪终端）；运行聊天通道（`crates/zx-im/tests/common/im.rs`）；以及单元测试自己的
-//! 辅助，在所属模块的 `test_support.rs` 里。
+//! 中的伪终端）；运行聊天通道（`crates/zx-im/tests/common/im.rs`）；以及单元测试自己的辅助，
+//! 在所属模块的 `test_support.rs` 里。
 
 use std::time::Duration;
 

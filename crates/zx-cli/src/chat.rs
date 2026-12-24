@@ -211,8 +211,9 @@ impl Repl {
         Ok(self.ended(cancelled))
     }
 
-    /// 一次运行结束之后，返回接下来要做的事：被取消的运行给出 `cancelled`；会话的记录无法再写入时（运行的
-    /// 报告已说明原因）以 1 退出。运行没有读到的输入，在它自己结束时成为下一个提示词，否则丢弃。
+    /// 一次运行结束之后，返回接下来要做的事：被取消的运行给出 `cancelled`；会话的记录无法再写入时
+    /// （运行的报告已说明原因）以 1 退出。运行没有读到的输入，在它自己结束时成为下一个提示词，
+    /// 否则丢弃。
     fn ended(&mut self, cancelled: Option<Flow>) -> Flow {
         let session = &self.conversation.session;
         let next = if session.is_closed() {

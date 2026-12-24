@@ -31,8 +31,8 @@ pub enum StartRecord {
     NeverRun,
 }
 
-/// 当前分支末尾、在这条分支上没有记录结果的工具调用：发出它的运行因崩溃、退出或运行的 future 被丢
-/// 弃，在记下结果之前停止；发出它的回答失败或被取消，所以它从未运行；或者对话回到了那个回答，
+/// 当前分支末尾、在这条分支上没有记录结果的工具调用：发出它的运行因崩溃、退出或运行的 future 被丢弃，
+/// 在记下结果之前停止；发出它的回答失败或被取消，所以它从未运行；或者对话回到了那个回答，
 /// 使调用的记录留在了另一条分支上。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InterruptedToolCall {
@@ -121,8 +121,8 @@ impl Transcript {
             .collect()
     }
 
-    /// 回答 `issuer_id` 的调用 `call_id` 是否在会话记录中任何地方有开始记录，包括对话已经离开的分
-    /// 支。被之后的回答再次使用的调用 ID 属于那个之后的回答，开始记录也是如此。
+    /// 回答 `issuer_id` 的调用 `call_id` 是否在会话记录中任何地方有开始记录，包括对话已经离开的分支。
+    /// 被之后的回答再次使用的调用 ID 属于那个之后的回答，开始记录也是如此。
     fn started_off_branch(&self, issuer_id: &str, call_id: &str) -> bool {
         self.entries.iter().any(|entry| {
             matches!(&entry.kind, EntryKind::ToolCallStarted(start) if start.tool_call_id == call_id)

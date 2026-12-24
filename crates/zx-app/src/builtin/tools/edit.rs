@@ -13,8 +13,7 @@ use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
 use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_cancelled};
 use crate::builtin::executor::{Executor, LocalExecutor};
 
-/// 在一个不超过 [`DEFAULT_MAX_FILE_BYTES`](super::DEFAULT_MAX_FILE_BYTES) 字节的文件中，替换确切、
-/// 唯一、互不重叠的文本片段。
+/// 在一个不超过 [`DEFAULT_MAX_FILE_BYTES`] 字节的文件中，替换确切、唯一、互不重叠的文本片段。
 pub struct EditFileTool {
     /// 读写文件的地方。默认为本机。
     pub executor: Arc<dyn Executor>,

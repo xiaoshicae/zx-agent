@@ -1,5 +1,4 @@
-//! 会话记录里的摘要：摘要包含什么、遵守哪些上限，摘要的开始、结果与失败的记录，以及新事实遵守的规
-//! 则。
+//! 会话记录里的摘要：摘要包含什么、遵守哪些上限，摘要的开始、结果与失败的记录，以及新事实遵守的规则。
 //!
 //! - `records`：追加这些记录，以及每条记录在追加时与打开会话记录时通过的检查
 //! - `source`：摘要读什么，以及发给它的请求消息
@@ -129,10 +128,9 @@ impl CompactionSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SummarizedBy {
-    /// 内核请求模型。这里只记录请求的说明（instructions）：请求读的是摘要开始时边界之前的上下文，
-    /// 它的 provider、模型与输出上限在为这次请求记录的请求配置里
-    /// （[`RequestConfig`](super::RequestConfig)）；
-    /// 这些合在一起就能从会话记录还原请求
+    /// 内核请求模型。这里只记录请求的说明（instructions）：请求读的是摘要开始时边界之前的上下文，它的
+    /// provider、模型与输出上限在为这次请求记录的请求配置里
+    /// （[`RequestConfig`](super::RequestConfig)）；这些合在一起就能从会话记录还原请求
     /// （[`Transcript::replay_request`](super::Transcript::replay_request)）。
     Request { instructions: String },
     /// 宿主的摘要器，按名字。它怎样做出摘要不在会话记录里。
@@ -152,8 +150,8 @@ pub struct CompactionStartedEntry {
     /// 边界在最新输入处或之前时没有这一项，此时最新输入本来就会保留。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_input_entry_id: Option<String>,
-    /// 边界之前的记录，按分支顺序：摘要代替的就是它们，事实可以引用它们。摘要按上下文里的样子读它
-    /// 们：生效中的上一份摘要代替它所替换的记录。
+    /// 边界之前的记录，按分支顺序：摘要代替的就是它们，事实可以引用它们。摘要按上下文里的样子读它们：
+    /// 生效中的上一份摘要代替它所替换的记录。
     pub source_entry_ids: Vec<String>,
     #[serde(flatten)]
     pub by: SummarizedBy,

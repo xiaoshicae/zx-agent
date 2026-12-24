@@ -1,7 +1,7 @@
 //! provider 契约，以及实现一个 provider 需要的东西（pi: packages/agent/src/types.ts）：
 //! 本模块里的响应事件的有界通道，以及
 //! - `api_key`：provider 用于认证的 API key（[`ApiKey`]）
-//! - `end`：流的结束，不论发生了什么都以唯一一个事件结束它（[`end`]）
+//! - `end`：流的结束，不论发生了什么都以唯一一个事件结束它（[`end`](fn@end)）
 //! - `convert`：消息缺少某些内容或 API 不接受时，provider 改向模型 API 发送什么，以及这类 API
 //!   在名字或 ID 中接受的字符
 //! - `options`：provider 随每个请求记录的选项，以及把它们读回

@@ -59,8 +59,8 @@ pub struct Application {
     overrides: Overrides,
     /// config.toml 中各 MCP 服务器的工具，每个进程只连接一次，供所有会话使用，提供给每个 agent，按
     /// `[[mcp]]` 的顺序排列；没有 `[[mcp]]` 时为空。哪些要询问取决于 agent，所以由每个 agent
-    /// 在构建时决定：依据工具名，以及以 `trustReadOnly`
-    /// 受信任的服务器声明了哪些只读（[`Effects::ReadOnly`](zx_core::tools::Effects::ReadOnly)）。
+    /// 在构建时决定：依据工具名，以及以 `trustReadOnly` 受信任的服务器声明了哪些只读
+    /// （[`Effects::ReadOnly`](zx_core::tools::Effects::ReadOnly)）。
     mcp_tools: Vec<Arc<dyn Tool>>,
     /// 启动时要告知的事，交给宿主显示：[`notices`](Self::notices)。
     notices: Vec<String>,

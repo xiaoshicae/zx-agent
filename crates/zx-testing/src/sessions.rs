@@ -1,8 +1,7 @@
-//! 测试的会话从哪里来、保存在哪里。每个测试会话都由 agent 创建或打开，
-//! 与宿主的会话一样（[`Start`]）；有历史的会话是一个 [`Seed`]，
-//! 由测试先通过保存它的存储写入（在内存里，或 feature `jsonl` 打开时在会话文件里），包括只有内核
-//! 才会在运行中写的记录；测试经 [`StoredSession`] 读回存储中的会话。
-//! [`TestStore`] 把会话的记录交给测试选定的函数，例如 [`refuse_every_record`]。
+//! 测试的会话从哪里来、保存在哪里。每个测试会话都由 agent 创建或打开，与宿主的会话一样（[`Start`]）；
+//! 有历史的会话是一个 [`Seed`]，由测试先通过保存它的存储写入（在内存里，或 feature `jsonl`
+//! 打开时在会话文件里），包括只有内核才会在运行中写的记录；测试经 [`StoredSession`]
+//! 读回存储中的会话。[`TestStore`] 把会话的记录交给测试选定的函数，例如 [`refuse_every_record`]。
 
 use std::ops::{Deref, DerefMut};
 use std::path::Path;

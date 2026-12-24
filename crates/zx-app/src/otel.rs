@@ -254,11 +254,11 @@ impl<E: trace::SpanExporter> trace::SpanExporter for Counting<E> {
     }
 }
 
-/// 在启动了追踪导出的情况下运行 `body`：环境变量指定了 OTLP 端点时，以服务名
-/// `service_name`（宿主的名字）导出，经 config.toml 的 `proxy` 发送（[`Telemetry::from_env`]）；
-/// `body` 返回后，不论返回什么，本函数都在返回前把剩下要导出的内容发送出去。`body` 得到这个导出，
-/// 没有导出时为 `None`，用它的钩子观察各 agent
-/// 的运行（[`Application::set_traces`](crate::Application::set_traces)）。
+/// 在启动了追踪导出的情况下运行 `body`：环境变量指定了 OTLP 端点时，以服务名 `service_name`
+/// （宿主的名字）导出，经 config.toml 的 `proxy` 发送（[`Telemetry::from_env`]）；`body` 返回后，
+/// 不论返回什么，本函数都在返回前把剩下要导出的内容发送出去。`body` 得到这个导出，没有导出时为
+/// `None`，用它的钩子观察各 agent 的运行
+/// （[`Application::set_traces`](crate::Application::set_traces)）。
 ///
 /// 导出器拒绝其配置（例如端点无效）时，在 `body` 开始之前失败。导出从不改变 `body` 的返回值：
 /// 有 span 没有送达时，原因与它一并给出（[`Telemetry::shutdown`]）。

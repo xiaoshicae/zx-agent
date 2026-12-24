@@ -37,8 +37,8 @@ impl Style {
         Self { color }
     }
 
-    /// 只对不是 `dumb` 的交互式终端输出颜色；`NO_COLOR`
-    /// 设为非空值时一律不输出（<https://no-color.org>）。
+    /// 只对不是 `dumb` 的交互式终端输出颜色；`NO_COLOR` 设为非空值时一律不输出
+    /// （<https://no-color.org>）。
     pub(super) fn auto(stderr_is_terminal: bool) -> Self {
         let color = stderr_is_terminal
             && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())

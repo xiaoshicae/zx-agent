@@ -13,9 +13,9 @@ use crate::{Addressee, ImError, MessageId, MessageRef, Said, ThreadId, UserId};
 const PAGE_MESSAGES: &str = "50";
 
 impl FeishuChannel {
-    /// 根消息为 `root` 的话题在 `mention` 之前的消息，从旧到新，最多是最新的 `limit` 条：单独读取根消息以得到
-    /// 它指向的话题，再读取话题消息的一页（最新的在前）。
-    /// 根消息不指向任何话题时（例如话题之外的回复所引用的消息），就只有根消息本身。
+    /// 根消息为 `root` 的话题在 `mention` 之前的消息，从旧到新，最多是最新的 `limit` 条：
+    /// 单独读取根消息以得到它指向的话题，再读取话题消息的一页（最新的在前）。根消息不指向任何话题时
+    /// （例如话题之外的回复所引用的消息），就只有根消息本身。
     pub(super) async fn topic_history(
         &self,
         mention: &MessageRef,
@@ -42,8 +42,8 @@ impl FeishuChannel {
         Ok(latest)
     }
 
-    /// `mention` 所在群里在它之前说过的话，从早到晚，至多最新的 `limit` 条：先读这条 @ 消息取得
-    /// 它的时间，再读群里截至那时的一页消息，最新的在前。话题在这一页里只有根消息（“通过 chat
+    /// `mention` 所在群里在它之前说过的话，从早到晚，至多最新的 `limit` 条：先读这条 @
+    /// 消息取得它的时间，再读群里截至那时的一页消息，最新的在前。话题在这一页里只有根消息（“通过 chat
     /// 容器类型仅能获取到话题的根消息”）。
     pub(super) async fn group_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
         let me = self.me().await;

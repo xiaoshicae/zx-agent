@@ -9,8 +9,7 @@ use crate::time::now_ms;
 use crate::transcript::test_support::{header, loaded, plan, records_of, seeded, summary};
 use crate::transcript::{EntryKind, RequestSource, Transcript};
 
-/// 每条消息写成角色加内容，例如 `user:latest input`，与集成测试的 `zx_testing::summarize` 写法相
-/// 同。
+/// 每条消息写成角色加内容，例如 `user:latest input`，与集成测试的 `zx_testing::summarize` 写法相同。
 fn summarize(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
