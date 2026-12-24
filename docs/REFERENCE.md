@@ -157,7 +157,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 - 平台凭据与 `postgresUrl` 的保护见 [SECURITY.md](SECURITY.md#密钥)。
 - 会话头部带标签 `im.platform`、`im.chat` 与 `im.thread`（私聊为空）。启动时读会话头部，记下每个对话最近的会话，续接时打开它；存储里已没有这个会话时记一条 `failed`，像首次一样新建。
 - stdout 每行一个 JSON 日志：`approval`（谁批准或拒绝了哪个调用）、`released`（空闲的对话释放了会话）、`worktree_removed`（删掉了过期的 worktree：对话与 `path`）、`unauthorized`（名单外的聊天：平台、聊天、线程与发送人）、`triggered`（触发开出了线程）、`reloaded`、`deferred`、`run`（一次运行结束：对话、`work`、`outcome`、模型请求数、token 用量、`cost` 与耗时）与 `failed`。平台的连接重试、中途断开、静默后重连与读不了的帧，也是带 `platform` 的 `failed`。对话内容在会话文件中。
-- 退出：SIGINT 或 SIGTERM 时取消进行中的任务，状态改为 `stopped` 的文案；还没写入会话的消息不回复，留在 backlog 里等下次启动。收尾期间再收到信号时进程立即被它结束。退出码：正常为 0，配置错误与被拒的凭据为 2，失去主的身份或等待当选时与数据库断开为 1；错误写到 stderr，以 `zx-im:` 开头。
+- 退出：SIGINT 或 SIGTERM 时取消进行中的任务，状态改为 `stopped` 的文案；还没写入会话的消息不回复，留在 backlog 里等下次启动。收尾期间再收到信号时进程立即被它结束。退出码：正常为 0，配置错误与被拒的凭据为 2，其他使服务停下的失败为 1，如失去主的身份、等待当选时与数据库断开；错误写到 stderr，以 `zx-im:` 开头。
 
 ## 语义
 
