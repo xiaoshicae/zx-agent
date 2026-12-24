@@ -313,6 +313,7 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
     let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     let log: Vec<Value> = json_lines(&stdout(&output));
+    assert!(log.iter().all(|line| line["timeMs"].is_u64()), "{log:?}");
     let approval_line = logged(&log, "approval");
     assert_eq!(
         (
