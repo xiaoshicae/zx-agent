@@ -1,5 +1,5 @@
-# Scheduled inspections reach the same clusters. The tokens in zx-agent-clusters should be
-# read-only (remote.yaml binds view), as the inspection account is.
+# 定时巡检访问同样的集群。zx-agent-clusters 里的 token 应当只读（remote.yaml 绑定 `view`），
+# 与巡检的账号一样。
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -14,7 +14,7 @@ spec:
               env:
                 - name: KUBECONFIG
                   value: /etc/zx-agent/kubeconfig
-                # Replaces the base value, so the account's own token is listed again.
+                # 替换基础清单里的值，所以再次列出账号自己的 token。
                 - name: ZX_SECRET_FILES
                   value: /var/run/secrets/kubernetes.io/serviceaccount/token,/var/run/secrets/zx-agent/clusters
               volumeMounts:

@@ -1,4 +1,4 @@
-# The resident Pod runs nothing by itself: chat and runs are started in it with kubectl exec.
+# 常驻 Pod 自己什么也不运行：chat 与 run 都用 `kubectl exec` 在里面启动。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +7,7 @@ metadata:
     app.kubernetes.io/name: zx-agent
 spec:
   replicas: 1
-  # The session volume is ReadWriteOnce: the old Pod must stop before a new one starts.
+  # 会话卷是 ReadWriteOnce：旧 Pod 停止之后新的才能启动。
   strategy:
     type: Recreate
   selector:
@@ -31,7 +31,7 @@ spec:
           image: zx-agent
           command: ["tini", "--", "sleep", "infinity"]
           env:
-            # kubectl reads this account's token, and so can commands: redact its value.
+            # kubectl 读取这个账号的 token，命令也读得到：在输出里脱敏。
             - name: ZX_SECRET_FILES
               value: /var/run/secrets/kubernetes.io/serviceaccount/token
             - name: ZX_MODEL
@@ -75,8 +75,7 @@ spec:
         - name: agents
           configMap:
             name: zx-agent-agents
-        # Beyond this the kubelet evicts the Pod, instead of commands filling the node's disk;
-        # the Deployment then starts a new one.
+        # 超出后由 kubelet 驱逐 Pod，而不是让命令写满节点的磁盘；Deployment 随后启动新的。
         - name: tmp
           emptyDir:
             sizeLimit: 1Gi

@@ -1,34 +1,32 @@
-# Optional writes for the resident Pod's account only, so scheduled inspections stay read-only.
-# chat and zx-im ask a person before each; a run started in the Pod does not (README.md, "权限").
+# 可选的写权限，只给常驻 Pod 的账号，所以定时巡检仍然只读。chat 与 zx-im 每次都先问人，
+# Pod 里启动的 run 不问（README.md 的“权限”）。
 #
-# Apply by itself, after writing one RoleBinding below for every namespace the agent may
-# change: kubectl apply -f deploy/kubernetes/operator.yaml
-# It is not part of kustomization.yaml, which would move every RoleBinding into the
-# namespace zx-agent.
+# 先在下面为每个允许 agent 修改的命名空间写一个 RoleBinding，再单独应用：
+# kubectl apply -f deploy/kubernetes/operator.yaml
+# 它不在 kustomization.yaml 里：kustomize 会把所有 RoleBinding 都改到 zx-agent 命名空间。
 #
-# The grant is per namespace on purpose. RBAC cannot narrow patch to a restart: whoever may
-# patch a workload may change its image, command and service account. Leave out kube-system
-# and the namespace of zx-agent itself.
+# 有意按命名空间授予。RBAC 不能把 `patch` 限制为重启：能 `patch` 工作负载，就能改它的镜像、
+# 启动命令与 ServiceAccount。不要包含 kube-system 与 zx-agent 自己的命名空间。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: zx-agent-operator
 rules:
-  # kubectl rollout restart
+  # `kubectl rollout restart`
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets"]
     verbs: ["patch"]
-  # kubectl scale
+  # `kubectl scale`
   - apiGroups: ["apps"]
     resources: ["deployments/scale", "statefulsets/scale"]
     verbs: ["patch"]
-  # kubectl delete pod, so that its controller recreates it
+  # `kubectl delete pod`，由它的控制器重建
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete"]
 ---
-# One of these per namespace: copy it and change metadata.namespace. The subject's namespace
-# is the one zx-agent runs in (kustomization.yaml).
+# 每个命名空间一个：复制后改 `metadata.namespace`。
+# `subjects` 的 `namespace` 是 zx-agent 运行所在的命名空间（kustomization.yaml）。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:

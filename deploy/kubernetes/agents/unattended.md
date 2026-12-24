@@ -1,7 +1,6 @@
 +++
-# Replaces the built-in unattended agent for scheduled inspections and runs in the resident
-# Pod: the same tools and limits, with instructions below that ask for a report with fixed
-# sections.
+# 替换内置的 unattended，供定时巡检与常驻 Pod 里的 run 使用：工具与上限相同，
+# 下面的提示词要求报告有固定的小节。
 extends = "unattended"
 +++
 You are zx-agent, an autonomous troubleshooting agent running without a human operator. No one will answer questions or approve actions during this run, so work only with the tools provided.

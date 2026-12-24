@@ -1,5 +1,5 @@
-# kubectl in the resident Pod uses the mounted kubeconfig; the token directory is redacted from
-# tool output. Both volumes follow later changes to the ConfigMap and the Secret.
+# 常驻 Pod 里的 kubectl 用挂载的 kubeconfig；token 目录里的值在工具输出中脱敏。
+# ConfigMap 与 Secret 之后的改动会反映到这两个卷里。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,7 +12,7 @@ spec:
           env:
             - name: KUBECONFIG
               value: /etc/zx-agent/kubeconfig
-            # Replaces the base value, so the account's own token is listed again.
+            # 替换基础清单里的值，所以再次列出账号自己的 token。
             - name: ZX_SECRET_FILES
               value: /var/run/secrets/kubernetes.io/serviceaccount/token,/var/run/secrets/zx-agent/clusters
           volumeMounts:

@@ -5,18 +5,17 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-# Never published, whatever the workspace sets: it exists for the workspace's own tests.
+# 不论工作区怎么设置都不发布：它只为工作区自己的测试而存在。
 publish = false
 
 [lints]
 workspace = true
 
-# Only ever a dev-dependency. It does not turn on the scripted provider of zx-ai (the feature
-# `testing`): a member's dependencies are built with every build of the whole workspace, the
-# release build too, so each package's tests turn it on themselves.
+# 只作 dev-dependency。它不打开 zx-ai 的脚本化 provider（feature `testing`）：
+# 构建整个工作区时，包括 release 构建，每个成员的依赖都会编译，所以由各包的测试自己打开。
 [features]
-# Sessions kept in session files (`create_session_file`, `open_session_file`), with zx-app's
-# `JsonlStore`. The kernel's tests leave it off: zx-app depends on the kernel.
+# 存在会话文件里的会话（`create_session_file`、`open_session_file`），用 zx-app 的 `JsonlStore`。
+# 内核的测试不打开它：zx-app 依赖内核。
 jsonl = ["dep:zx-app"]
 
 [dependencies]
@@ -31,6 +30,6 @@ futures.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
-# The fake chat platforms speak WebSocket.
+# 假的聊天平台使用 WebSocket。
 tokio-tungstenite.workspace = true
 tokio-util.workspace = true

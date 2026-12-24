@@ -3,8 +3,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Dispatch against a tag, e.g. gh workflow run release.yml --ref v0.1.0.
-  # Keeping the workflow ref and source ref identical also binds provenance to the tag.
+  # 对着一个 tag 触发，例如 `gh workflow run release.yml --ref v0.1.0`。
+  # 工作流的 ref 与源码的 ref 相同，来源证明也就绑定到这个 tag。
   workflow_dispatch:
 
 permissions:
@@ -47,7 +47,7 @@ jobs:
           if os.environ["GITHUB_REF_TYPE"] != "tag":
               raise SystemExit("Select a version tag: gh workflow run release.yml --ref vX.Y.Z")
           tag = os.environ["GITHUB_REF_NAME"]
-          # Every crate takes its version from [workspace.package].
+          # 各 crate 的版本都取自 [workspace.package]。
           with open("Cargo.toml", "rb") as manifest:
               version = tomllib.load(manifest)["workspace"]["package"]["version"]
           if tag != f"v{version}":
@@ -92,14 +92,14 @@ jobs:
         run: |
           package_dir="$(mktemp -d)"
           trap 'rm -rf -- "$package_dir"' EXIT
-          # The command line (crates/zx-cli) and the IM service (crates/zx-im).
+          # 命令行（crates/zx-cli）与 IM 服务（crates/zx-im）。
           for program in zx-agent zx-im; do
             binary="target/$TARGET/release/$program"
             test "$("$binary" --version)" = "$program ${RELEASE_TAG#v}"
             install -m 755 "$binary" "$package_dir/$program"
           done
           cp LICENSE README.md "$package_dir/"
-          # The README points to the reference pages; they go with it.
+          # README 指向参考文档，所以一起打包。
           cp -R docs "$package_dir/docs"
           mkdir -p dist
           COPYFILE_DISABLE=1 tar -czf "dist/zx-agent-$RELEASE_TAG-$TARGET.tar.gz" \

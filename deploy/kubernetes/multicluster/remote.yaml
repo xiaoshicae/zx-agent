@@ -1,5 +1,5 @@
-# For every other cluster the agent reads (README.md, "多集群", step 1): a read-only account
-# (the built-in view role, without Secrets) and a long-lived token for it.
+# 在 agent 要读的每个其他集群里应用（README.md 的“多集群”第 1 步）：
+# 一个只读账号（预置的角色 `view`，不含 Secret）与它的长期 token。
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -24,7 +24,7 @@ subjects:
     name: zx-agent
     namespace: zx-agent-remote
 ---
-# Kubernetes fills in data.token and data.ca.crt for this Secret.
+# 这个 Secret 的 `data.token` 与 `data.ca.crt` 由 Kubernetes 填入。
 apiVersion: v1
 kind: Secret
 metadata:

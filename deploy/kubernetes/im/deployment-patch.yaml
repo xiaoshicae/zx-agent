@@ -1,5 +1,4 @@
-# zx-im becomes the container's main process. With a shared process namespace the pause
-# container is PID 1 and reaps the processes that commands leave behind.
+# zx-im 成为容器的主进程。共享进程命名空间后，PID 1 是 pause 容器，由它回收命令留下的进程。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,14 +13,14 @@ spec:
             - zx-im
             - --config
             - /etc/zx-agent-im/im.toml
-            # The assistant agent bounds neither requests nor time; without these, a run that
-            # does not converge holds a run slot (limits.maxRunning) for good.
+            # assistant agent 不限请求数与时间；没有这两个上限，不收敛的运行会一直占着运行名额
+            # （`limits.maxRunning`）。
             - --max-model-requests
             - "100"
             - --timeout-secs
             - "3600"
           env:
-            # Each platform reads only its own keys; the Secret holds the ones in use.
+            # 每个平台只读自己的键；Secret 里只放用到的。
             - name: SLACK_APP_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -34,8 +33,7 @@ spec:
                   name: zx-agent-im
                   key: slack-bot-token
                   optional: true
-            # ⚠ COMPLIANCE REVIEW: [Feishu: the credentials of its app] Subject to Legal/Export
-            # Compliance approval.
+            # ⚠ COMPLIANCE REVIEW: [飞书：应用的凭据] Subject to Legal/Export Compliance approval。
             - name: FEISHU_APP_ID
               valueFrom:
                 secretKeyRef:
@@ -49,7 +47,7 @@ spec:
                   key: feishu-app-secret
                   optional: true
           volumeMounts:
-            # Not /etc/zx-agent: the multicluster component mounts its kubeconfig there.
+            # 不用 /etc/zx-agent：multicluster 组件把 kubeconfig 挂在那里。
             - name: im-config
               mountPath: /etc/zx-agent-im
               readOnly: true

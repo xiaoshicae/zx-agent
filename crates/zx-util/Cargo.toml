@@ -11,5 +11,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# AbortOnDrop holds a tokio JoinHandle.
+# `AbortOnDrop` 持有 tokio 的 `JoinHandle`。
 tokio = { workspace = true, features = ["rt"] }

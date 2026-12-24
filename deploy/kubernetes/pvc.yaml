@@ -1,4 +1,4 @@
-# Session files of the resident Pod (chat, runs and zx-im), kept across restarts.
+# 常驻 Pod 的会话文件（chat、run 与 zx-im），重启后仍在。
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -9,8 +9,8 @@ spec:
     requests:
       storage: 1Gi
 ---
-# Session files of the scheduled inspections, one per run, kept until removed. Separate from
-# zx-agent-data: a ReadWriteOnce volume may not be mountable by a Job on another node.
+# 定时巡检的会话文件，每次运行一个，过期的由 cronjob.yaml 删除。与 zx-agent-data 分开：
+# 别的节点上的 Job 可能挂不上 ReadWriteOnce 的卷。
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

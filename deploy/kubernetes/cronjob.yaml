@@ -1,6 +1,5 @@
-# Scheduled inspection: an unattended run with the read-only account (README.md, "使用").
-# Session files older than 30 days are removed before each run: a run stops when it cannot
-# write its session, so a full volume would fail every run.
+# 定时巡检：用只读账号无人值守地运行（README.md 的“使用”）。每次运行前删除 30 天以前的会话文件：
+# 会话写不进去时运行就停止，卷写满后每次都会失败。
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -8,14 +7,14 @@ metadata:
 spec:
   schedule: "0 * * * *"
   concurrencyPolicy: Forbid
-  # A day of hourly reports stays readable with kubectl logs; ttlSecondsAfterFinished below
-  # removes each Job after the same day.
+  # 每小时一份的报告保留一天，可以用 `kubectl logs` 查看；
+  # 下面的 `ttlSecondsAfterFinished` 也在一天后删除各个 Job。
   successfulJobsHistoryLimit: 24
   failedJobsHistoryLimit: 24
   jobTemplate:
     spec:
       backoffLimit: 0
-      # Above the run's own 15-minute limit (the deployment's unattended agent, from the built-in).
+      # 大于运行自己的 15 分钟上限（本部署的 unattended 沿用内置 agent 的）。
       activeDeadlineSeconds: 1200
       ttlSecondsAfterFinished: 86400
       template:
@@ -26,13 +25,12 @@ spec:
             runAsNonRoot: true
             runAsUser: 10001
             runAsGroup: 10001
-            # The session volume is writable by this group.
+            # 让这个组可以写会话卷。
             fsGroup: 10001
             seccompProfile:
               type: RuntimeDefault
           initContainers:
-            # The directory does not exist before the first run. Change the 30 after -mtime to
-            # keep the audit records for another number of days.
+            # 第一次运行之前这个目录还不存在。要让审计记录保留别的天数，改 `-mtime` 后的 30。
             - name: prune-sessions
               image: zx-agent
               command:
@@ -56,7 +54,7 @@ spec:
           containers:
             - name: inspect
               image: zx-agent
-              # $(POD_NAME) is expanded by Kubernetes, without a shell: a file per run.
+              # `$(POD_NAME)` 由 Kubernetes 展开，不经过 shell：每次运行一个文件。
               command:
                 - zx-agent
                 - run
@@ -69,7 +67,7 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.name
-                # kubectl reads this account's token, and so can commands: redact its value.
+                # kubectl 读取这个账号的 token，命令也读得到：在输出里脱敏。
                 - name: ZX_SECRET_FILES
                   value: /var/run/secrets/kubernetes.io/serviceaccount/token
                 - name: ZX_MODEL
@@ -113,7 +111,7 @@ spec:
             - name: agents
               configMap:
                 name: zx-agent-agents
-            # Beyond this the kubelet evicts the Pod, instead of commands filling the node's disk.
+            # 超出后由 kubelet 驱逐 Pod，而不是让命令写满节点的磁盘。
             - name: tmp
               emptyDir:
                 sizeLimit: 1Gi

@@ -1,12 +1,11 @@
-# Optional, with `im`: two replicas of the IM service, which keep the sessions in Postgres. One
-# leads and serves; the other waits, and takes over when the leader goes (README.md, "IM 服务
-# 的多副本").
+# 可选，与 `im` 一起启用：IM 服务的两个副本，会话存在 Postgres 里。一个为主、提供服务，另一个待命，
+# 主停止后接手（README.md 的“IM 服务的多副本”）。
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:
   - path: deployment-patch.yaml
-  # The resident Pod's ReadWriteOnce volume, which two Pods on two nodes cannot both mount:
-  # the replicas keep nothing of their own.
+  # 去掉常驻 Pod 的 ReadWriteOnce 卷：两个节点上的两个 Pod 不能都挂载它，
+  # 副本也没有自己要保存的东西。
   - patch: |-
       $patch: delete
       apiVersion: v1

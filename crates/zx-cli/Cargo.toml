@@ -10,7 +10,7 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The program keeps the project's name. It is not documented: `main.rs` only calls the library.
+# 程序沿用项目的名字。不生成文档：`main.rs` 只调用库。
 [[bin]]
 name = "zx-agent"
 path = "src/main.rs"
@@ -28,22 +28,22 @@ clap.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# `#[tokio::main]` runs the program on the multi-thread runtime.
+# `#[tokio::main]` 让程序运行在多线程运行时上。
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-# The tests script the model with `faux::FauxProvider`.
+# 测试用 `faux::FauxProvider` 作脚本化的模型。
 zx-ai = { workspace = true, features = ["testing"] }
 zx-testing = { workspace = true, features = ["jsonl"] }
 
 async-trait.workspace = true
-# Images for the tests of prompts that attach them.
+# 测试在提示词里附图片时用的图片。
 base64.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "time"] }
 
 [target."cfg(unix)".dev-dependencies]
-# The pseudo-terminal of the tests, and the signals they compare with.
+# 测试用的伪终端，以及用来比较的信号。
 libc.workspace = true

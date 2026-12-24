@@ -12,15 +12,15 @@ workspace = true
 
 [features]
 default = ["openai", "anthropic"]
-# The OpenAI-compatible Chat Completions provider (`openai`).
+# OpenAI 兼容的 Chat Completions provider（`openai`）。
 openai = ["http"]
-# The Anthropic Messages API provider (`anthropic`).
+# Anthropic Messages API 的 provider（`anthropic`）。
 anthropic = ["http"]
-# The parts of an HTTP client that the providers share with the program's other clients
-# (`http_client`); hidden, not part of the API. Each provider turns it on.
+# 两个 provider 与程序的其他客户端共用的 HTTP 客户端部件（`http_client`）；隐藏，不属于 API。
+# 每个 provider 都会打开它。
 http = ["dep:anyhow", "dep:httpdate", "dep:reqwest", "dep:tokio", "tokio/macros", "tokio/time"]
-# The scripted provider `faux::FauxProvider`, for the tests of the crates built on this one;
-# off in every other build. It streams its answers from Tokio tasks.
+# 脚本化的 provider `faux::FauxProvider`，供上层 crate 的测试用，其他构建都不打开。
+# 它在 Tokio 任务里流式给出回答。
 testing = ["dep:tokio"]
 
 [dependencies]
@@ -37,7 +37,6 @@ tokio = { workspace = true, features = ["rt"], optional = true }
 tokio-util.workspace = true
 
 [dev-dependencies]
-# The unit tests of the scripted provider, the providers and `http::request` run on Tokio's
-# test runtime.
+# 脚本化的 provider、两个 provider 与 `http::request` 的单元测试在 Tokio 的测试运行时上运行。
 tokio = { workspace = true, features = ["macros", "rt"] }
 proptest.workspace = true
