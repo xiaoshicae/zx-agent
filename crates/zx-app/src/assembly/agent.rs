@@ -440,16 +440,17 @@ fn output_store(config: &Config, enabled: &[String]) -> Result<Option<OutputStor
     Ok(Some(OutputStore::new(settings)?))
 }
 
-/// agent 的每个会话依次征询的策略：命令策略、agent 的 `permissions` 连同要询问的工具 `asked`
-/// 构成的策略，以及宿主自己的策略。
+/// agent 的每个会话依次征询的策略：命令策略、宿主自己的策略，以及 agent 的 `permissions`
+/// 连同要询问的工具 `asked` 构成的策略。几个策略都要询问时，审批者看到第一个的理由：
+/// 宿主说得出为什么问，agent 的只说要审批，所以宿主的在前。
 fn policies(app: &Application, permissions: &Permissions, asked: &Asked) -> PolicyChain {
     let mut policies = PolicyChain::new();
     let commands = CommandPolicy::new().deny_also(&permissions.deny.commands);
     policies.push(COMMAND_POLICY, Arc::new(commands));
-    policies.push(AGENT_PERMISSIONS, Arc::new(rules_policy(permissions, asked)));
     for (name, policy) in &app.policies {
         policies.push(name.as_str(), Arc::clone(policy));
     }
+    policies.push(AGENT_PERMISSIONS, Arc::new(rules_policy(permissions, asked)));
     policies
 }
 

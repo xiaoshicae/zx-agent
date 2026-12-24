@@ -187,7 +187,7 @@ impl Application {
     }
 
     /// 以 `name` 添加 `policy`。所有策略中最严的结论成立，所以策略可以收紧 agent
-    /// 的权限所允许的范围，但不能放宽。
+    /// 的权限所允许的范围，但不能放宽。它与 agent 都要询问时，审批者看到的是它的理由。
     pub fn add_policy(mut self, name: &str, policy: Arc<dyn ToolPolicy>) -> Self {
         self.policies.push((name.into(), policy));
         self
