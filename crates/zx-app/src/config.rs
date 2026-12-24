@@ -31,7 +31,7 @@ use anyhow::{Result, anyhow, ensure};
 use serde::de::DeserializeOwned;
 
 pub(crate) use self::agent_file::{ModelRequestLimit, RawLimits, cost_budget};
-pub(crate) use self::config_file::BASE_URL_ENV;
+pub(crate) use self::config_file::{BASE_URL_ENV, SECRET_FILES_ENV};
 pub use self::config_file::{CONTAINER, Config, ContainerSettings, LOCAL, McpServerSettings};
 pub(crate) use self::context::ProjectContext;
 pub use self::definition::Builtin;

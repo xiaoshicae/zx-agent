@@ -33,7 +33,7 @@ const MODEL_ENV: &str = "ZX_MODEL";
 pub(crate) const BASE_URL_ENV: &str = "ZX_BASE_URL";
 /// 要脱敏的密钥文件，逗号分隔，加在 config.toml 的 `secretFiles` 之外；由部署设置，例如设为平台为
 /// agent 自己的账号挂载的 token。
-const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
+pub(crate) const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
 
 /// 一天，`toolOutput.maxAgeDays` 的单位。
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;

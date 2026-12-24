@@ -285,7 +285,11 @@ async fn a_secret_file_that_cannot_be_used_is_refused() {
     let mut config = configured();
     config.secret_files.push(dir.path().join("secret.txt"));
     let error = Application::connect(config, Overrides::default()).await.err().unwrap();
-    assert!(format!("{error:#}").contains("cannot use secret file"));
+    let error = format!("{error:#}");
+    assert!(
+        error.starts_with("secretFiles in config.toml or ZX_SECRET_FILES: cannot use secret file"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
