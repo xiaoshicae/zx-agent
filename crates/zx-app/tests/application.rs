@@ -18,6 +18,7 @@ use zx_app::{
     ProviderInput, SessionPlace, SessionTools,
 };
 use zx_core::compaction::{Summarized, Summarizer, SummarySource};
+use zx_core::events::EventKind;
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
@@ -149,14 +150,14 @@ impl Hook for Leaky {
     }
 }
 
-/// 拒绝对 `probe` 的每次调用。
-struct ProbeOff;
+/// 对 `probe` 的每次调用作出这个决定。
+struct OnProbe(PolicyDecision);
 
 #[async_trait]
-impl ToolPolicy for ProbeOff {
+impl ToolPolicy for OnProbe {
     async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         if call.name == "probe" {
-            PolicyDecision::Deny("the host keeps probe off".into())
+            self.0.clone()
         } else {
             PolicyDecision::Allow
         }
@@ -284,7 +285,11 @@ async fn a_secret_file_that_cannot_be_used_is_refused() {
     let mut config = configured();
     config.secret_files.push(dir.path().join("secret.txt"));
     let error = Application::connect(config, Overrides::default()).await.err().unwrap();
-    assert!(format!("{error:#}").contains("cannot use secret file"));
+    let error = format!("{error:#}");
+    assert!(
+        error.starts_with("secretFiles in config.toml or ZX_SECRET_FILES: cannot use secret file"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -432,14 +437,39 @@ async fn a_policy_of_the_host_refuses_a_call_the_agent_allows() {
     let dir = tempfile::tempdir().unwrap();
     let server = calling("probe").await;
     let probe = Arc::new(EchoTool::new("probe"));
+    let refuses = OnProbe(PolicyDecision::Deny("the host keeps probe off".into()));
     let app = host(dir.path(), "tools = [\"probe\"]", &server)
         .await
         .add_tool(probe.clone())
-        .add_policy("probe_off", Arc::new(ProbeOff));
+        .add_policy("probe_off", Arc::new(refuses));
     ask(&app).await;
     let result = first_result(&server.requests()[1]);
     assert!(result.contains("the host keeps probe off"), "{result}");
     assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_host_says_why_a_call_is_asked_about_when_the_agent_asks_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = calling("probe").await;
+    let front = "tools = [\"probe\"]\n[permissions]\nask = [\"probe\"]";
+    let asks = OnProbe(PolicyDecision::Ask("probe touches production".into()));
+    let app = host(dir.path(), front, &server)
+        .await
+        .add_tool(Arc::new(EchoTool::new("probe")))
+        .add_policy("production", Arc::new(asks));
+    let configured = app
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .unwrap();
+    let session = configured.create(None).await.unwrap();
+    let mut run = session.send("go").unwrap();
+    let mut reasons = Vec::new();
+    while let Some(event) = run.next().await {
+        if let EventKind::ApprovalRequested(request) = event.event {
+            reasons.push(request.reason);
+        }
+    }
+    assert_eq!(reasons, ["probe touches production"]);
 }
 
 #[tokio::test]
@@ -591,7 +621,7 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
             "the host's hook \"redact_secrets\" has a name",
         ),
         (
-            |app| app.add_policy("command_policy", Arc::new(ProbeOff)),
+            |app| app.add_policy("command_policy", Arc::new(OnProbe(PolicyDecision::Allow))),
             "the host's policy \"command_policy\" has a name",
         ),
         (
@@ -636,7 +666,7 @@ async fn a_hook_and_a_policy_of_the_host_may_share_a_name() {
         .await
         .unwrap()
         .add_hook("audit", Arc::new(Leaky))
-        .add_policy("audit", Arc::new(ProbeOff));
+        .add_policy("audit", Arc::new(OnProbe(PolicyDecision::Allow)));
 
     let built = app.build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody);
 

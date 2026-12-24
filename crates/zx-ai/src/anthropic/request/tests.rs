@@ -198,6 +198,39 @@ fn thinking_goes_back_with_its_signature_only_to_its_provider_and_model() {
 }
 
 #[test]
+fn an_answer_that_broke_off_after_its_thinking_goes_back_without_it() {
+    let thinking = || ContentBlock::Thinking {
+        thinking: "reasoned".into(),
+        signature: Some("sig".into()),
+    };
+    let text = |text: &str| ContentBlock::Text { text: text.into() };
+    let answers_sent = |stop_reason, content| -> Vec<Value> {
+        let answer = Message::Assistant(AssistantMessage::new("p", "m", stop_reason, content));
+        let messages = vec![Message::user("a"), answer, Message::user("b")];
+        let body = body_of(&request(messages), SystemUpdates::Collapse);
+        let turns = body["messages"].as_array().unwrap().iter();
+        turns
+            .filter(|turn| turn["role"] == "assistant")
+            .map(|turn| turn["content"].clone())
+            .collect()
+    };
+    let nothing: Vec<Value> = Vec::new();
+    let sent_thinking = json!({"type": "thinking", "thinking": "reasoned", "signature": "sig"});
+
+    assert_eq!(answers_sent(StopReason::Aborted, vec![thinking()]), nothing);
+    assert_eq!(answers_sent(StopReason::Error, vec![thinking(), text("\n")]), nothing);
+    assert_eq!(
+        answers_sent(StopReason::Aborted, vec![thinking(), text("half"), thinking()]),
+        [json!([sent_thinking, {"type": "text", "text": "half"}])]
+    );
+    // 达到输出上限的 API 接受，模型从那里接着想。
+    assert_eq!(
+        answers_sent(StopReason::Length, vec![thinking()]),
+        [json!([sent_thinking])]
+    );
+}
+
+#[test]
 fn inline_changes_of_the_system_prompt_wait_for_the_next_answer() {
     let messages = vec![
         system(&[(PREAMBLE, Some("Be brief.")), ("environment", Some("cwd /a"))]),
@@ -449,10 +482,12 @@ fn replay_refuses_another_conversion_and_options_it_does_not_know() {
     for options in [
         Value::Null,
         json!({"format": "openai-chat-completions", "version": 1, "systemUpdates": "collapse"}),
-        json!({"format": "anthropic-messages", "version": 3, "systemUpdates": "collapse"}),
-        json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "sideways"}),
-        json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "collapse", "extra": 1}),
-        json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "collapse", "extraFields": {"model": "x"}}),
+        json!({"format": "anthropic-messages", "version": 4, "systemUpdates": "collapse"}),
+        // 较旧的版本也不重放。
+        json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "collapse"}),
+        json!({"format": "anthropic-messages", "version": 3, "systemUpdates": "sideways"}),
+        json!({"format": "anthropic-messages", "version": 3, "systemUpdates": "collapse", "extra": 1}),
+        json!({"format": "anthropic-messages", "version": 3, "systemUpdates": "collapse", "extraFields": {"model": "x"}}),
     ] {
         assert!(replay_body(&request, "p", &options).is_err(), "{options}");
     }
@@ -466,7 +501,7 @@ fn the_record_names_the_conversion_and_its_options() {
     };
     assert_eq!(
         provider_options(&options),
-        json!({"format": "anthropic-messages", "version": 2, "systemUpdates": "inline"})
+        json!({"format": "anthropic-messages", "version": 3, "systemUpdates": "inline"})
     );
 }
 

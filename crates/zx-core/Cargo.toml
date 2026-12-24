@@ -41,5 +41,5 @@ zx-ai = { workspace = true, features = ["openai", "testing"] }
 # `jsonl`: they come from zx-app, which would bring this crate's default features back.
 zx-testing.workspace = true
 
-# The doctests start their runtime with `#[tokio::main]`.
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+# The doctests start their runtime with `#[tokio::main]`; the tests of a time limit pause the clock.
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

@@ -86,6 +86,14 @@ fn secret_files_are_relative_to_the_file() {
 }
 
 #[test]
+fn a_syntax_error_names_its_place_without_quoting_the_line() {
+    // 漏了引号的凭据：错误会进 stderr 与日志。
+    let error = error("model = 'm'\n[provider]\napiKey = sk-secret\n");
+    assert!(error.contains("line 3, column 10: "), "{error}");
+    assert!(!error.contains("sk-secret"), "{error}");
+}
+
+#[test]
 fn an_invalid_value_is_an_error_that_names_its_key() {
     for (text, expected) in [
         ("toolTimeoutSecs = 0", "toolTimeoutSecs must be greater than zero"),

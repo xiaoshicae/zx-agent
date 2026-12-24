@@ -96,7 +96,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 - 聊天自己的 agent 与审批人：`ServerConfig::chats`，其中的 agent 要把会话存在服务的 agent 的存储里；`Server::new` 核对它并返回 `Result`。
 - 可以互相 @ 的其他 agent：`ServerConfig::peers`。主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`。
-- 每个对话自己的 git worktree：`ServerConfig::worktrees`，用 `Worktrees::open` 构造，git 不能看到的变量取 `ConfiguredAgent::hidden_env`；怎么用 worktree 由宿主写进提示词。
+- 每个对话自己的 git worktree：`ServerConfig::worktrees`，用 `Worktrees::open` 构造，git 不能看到的变量取 `ConfiguredAgent::hidden_env`；怎么用 worktree 由宿主写进提示词，其中的目录取 `Worktrees::dir`。
 - 每天的上限：用 `DailyLimit::new` 构造。
 - 运行期间换名单：留一份 `ServerConfig::access` 的克隆，用它的 `Access::replace`。
 - 触发：`Server::triggers`。
@@ -105,4 +105,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.62 · 2026年12月
+LIBRARY.md · v0.63 · 2026年12月

@@ -131,13 +131,15 @@ impl Worker {
         if self.heard.is_empty() {
             return;
         }
-        match &self.phase {
+        match &mut self.phase {
             Phase::Idle { open: Some(open), .. } if open.still_open() => {
                 let session = open.session.clone();
                 self.record_in(&session).await;
             }
-            Phase::Idle { .. } if self.out.shared.session_of(&self.out.key).is_some() => {
-                self.begin(None).await;
+            Phase::Idle { open, .. } if self.out.shared.session_of(&self.out.key).is_some() => {
+                // 自行关闭的会话在重新打开之前放掉：放掉它时按 ID 关闭。
+                let open = open.take();
+                self.begin(open).await;
             }
             // 丢弃它们会归还它们占用的预算份额，并把它们移出 backlog。
             Phase::Idle { .. } => self.heard.clear(),

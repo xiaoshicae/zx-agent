@@ -1,4 +1,4 @@
-//! 分成具名段落的系统提示词，记录在对话中（pi: packages/ai 中的 `SystemMessage`，coding-agent 中的
+//! 分成具名段落的系统提示词，记录在对话的 system 消息中（pi: coding-agent 中的
 //! `buildSystemPromptSections` 与 `diffSystemPromptSections`）。
 //!
 //! 对话的第一条 system 消息设定提示词；之后的只带有变化的段落。由于每个版本都留在会话记录中，
@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::message::Message;
+use crate::message::{Message, SectionChange};
 
 /// 第一次之后的系统提示词改动如何发送。各 provider 的设置说明每种方式在它的协议里意味着什么。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,7 +16,7 @@ pub enum SystemUpdates {
     /// 把各版本合并为开头的一份提示词，所有服务端都接受。改动会改写对话的开头，缓存复用得更少。
     #[default]
     Collapse,
-    /// 在改动原来的位置作为 system 消息发送，较早的消息仍是前缀。服务端必须接受对话中途的 system 消息。
+    /// 作为 system 消息发在对话中途，较早的消息仍是前缀。服务端必须接受对话中途的 system 消息。
     Inline,
 }
 
@@ -103,6 +103,22 @@ impl SystemPrompt {
         }
     }
 
+    /// 把 `changes` 告诉持有较早提示词的模型的文字（pi: `renderSystemMessageUpdate`）。
+    pub fn render_update(changes: &[SectionChange]) -> String {
+        let parts: Vec<String> = changes
+            .iter()
+            .map(|change| match &change.content {
+                Some(content) => format!(
+                    "Updated system prompt section \"{}\":\n\n{}",
+                    change.name,
+                    render_section(&change.name, content)
+                ),
+                None => format!("Removed system prompt section \"{}\".", change.name),
+            })
+            .collect();
+        parts.join("\n\n")
+    }
+
     fn get(&self, name: &str) -> Option<&str> {
         self.sections
             .iter()
@@ -115,45 +131,6 @@ impl SystemPrompt {
             Some((_, existing)) => *existing = content.to_string(),
             None => self.sections.push((name.to_string(), content.to_string())),
         }
-    }
-}
-
-/// 对一个段落的改动（pi: `SystemMessage.sections` 中的一项）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SectionChange {
-    /// 段落的名字，例如 [`PREAMBLE`]。
-    pub name: String,
-    /// 新内容；`None` 表示删除该段落。
-    pub content: Option<String>,
-}
-
-/// 记录在对话中的一次系统提示词改动（pi: `SystemMessage`）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SystemMessage {
-    /// 这条消息设置或删除的段落；第一条 system 消息设置全部段落。
-    pub sections: Vec<SectionChange>,
-    /// 改动被记录的时间，自 Unix 纪元以来的毫秒数。
-    pub timestamp: u64,
-}
-
-impl SystemMessage {
-    /// 告诉持有较早提示词的模型发生了什么变化的文字（pi: `renderSystemMessageUpdate`）。
-    pub fn render_update(&self) -> String {
-        let parts: Vec<String> = self
-            .sections
-            .iter()
-            .map(|change| match &change.content {
-                Some(content) => format!(
-                    "Updated system prompt section \"{}\":\n\n{}",
-                    change.name,
-                    render_section(&change.name, content)
-                ),
-                None => format!("Removed system prompt section \"{}\".", change.name),
-            })
-            .collect();
-        parts.join("\n\n")
     }
 }
 
@@ -203,21 +180,9 @@ mod tests {
 
     #[test]
     fn updates_name_each_changed_section() {
-        let update = SystemMessage {
-            sections: vec![
-                SectionChange {
-                    name: "environment".into(),
-                    content: Some("t2".into()),
-                },
-                SectionChange {
-                    name: "command_policy".into(),
-                    content: None,
-                },
-            ],
-            timestamp: 0,
-        };
+        let changes = prompt("t1", "grep").diff(&prompt("t2", ""));
         assert_eq!(
-            update.render_update(),
+            SystemPrompt::render_update(&changes),
             "Updated system prompt section \"environment\":\n\n<environment>\nt2\n</environment>\n\n\
              Removed system prompt section \"command_policy\"."
         );

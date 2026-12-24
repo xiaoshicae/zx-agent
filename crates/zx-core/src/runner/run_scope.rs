@@ -6,7 +6,7 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 use super::accounting::check_priced;
-use super::{Ending, RunAccounting, RunTrace, RunnerConfig, Start};
+use super::{Ending, RunAccounting, RunTimer, RunTrace, RunnerConfig, Start};
 use crate::ai::{Message, StopReason};
 use crate::compaction::{self, Compacted, Compactor, End, Initiative, SummaryReply};
 use crate::events::EventKind;
@@ -97,6 +97,8 @@ pub(super) struct RunScope<'a> {
     pub(super) pause: &'a mut CompactionPause,
     pub(super) trace: RunTrace<'a>,
     pub(super) accounting: RunAccounting,
+    /// 运行的时间上限；没有上限的运行与手动摘要没有。
+    pub(super) timer: Option<RunTimer>,
     /// 运行开始时会话有多少条目：之后的都属于这次运行。
     pub(super) run_start: usize,
     /// 已经从上下文溢出中恢复过一次。

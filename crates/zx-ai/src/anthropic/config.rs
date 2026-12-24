@@ -73,8 +73,10 @@ impl AnthropicConfig {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct BodyOptions {
-    /// 第一次之后的系统提示词改动如何传给模型。把 thinking 绑定到对话的模型在提示词合并后会拒绝之前的
-    /// thinking，使请求失败，除非请求的 `thinking.block_binding` 允许 API 丢弃它们。
+    /// 第一次之后的系统提示词改动如何传给模型。[`SystemUpdates::Inline`]
+    /// 的改动发在模型的下一个回答之前，因为 API 只接受跟在用户回合之后的 system 回合。把 thinking
+    /// 绑定到对话的模型在提示词合并后会拒绝之前的 thinking，使请求失败，除非请求的
+    /// `thinking.block_binding` 允许 API 丢弃它们。
     #[serde(skip_serializing_if = "zx_util::default::is_default")]
     pub system_updates: SystemUpdates,
     /// 原样加到每个请求体中的字段，例如 `metadata` 或 `output_config` 的设置。provider

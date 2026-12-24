@@ -95,9 +95,8 @@ pub(super) async fn await_end(child: &mut Child, timeout: Duration, cancel: &Can
     }
 }
 
-/// 停止并回收 `child`，然后把两个流排空到输出里。
-pub(super) async fn collect(child: &mut Child, stdout: Capture, stderr: Capture, end: CommandEnd) -> CommandOutput {
-    stop_child(child).await;
+/// 以 `end` 结束的命令的输出，两个流排空之后。
+pub(super) async fn collect(stdout: Capture, stderr: Capture, end: CommandEnd) -> CommandOutput {
     CommandOutput {
         stdout: stdout.finish().await,
         stderr: stderr.finish().await,
@@ -106,7 +105,7 @@ pub(super) async fn collect(child: &mut Child, stdout: Capture, stderr: Capture,
 }
 
 /// 子进程仍在运行时杀死它，并回收它。
-async fn stop_child(child: &mut Child) {
+pub(super) async fn stop_child(child: &mut Child) {
     // 只有子进程已经退出时才会失败，而那正是目的。
     let _ = child.start_kill();
     // 回收子进程，以免它作为僵尸进程残留；超时之后，`child` 被丢弃时 `kill_on_drop` 仍会清理。

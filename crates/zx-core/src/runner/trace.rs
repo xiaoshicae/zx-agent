@@ -52,11 +52,6 @@ impl<'a> RunTrace<'a> {
         self.context.run.cancel.token()
     }
 
-    /// 是否由运行自己的时间上限取消：调用方没有取消它。
-    pub(crate) fn timed_out(&self) -> bool {
-        self.cancel().is_cancelled() && !self.link.cancel.is_cancelled()
-    }
-
     /// 带下一个序号的事件。事件在读取方取出的事件中有了位置之后才盖戳，
     /// 所以读取方按序号顺序拿到它们。
     fn stamp(&self, event: EventKind) -> Event {

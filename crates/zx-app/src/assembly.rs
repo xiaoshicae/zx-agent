@@ -39,7 +39,7 @@ pub use self::place::SessionPlace;
 pub use self::provider::{ProviderFactory, ProviderInput};
 use crate::builtin::redact::{MIN_SECRET_CHARS, check_secret_files};
 use crate::builtin::tools::FileMutationQueue;
-use crate::config::{CONFIG_FILE, Config, Credentials, cost_budget};
+use crate::config::{CONFIG_FILE, Config, Credentials, SECRET_FILES_ENV, cost_budget};
 use crate::otel::{HEADER_ENVS, TraceHook};
 
 /// 一个进程里各 agent 共用、只读取和连接一次的东西：叠加了宿主设定的配置、MCP 服务器、
@@ -103,7 +103,8 @@ impl Application {
             .model
             .clone()
             .ok_or_else(|| NoModel::in_home(config.home.as_deref()))?;
-        let short_secrets = secret_file_notices(&config.secret_files)?;
+        let short_secrets = secret_file_notices(&config.secret_files)
+            .with_context(|| format!("secretFiles in config.toml or {SECRET_FILES_ENV}"))?;
         // 与 agent 文件中一样拒绝；工具与它所替换的 agent 一起检查。
         if let Some(amount) = overrides.cost_budget {
             cost_budget(amount)?;
@@ -187,7 +188,7 @@ impl Application {
     }
 
     /// 以 `name` 添加 `policy`。所有策略中最严的结论成立，所以策略可以收紧 agent
-    /// 的权限所允许的范围，但不能放宽。
+    /// 的权限所允许的范围，但不能放宽。它与 agent 都要询问时，审批者看到的是它的理由。
     pub fn add_policy(mut self, name: &str, policy: Arc<dyn ToolPolicy>) -> Self {
         self.policies.push((name.into(), policy));
         self

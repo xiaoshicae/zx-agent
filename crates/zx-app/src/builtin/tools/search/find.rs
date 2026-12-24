@@ -128,9 +128,14 @@ fn path_regex(glob: &str) -> String {
 /// `glob` 开头的方括号表达式转成的正则表达式及其长度；没有闭合时为 `None`。
 fn bracket(glob: &str) -> Option<(String, usize)> {
     let len = bracket_len(glob)?;
-    let regex = match glob[..len].strip_prefix("[!") {
-        Some(others) => format!("[^{others}"),
-        None => glob[..len].to_string(),
+    let set = &glob[1..len - 1];
+    let regex = if let Some(others) = set.strip_prefix('!') {
+        format!("[^{others}]")
+    } else if let Ok(only) = set.parse::<char>() {
+        // glob 用它按字面写出有含义的字符，如 `[[]`，而这个字符在正则表达式的方括号里可能仍有含义。
+        plain(only)
+    } else {
+        format!("[{set}]")
     };
     Some((regex, len))
 }
@@ -187,11 +192,16 @@ impl Tool for FindTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let (args, limit) = Args::parse(&args)?;
         let searched = search(self.executor.as_ref(), &args.script(limit)?, ctx).await?;
+        let empty = if searched.by_ripgrep() {
+            "No files found.\n[ripgrep leaves out files that .gitignore lists]"
+        } else {
+            "No files found."
+        };
         finish(
             &searched,
             limit,
             Wording {
-                empty: "No files found.",
+                empty,
                 more: "more files match",
                 advice: "narrow the pattern or path, or raise limit",
                 long_lines: "long paths were truncated",
@@ -225,6 +235,8 @@ mod tests {
     #[test]
     fn the_regex_of_a_glob_takes_its_other_characters_as_they_are() {
         assert_eq!(path_regex(r"a.b/c+(1)/\*[x"), r"^a\.b/c\+\(1\)/\*\[x$");
+        // 方括号里的单个字符就是它自己：`[[]` 在正则表达式的集合里不成对。
+        assert_eq!(path_regex("app/[[]id[]]/*.tsx"), r"^app/\[id]/[^/]*\.tsx$");
     }
 
     /// 在含有 `files` 的目录中，POSIX find 对 `glob` 打印的路径，已排序。

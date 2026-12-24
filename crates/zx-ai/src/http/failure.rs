@@ -144,7 +144,7 @@ async fn read_error_body(mut response: reqwest::Response, max_bytes: usize) -> R
 }
 
 /// 服务端要求的等待，单位毫秒：`retry-after-ms` 以毫秒计；否则 `retry-after` 以秒计（允许小数），
-/// 或为 HTTP 日期（RFC 9110 的 IMF-fixdate，`Sun, 06 Nov 1994 08:49:37 GMT`），从 `now` 算起；
+/// 或为 HTTP 日期（RFC 9110 的三种写法，如 `Sun, 06 Nov 1994 08:49:37 GMT`），从 `now` 算起；
 /// 已过去的日期等待为 0。无法读取的值为 `None`，等待交给本地的退避决定。
 fn retry_after_ms(headers: &reqwest::header::HeaderMap, now: SystemTime) -> Option<u64> {
     let text = |name: &str| {

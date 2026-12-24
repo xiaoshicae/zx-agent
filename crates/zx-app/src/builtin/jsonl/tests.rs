@@ -145,6 +145,40 @@ async fn a_directory_that_cannot_be_read_is_reported_and_keeps_no_other_session_
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_that_cannot_be_looked_at_is_reported_rather_than_missing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = JsonlStore::in_directory(dir.path());
+    let header = header_of("a", "/w", 1);
+    seed(&store, &header, "a").await;
+    let kept_in = store.location(Path::new("/w"));
+    let single = JsonlStore::file(kept_in.join(file_name(&header).unwrap()));
+    // 没有执行权限的目录能列出名字，却看不了里面的东西：会话的目录如此，它们所在的目录也如此。
+    for closed in [kept_in.as_path(), dir.path()] {
+        std::fs::set_permissions(closed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // root 不受权限限制，没有什么可演示的。
+        let unrestricted = closed.join(".").exists();
+        let all = store.list(&TranscriptQuery::default()).await;
+        let one = single.list(&TranscriptQuery::default()).await;
+        std::fs::set_permissions(closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if unrestricted {
+            eprintln!("skipped: this user looks into every directory");
+            return;
+        }
+        for listed in [all.unwrap(), one.unwrap()] {
+            assert_eq!(listed.unreadable.len(), 1, "{:?}", listed.unreadable);
+            assert!(
+                listed.unreadable[0].error.contains("Permission denied"),
+                "{:?}",
+                listed.unreadable
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_session_is_kept_in_the_directory_of_its_working_directory() {
     let dir = tempfile::tempdir().unwrap();

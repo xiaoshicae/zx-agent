@@ -108,6 +108,11 @@ impl Worktrees {
         })
     }
 
+    /// 放 worktree 的目录，真实路径：告诉 agent 怎么用 worktree 的提示词要写它。
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// `cwd` 是否在对话 `key` 的 worktree 里。
     pub(super) fn holds(&self, key: &SessionKey, cwd: &Path) -> bool {
         cwd.starts_with(self.place(key).path)

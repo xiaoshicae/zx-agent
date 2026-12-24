@@ -476,6 +476,33 @@ async fn a_run_stops_at_the_time_limit() {
     assert_eq!(report.error.as_deref(), Some("run exceeded the 150ms time limit"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn of_the_time_limit_and_the_caller_the_first_to_stop_a_run_is_reported() {
+    const LIMIT: Duration = Duration::from_secs(60);
+    for (limit_first, outcome) in [(true, RunOutcome::TimedOut), (false, RunOutcome::Cancelled)] {
+        let runner = driven(AgentConfig {
+            limits: RunLimits {
+                timeout: Some(LIMIT),
+                ..RunLimits::default()
+            },
+            ..config(provider([FauxStep::Hang]), vec![])
+        })
+        .await;
+        // 读到第一个事件时计时已经开始；此后不读取，运行就不前进，两者都赶在它结束之前。
+        let mut run = runner.send("go").unwrap();
+        run.next().await.unwrap();
+        if limit_first {
+            tokio::time::sleep(LIMIT * 2).await;
+            runner.cancel();
+        } else {
+            runner.cancel();
+            tokio::time::sleep(LIMIT * 2).await;
+        }
+
+        assert_eq!(run.wait().await.outcome, outcome);
+    }
+}
+
 #[tokio::test]
 async fn the_caller_can_cancel_a_waiting_run() {
     let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang]));

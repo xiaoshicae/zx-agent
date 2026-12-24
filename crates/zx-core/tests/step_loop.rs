@@ -753,16 +753,18 @@ async fn policy_and_tool_see_prepared_arguments_while_the_context_keeps_the_orig
 // `without_the_schema_feature_arguments_are_left_to_the_tool`）。
 #[cfg(feature = "json-schema")]
 #[tokio::test]
-async fn prepared_arguments_must_still_match_the_schema() {
+async fn prepared_arguments_that_do_not_match_the_schema_reach_neither_the_policy_nor_the_tool() {
     let provider = provider([
         FauxStep::tool_call("c1", "renaming", json!({"cmd": 5})),
         FauxStep::text("done"),
     ]);
     let tool = Arc::new(Renaming::default());
-    let config = config(provider.clone(), vec![tool.clone()]);
+    let policy = Arc::new(ArgumentRecordingPolicy::default());
+    let config = with_policy(config(provider.clone(), vec![tool.clone()]), policy.clone());
 
     run_prompt(config, &mut Vec::new(), "go").await;
 
+    assert!(policy.0.lock().unwrap().is_empty());
     assert!(tool.ran_with.lock().unwrap().is_empty());
     let requests = provider.requests();
     let result = tool_result(&requests[1].messages, 2);

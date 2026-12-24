@@ -51,7 +51,7 @@ impl OpenAiConfig {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct BodyOptions {
-    /// 第一次之后的系统提示词改动如何传给模型。
+    /// 第一次之后的系统提示词改动如何传给模型。[`SystemUpdates::Inline`] 的改动发在它发生的位置。
     #[serde(skip_serializing_if = "zx_util::default::is_default")]
     pub system_updates: SystemUpdates,
     /// 原样加到每个请求体中的字段，用于某些服务端提供的设置，例如 `thinking` 或

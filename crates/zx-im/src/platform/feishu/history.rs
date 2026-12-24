@@ -29,7 +29,8 @@ impl FeishuChannel {
             let page = self
                 .list(&[("container_id_type", "thread"), ("container_id", topic)])
                 .await?;
-            // `mention` 不在这一页里时，这一页都在它之后。文档没有说明根消息是否在其中。
+            // `mention` 不在这一页里时，这一页不算它之前说过的话：它之后的消息已占满一页，
+            // 或者它是话题之外的回复。文档没有说明根消息是否在其中。
             let replies = items(&page)
                 .skip_while(|item| item["message_id"] != mention.id.0.as_str())
                 .skip(1)

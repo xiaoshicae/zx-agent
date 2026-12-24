@@ -12,7 +12,7 @@ use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
-use super::{CONFIG_FILE, env_value, read_text};
+use super::{CONFIG_FILE, env_value, parse_toml, read_text};
 use crate::builtin::executor::{Access, ContainerConfig};
 use crate::builtin::mcp::ServerConfig;
 use crate::builtin::output_store::OutputStoreConfig;
@@ -33,7 +33,7 @@ const MODEL_ENV: &str = "ZX_MODEL";
 pub(crate) const BASE_URL_ENV: &str = "ZX_BASE_URL";
 /// 要脱敏的密钥文件，逗号分隔，加在 config.toml 的 `secretFiles` 之外；由部署设置，例如设为平台为
 /// agent 自己的账号挂载的 token。
-const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
+pub(crate) const SECRET_FILES_ENV: &str = "ZX_SECRET_FILES";
 
 /// 一天，`toolOutput.maxAgeDays` 的单位。
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -283,8 +283,8 @@ impl Config {
         let (raw, credentials) = match text {
             Some(text) => {
                 // 先按原样读取，这样错误能指出所在行。
-                toml::from_str::<RawConfig>(text)?;
-                let mut table: toml::Table = toml::from_str(text)?;
+                parse_toml::<RawConfig>(text)?;
+                let mut table: toml::Table = parse_toml(text)?;
                 let credentials = expand_table(&mut table, &holds)?;
                 (toml::Value::Table(table).try_into()?, credentials)
             }

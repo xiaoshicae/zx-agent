@@ -11,6 +11,8 @@ mod test_support;
 mod tests;
 
 use std::collections::HashMap;
+use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -228,7 +230,10 @@ impl Layout {
     /// `query` 可能在其中找到会话的文件，以及它要查找但无法读取的目录。
     fn candidates(&self, query: &TranscriptQuery) -> Result<(Vec<PathBuf>, Vec<Unreadable>)> {
         match self {
-            Layout::File(path) => Ok((if path.is_file() { vec![path.clone()] } else { Vec::new() }, Vec::new())),
+            Layout::File(path) => {
+                let file = is_a(path, Metadata::is_file).then(|| path.clone());
+                Ok((file.into_iter().collect(), Vec::new()))
+            }
             Layout::Directory(root) => {
                 let directories = match &query.cwd {
                     Some(cwd) => vec![root.join(directory_name(&cwd.display().to_string()))],
@@ -252,11 +257,8 @@ impl Layout {
         let root = match self {
             Layout::File(path) => {
                 // 唯一的候选：无法读取的文件是错误，而不是不存在。
-                return Ok(if path.is_file() && file::read_header(path)?.id == id {
-                    Some(path.clone())
-                } else {
-                    None
-                });
+                let found = is_a(path, Metadata::is_file) && file::read_header(path)?.id == id;
+                return Ok(found.then(|| path.clone()));
             }
             Layout::Directory(root) => root,
         };
@@ -285,16 +287,25 @@ fn holds(path: &Path, header: &TranscriptHeader, id: &str) -> Result<()> {
 /// `root` 下直接包含的目录；`root` 不存在时没有。
 fn directories_in(root: &Path) -> Result<Vec<PathBuf>> {
     let mut directories = entries_in(root)?;
-    directories.retain(|path| path.is_dir());
+    directories.retain(|path| is_a(path, Metadata::is_dir));
     Ok(directories)
 }
 
-/// `directory` 下直接包含的会话文件；目录不存在时没有。按会话命名的目录不是会话文件；
-/// 指向不存在之处的链接也不是。
+/// `directory` 下直接包含的会话文件；目录不存在时没有。按会话命名的目录不是会话文件。
 fn session_files_in(directory: &Path) -> Result<Vec<PathBuf>> {
     let mut files = entries_in(directory)?;
-    files.retain(|path| path.extension().is_some_and(|extension| extension == EXTENSION) && path.is_file());
+    files.retain(|path| {
+        path.extension().is_some_and(|extension| extension == EXTENSION) && is_a(path, Metadata::is_file)
+    });
     Ok(files)
+}
+
+/// `path` 或它所链接到的是否属于 `kind`。不存在的不属于；看不了的算属于，读取它时会报告原因。
+fn is_a(path: &Path, kind: fn(&Metadata) -> bool) -> bool {
+    match path.metadata() {
+        Ok(found) => kind(&found),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
 }
 
 /// 列出时对 `path` 中的会话显示的内容，如果 `query` 要求它的话。只有被要求的会话才会整份读取。
@@ -327,7 +338,7 @@ fn entries_in(directory: &Path) -> Result<Vec<PathBuf>> {
     let cannot_list = || format!("cannot list sessions in {}", directory.display());
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).with_context(cannot_list),
     };
     entries

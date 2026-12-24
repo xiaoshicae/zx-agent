@@ -390,6 +390,8 @@ async fn talk_in_a_thread_whose_session_closed_is_recorded_in_the_session_opened
             "user:U-asker: confirm?"
         ]
     );
+    // 重新打开的会话留给了提问：没有再设置一次。
+    assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
 }
 

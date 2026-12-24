@@ -147,8 +147,6 @@ fn nobody_answers_approvals_unless_the_host_says_it_does() {
     assert_eq!(config.approval_mode, ApprovalMode::Deny);
 }
 
-// 只有按 JSON Schema 校验参数的构建才在询问之前检查。
-#[cfg(feature = "json-schema")]
 #[tokio::test]
 async fn invalid_tool_arguments_are_rejected_before_policy_and_approval() {
     struct CountBefore(Arc<AtomicUsize>);

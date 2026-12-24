@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use zx_app::config::{Credentials, Holds, expand_table, read_text};
+use zx_app::config::{Credentials, Holds, expand_table, parse_toml, read_text};
 
 use crate::server::check_peers;
 use crate::{Access, CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Peer, Replies, ServerConfig, Trigger, UserId};
@@ -104,7 +104,7 @@ impl ConfigFile {
     pub(super) fn parse(text: &str) -> Result<Self> {
         let mut server = toml::Table::new();
         let mut platforms = Vec::new();
-        for (key, value) in toml::from_str::<toml::Table>(text)? {
+        for (key, value) in parse_toml::<toml::Table>(text)? {
             if SERVER_SECTIONS.contains(&key.as_str()) {
                 server.insert(key, value);
                 continue;
@@ -677,6 +677,14 @@ mod tests {
             );
         }
         assert!(ConfigFile::parse(&format!("{SERVER}[limits]\ndailyTokens = 0\n")).is_err());
+    }
+
+    #[test]
+    fn a_syntax_error_does_not_quote_the_credential_on_its_line() {
+        let error = ConfigFile::parse("[slack]\nappToken = xapp-secret\n").err().unwrap();
+        let error = format!("{error:#}");
+        assert!(error.starts_with("line 2, column 12: "), "{error}");
+        assert!(!error.contains("xapp-secret"), "{error}");
     }
 
     #[test]

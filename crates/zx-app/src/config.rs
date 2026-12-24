@@ -27,10 +27,11 @@ mod skills;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
+use serde::de::DeserializeOwned;
 
 pub(crate) use self::agent_file::{ModelRequestLimit, RawLimits, cost_budget};
-pub(crate) use self::config_file::BASE_URL_ENV;
+pub(crate) use self::config_file::{BASE_URL_ENV, SECRET_FILES_ENV};
 pub use self::config_file::{CONTAINER, Config, ContainerSettings, LOCAL, McpServerSettings};
 pub(crate) use self::context::ProjectContext;
 pub use self::definition::Builtin;
@@ -56,9 +57,9 @@ pub(crate) const CONFIG_FILE: &str = "config.toml";
 /// agent 文件、上下文文件或 skill 正文的最大大小。
 pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 64 * 1024;
 
-/// zx-agent 主目录，存放 `config.toml`、`agents/` 与 `sessions/`：[`HOME_ENV`] 已设置且非空时取它，
-/// 否则为 `~/.zx-agent`；两者都无从得知时为 `None`。相对路径的 [`HOME_ENV`] 是错误：
-/// 它会依赖工作目录。不是 UTF-8 的值视为未设置。
+/// zx-agent 主目录，存放 `config.toml`、`agents/`、`sessions/` 与 `outputs/`：[`HOME_ENV`]
+/// 已设置且非空时取它，否则为 `~/.zx-agent`；两者都无从得知时为 `None`。相对路径的 [`HOME_ENV`]
+/// 是错误：它会依赖工作目录。不是 UTF-8 的值视为未设置。
 pub fn home() -> Result<Option<PathBuf>> {
     match env_value(HOME_ENV) {
         Some(value) => {
@@ -80,6 +81,23 @@ pub fn home() -> Result<Option<PathBuf>> {
 /// 时失败；错误中写明路径。
 pub fn read_text(path: &Path) -> Result<String> {
     read_text_blocking(path, MAX_CONFIG_FILE_BYTES)
+}
+
+/// 解析配置文件的 TOML 内容。错误写明行、列、原因与键，不引用那一行：它可能写着凭据，
+/// 而错误会进日志。
+pub fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
+    toml::from_str(text).map_err(|mut error: toml::de::Error| {
+        // 没有原文可引用时，错误写出的是键的路径。
+        error.set_input(None);
+        let reason = error.to_string().trim_end().replace('\n', " ");
+        let start = error.span().map_or(0, |span| span.start);
+        let before = text.char_indices().take_while(|(index, _)| *index < start);
+        let (line, column) = before.fold((1, 1), |(line, column), (_, character)| match character {
+            '\n' => (line + 1, 1),
+            _ => (line, column + 1),
+        });
+        anyhow!("line {line}, column {column}: {reason}")
+    })
 }
 
 #[cfg(test)]

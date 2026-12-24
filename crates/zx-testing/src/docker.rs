@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// 把每次调用的参数记录到 `calls/`，并按旁边的文件作答：`run.fail`（docker run 以这条消息失败）、
-/// `probe.code` 与 `probe.err`（启动探测失败）、`cmd.out`、`cmd.err`、`cmd.code` 与
-/// `cmd.hang`（命令的结果，或永不结束的命令）、`read.out` 与 `read.code`（读文件）、`write.code` 与
-/// `write.err`（写文件，其输入保存为 `write.in`；有 `write.held` 时先不读输入）。
+/// `probe.code` 与 `probe.err`（启动探测失败）、`cmd.out`、`cmd.err`、`cmd.code` 与 `cmd.hang`
+/// （命令的结果，或永不结束的命令）、`read.out` 与 `read.code`（读文件）、`write.code` 与 `write.err`
+/// （写文件，其输入保存为 `write.in`；有 `write.held` 时先不读输入）。清扫时最近一条命令的客户端
+/// （进程号在 `cmd.pid`）还在，就写下 `sweep.early`。
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 # The readiness check of FakeDocker::install, not recorded as a call.
 if [ "$1" = "--zx-ready" ]; then exit 0; fi
@@ -38,6 +39,7 @@ case "$1" in
         printf 'arch=x86_64\nkernel=6.0.0-fake\n--- os-release\nPRETTY_NAME="Fake Linux 1"\n'
         exit 0 ;;
       zx-agent-run)
+        echo $$ > "$dir/cmd.pid"
         if [ -f "$dir/cmd.hang" ]; then exec sleep 30; fi
         if [ -f "$dir/cmd.out" ]; then cat "$dir/cmd.out"; fi
         if [ -f "$dir/cmd.err" ]; then cat "$dir/cmd.err" >&2; fi
@@ -51,6 +53,7 @@ case "$1" in
         if [ -f "$dir/write.err" ]; then cat "$dir/write.err" >&2; fi
         exit "$(cat "$dir/write.code" 2>/dev/null || echo 0)" ;;
       zx-agent-sweep)
+        if kill -0 "$(cat "$dir/cmd.pid" 2>/dev/null)" 2>/dev/null; then : > "$dir/sweep.early"; fi
         if [ -f "$dir/sweep.slow" ]; then sleep 1; fi
         exit 0 ;;
     esac
