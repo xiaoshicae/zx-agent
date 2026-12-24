@@ -31,6 +31,7 @@
 //!   也可以停机一段时间
 //! - [`fake_slack`]、[`fake_feishu`]（http）：假的聊天平台
 //! - [`fake_proxy`]（http）：转发请求、打开隧道的 HTTP 代理，记录被要求的内容及凭据
+//! - `docker`（只在 Unix 上）：容器测试用的假 `docker` 程序，以及对真实 Docker 的测试用的镜像、工作区与查询
 //! - [`program`]：测试运行的程序，例如编译出的 `zx-agent` 或 `zx-im`：
 //!   在开发者环境之外启动它的命令、测试给它的 zx-agent 主目录、它如何结束，以及它留下了什么；它的
 //!   [`stdout`]、[`stderr`] 与 [`signal`] 在这里再导出
@@ -43,6 +44,8 @@
 
 use std::time::Duration;
 
+#[cfg(unix)]
+pub mod docker;
 pub mod fake_feishu;
 pub mod fake_mcp;
 pub mod fake_proxy;

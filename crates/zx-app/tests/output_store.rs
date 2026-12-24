@@ -14,7 +14,7 @@ use zx_app::builtin::redact::RedactSecrets;
 use zx_app::builtin::tools::{READ_OUTPUT, ReadFileTool};
 use zx_core::events::RunOutcome;
 use zx_core::hooks::Hook;
-use zx_core::tools::{Tool, ToolContext, ToolOutput};
+use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_core::{Session, SessionOptions};
 use zx_testing::{Start, WAIT, config, driven_in, header_in, tool_call, tool_context};
 
@@ -551,6 +551,12 @@ async fn a_storage_error_keeps_the_redacted_result_inline_and_the_run_continues(
     assert!(result.content.starts_with(&"x".repeat(1000)));
     assert!(result.content.contains("cannot create output directory"));
     assert!(!result.content.starts_with("Withheld: "));
+}
+
+#[test]
+fn reading_a_stored_result_has_no_side_effects() {
+    let (_, reader) = parts(Path::new("/work"));
+    assert_eq!(reader.effects(), Effects::ReadOnly);
 }
 
 #[test]
