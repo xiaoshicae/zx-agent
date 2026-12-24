@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use super::capture::{Capture, await_end, collect};
+use super::capture::{Capture, await_end, collect, stop_child};
 use super::environment::machine_section;
 use super::{
     CommandOutput, Executor, SHELL, ShellCommand, directory_read_error, directory_write_error, over_limit_error,
@@ -92,7 +92,8 @@ impl Executor for LocalExecutor {
         // 正常退出后也杀死进程组：否则后台子进程（`cmd &`）会比调用和 agent 活得更久。
         // 这也会关闭它们持有的输出管道，让读取不必等到排空超时。离开了进程组的子进程管不到。
         group.kill();
-        Ok(collect(&mut child, stdout, stderr, end).await)
+        stop_child(&mut child).await;
+        Ok(collect(stdout, stderr, end).await)
     }
 
     async fn read_file(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {

@@ -38,7 +38,7 @@ use self::scripts::{
     EXIT_DENIED, EXIT_DIRECTORY, EXIT_INCOMPLETE, EXIT_MISSING, EXIT_NO_DIRECTORY, EXIT_SPECIAL, PROBE, PROBE_MISSING,
     PROBE_NO_WORKSPACE, PROBE_READ_ONLY, PROBE_READ_ONLY_WORKSPACE, PROBE_ROOT, READ, RUN, SWEEP, WRITE,
 };
-use super::capture::{Capture, await_end, collect};
+use super::capture::{Capture, await_end, collect, stop_child};
 use super::{
     Captured, CommandEnd, CommandOutput, Executor, SHELL, ShellCommand, directory_read_error, directory_write_error,
     over_limit_error, special_file_error,
@@ -310,9 +310,11 @@ impl Executor for ContainerExecutor {
         let running = tokio::spawn(async move {
             let _turn = turn;
             let end = await_end(&mut child, timeout, &stop).await;
+            // 先停客户端：它可能还没让命令启动，留到清扫之后的话，由它启动的命令就没有谁来停止。
+            stop_child(&mut child).await;
             // 正常退出后也清扫：后台子进程随命令一起结束，包括自己开了新会话的子进程。
             target.sweep().await;
-            collect(&mut child, stdout, stderr, end).await
+            collect(stdout, stderr, end).await
         });
         running
             .await

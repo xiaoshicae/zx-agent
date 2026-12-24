@@ -54,6 +54,27 @@ async fn run(executor: &dyn Executor, workspace: &Path, command: &str, timeout: 
     executor.run(&request, &CancellationToken::new()).await.unwrap()
 }
 
+/// 运行 `command`，`ready` 成立时取消它。
+async fn run_cancelled_when(
+    executor: &dyn Executor,
+    workspace: &Path,
+    command: &str,
+    ready: impl FnMut() -> bool,
+) -> CommandOutput {
+    let cancel = CancellationToken::new();
+    let request = ShellCommand {
+        command,
+        cwd: workspace,
+        timeout: Duration::from_secs(60),
+    };
+    let cancelling = async {
+        assert!(eventually(ready).await);
+        cancel.cancel();
+    };
+    let (output, ()) = tokio::join!(executor.run(&request, &cancel), cancelling);
+    output.unwrap()
+}
+
 fn captured_stdout(output: &CommandOutput) -> String {
     String::from_utf8_lossy(&output.stdout.bytes).into_owned()
 }
@@ -243,23 +264,26 @@ async fn a_cancelled_command_is_stopped_inside_the_container() {
     let fake = FakeDocker::install();
     fake.answer("cmd.hang", "");
     let executor = started(&fake).await;
-    let cancel = CancellationToken::new();
-    let workspace = fake.workspace();
-    let request = ShellCommand {
-        command: "sleep 30",
-        cwd: &workspace,
-        timeout: Duration::from_secs(60),
-    };
 
-    let running = executor.run(&request, &cancel);
-    let cancelling = async {
-        assert!(eventually(|| fake.execs("zx-agent-run").len() == 1).await);
-        cancel.cancel();
-    };
-    let (output, ()) = tokio::join!(running, cancelling);
+    let runs = || fake.execs("zx-agent-run").len() == 1;
+    let output = run_cancelled_when(&executor, &fake.workspace(), "sleep 30", runs).await;
 
-    assert!(matches!(output.unwrap().end, CommandEnd::Cancelled));
+    assert!(matches!(output.end, CommandEnd::Cancelled), "{:?}", output.end);
     assert_eq!(fake.execs("zx-agent-sweep").len(), 1);
+}
+
+/// 被取消时客户端可能还没让命令启动：它若留到清扫之后，由它启动的命令就没有谁来停止。
+#[tokio::test]
+async fn the_client_of_a_cancelled_command_is_gone_when_the_container_is_swept() {
+    let fake = FakeDocker::install();
+    fake.answer("cmd.hang", "");
+    let executor = started(&fake).await;
+
+    let client = fake.dir().join("cmd.pid");
+    run_cancelled_when(&executor, &fake.workspace(), "sleep 30", || client.exists()).await;
+
+    assert_eq!(fake.execs("zx-agent-sweep").len(), 1);
+    assert!(!fake.dir().join("sweep.early").exists());
 }
 
 #[tokio::test]
@@ -295,20 +319,11 @@ async fn a_run_cancelled_while_an_earlier_one_is_cleaned_up_runs_nothing() {
     // 从这里起每次清扫要一秒，足够在它进行时取消。
     fake.answer("sweep.slow", "");
     let swept = fake.execs("zx-agent-sweep").len();
-    let cancel = CancellationToken::new();
-    let request = ShellCommand {
-        command: "echo never",
-        cwd: &workspace,
-        timeout: Duration::from_secs(60),
-    };
-    let cancelling = async {
-        assert!(eventually(|| fake.execs("zx-agent-sweep").len() > swept).await);
-        cancel.cancel();
-    };
 
-    let (output, ()) = tokio::join!(executor.run(&request, &cancel), cancelling);
+    let sweeping = || fake.execs("zx-agent-sweep").len() > swept;
+    let output = run_cancelled_when(&executor, &workspace, "echo never", sweeping).await;
 
-    assert!(matches!(output.unwrap().end, CommandEnd::Cancelled));
+    assert!(matches!(output.end, CommandEnd::Cancelled), "{:?}", output.end);
     assert_eq!(fake.execs("zx-agent-run").len(), 1, "a cancelled command was started");
     // 启动后立即被停止的命令可能来不及留下记录，但它结束后必有一次清扫；这里只有前一条命令的。
     assert_eq!(fake.execs("zx-agent-sweep").len(), swept + 1);
