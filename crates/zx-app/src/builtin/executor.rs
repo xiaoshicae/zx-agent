@@ -34,7 +34,8 @@ pub struct ShellCommand<'a> {
     pub timeout: Duration,
 }
 
-/// 一个输出流保留下来的部分：最近的字节，最多到执行环境的上限。
+/// 一个输出流保留下来的部分：最近的字节，最多到执行环境的上限。上限不能小于 1 MiB：
+/// 搜索工具的输出最多有这么长，丢掉的开头不会有说明。
 #[derive(Debug, Default)]
 pub struct Captured {
     pub bytes: Vec<u8>,

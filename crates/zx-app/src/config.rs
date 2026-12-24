@@ -57,9 +57,9 @@ pub(crate) const CONFIG_FILE: &str = "config.toml";
 /// agent 文件、上下文文件或 skill 正文的最大大小。
 pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 64 * 1024;
 
-/// zx-agent 主目录，存放 `config.toml`、`agents/` 与 `sessions/`：[`HOME_ENV`] 已设置且非空时取它，
-/// 否则为 `~/.zx-agent`；两者都无从得知时为 `None`。相对路径的 [`HOME_ENV`] 是错误：
-/// 它会依赖工作目录。不是 UTF-8 的值视为未设置。
+/// zx-agent 主目录，存放 `config.toml`、`agents/`、`sessions/` 与 `outputs/`：[`HOME_ENV`]
+/// 已设置且非空时取它，否则为 `~/.zx-agent`；两者都无从得知时为 `None`。相对路径的 [`HOME_ENV`]
+/// 是错误：它会依赖工作目录。不是 UTF-8 的值视为未设置。
 pub fn home() -> Result<Option<PathBuf>> {
     match env_value(HOME_ENV) {
         Some(value) => {

@@ -11,6 +11,7 @@
 | `config.toml` | 环境配置 |
 | `agents/assistant.md`、`agents/unattended.md` | 替换同名的内置 agent |
 | `sessions/--<工作目录>--/` | chat 与 acp 的默认会话目录（目录名见 [REFERENCE.md](REFERENCE.md#chat)），`zx-agent sessions` 列出的也是它 |
+| `outputs/` | 长工具结果的默认目录，见[工具结果落盘](#工具结果落盘) |
 
 没有项目级配置文件：项目内容不能改变环境或权限。要为某个项目换一套配置，用另一个 `ZX_AGENT_HOME`。
 
@@ -345,7 +346,7 @@ agent 启用 `read_output` 时，超过阈值的工具结果在脱敏之后写�
 |---|---|
 | `toolOutput.thresholdBytes` | 超过此大小的结果落盘；0 保持内联，否则为 256–`maxFileBytes`，默认 8192 |
 | `toolOutput.maxFileBytes` | 单个文件上限，1–1048576，默认 1 MiB |
-| `toolOutput.directory` | 结果目录，相对主目录，默认 `outputs`；容器执行时不能在工作目录下，否则以 2 报错 |
+| `toolOutput.directory` | 结果目录，相对主目录，默认 `outputs`。不知道主目录时须写绝对路径，容器执行时不能在工作目录下或途经它，否则以 2 报错 |
 | `toolOutput.maxAgeDays` | 结果文件保留的天数，按最后修改时间计；每个会话第一次落盘前删除更旧的结果文件。0 不删除，默认 7 |
 
 Unix 上新目录与文件的权限为 0700 与 0600。
