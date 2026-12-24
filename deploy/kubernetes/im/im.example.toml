@@ -3,8 +3,9 @@
 
 [slack]
 
-# Feishu (Subject to Legal/Export Compliance approval); add its keys to the
-# Secret as well, and write its chats and users as feishu:oc_... and feishu:ou_...
+# ⚠ COMPLIANCE REVIEW: [Feishu: conversations, command output and user IDs go to the platform]
+# Subject to Legal/Export Compliance approval. Add its keys to the Secret as well, and write its
+# chats and users as feishu:oc_... and feishu:ou_...
 # [feishu]
 
 [access]

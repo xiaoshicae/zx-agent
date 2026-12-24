@@ -34,7 +34,8 @@ spec:
                   name: zx-agent-im
                   key: slack-bot-token
                   optional: true
-            # Feishu (Subject to Legal/Export Compliance approval).
+            # ⚠ COMPLIANCE REVIEW: [Feishu: the credentials of its app] Subject to Legal/Export
+            # Compliance approval.
             - name: FEISHU_APP_ID
               valueFrom:
                 secretKeyRef:
