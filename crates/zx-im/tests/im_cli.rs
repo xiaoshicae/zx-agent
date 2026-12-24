@@ -1078,54 +1078,97 @@ async fn im_connects_the_mcp_servers_before_it_serves() {
 }
 
 /// 指定测试用 Postgres 的变量；没有它时，需要 Postgres 的测试跳过。
-#[cfg(feature = "postgres")]
+#[cfg(all(unix, feature = "postgres"))]
 const TEST_POSTGRES_VAR: &str = "ZX_TEST_POSTGRES_URL";
 /// im.toml 中为 Postgres 连接串指定的变量。
-#[cfg(feature = "postgres")]
+#[cfg(all(unix, feature = "postgres"))]
 const POSTGRES_URL_VAR: &str = "ZX_IM_CLI_TEST_POSTGRES_URL";
 
-/// 测试用 Postgres 中一个独占的新 schema 的连接串；没有测试库时为 `None`，并在 stderr 上说明。
-#[cfg(feature = "postgres")]
-async fn postgres_schema() -> Option<String> {
-    let Some(url) = std::env::var(TEST_POSTGRES_VAR).ok().filter(|url| !url.is_empty()) else {
-        eprintln!("{TEST_POSTGRES_VAR} is not set: this test of zx-im with Postgres is skipped");
-        return None;
-    };
-    let schema = format!("zx_cli_{:016x}", zx_util::random::random_u64());
-    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
-    tokio::spawn(connection);
-    client.batch_execute(&format!("CREATE SCHEMA {schema}")).await.unwrap();
-    let separator = if url.contains('?') { '&' } else { '?' };
-    Some(format!("{url}{separator}options=-c%20search_path%3D{schema}"))
+/// 一个部署：几个 `zx-im` 用同一个 [`VALID`]，会话存在测试用 Postgres 的一个独占的新 schema 里，
+/// 对接同一个假模型与假 Slack。
+#[cfg(all(unix, feature = "postgres"))]
+struct Deployment {
+    dir: tempfile::TempDir,
+    config: PathBuf,
+    /// 测试用 Postgres 的连接串，还没有 schema。
+    postgres: String,
+    schema: String,
+    model: MockServer,
+    slack: FakeSlack,
 }
 
-/// `dir` 中的 [`VALID`]，对接 `slack_api` 上的假 Slack，会话存在 [`POSTGRES_URL_VAR`] 指定的
-/// Postgres 中。
-#[cfg(feature = "postgres")]
-fn postgres_im_config(dir: &Path, slack_api: &str) -> PathBuf {
-    let text = VALID
-        .replace("[slack]\n", &format!("[slack]\napiBase = \"{slack_api}\"\n"))
-        .replace(
-            "dir = \"sessions\"",
-            &format!("postgresUrl = \"${{{POSTGRES_URL_VAR}}}\""),
-        );
-    write_im_config(dir, &text)
+#[cfg(all(unix, feature = "postgres"))]
+impl Deployment {
+    /// 模型依次以 `replies` 回答的部署；没有测试库时为 `None`，并在 stderr 上说明。
+    async fn new(replies: Vec<Reply>) -> Option<Self> {
+        let Some(postgres) = std::env::var(TEST_POSTGRES_VAR).ok().filter(|url| !url.is_empty()) else {
+            eprintln!("{TEST_POSTGRES_VAR} is not set: this test of zx-im with Postgres is skipped");
+            return None;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let slack = FakeSlack::start().await;
+        let text = VALID
+            .replace("[slack]\n", &format!("[slack]\napiBase = \"{}\"\n", slack.api_base))
+            .replace(
+                "dir = \"sessions\"",
+                &format!("postgresUrl = \"${{{POSTGRES_URL_VAR}}}\""),
+            );
+        let deployment = Self {
+            config: write_im_config(dir.path(), &text),
+            dir,
+            postgres,
+            schema: format!("zx_cli_{:016x}", zx_util::random::random_u64()),
+            model: MockServer::start(replies).await,
+            slack,
+        };
+        let create = format!("CREATE SCHEMA {}", deployment.schema);
+        deployment.database().await.batch_execute(&create).await.unwrap();
+        Some(deployment)
+    }
+
+    /// 测试自己到数据库的连接。
+    async fn database(&self) -> tokio_postgres::Client {
+        let (client, connection) = tokio_postgres::connect(&self.postgres, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    }
+
+    /// 副本 `name` 的连接串；数据库里它的连接叫 `<schema>_<name>`。
+    fn url(&self, name: &str) -> String {
+        let Self { postgres, schema, .. } = self;
+        let separator = if postgres.contains('?') { '&' } else { '?' };
+        format!("{postgres}{separator}options=-c%20search_path%3D{schema}&application_name={schema}_{name}")
+    }
+
+    /// 启动副本 `name`，stderr 接到管道。
+    fn start(&self, name: &str) -> tokio::process::Child {
+        im(self.dir.path(), &self.config, &self.model.base_url)
+            .env(POSTGRES_URL_VAR, self.url(name))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// 数据库断开副本 `name` 的所有连接，像故障切换时那样。
+    async fn disconnect(&self, name: &str) {
+        let connections = format!("{}_{name}", self.schema);
+        let disconnect = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1";
+        let ended = self.database().await.execute(disconnect, &[&connections]).await;
+        assert!(ended.unwrap() > 0, "{connections} has no connection");
+    }
 }
 
-/// 在 `dir` 中以 `config` 启动、对接 `model` 的 `zx-im`，会话存在 `url` 的 Postgres 中，stderr
-/// 接到管道。
-#[cfg(feature = "postgres")]
-fn im_on_postgres(dir: &Path, config: &Path, model: &str, url: &str) -> tokio::process::Child {
-    im(dir, config, model)
-        .env(POSTGRES_URL_VAR, url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+/// `replica` 接下来在 stderr 上说的话。
+#[cfg(all(unix, feature = "postgres"))]
+fn said_by(replica: &mut tokio::process::Child) -> tokio::io::Lines<BufReader<tokio::process::ChildStderr>> {
+    BufReader::new(replica.stderr.take().unwrap()).lines()
 }
 
 /// `said`（程序的 stderr）中下一行以 `start` 开头的内容。
-#[cfg(feature = "postgres")]
+#[cfg(all(unix, feature = "postgres"))]
 async fn next_said(said: &mut tokio::io::Lines<BufReader<tokio::process::ChildStderr>>, start: &str) -> String {
     let found = tokio::time::timeout(START_WAIT, async {
         while let Some(line) = said.next_line().await.unwrap() {
@@ -1145,38 +1188,35 @@ async fn next_said(said: &mut tokio::io::Lines<BufReader<tokio::process::ChildSt
 #[cfg(all(unix, feature = "postgres"))]
 #[tokio::test]
 async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goes_on_in_its_sessions() {
-    let Some(url) = postgres_schema().await else {
+    let replies = vec![Reply::text("first answer"), Reply::text("second answer")];
+    let Some(mut deployment) = Deployment::new(replies).await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let model = MockServer::start(vec![Reply::text("first answer"), Reply::text("second answer")]).await;
-    let mut slack = FakeSlack::start().await;
-    let config = postgres_im_config(dir.path(), &slack.api_base);
-    let mut leader = im_on_postgres(dir.path(), &config, &model.base_url, &url);
-    let mut socket = slack.socket().await;
+    let mut leader = deployment.start("leader");
+    let mut socket = deployment.slack.socket().await;
     socket.send(mention("e1", "1700000001.000100", "hello")).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
-    let updates = slack.wait_for("chat.update", 1).await;
+    let updates = deployment.slack.wait_for("chat.update", 1).await;
     assert_eq!(updates[0].body["text"], json!("first answer"));
 
     // 第一个副本为主时，第二个副本等待，不连接 Slack。
-    let mut standby = im_on_postgres(dir.path(), &config, &model.base_url, &url);
-    let mut said = BufReader::new(standby.stderr.take().unwrap()).lines();
+    let mut standby = deployment.start("standby");
+    let mut said = said_by(&mut standby);
     next_said(&mut said, "[im] another replica leads").await;
-    assert_eq!(slack.calls("apps.connections.open").len(), 1);
+    assert_eq!(deployment.slack.calls("apps.connections.open").len(), 1);
     // 重载名单的信号无论发给哪个 Pod，等待的那个也会收到，且不会因此结束。
     zx_testing::signal(&standby, "-HUP").await;
     leader.kill().await.unwrap();
 
     // 它在下一个任期接手，在对话原来的会话里继续。
     assert_eq!(next_said(&mut said, "[im] leading").await, "[im] leading, term 2");
-    let mut socket = slack.socket().await;
+    let mut socket = deployment.slack.socket().await;
     let mut reply = mention("e2", "1700000002.000100", "and again");
     reply["payload"]["event"]["thread_ts"] = json!("1700000001.000100");
     socket.send(reply).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e2"}));
-    model.wait_for_requests(2).await;
-    let request = model.requests()[1].body["messages"].to_string();
+    deployment.model.wait_for_requests(2).await;
+    let request = deployment.model.requests()[1].body["messages"].to_string();
     assert!(
         request.contains("hello") && request.contains("first answer"),
         "{request}"
@@ -1190,29 +1230,16 @@ async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goe
 #[cfg(all(unix, feature = "postgres"))]
 #[tokio::test]
 async fn a_standby_that_loses_postgres_while_it_waits_ends_with_the_exit_code_of_a_failure() {
-    let Some(url) = postgres_schema().await else {
+    let Some(mut deployment) = Deployment::new(Vec::new()).await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let model = MockServer::start(Vec::new()).await;
-    let mut slack = FakeSlack::start().await;
-    let config = postgres_im_config(dir.path(), &slack.api_base);
-    let mut leader = im_on_postgres(dir.path(), &config, &model.base_url, &url);
-    let _socket = slack.socket().await;
-    let name = format!("standby-{:016x}", zx_util::random::random_u64());
-    let mut standby = im_on_postgres(
-        dir.path(),
-        &config,
-        &model.base_url,
-        &format!("{url}&application_name={name}"),
-    );
-    let mut said = BufReader::new(standby.stderr.take().unwrap()).lines();
+    let mut leader = deployment.start("leader");
+    let _socket = deployment.slack.socket().await;
+    let mut standby = deployment.start("standby");
+    let mut said = said_by(&mut standby);
     next_said(&mut said, "[im] another replica leads").await;
 
-    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
-    tokio::spawn(connection);
-    let disconnect = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1";
-    assert!(client.execute(disconnect, &[&name]).await.unwrap() > 0);
+    deployment.disconnect("standby").await;
 
     next_said(&mut said, "zx-im: cannot take the lead").await;
     let ended = tokio::time::timeout(START_WAIT, standby.wait()).await.unwrap().unwrap();
@@ -1222,26 +1249,57 @@ async fn a_standby_that_loses_postgres_while_it_waits_ends_with_the_exit_code_of
 
 #[cfg(all(unix, feature = "postgres"))]
 #[tokio::test]
-async fn a_conversation_kept_in_postgres_goes_on_after_a_restart_and_commands_cannot_see_its_url() {
-    let Some(url) = postgres_schema().await else {
+async fn a_standby_told_to_stop_while_it_waits_ends_without_an_error() {
+    let Some(mut deployment) = Deployment::new(Vec::new()).await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let model = MockServer::start(vec![
+    let mut leader = deployment.start("leader");
+    let _socket = deployment.slack.socket().await;
+    let mut standby = deployment.start("standby");
+    next_said(&mut said_by(&mut standby), "[im] another replica leads").await;
+
+    zx_testing::signal(&standby, "-TERM").await;
+
+    let ended = tokio::time::timeout(START_WAIT, standby.wait()).await.unwrap().unwrap();
+    assert_eq!(ended.code(), Some(0));
+    leader.kill().await.unwrap();
+}
+
+#[cfg(all(unix, feature = "postgres"))]
+#[tokio::test]
+async fn a_leader_that_loses_the_lead_says_why_and_ends_with_the_exit_code_of_a_failure() {
+    let Some(mut deployment) = Deployment::new(Vec::new()).await else {
+        return;
+    };
+    let mut leader = deployment.start("leader");
+    let _socket = deployment.slack.socket().await;
+
+    deployment.disconnect("leader").await;
+
+    let mut said = said_by(&mut leader);
+    let why = next_said(&mut said, "zx-im: lost the lead").await;
+    assert!(why.contains("the connection that holds the lead"), "{why}");
+    let ended = tokio::time::timeout(START_WAIT, leader.wait()).await.unwrap().unwrap();
+    assert_eq!(ended.code(), Some(1));
+}
+
+#[cfg(all(unix, feature = "postgres"))]
+#[tokio::test]
+async fn a_conversation_kept_in_postgres_goes_on_after_a_restart_and_commands_cannot_see_its_url() {
+    let replies = vec![
         Reply::bash("c1", &format!("echo url=[${POSTGRES_URL_VAR}]")),
         Reply::text("first answer"),
         Reply::text("second answer"),
-    ])
-    .await;
-    let mut slack = FakeSlack::start().await;
-    let config = postgres_im_config(dir.path(), &slack.api_base);
-    let start = || im_on_postgres(dir.path(), &config, &model.base_url, &url);
+    ];
+    let Some(mut deployment) = Deployment::new(replies).await else {
+        return;
+    };
 
-    let first = start();
-    let mut socket = slack.socket().await;
+    let first = deployment.start("first");
+    let mut socket = deployment.slack.socket().await;
     socket.send(mention("e1", "1700000001.000100", "run it")).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
-    let posts = slack.wait_for("chat.postMessage", 2).await;
+    let posts = deployment.slack.wait_for("chat.postMessage", 2).await;
     let approval = posts[1].body["blocks"][1]["elements"][0]["value"]
         .as_str()
         .unwrap()
@@ -1260,10 +1318,10 @@ async fn a_conversation_kept_in_postgres_goes_on_after_a_restart_and_commands_ca
         }))
         .await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "i1"}));
-    let posts = slack.wait_for("chat.postMessage", 3).await;
+    let posts = deployment.slack.wait_for("chat.postMessage", 3).await;
     assert_eq!(posts[2].body["text"], json!("first answer"));
     // 命令运行时没有存放连接串的变量。
-    let result = model.requests()[1].body["messages"].to_string();
+    let result = deployment.model.requests()[1].body["messages"].to_string();
     assert!(result.contains("url=[]"), "{result}");
     zx_testing::signal(&first, "-TERM").await;
     let output = program::ended_output(first).await;
@@ -1272,18 +1330,18 @@ async fn a_conversation_kept_in_postgres_goes_on_after_a_restart_and_commands_ca
     // 只有它一个时，立即成为主。
     assert!(said.contains("[im] leading, term 1\n"), "{said}");
     assert!(said.contains("sessions in Postgres;"), "{said}");
-    assert!(!said.contains(&url), "{said}");
-    assert!(!dir.path().join("sessions").exists());
+    assert!(!said.contains(&deployment.postgres), "{said}");
+    assert!(!deployment.dir.path().join("sessions").exists());
 
     // 重新启动后，服务器在对话原来的会话里继续，该会话由 Postgres 保存。
-    let second = start();
-    let mut socket = slack.socket().await;
+    let second = deployment.start("second");
+    let mut socket = deployment.slack.socket().await;
     let mut reply = mention("e2", "1700000002.000100", "and again");
     reply["payload"]["event"]["thread_ts"] = json!("1700000001.000100");
     socket.send(reply).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e2"}));
-    model.wait_for_requests(3).await;
-    let request = model.requests()[2].body["messages"].to_string();
+    deployment.model.wait_for_requests(3).await;
+    let request = deployment.model.requests()[2].body["messages"].to_string();
     assert!(
         request.contains("run it") && request.contains("first answer"),
         "{request}"

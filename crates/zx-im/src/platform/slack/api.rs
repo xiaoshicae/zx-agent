@@ -4,9 +4,10 @@ use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
 use serde_json::{Value, json};
 
-use super::{HISTORY_PAGE_MESSAGES, SETUP_ERRORS, SlackChannel};
-use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, UPLOAD_TIMEOUT, asked_wait};
-use crate::{Attachment, Destination, ImError, MessageId, MessageRef, ThreadId};
+use super::{SETUP_ERRORS, SlackChannel};
+use crate::platform::UPLOAD_TIMEOUT;
+use crate::platform::rate_limit::{RATE_LIMIT_RETRIES, RateLimitWaits, asked_wait};
+use crate::{Attachment, Destination, ImError, MessageId, MessageRef};
 
 impl SlackChannel {
     /// 用 `token` 调用 Web API 方法，参数放在 query（`args`）或 JSON `body` 中。
@@ -23,7 +24,7 @@ impl SlackChannel {
 
     /// [`Self::call`]，最多为限频等待 `rate_limit_retries` 次（`RateLimitWaits`）：次数用完、
     /// 不允许等待，或等待超出预算时，限频就是调用的错误。
-    async fn call_retrying(
+    pub(super) async fn call_retrying(
         &self,
         method: &str,
         token: &str,
@@ -48,7 +49,7 @@ impl SlackChannel {
                 let what = format!("slack {method}");
                 let asked = asked_wait(response.headers(), RETRY_AFTER);
                 let wait = waits
-                    .next(asked, &what, self.config.on_error.as_ref())
+                    .next(asked, &what, &self.config.on_error)
                     .map_err(|why| CallError::Failed(ImError::Transport(format!("{what}: {why}"))))?;
                 tokio::time::sleep(wait).await;
                 continue;
@@ -64,49 +65,6 @@ impl SlackChannel {
                 code: answer["error"].as_str().unwrap_or("no error code").to_string(),
             });
         }
-    }
-
-    /// 线程 `thread` 在 `mention` 之前的一页：`cursor` 指向的那一页，为空时是第一页。最多为限频等待
-    /// `rate_limit_retries` 次。
-    pub(super) async fn replies_page(
-        &self,
-        mention: &MessageRef,
-        thread: &ThreadId,
-        cursor: &str,
-        rate_limit_retries: u32,
-    ) -> Result<Value, ImError> {
-        let page_size = HISTORY_PAGE_MESSAGES.to_string();
-        // `latest` 把 @ 消息本身与之后的排除在外：“Only messages before this Unix timestamp will be
-        // included in results”。
-        let mut args = vec![
-            ("channel", mention.at.chat.0.as_str()),
-            ("ts", thread.0.as_str()),
-            ("latest", mention.id.0.as_str()),
-            ("limit", page_size.as_str()),
-        ];
-        if !cursor.is_empty() {
-            args.push(("cursor", cursor));
-        }
-        let token = &self.config.bot_token;
-        self.call_retrying("conversations.replies", token, &args, None, rate_limit_retries)
-            .await
-            .map_err(ImError::from)
-    }
-
-    /// `mention` 所在聊天中紧接在它之前结束的一页：直接发在聊天里的消息，最新的在前，最多
-    /// [`HISTORY_PAGE_MESSAGES`] 条。遇到限频时等待。
-    pub(super) async fn history_page(&self, mention: &MessageRef) -> Result<Value, ImError> {
-        let page_size = HISTORY_PAGE_MESSAGES.to_string();
-        // `latest` 把 @ 消息本身排除在外：“If a message has the same timestamp as oldest or latest
-        // it will not be included in the list”。
-        let args = [
-            ("channel", mention.at.chat.0.as_str()),
-            ("latest", mention.id.0.as_str()),
-            ("limit", page_size.as_str()),
-        ];
-        self.call("conversations.history", &self.config.bot_token, &args, None)
-            .await
-            .map_err(ImError::from)
     }
 
     pub(super) async fn post(

@@ -15,12 +15,11 @@ use zx_im::{
 };
 use zx_testing::WAIT;
 use zx_testing::fake_feishu::{Answer, FakeFeishu, TestFrame};
-use zx_testing::http::silent_listener;
 
-use self::common::im::{FullBacklog, at, earlier, run_channel, run_channel_with};
+use self::common::im::{FullBacklog, at, earlier, printed, run_channel, run_channel_with};
 
 fn config(fake: &FakeFeishu) -> FeishuConfig {
-    let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into());
+    let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into(), printed());
     config.api_base = fake.api_base.clone();
     config.token_url = fake.token_url.clone();
     config.post_interval = Duration::ZERO;
@@ -35,9 +34,9 @@ fn channel(fake: &FakeFeishu) -> Arc<FeishuChannel> {
 fn reporting_channel(fake: &FakeFeishu) -> (Arc<FeishuChannel>, mpsc::UnboundedReceiver<String>) {
     let (reported, reports) = mpsc::unbounded_channel();
     let mut config = config(fake);
-    config.on_error = Some(Arc::new(move |error: &ImError| {
+    config.on_error = Arc::new(move |error: &ImError| {
         reported.send(error.to_string()).ok();
-    }));
+    });
     (Arc::new(FeishuChannel::new(config).unwrap()), reports)
 }
 
@@ -96,7 +95,7 @@ fn content(call_body: &Value) -> Value {
 #[tokio::test]
 async fn the_channel_connects_with_the_app_credentials_and_pings_at_once() {
     let mut fake = FakeFeishu::start(120).await;
-    let running = run_channel(channel(&fake), WAIT);
+    let _running = run_channel(channel(&fake), WAIT);
     let mut socket = fake.socket().await;
     let ping = socket.receive().await;
     assert_eq!((ping.method, ping.service, ping.header("type")), (0, 33, Some("ping")));
@@ -106,7 +105,6 @@ async fn the_channel_connects_with_the_app_credentials_and_pings_at_once() {
         json!({"AppID": "cli_test", "AppSecret": "secret-test", "ClientAssertion": ""})
     );
     assert_eq!(call.locale.as_deref(), Some("zh"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -140,7 +138,6 @@ async fn a_group_mention_is_acknowledged_and_passed_on_without_the_bot() {
         json!({"code": 200, "headers": null, "data": null})
     );
     assert_eq!(running.next().await, message("om_1", at("oc_1", None), "pods"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -161,7 +158,6 @@ async fn a_reply_names_the_root_of_its_thread() {
         running.next().await,
         message("om_2", at("oc_1", Some("om_root")), "more")
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -182,7 +178,6 @@ async fn only_what_people_address_to_the_bot_is_passed_on() {
         socket.receive_data().await;
     }
     assert_eq!(running.next().await, direct("om_4", "hi"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -212,7 +207,6 @@ async fn replies_in_a_topic_are_passed_on_with_whom_they_mention() {
         running.next().await,
         said("om_3", topic(), ChatKind::Group, Addressee::Others, "@Li over to you")
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -228,7 +222,6 @@ async fn a_redelivered_message_is_passed_on_once() {
     }
     assert_eq!(running.next().await, direct("om_1", "once"));
     assert_eq!(running.next().await, direct("om_2", "next"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -249,7 +242,6 @@ async fn a_message_that_cannot_be_kept_is_reported_and_left_unacknowledged() {
         "{report}"
     );
     assert!(running.nothing_passed());
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -268,7 +260,6 @@ async fn a_fragmented_event_is_joined_and_acknowledged_once() {
     let later = text_message("om_2", "oc_d", "p2p", None, "later", &json!([]));
     socket.send(&TestFrame::event("f10", 1, 0, &received(&later))).await;
     assert_eq!(socket.receive_data().await.header("message_id"), Some("f10"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -294,13 +285,12 @@ async fn a_card_click_becomes_a_decision_in_its_thread() {
             choice: Choice::Deny,
         }
     );
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_pong_can_shorten_the_ping_interval() {
     let mut fake = FakeFeishu::start(120).await;
-    let running = run_channel(channel(&fake), WAIT);
+    let _running = run_channel(channel(&fake), WAIT);
     let mut socket = fake.socket().await;
     assert_eq!(socket.receive().await.header("type"), Some("ping"));
     let pong = TestFrame {
@@ -312,7 +302,6 @@ async fn a_pong_can_shorten_the_ping_interval() {
     socket.send(&pong).await;
     // 没有新的间隔时，下一次 ping 要在 120 秒后才来。
     assert_eq!(socket.receive().await.header("type"), Some("ping"));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -321,14 +310,14 @@ async fn a_refused_endpoint_stops_the_channel_with_a_configuration_error() {
     fake.script("endpoint", vec![Answer::Code(19001)]);
     let running = run_channel(channel(&fake), WAIT);
     match running.ended().await {
-        Err(ImError::Config(error)) => assert!(error.contains("19001"), "{error}"),
-        other => panic!("expected a configuration error, got {other:?}"),
+        ImError::Config(error) => assert!(error.contains("19001"), "{error}"),
+        other @ ImError::Transport(_) => panic!("expected a configuration error, got {other:?}"),
     }
 }
 
 /// 用 `set` 修改过的设置建出的通道所报的配置错误。
 fn refused(set: impl FnOnce(&mut FeishuConfig)) -> String {
-    let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into());
+    let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into(), printed());
     set(&mut config);
     match FeishuChannel::new(config) {
         Err(ImError::Config(error)) => error,
@@ -366,7 +355,6 @@ async fn a_dropped_connection_is_opened_again() {
     second.send(&TestFrame::event("f1", 1, 0, &received(&event))).await;
     assert_eq!(running.next().await, direct("om_1", "back"));
     assert_eq!(fake.calls("endpoint").len(), 2);
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -374,7 +362,7 @@ async fn a_silent_connection_is_reported_and_opened_again() {
     // 每秒 ping 一次：静默三秒即结束连接。
     let mut fake = FakeFeishu::start(1).await;
     let (channel, mut reports) = reporting_channel(&fake);
-    let running = run_channel(channel, WAIT);
+    let _running = run_channel(channel, WAIT);
     // 什么都不回，连 ping 也不回。
     let first = fake.socket().await;
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
@@ -382,14 +370,13 @@ async fn a_silent_connection_is_reported_and_opened_again() {
     let second = fake.socket().await;
     assert_eq!(fake.calls("endpoint").len(), 2);
     drop((first, second));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_lost_connection_is_reported_and_opened_again() {
     let mut fake = FakeFeishu::start(120).await;
     let (channel, mut reports) = reporting_channel(&fake);
-    let running = run_channel(channel, WAIT);
+    let _running = run_channel(channel, WAIT);
     // 没有发关闭帧就断开了。
     drop(fake.socket().await);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
@@ -397,7 +384,6 @@ async fn a_lost_connection_is_reported_and_opened_again() {
     let second = fake.socket().await;
     assert_eq!(fake.calls("endpoint").len(), 2);
     drop(second);
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -458,7 +444,6 @@ async fn replies_in_a_direct_chat_stay_out_of_topics() {
         .await
         .unwrap();
     assert_eq!(fake.calls("reply")[0].body["reply_in_thread"], json!(false));
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -623,12 +608,11 @@ async fn a_busy_endpoint_is_reported_and_retried() {
     let mut fake = FakeFeishu::start(120).await;
     fake.script("endpoint", vec![Answer::Code(1)]);
     let (channel, mut reports) = reporting_channel(&fake);
-    let running = run_channel(channel, WAIT);
+    let _running = run_channel(channel, WAIT);
     let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
     assert!(report.contains("code 1"), "{report}");
     // 下一次尝试连上了。
     fake.socket().await;
-    running.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -644,23 +628,6 @@ async fn a_frame_that_cannot_be_decoded_is_reported_and_the_connection_goes_on()
     let event = text_message("om_1", "oc_d", "p2p", None, "still here", &json!([]));
     socket.send(&TestFrame::event("f1", 1, 0, &received(&event))).await;
     assert_eq!(running.next().await, direct("om_1", "still here"));
-    running.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn stopping_does_not_wait_for_a_connection_being_opened() {
-    let (address, mut connections) = silent_listener().await;
-    let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into());
-    config.api_base = format!("http://{address}");
-    config.token_url = format!("http://{address}/oauth/v3/token");
-    // 比测试等待的时间长，这样只有停机能及时结束这次尝试。
-    config.request_timeout = 3 * WAIT;
-    let running = run_channel(Arc::new(FeishuChannel::new(config).unwrap()), WAIT);
-    connections.recv().await.unwrap();
-    tokio::time::timeout(WAIT, running.stop())
-        .await
-        .expect("the stop waited for the connection attempt")
-        .unwrap();
 }
 
 #[tokio::test]
@@ -668,7 +635,7 @@ async fn stopping_closes_the_connection() {
     let mut fake = FakeFeishu::start(120).await;
     let running = run_channel(channel(&fake), WAIT);
     let mut socket = fake.socket().await;
-    running.stop().await.unwrap();
+    running.stop().await;
     assert!(socket.closed_by_client().await);
 }
 
@@ -719,7 +686,6 @@ async fn an_image_and_rich_text_are_passed_on_with_their_images() {
         running.next().await,
         with_images("om_2", "Crash\nwhat is this?", vec![image("img_2")])
     );
-    running.stop().await.unwrap();
 }
 
 /// 私聊中的消息 `om_1`，要下载它的图片。

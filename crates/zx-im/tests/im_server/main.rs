@@ -33,6 +33,7 @@ mod triggers;
 mod worktrees;
 
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,9 +60,9 @@ use zx_core::transcript::{
 };
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
-    DailyLimit, Destination, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog, MessageId, MessageRef,
-    Peer, Post, Received, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
-    ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
+    DailyLimit, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inbound, Inlet, MemoryBacklog, MessageId,
+    MessageRef, Peer, Post, Received, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig,
+    ServerEvent, ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
@@ -126,20 +127,22 @@ enum Updates {
     Held(CancellationToken),
 }
 
-/// 像平台的通道那样投递 `event`：先保存，backlog 里还没有时再转交。服务器不再读取时返回 false。
-async fn deliver(inlet: &Inlet, event: Inbound) -> bool {
-    match inlet.keep(&event).await.unwrap() {
-        Kept::New => inlet.pass(event).await,
-        Kept::Again => true,
-    }
+/// 像平台的通道那样投递 `event`，以 `acknowledge` 向平台确认。
+async fn deliver(inlet: &Inlet, event: Inbound, acknowledge: impl Future<Output = ()>) {
+    let on_error: ErrorReport = Arc::new(|error: &ImError| panic!("{error}"));
+    let acknowledge = async {
+        acknowledge.await;
+        Ok::<(), Infallible>(())
+    };
+    inlet.deliver(vec![event], &on_error, acknowledge).await.unwrap();
 }
 
 /// 内存中的平台：测试注入收到的事件，并读取服务器发出的内容。
 struct FakeChannel {
     name: &'static str,
     events: Mutex<Option<mpsc::Receiver<Inbound>>>,
-    /// 取消后、`run` 返回前转交：在服务器停机那一刻刚确认的投递。
-    late: Mutex<Vec<Inbound>>,
+    /// 有关口时，挡住每次投递的确认。
+    acknowledge_gate: Option<Arc<Gate>>,
     sent: mpsc::UnboundedSender<Sent>,
     next: AtomicUsize,
     fail: Option<String>,
@@ -205,29 +208,21 @@ impl ImChannel for FakeChannel {
         self.name
     }
 
-    async fn run(&self, inlet: Inlet, cancel: &CancellationToken) -> Result<(), ImError> {
+    async fn run(&self, inlet: Inlet) -> ImError {
         if let Some(error) = &self.fail {
-            return Err(ImError::Config(error.clone()));
+            return ImError::Config(error.clone());
         }
         let mut events = self.events.lock().unwrap().take().expect("run is called once");
-        loop {
-            tokio::select! {
-                () = cancel.cancelled() => {
-                    let late = std::mem::take(&mut *self.late.lock().unwrap());
-                    for event in late {
-                        if !deliver(&inlet, event).await {
-                            break;
-                        }
-                    }
-                    return Ok(());
+        while let Some(event) = events.recv().await {
+            let acknowledge = async {
+                if let Some(gate) = &self.acknowledge_gate {
+                    gate.pass().await;
                 }
-                Some(event) = events.recv() => {
-                    if !deliver(&inlet, event).await {
-                        return Ok(());
-                    }
-                }
-            }
+            };
+            deliver(&inlet, event, acknowledge).await;
         }
+        // 测试不再注入：等服务器停机。
+        std::future::pending().await
     }
 
     async fn send(&self, to: &Destination, message: &Post) -> Result<MessageRef, ImError> {
@@ -358,8 +353,8 @@ impl StatusStore for Statuses {
     }
 }
 
-/// 启用后挡住到达它的东西，直到放行：线程 `slow-thread` 的会话设置、线程历史的读取，
-/// 或已得到回答的运行。
+/// 启用后挡住到达它的东西，直到放行：线程 `slow-thread` 的会话设置、线程历史的读取、
+/// 投递的确认，或已得到回答的运行。
 struct Gate {
     armed: AtomicBool,
     entered: tokio::sync::Notify,
@@ -606,8 +601,7 @@ struct Setup {
     /// 消息在处理完之前存在哪里，包括先前服务器留下的那个。
     backlog: Arc<MemoryBacklog>,
     fail_channel: Option<String>,
-    /// 服务器停机时通道转交的事件。
-    late: Vec<Inbound>,
+    acknowledge_gate: Option<Arc<Gate>>,
     /// 先前进程留下的状态消息；`None` 表示不保存状态消息。
     statuses: Option<Vec<(String, MessageRef)>>,
     broken: Option<Broken>,
@@ -652,7 +646,7 @@ impl Default for Setup {
             store: None,
             backlog: Arc::default(),
             fail_channel: None,
-            late: Vec::new(),
+            acknowledge_gate: None,
             statuses: None,
             broken: None,
             updates: Updates::default(),
@@ -726,7 +720,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     let channel: Arc<dyn ImChannel> = Arc::new(FakeChannel {
         name: PLATFORM,
         events: Mutex::new(Some(events_in)),
-        late: Mutex::new(setup.late),
+        acknowledge_gate: setup.acknowledge_gate,
         sent: sent_to,
         next: AtomicUsize::new(0),
         fail: setup.fail_channel,

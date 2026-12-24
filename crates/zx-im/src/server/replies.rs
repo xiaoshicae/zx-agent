@@ -12,8 +12,8 @@ pub struct Replies {
     /// 回答另发在下面时替换 [`working`](Self::working)：在它之后发了审批卡片，这样回答最后读到；
     /// 或者是平台上有同伴的线程，它们听不到对消息的改动（[`ServerConfig::peers`](super::ServerConfig::peers)）。
     pub answer_below: String,
-    /// 代替太长、不适合以消息阅读的回答，
-    /// 该回答以文件发出（[`ServerConfig::long_answer_chars`](super::ServerConfig::long_answer_chars)）。
+    /// 代替太长、不适合以消息阅读的回答，该回答以文件发出
+    /// （[`ServerConfig::long_answer_chars`](super::ServerConfig::long_answer_chars)）。
     pub answer_attached: String,
     /// 对话在等空闲的运行名额时发出。
     pub queued: String,
@@ -35,8 +35,8 @@ pub struct Replies {
     pub nothing_to_compact: String,
     /// 有任务在运行或等待，或没有空闲运行名额时对 `/compact` 的回答。
     pub busy: String,
-    /// 当天用量已用完时，对会开始工作的消息或 `/compact`
-    /// 的回答（[`ServerConfig::daily`](super::ServerConfig::daily)）。
+    /// 当天用量已用完时，对会开始工作的消息或 `/compact` 的回答
+    /// （[`ServerConfig::daily`](super::ServerConfig::daily)）。
     pub daily_limit: String,
     /// 没有人说话时接下的同伴消息已到上限，对下一条的回答：它没有得到处理，对话在等人
     /// （[`ServerConfig::max_peer_turns`](super::ServerConfig::max_peer_turns)）。

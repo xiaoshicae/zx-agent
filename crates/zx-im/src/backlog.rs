@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use zx_util::sync::lock;
 
 pub(crate) use self::files::BacklogFiles;
-use crate::{ChatId, Inbound, MessageId, Received};
+use crate::{ChatId, MessageId, Received};
 
 /// [`MemoryBacklog`] 记住的已处理消息数，用来在它们再次投递时认出来：平台只在很短的时间内重新投递，
 /// 而这个数目远超这段时间里到达的消息。
@@ -53,7 +53,7 @@ pub enum Kept {
 
 /// 把每条消息从到达起保存到处理完（[`ServerConfig::backlog`](crate::ServerConfig::backlog)）。
 ///
-/// 通道先存入消息，再确认投递（[`Inlet::keep`](crate::Inlet::keep)）。
+/// 通道先存入消息，再确认投递（[`Inlet::deliver`](crate::Inlet::deliver)）。
 /// 服务处理完一条消息后将它标为完成：写进它的会话、不经运行就作了回答（如命令或拒绝），
 /// 或有意丢弃（如 `/cancel` 丢弃插话）。服务停止时还没处理的消息保持待处理；
 /// 服务启动时先按存入顺序处理待处理的消息，再处理新消息。backlog 不读消息的 `record`，
@@ -62,6 +62,10 @@ pub enum Kept {
 pub trait Backlog: Send + Sync {
     /// 存入由 `record` 描述的消息 `key`。`key` 正待处理或最近已完成时返回 [`Kept::Again`]，
     /// 什么也不存：多近算“最近”由 backlog 决定，但至少要覆盖平台会再次投递消息的时长。
+    ///
+    /// 报错时消息可能已经存入，例如数据库提交了、回应却没有到达：平台再次投递时照常返回 [`Kept::Again`]，
+    /// 服务记得那次报过错，仍会处理它。服务停止时会丢弃没有完成的调用：消息要么连同记录存入了，
+    /// 要么像没有存过，否则它再次投递时没有人回答。
     async fn keep(&self, key: &MessageKey, record: &str) -> Result<Kept, String>;
 
     /// 消息 `key` 已处理完。完成一条不在待处理中的消息也算成功。
@@ -113,20 +117,15 @@ impl Backlog for MemoryBacklog {
     }
 }
 
-/// 从 `platform` 到达的 `event` 在 backlog 中保存的键与记录；点击返回 `None`，不保存：
-/// 审批随发起它的进程一起结束。
-pub(crate) fn record(platform: &str, event: &Inbound) -> Option<(MessageKey, String)> {
-    let Inbound::Message(message) = event else {
-        return None;
-    };
+/// 从 `platform` 到达的 `message` 在 backlog 中保存的键与记录。
+pub(crate) fn record(platform: &str, message: &Received) -> (MessageKey, String) {
     let record = serde_json::to_string(message).expect("strings and unit variants always encode as JSON");
-    Some((MessageKey::of(platform, message), record))
+    (MessageKey::of(platform, message), record)
 }
 
 /// `record` 描述的消息 `key`，还原为到达时的样子；记录不是消息时报错。
-pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Inbound, String> {
+pub(crate) fn message(key: &MessageKey, record: &str) -> Result<Received, String> {
     serde_json::from_str(record)
-        .map(Inbound::Message)
         .map_err(|error| format!("the backlog's record of message {} is not one: {error}", key.message))
 }
 
@@ -170,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_message_comes_back_from_its_record_as_it_arrived() {
-        let event = Inbound::Message(Received {
+        let received = Received {
             id: MessageId("m1".into()),
             at: Destination {
                 chat: ChatId("C1".into()),
@@ -185,8 +184,8 @@ mod tests {
                 key: "https://files.slack.com/files-pri/T1-F1/shot.png".into(),
                 name: "shot.png".into(),
             }],
-        });
-        let (kept, record) = super::record("slack", &event).unwrap();
+        };
+        let (kept, record) = super::record("slack", &received);
         assert_eq!(kept, key("m1"));
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&record).unwrap(),
@@ -201,7 +200,7 @@ mod tests {
                 "images": [{"key": "https://files.slack.com/files-pri/T1-F1/shot.png", "name": "shot.png"}],
             })
         );
-        assert_eq!(message(&kept, &record), Ok(event));
+        assert_eq!(message(&kept, &record), Ok(received));
         assert!(
             message(&kept, "{}")
                 .unwrap_err()
@@ -212,14 +211,11 @@ mod tests {
     #[test]
     fn the_record_of_a_person_s_message_without_images_names_neither() {
         let record = r#"{"id":"m1","at":{"chat":"C1","thread":null},"chatKind":"direct","addressee":"bot","sender":"U1","text":"hi"}"#;
-        let event = message(&key("m1"), record).unwrap();
-        let Inbound::Message(message) = &event else {
-            panic!("the record is a message");
-        };
+        let message = message(&key("m1"), record).unwrap();
         assert_eq!(
             (message.text.as_str(), message.images.len(), message.sender_kind),
             ("hi", 0, SenderKind::Person)
         );
-        assert_eq!(super::record("slack", &event), Some((key("m1"), record.to_string())));
+        assert_eq!(super::record("slack", &message), (key("m1"), record.to_string()));
     }
 }

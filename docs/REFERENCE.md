@@ -148,8 +148,8 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 ### 崩溃、重启与多副本
 
 - 收到的消息先写入 backlog（`<dir>/.backlog`，每条一个文件，Unix 上只有属主能读），再确认投递；写入会话、已回复或有意丢弃之后才删除，处理完的消息 24 小时内再被投递时被认出并丢弃。写不进 backlog 的消息不确认，等平台重投。启动时先按到达顺序处理上个进程留下的消息，再接收新的；上个进程遗留的“处理中”改为 `interrupted`。崩溃恰好落在写入会话与删除记录之间时，这条消息处理两次；不防断电（写入后不 fsync）。
-- `[sessions]` 写 `postgresUrl` 时，会话、backlog、“处理中”的记录与每天的用量存进 Postgres 中 `zx_im_` 开头的表，行为同上，写入以库的提交为准。启动时建好缺的表，表的版本与程序的不同时拒绝启动；一条语句（含连接）30 秒内没完成即算失败；同一会话有两个写入者时，后写入同一条记录的那个追加失败，会话不会分叉。
-- 存在 Postgres 时，几个 `zx-im` 可以用同一个 `im.toml` 同时运行，一个进程也先当选再服务。拿到库里那把锁的当选为主，在 stderr 写 `[im] leading, term <n>`，再连平台；其余写 `[im] another replica leads; this one waits to take over`，每 2 秒再试，期间不连平台，照样响应 SIGHUP。主的进程结束时锁随即放出，主所在的节点或网络出问题时库约半分钟后放出（按服务端的 TCP keepalive 推算，没有实测）。接手的主把任期号加一，此后上一任的写入都被拒绝；接手按启动的流程读会话头部、替换遗留的“处理中”、处理 backlog，对话在原会话里接着。主每 5 秒核对一次任期，连接断开、5 秒没有回应或任期变了就停止服务，在 stderr 写 `zx-im: lost the lead: <原因>`，以 1 结束。
+- `[sessions]` 写 `postgresUrl` 时，会话、backlog、“处理中”的记录与每天的用量存进 Postgres 中 `zx_im_` 开头的表，行为同上，写入以库的提交为准。启动时建好缺的表，表的版本与程序的不同时拒绝启动；一条语句（含连接）30 秒内没完成即算失败，下一条语句重新连接；同一会话有两个写入者时，后写入同一条记录的那个追加失败，会话不会分叉。
+- 存在 Postgres 时，几个 `zx-im` 可以用同一个 `im.toml` 同时运行，一个进程也先当选再服务。拿到库里那把锁的当选为主，在 stderr 写 `[im] leading, term <n>`，再连平台；其余写 `[im] another replica leads; this one waits to take over`，每 2 秒再试，期间不连平台，照样响应 SIGHUP。主的进程结束时锁随即放出，主所在的节点或网络出问题时库约半分钟后放出。接手的主把任期号加一，此后上一任的写入都被拒绝；接手按启动的流程读会话头部、替换遗留的“处理中”、处理 backlog，对话在原会话里接着。主每 5 秒核对一次任期，连接断开、5 秒没有回应或任期变了就停止服务，在 stderr 写 `zx-im: lost the lead: <原因>`，以 1 结束。
 
 ### 网络、日志与退出
 
@@ -157,7 +157,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 - 平台凭据与 `postgresUrl` 的保护见 [SECURITY.md](SECURITY.md#密钥)。
 - 会话头部带标签 `im.platform`、`im.chat` 与 `im.thread`（私聊为空）。启动时读会话头部，记下每个对话最近的会话，续接时打开它；存储里已没有这个会话时记一条 `failed`，像首次一样新建。
 - stdout 每行一个 JSON 日志：`approval`（谁批准或拒绝了哪个调用）、`released`（空闲的对话释放了会话）、`worktree_removed`（删掉了过期的 worktree：对话与 `path`）、`unauthorized`（名单外的聊天：平台、聊天、线程与发送人）、`triggered`（触发开出了线程）、`reloaded`、`deferred`、`run`（一次运行结束：对话、`work`、`outcome`、模型请求数、token 用量、`cost` 与耗时）与 `failed`。平台的连接重试、中途断开、静默后重连与读不了的帧，也是带 `platform` 的 `failed`。对话内容在会话文件中。
-- 退出：SIGINT 或 SIGTERM 时取消进行中的任务，状态改为 `stopped` 的文案；还没写入会话的消息不回复，留在 backlog 里等下次启动。收尾期间再收到信号时进程立即被它结束。退出码：正常为 0，配置错误与被拒的凭据为 2，平台连接意外结束、失去主的身份或等待当选时与数据库断开为 1；错误写到 stderr，以 `zx-im:` 开头。
+- 退出：SIGINT 或 SIGTERM 时取消进行中的任务，状态改为 `stopped` 的文案；还没写入会话的消息不回复，留在 backlog 里等下次启动。收尾期间再收到信号时进程立即被它结束。退出码：正常为 0，配置错误与被拒的凭据为 2，其他使服务停下的失败为 1，如失去主的身份、等待当选时与数据库断开；错误写到 stderr，以 `zx-im:` 开头。
 
 ## 语义
 
@@ -288,4 +288,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.64 · 2026年12月
+REFERENCE.md · v0.65 · 2026年12月

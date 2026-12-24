@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use super::FeishuChannel;
 use super::events::text_and_images;
-use crate::platform::report;
 use crate::{Addressee, ImError, MessageId, MessageRef, Said, ThreadId, UserId};
 
 /// 消息列表一页要取的消息数：它给出的上限（`page_size`，“取值范围：1 ～ 50”）。
@@ -101,7 +100,7 @@ impl FeishuChannel {
         let answer = match self.api(Method::GET, path, &[], None).await {
             Ok(answer) => answer,
             Err(error) => {
-                report(self.config.on_error.as_ref(), &ImError::from(error));
+                (self.config.on_error)(&ImError::from(error));
                 return None;
             }
         };
@@ -109,7 +108,7 @@ impl FeishuChannel {
             Some(id) => Some(self.me.get_or_init(|| id.to_string()).as_str()),
             None => {
                 let missing = ImError::Transport(format!("feishu {path}: no open_id in the answer"));
-                report(self.config.on_error.as_ref(), &missing);
+                (self.config.on_error)(&missing);
                 None
             }
         }
@@ -154,7 +153,7 @@ fn items(page: &Value) -> impl Iterator<Item = &Value> {
     page["data"]["items"].as_array().into_iter().flatten()
 }
 
-/// When `item` was sent, in milliseconds ("消息生成的时间戳。单位：毫秒").
+/// `item` 发出的时间，单位毫秒（“消息生成的时间戳。单位：毫秒”）；没有或读不出时为 `None`。
 fn sent_ms(item: &Value) -> Option<u64> {
     item["create_time"].as_str()?.parse().ok()
 }

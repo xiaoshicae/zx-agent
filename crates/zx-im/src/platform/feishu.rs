@@ -25,16 +25,18 @@ use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 use zx_ai::Proxy;
+use zx_util::random::random_fraction;
 use zx_util::sync::lock;
 
 use self::api::CallError;
 use self::connection::{ClientConfig, PREFIX};
 use self::events::{button, card, card_request, markdown, resolution, text_content};
+use super::rate_limit::Pacer;
+use super::socket::Backoff;
 use super::{
-    ApiBase, Backoff, BuiltChannel, Connection, DEFAULT_REQUEST_TIMEOUT, Ended, FEISHU, MAX_TEXT_CHARS, Pacer,
-    PlatformFactory, PlatformInput, address, expanded_section, http_client, pause, report, split_text,
+    ApiBase, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, FEISHU, MAX_TEXT_CHARS, PlatformFactory, PlatformInput, address,
+    expanded_section, http_client, split_text,
 };
 use crate::{
     Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet, MessageId, MessageRef, Post,
@@ -70,14 +72,14 @@ pub struct FeishuConfig {
     /// 通道遇到问题但继续运行时调用，传入发生的事，让运维人员能看到：
     /// 每次连接失败的尝试（在通道等待并重试之前）、变得静默的连接、无法解码的帧，以及不是 JSON
     /// 的事件。
-    pub on_error: Option<ErrorReport>,
+    pub on_error: ErrorReport,
     /// 连接 API 与长连接的方式：默认 API 走环境中的代理，长连接直连。
     pub proxy: Proxy,
 }
 
 impl FeishuConfig {
-    /// 应用 `app_id` 配 `app_secret` 的设置，其他字段都取默认值。
-    pub fn new(app_id: String, app_secret: String) -> Self {
+    /// 应用 `app_id` 配 `app_secret` 的设置，向 `on_error` 报告，其他字段都取默认值。
+    pub fn new(app_id: String, app_secret: String, on_error: ErrorReport) -> Self {
         Self {
             app_id,
             app_secret,
@@ -86,7 +88,7 @@ impl FeishuConfig {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             post_interval: DEFAULT_POST_INTERVAL,
             labels: CardLabels::default(),
-            on_error: None,
+            on_error,
             proxy: Proxy::default(),
         }
     }
@@ -118,7 +120,7 @@ impl PlatformFactory for Feishu {
     fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel> {
         let (section, credentials) = expanded_section(input.section, &APP, &["appSecret"])?;
         let section: FeishuSection = toml::Value::Table(section).try_into()?;
-        let mut config = FeishuConfig::new(section.app_id, section.app_secret);
+        let mut config = FeishuConfig::new(section.app_id, section.app_secret, input.on_error);
         // 每个地址在这里按其键名拒绝；通道按自己的设置名检查其设置。
         if let Some(base) = section.api_base {
             ApiBase::of("apiBase", &base)?;
@@ -129,7 +131,6 @@ impl PlatformFactory for Feishu {
             config.token_url = url;
         }
         config.labels.clone_from(input.labels);
-        config.on_error = Some(input.on_error);
         config.proxy = input.proxy.clone();
         let channel = FeishuChannel::new(config)?;
         Ok(BuiltChannel {
@@ -216,40 +217,28 @@ impl ImChannel for FeishuChannel {
         FEISHU
     }
 
-    async fn run(&self, inlet: Inlet, cancel: &CancellationToken) -> Result<(), ImError> {
+    async fn run(&self, inlet: Inlet) -> ImError {
         let mut config = ClientConfig::default();
         // 在服务端还没设置重连间隔时使用。
         let mut backoff = Backoff::default();
         loop {
-            let connected = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Ok(()),
-                connected = self.connect(&mut config) => connected?,
-            };
-            let wait = match connected {
-                Connection::Open(link) => {
-                    backoff.reset();
-                    let why = match self.receive(*link, &mut config, &inlet, cancel).await {
-                        Ended::Cancelled => return Ok(()),
-                        Ended::Closed => None,
-                        Ended::Lost(why) => Some(format!("lost ({why})")),
-                        Ended::Silent(silence) => Some(format!("silent for {silence:?}")),
-                    };
-                    if let Some(why) = why {
-                        let reconnecting = format!("{PREFIX}: {why}; opening it again");
-                        report(self.config.on_error.as_ref(), &ImError::Transport(reconnecting));
+            let wait = match self.connect(&mut config).await {
+                Ok((socket, service)) => {
+                    backoff = Backoff::default();
+                    if let Err(why) = self.receive(socket, service, &mut config, &inlet).await {
+                        let lost = format!("{PREFIX}: it was lost ({why}); opening it again");
+                        (self.config.on_error)(&ImError::Transport(lost));
                     }
                     // 按服务端的要求把重连错开。
-                    connection::jitter(config.nonce)
+                    config.nonce.mul_f64(random_fraction())
                 }
-                Connection::Later(reason) => {
-                    report(self.config.on_error.as_ref(), &ImError::Transport(reason));
-                    config.reconnect.unwrap_or_else(|| backoff.advance())
+                Err(error @ ImError::Config(_)) => return error,
+                Err(error @ ImError::Transport(_)) => {
+                    (self.config.on_error)(&error);
+                    config.reconnect.unwrap_or_else(|| backoff.next())
                 }
             };
-            if !pause(wait, cancel).await {
-                return Ok(());
-            }
+            tokio::time::sleep(wait).await;
         }
     }
 

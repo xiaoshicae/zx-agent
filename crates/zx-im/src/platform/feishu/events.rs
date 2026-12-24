@@ -6,7 +6,6 @@ use zx_util::sync::lock;
 
 use super::FeishuChannel;
 use super::connection::PREFIX;
-use crate::platform::report;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImError, ImageRef, Inbound,
     MessageId, Received, SenderKind, ThreadId, UserId,
@@ -19,10 +18,8 @@ impl FeishuChannel {
         let value: Value = match serde_json::from_slice(payload) {
             Ok(value) => value,
             Err(error) => {
-                report(
-                    self.config.on_error.as_ref(),
-                    &ImError::Transport(format!("{PREFIX}: an event is not JSON: {error}")),
-                );
+                let unreadable = format!("{PREFIX}: an event is not JSON: {error}");
+                (self.config.on_error)(&ImError::Transport(unreadable));
                 return Vec::new();
             }
         };
@@ -47,8 +44,8 @@ impl FeishuChannel {
 }
 
 /// 某人发的消息，内容为文本、图片或带文本与图片的富文本（`post`）：在私聊里、在群里 @ 了机器人，
-/// 或是群里线程中的回复。没有 @
-/// 机器人的回复只有在有读取群里全部消息的权限（`im:message.group_msg`）时才会送来。
+/// 或是群里线程中的回复。没有 @ 机器人的回复只有在有读取群里全部消息的权限
+/// （`im:message.group_msg`）时才会送来。
 fn message(event: &Value) -> Option<Inbound> {
     if event["sender"]["sender_type"] != "user" {
         return None;

@@ -22,8 +22,8 @@ default = ["feishu", "postgres"]
 # the Feishu platform (`platform::feishu`) and its im.toml section. A build
 # without it refuses that section by name.
 feishu = []
-# The sessions and the server's records kept in Postgres (`postgres`), for several replicas
-# (D44). A build without it refuses `postgresUrl` in im.toml.
+# The sessions and the server's records kept in Postgres (`postgres`), for several replicas.
+# A build without it refuses `postgresUrl` in im.toml.
 postgres = ["dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 
 [dependencies]
@@ -62,7 +62,7 @@ zx-testing.workspace = true
 # The images that the tests attach to messages.
 image.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
 
 # the Feishu channel's tests need its platform.
 [[test]]

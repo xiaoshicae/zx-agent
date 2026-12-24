@@ -1,14 +1,12 @@
 //! 程序在哪里保存比进程存续更久的东西，按 `[sessions]` 所写：会话、进行中的运行的状态、backlog，在
 //! Postgres 中还有每天的用量。目录里的文件服务一个进程；Postgres 服务一个部署的各副本，
-//! 其中一个为主并服务，其余等待（D44）。
+//! 其中一个为主并服务，其余等待。
 
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use tokio_util::sync::CancellationToken;
+use futures::future::BoxFuture;
 use zx_app::SessionPlace;
 use zx_util::fs::create_private_dir;
 #[cfg(feature = "postgres")]
@@ -17,12 +15,14 @@ use zx_util::stdio::eprint_line;
 use super::config_file::SessionsIn;
 use crate::backlog::BacklogFiles;
 #[cfg(feature = "postgres")]
-use crate::postgres::{self, Database, Pace, PostgresSessions};
+use crate::postgres::{self, Database, Pace};
 use crate::server::StatusFiles;
 use crate::{Backlog, StatusStore, UsageStore};
 
-/// 让本进程失去主的身份的东西，失去时带上原因：对文件而言永不发生。
-pub(super) type LeadLost = Pin<Box<dyn Future<Output = String> + Send>>;
+/// 轮到本进程服务时完成：用文件时立即完成，文件只由一个进程使用；用 Postgres 时，成为主之后。连不上数据库时失败。
+pub(super) type Turn = BoxFuture<'static, Result<LeadLost, String>>;
+/// 本进程失去主的身份时以原因完成：用文件时永不发生。
+pub(super) type LeadLost = BoxFuture<'static, String>;
 
 /// 在会话目录下：进行中的运行的状态（`StatusFiles`），以及已收到、
 /// 尚未处理的消息（`BacklogFiles`）。开头的点把它们与会话的目录区分开，后者的名字以 `--` 开头。
@@ -39,44 +39,7 @@ pub(super) struct Stores {
     pub(super) usage_store: Option<Arc<dyn UsageStore>>,
     /// 它们在哪里，按启动行的写法：目录，或 Postgres（不带连接串，因为其中可能有密码）。
     pub(super) shown: String,
-    pub(super) leadership: Leadership,
-}
-
-/// 本进程何时可以服务：用文件时立即可以，文件只由一个进程使用；用 Postgres 时，成为主之后。
-pub(super) struct Leadership {
-    #[cfg(feature = "postgres")]
-    database: Option<Arc<Database>>,
-}
-
-impl Leadership {
-    /// 等待轮到本进程服务，等待时和成为主时在 stderr 上说明：返回会让它失去主的身份的东西，`cancel`
-    /// 先到时返回 `None`。连不上数据库时失败。
-    #[cfg(feature = "postgres")]
-    pub(super) async fn take(&self, cancel: &CancellationToken) -> Result<Option<LeadLost>> {
-        let Some(database) = &self.database else {
-            return Ok(Some(never_lost()));
-        };
-        let waiting = || eprint_line("[im] another replica leads; this one waits to take over");
-        let Some(mut lead) = postgres::lead(database, Pace::default(), cancel, waiting)
-            .await
-            .map_err(anyhow::Error::msg)?
-        else {
-            return Ok(None);
-        };
-        eprint_line(&format!("[im] leading, term {}", lead.term()));
-        Ok(Some(Box::pin(async move { lead.lost().await })))
-    }
-
-    /// 立即服务：文件只属于一个进程。
-    #[cfg(not(feature = "postgres"))]
-    pub(super) async fn take(&self, _cancel: &CancellationToken) -> Result<Option<LeadLost>> {
-        Ok(Some(never_lost()))
-    }
-}
-
-/// 使用文件的进程主的身份，永不丢失。
-fn never_lost() -> LeadLost {
-    Box::pin(std::future::pending())
+    pub(super) turn: Turn,
 }
 
 /// 在 `sessions` 指定的地方打开各存储。无法创建或连接时失败。
@@ -102,27 +65,31 @@ fn in_directory(dir: &Path) -> Result<Stores> {
         backlog: Arc::new(backlog),
         usage_store: None,
         shown: dir.display().to_string(),
-        leadership: Leadership {
-            #[cfg(feature = "postgres")]
-            database: None,
-        },
+        turn: Box::pin(async { Ok(Box::pin(std::future::pending()) as LeadLost) }),
     })
 }
 
 /// 连接串为 `url` 的 Postgres 中的各存储，缺少的表会被建好。
 #[cfg(feature = "postgres")]
 async fn in_postgres(url: &str) -> Result<Stores> {
-    let database = Database::open(connection(url)?).await.map_err(anyhow::Error::msg)?;
+    let database = Database::connect(connection(url)?).await.map_err(anyhow::Error::msg)?;
     Ok(Stores {
-        place: SessionPlace::from_store(Arc::new(PostgresSessions::new(Arc::clone(&database)))),
+        place: SessionPlace::from_store(database.clone()),
         statuses: database.clone(),
         backlog: database.clone(),
         usage_store: Some(database.clone()),
         shown: "Postgres".into(),
-        leadership: Leadership {
-            database: Some(database),
-        },
+        turn: Box::pin(leading(database)),
     })
+}
+
+/// 等 `database` 上轮到本进程为主，等待时和成为主时在 stderr 上说明。
+#[cfg(feature = "postgres")]
+async fn leading(database: Arc<Database>) -> Result<LeadLost, String> {
+    let waiting = || eprint_line("[im] another replica leads; this one waits to take over");
+    let (term, lost) = postgres::lead(&database, Pace::default(), waiting).await?;
+    eprint_line(&format!("[im] leading, term {term}"));
+    Ok(lost)
 }
 
 /// `url` 描述的连接。错误只说明哪里不对，从不包含这个值，因为其中可能有密码：

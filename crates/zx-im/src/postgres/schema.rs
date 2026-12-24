@@ -10,10 +10,8 @@ use super::Failure;
 const VERSION: i32 = 4;
 /// 启动时创建表期间持有的 advisory lock：“zx-im”与 1，其他程序不太可能用这个 key。
 const MAKING: i64 = 0x7a78_2d69_6d01;
-/// 被 [`fence`] 的检查拒绝的写入的 SQLSTATE：自成一类，这样不会把 Postgres 的任何错误误认为它。
-pub(super) const FENCED: &str = "ZXI01";
 
-/// 版本 4 的表。JSON 文本按程序写入的原样保存；时间为自 Unix 纪元以来的毫秒数。
+/// 版本 4 的表，以及写入要用的函数。JSON 文本按程序写入的原样保存；时间为自 Unix 纪元以来的毫秒数。
 const TABLES: &str = "
 -- Who leads: the term of the replica that leads, raised as each takes the lead, and the key of
 -- the advisory lock that the replicas of this deployment contend for. One row.
@@ -68,24 +66,19 @@ CREATE TABLE zx_im_usage (
     cost DOUBLE PRECISION NOT NULL,
     PRIMARY KEY (day, platform, chat)
 );
-";
-
-/// 存储每次写入的检查，随表一起创建：`expected` 是当前任期时返回 true，
-/// 并持有任期所在的行直到写入的事务结束，这样成为主的副本要等写入完成后才能提高任期；
-/// 另一个任期开始后报错，SQLSTATE 为 [`FENCED`]。
-fn fence() -> String {
-    format!(
-        "CREATE FUNCTION zx_im_fence(expected BIGINT) RETURNS BOOLEAN LANGUAGE plpgsql AS $fence$
+-- What each write of the stores checks: true in the term `expected`, and an error once another
+-- term has begun. It holds the row of the term until the write's transaction ends, so a replica
+-- that takes the lead raises the term only after that write.
+CREATE FUNCTION zx_im_fence(expected BIGINT) RETURNS BOOLEAN LANGUAGE plpgsql AS $fence$
 BEGIN
     PERFORM 1 FROM zx_im_leader WHERE term = expected FOR SHARE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'another replica leads now' USING ERRCODE = '{FENCED}';
+        RAISE EXCEPTION 'another replica leads now';
     END IF;
     RETURN TRUE;
 END
-$fence$;"
-    )
-}
+$fence$;
+";
 
 /// 创建缺少的表，期间持有 [`MAKING`]；若另一个副本持有它则等待。数据库中的表是另一个版本时失败。
 pub(super) async fn make(client: &Client) -> Result<(), Failure> {
@@ -117,9 +110,8 @@ async fn make_while_locked(client: &Client) -> Result<(), Failure> {
             let lock_key = i64::try_from(random_u64() >> 1).expect("63 bits fit in an i64");
             // 一个事务：要么所有表连同版本号都建好，要么一张也不建。
             let tables = format!(
-                "BEGIN; {TABLES} {fence} INSERT INTO zx_im_leader (term, lock_key) VALUES (0, {lock_key}); \
-                 INSERT INTO zx_im_schema (version) VALUES ({VERSION}); COMMIT;",
-                fence = fence()
+                "BEGIN; {TABLES} INSERT INTO zx_im_leader (term, lock_key) VALUES (0, {lock_key}); \
+                 INSERT INTO zx_im_schema (version) VALUES ({VERSION}); COMMIT;"
             );
             Ok(client.batch_execute(&tables).await?)
         }

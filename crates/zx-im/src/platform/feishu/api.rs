@@ -9,7 +9,8 @@ use tokio::time::Instant;
 use zx_util::random::random_u64;
 
 use super::FeishuChannel;
-use crate::platform::{RATE_LIMIT_RETRIES, RateLimitWaits, UPLOAD_TIMEOUT, asked_wait, body_within, content_type_is};
+use crate::platform::rate_limit::{RATE_LIMIT_RETRIES, RateLimitWaits, asked_wait};
+use crate::platform::{UPLOAD_TIMEOUT, body_within, content_type_is};
 use crate::{Attachment, ImError};
 
 /// token 剩余时间少于这个值时续期；Go SDK 提前三分钟续期。
@@ -188,7 +189,7 @@ impl FeishuChannel {
             if limited {
                 let what = format!("feishu {path}");
                 let wait = waits
-                    .next(asked, &what, self.config.on_error.as_ref())
+                    .next(asked, &what, &self.config.on_error)
                     .map_err(|why| CallError::Failed(ImError::Transport(format!("{what}: {why}"))))?;
                 tokio::time::sleep(wait).await;
                 continue;

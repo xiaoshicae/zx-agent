@@ -54,7 +54,7 @@ use self::status::{left_behind, replace_left_behind};
 pub use self::trigger::{Trigger, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
-use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, ThreadId, UserId};
+use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, Inbound, MemoryBacklog, ThreadId, UserId};
 
 const DEFAULT_MAX_RUNNING: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
 const DEFAULT_MAX_CONVERSATIONS: NonZeroUsize = NonZeroUsize::new(128).expect("128 is not zero");
@@ -96,7 +96,7 @@ impl SessionKey {
 
     /// 会话带有 `labels`（形如 [`labels`](Self::labels) 给出的）的那个对话；对于其他用途的会话为
     /// `None`。
-    pub(crate) fn of_labels(labels: &BTreeMap<String, String>) -> Option<Self> {
+    pub fn of_labels(labels: &BTreeMap<String, String>) -> Option<Self> {
         let thread = labels.get(THREAD_LABEL)?;
         Some(Self {
             platform: labels.get(PLATFORM_LABEL)?.clone(),
@@ -123,9 +123,8 @@ pub enum ServerEvent {
     Approval(ApprovalRecord),
     /// 一个空闲的对话释放了它的会话；下一条消息会再次打开它。
     Released { key: SessionKey },
-    /// 一条发给机器人的消息来自服务端不服务的聊天，得到了 [`Replies::unauthorized`]：它来自哪里、
-    /// 谁写的，即把该聊天或这个人加进名单
-    /// （[`ServerConfig::access`]）所需的 ID。
+    /// 一条发给机器人的消息来自服务端不服务的聊天，得到了 [`Replies::unauthorized`]：它来自哪里、谁写的，
+    /// 即把该聊天或这个人加进名单（[`ServerConfig::access`]）所需的 ID。
     Unauthorized { key: SessionKey, user: UserId },
     /// `source` 的一个 [`Trigger`] 开启了对话 `key` 的线程，该对话正在回答它的提示词。
     Triggered { key: SessionKey, source: String },
@@ -271,10 +270,9 @@ pub struct ChatConfig {
 ///
 /// 会话属于该 agent，在有自己 agent 的聊天里则属于那个 agent（[`ServerConfig::chats`]）：
 /// 由它选择模型、工具、策略与上限，并把会话存在它的存储里，其中 [`SessionKey::labels`]
-/// 标出属于某个对话的会话。
-/// 这些会话的审批必须等待宿主（[`ApprovalMode::Wait`](zx_core::policy::ApprovalMode::Wait)）：
-/// 服务端在对话里为每个请求发一张卡片，审批人点击时解决该请求。打不开的会话会在
-/// [`Replies::cannot_open`] 之后报告给对话；下一条消息会再试。
+/// 标出属于某个对话的会话。这些会话的审批必须等待宿主
+/// （[`ApprovalMode::Wait`](zx_core::policy::ApprovalMode::Wait)）：服务端在对话里为每个请求发一张卡片，
+/// 审批人点击时解决该请求。打不开的会话会在 [`Replies::cannot_open`] 之后报告给对话；下一条消息会再试。
 ///
 /// - 一个私聊是一个对话。单独发 `/new` 立即为这个对话开始一个新会话，之前的会话保留：
 ///   进行中的运行先被取消，在那次运行结束前提的问题在新会话里回答。
@@ -378,8 +376,8 @@ impl Server {
         let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
         let mut router = Router::new(channels, Arc::clone(&shared), receipts, self.triggered);
         // 就像它们现在才到达，先于本进程收到的任何内容。
-        for (platform, event) in pending {
-            router.route(platform, event);
+        for (platform, message) in pending {
+            router.route(platform, Inbound::Message(message));
         }
         let result = router.run().await;
         sweeping.abort();

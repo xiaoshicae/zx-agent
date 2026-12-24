@@ -26,7 +26,7 @@ pub(super) async fn database() -> Option<Arc<Database>> {
         .await
         .expect("a schema can be made");
     config.options(format!("-c search_path={schema}"));
-    Some(Database::open(config).await.expect("the tables are made"))
+    Some(Database::connect(config).await.expect("the tables are made"))
 }
 
 /// 同 [`database`]，但在它自己的一个任期内为主，这样它的写入能通过。它不持锁：
@@ -44,7 +44,7 @@ pub(super) async fn leading() -> Option<Arc<Database>> {
 
 /// `database` 所服务的部署的另一个副本：同样的表，经它自己的连接访问，还没有在任何任期内为主。
 pub(super) async fn replica(database: &Database) -> Arc<Database> {
-    Database::open(database.config.clone())
+    Database::connect(database.config.clone())
         .await
         .expect("the tables are there")
 }

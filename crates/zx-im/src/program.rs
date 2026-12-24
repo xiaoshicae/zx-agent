@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zx_ai::Proxy;
 use zx_app::config::{Builtin, Config, Credentials};
@@ -42,8 +43,10 @@ use zx_util::stdio::eprint_line;
 pub(crate) use self::args::Args;
 use self::config_file::{ConfigFile, OwnChat, ServerSections, read_file, server_config};
 use self::log::{Log, failure_log};
+#[cfg(unix)]
+use self::reload::Reload;
 use self::session_tools::ConversationTools;
-use self::stores::{LeadLost, Leadership, Stores};
+use self::stores::{Stores, Turn};
 use crate::platform::{PlatformFactory, PlatformInput};
 use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers, platform};
 
@@ -70,12 +73,6 @@ type Customization = Box<dyn FnOnce(Application) -> Application + Send>;
 
 /// 宿主自己的、不经消息开始对话的来源（[`Program::on_triggers`]）。
 type TriggerSource = Box<dyn FnOnce(Triggers) + Send>;
-
-/// 不经消息开始对话的来源：im.toml 的定时任务（每个触发带着它的间隔），以及宿主的来源。
-struct Unprompted {
-    schedules: Vec<(Duration, Trigger)>,
-    sources: Vec<TriggerSource>,
-}
 
 /// 加上宿主所添内容的程序 `zx-im`：Slack 与飞书之外的平台、构建 agent 所用应用里宿主自己的部件，
 /// 以及宿主自己的、不经消息开始对话的来源。宿主自己的程序在它的 `main` 里运行它，就像 `zx-im` 经
@@ -164,10 +161,6 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         schedules,
         sessions,
     } = file.server_sections()?;
-    let unprompted = Unprompted {
-        schedules,
-        sources: trigger_sources,
-    };
     let (code, exported) = otel::with_telemetry(
         SERVICE_NAME,
         &config.proxy.clone(),
@@ -180,8 +173,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 statuses,
                 backlog,
                 usage_store,
-                shown,
-                leadership,
+                shown: stores_shown,
+                turn,
             } = stores::open(&sessions).await?;
             // 整个进程只做一次：每个对话的会话共用这些连接。
             let app = assemble(
@@ -194,9 +187,9 @@ async fn run(args: Args, program: Program) -> Result<u8> {
             let app = worktrees::explain(file.worktrees.as_ref(), app)?;
             priced_for_daily_cost(&app, daily, &chats)?;
             let worktrees = worktrees::open(file.worktrees.as_ref(), &app, &place).await?;
-            // 一个对话的会话是存放处中带着它的标签的那些。聊天自己的设置在这里构建进服务端，
-            // 另外按文件给出的原样保留一份，供把重读的文件与它比较的任务使用。
+            // 聊天自己的设置在这里构建进服务端，另外按文件给出的原样保留一份，供重读的文件与它比较。
             let (agent, built_chats) = conversations_agents(&app, &place, chats.clone()).await?;
+            let access = Access::new(served_chats, approvers);
             let config = ServerConfig {
                 cwd: agent.new_session_cwd(None)?,
                 worktrees,
@@ -206,19 +199,23 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 chats: built_chats,
                 peers,
                 daily,
-                ..server_config(&file.limits, file.replies, Access::new(served_chats, approvers))
+                ..server_config(&file.limits, file.replies, access.clone())
             };
-            let files = Files {
-                im_toml: &path,
-                own_chats: chats,
-                stores_shown: &shown,
-            };
-            let serving = Serving {
+            let service = Service {
+                server: Server::new(config, agent.agent().clone(), Arc::new(Log))?,
                 channels,
-                unprompted,
-                leadership,
+                schedules,
+                trigger_sources,
+                stores_shown,
+                turn,
+                #[cfg(unix)]
+                reload: Reload {
+                    im_toml: path,
+                    own_chats: chats,
+                    access,
+                },
             };
-            serve(config, &agent, serving, files).await
+            Ok(serve(service).await)
         },
     )
     .await?;
@@ -350,108 +347,74 @@ fn build_agent(app: &Application, name: &str, place: &SessionPlace) -> Result<Co
     app.build(name, app.model(), place, approvals)
 }
 
-/// 程序的文件在哪里：im.toml（SIGHUP 时重读），以及各存储，按启动行显示的样子。
-struct Files<'a> {
-    im_toml: &'a Path,
-    /// 启动时 im.toml 的 `[[chats]]` 给各聊天的自己的设置，重启前一直生效：SIGHUP
-    /// 读到的文件与它比较。
-    own_chats: Vec<OwnChat>,
-    stores_shown: &'a str,
-}
-
-/// 服务端在配置与 agent 之外要服务的东西：平台的通道、不经消息开始的对话，以及本进程何时可以服务。
-struct Serving {
+/// 准备好的服务，等着轮到本进程（[`serve`]）。
+struct Service {
+    server: Server,
     channels: Vec<Arc<dyn ImChannel>>,
-    unprompted: Unprompted,
-    leadership: Leadership,
+    /// im.toml 的定时任务，每个触发带着它的间隔。
+    schedules: Vec<(Duration, Trigger)>,
+    trigger_sources: Vec<TriggerSource>,
+    /// 各存储在哪里，按启动行显示的样子。
+    stores_shown: String,
+    turn: Turn,
+    #[cfg(unix)]
+    reload: Reload,
 }
 
-/// 按 `config` 服务，用 `agent` 的会话（存放在 `files` 指定的地方）和 `serving` 给出的内容，
-/// 等轮到本进程时开始，直到收到信号、某个平台失败或失去主的身份；退出码说明是哪一种。
-/// 等待轮到自己期间也响应信号：SIGINT 与 SIGTERM 结束等待，SIGHUP 重读名单。服务端拒绝 `config`
-/// 时返回 `Err`；等待期间断开数据库与主断开数据库一样，是服务开始后的失败。
-async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, files: Files<'_>) -> Result<u8> {
-    let Serving {
+/// 轮到本进程时开始服务，直到收到信号、某个平台失败或失去主的身份；退出码说明是哪一种，失败写到 stderr。
+/// 等待期间也响应信号：SIGINT 与 SIGTERM 结束等待，SIGHUP 重读名单。
+async fn serve(service: Service) -> u8 {
+    let Service {
+        server,
         channels,
-        unprompted,
-        leadership,
-    } = serving;
-    let names: Vec<String> = channels.iter().map(|channel| channel.platform().to_string()).collect();
+        schedules,
+        trigger_sources,
+        stores_shown,
+        turn,
+        #[cfg(unix)]
+        reload,
+    } = service;
     let cancel = CancellationToken::new();
     // 没有监听器时服务照样继续，每次运行仍受它自己的上限约束。
     if let Err(error) = spawn_signal_handler(cancel.clone()) {
         eprint_line(&format!("zx-im: cannot listen for shutdown signals: {error}"));
     }
-    // 会话文件是每个对话的记录；操作日志记录审批、触发与失败（Log），导出时追踪记录时间线。
-    // 在轮到本进程之前就创建，这样期间的 SIGHUP 也能更新它的名单；
-    // 聊天自己的设置在这里对照启动时的名单检查，而不是轮到时才检查。
+    // 与服务同时进行的事，随本函数返回而中止。
+    let mut alongside = JoinSet::new();
     #[cfg(unix)]
-    let access = config.access.clone();
-    let server = Server::new(config, agent.agent().clone(), Arc::new(Log))?;
-    #[cfg(unix)]
-    let reloading = reload::on_hangup(
-        reload::Started {
-            path: files.im_toml.to_path_buf(),
-            chats: files.own_chats,
+    alongside.spawn(reload.on_hangup());
+    let lead_lost = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return EXIT_COMPLETED,
+        turn = turn => match turn {
+            Ok(lead_lost) => lead_lost,
+            Err(error) => {
+                eprint_line(&format!("zx-im: {error}"));
+                return EXIT_ERROR;
+            }
         },
-        access,
-        cancel.clone(),
-    );
-    let served = match leadership.take(&cancel).await {
-        Ok(Some(lead_lost)) => {
-            eprint_line(&format!(
-                "[im] platforms={}; sessions in {}; schedules: {}",
-                names.join(","),
-                files.stores_shown,
-                unprompted.schedules.len()
-            ));
-            Ok(serve_turn(server, channels, unprompted, &cancel, lead_lost).await)
-        }
-        // 信号先到了。
-        Ok(None) => Ok(EXIT_COMPLETED),
-        Err(error) => {
-            eprint_line(&format!("zx-im: {error:#}"));
-            Ok(EXIT_ERROR)
-        }
     };
-    #[cfg(unix)]
-    if let Some(reloading) = reloading {
-        reloading.abort();
-    }
-    served
-}
-
-/// 用 `server` 服务，直到信号取消 `cancel`、某个平台失败，或 `lead_lost`
-/// 完成（它像信号一样停止服务端）；退出码说明是哪一种。
-async fn serve_turn(
-    server: Server,
-    channels: Vec<Arc<dyn ImChannel>>,
-    unprompted: Unprompted,
-    cancel: &CancellationToken,
-    mut lead_lost: LeadLost,
-) -> u8 {
-    for source in unprompted.sources {
+    let platforms: Vec<&str> = channels.iter().map(|channel| channel.platform()).collect();
+    eprint_line(&format!(
+        "[im] platforms={}; sessions in {stores_shown}; schedules: {}",
+        platforms.join(","),
+        schedules.len()
+    ));
+    for source in trigger_sources {
         source(server.triggers());
     }
-    let scheduling = tokio::spawn(scheduler::run(unprompted.schedules, server.triggers(), cancel.clone()));
-    let running = server.run(channels, cancel);
-    tokio::pin!(running);
-    let (served, lost) = tokio::select! {
-        served = &mut running => (served, None),
-        why = &mut lead_lost => {
-            cancel.cancel();
-            ((&mut running).await, Some(why))
-        }
-    };
-    // 服务端已经不在了，平台失败后也是如此，尽管平台失败不取消任何东西。
-    scheduling.abort();
-    let code = serve_exit_code(served);
-    match lost {
-        Some(why) => {
+    alongside.spawn(scheduler::run(schedules, server.triggers()));
+    let serving = server.run(channels, &cancel);
+    tokio::pin!(serving);
+    tokio::select! {
+        served = &mut serving => exit_code(served),
+        why = lead_lost => {
             eprint_line(&format!("zx-im: lost the lead: {why}"));
+            // 像收到信号那样停止服务端；停止时的失败也写出来，退出码仍说明失去了主的身份。
+            cancel.cancel();
+            exit_code(serving.await);
             EXIT_ERROR
         }
-        None => code,
     }
 }
 
@@ -496,7 +459,7 @@ fn build_channels(
 }
 
 /// 服务如何结束，表示为退出码；失败在 stderr 上报告。
-fn serve_exit_code(served: Result<(), ImError>) -> u8 {
+fn exit_code(served: Result<(), ImError>) -> u8 {
     let Err(error) = served else {
         return EXIT_COMPLETED;
     };
@@ -525,8 +488,8 @@ mod tests {
             &self.0
         }
 
-        async fn run(&self, _inlet: Inlet, _cancel: &CancellationToken) -> Result<(), ImError> {
-            Ok(())
+        async fn run(&self, _inlet: Inlet) -> ImError {
+            std::future::pending().await
         }
 
         async fn send(&self, _to: &Destination, _message: &Post) -> Result<MessageRef, ImError> {

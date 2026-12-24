@@ -88,7 +88,7 @@ pub(super) struct Retire {
 /// 服务一个对话，直到路由丢弃它的收件箱或服务器停机。
 ///
 /// 停机后不再开始运行：没处理的消息随 worker 一起丢弃，因而留在 backlog 里等下次启动。
-/// 进行中的运行经它的 token 取消，其状态消息随即说明这一点（[`Replies::stopped`]）。
+/// 进行中的运行经它的 token 取消，其状态消息随即说明这一点（[`Replies::stopped`](super::Replies::stopped)）。
 pub(super) async fn run(
     out: Outlet,
     inbox: mpsc::Receiver<WorkerInput>,
