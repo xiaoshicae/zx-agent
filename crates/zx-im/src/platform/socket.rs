@@ -195,8 +195,6 @@ pub(super) struct Keepalive {
     pub(super) interval: Duration,
     /// 上一次 ping 的时间；第一次立即进行，在那之前为 `None`。
     pinged: Option<Instant>,
-    /// 上一帧到达的时间。
-    heard: Instant,
 }
 
 impl Keepalive {
@@ -204,33 +202,28 @@ impl Keepalive {
     /// 不会为断开的连接等上好几秒。
     const MARGIN: Duration = Duration::from_secs(5);
 
-    /// 每隔 `interval` ping 一次，第一次立即进行；连接此刻算作存活。
+    /// 每隔 `interval` ping 一次，第一次立即进行。
     pub(super) fn new(interval: Duration) -> Self {
         Self {
             interval: interval.min(MAX_INTERVAL),
             pinged: None,
-            heard: Instant::now(),
         }
     }
 
     /// 下次 ping 的时间。
     fn next_ping(&self) -> Instant {
-        self.pinged.map_or(self.heard, |pinged| pinged + self.interval)
+        self.pinged.map_or_else(Instant::now, |pinged| pinged + self.interval)
     }
 
     /// 静默多久算连接已断。
     fn silence(&self) -> Duration {
         self.interval * 2 + Self::MARGIN.min(self.interval)
     }
-
-    /// 连接算作已断的时间，除非在此之前收到一帧。
-    fn given_up(&self) -> Instant {
-        self.heard + self.silence()
-    }
 }
 
 /// `socket` 上的下一条消息（由 `keepalive` 维持连接）：数据、控制帧或平台的关闭帧。每当 `keepalive`
-/// 要求时就发出 `ping`；任何消息都算存活的迹象。
+/// 要求时就发出 `ping`；任何消息都算存活的迹象。静默从这里开始读算起：上一条消息可能处理了很久，
+/// 其间没有人读，不说明连接断了。
 ///
 /// `Err` 说明连接为什么断了：它失败、没有关闭帧就结束、ping 发不出去，或者静默太久，连 ping 的回应也没有。
 /// 每次 ping 都克隆 `ping`；其负载是共享的，不会复制。
@@ -239,6 +232,7 @@ pub(super) async fn next_message(
     keepalive: &mut Keepalive,
     ping: &Message,
 ) -> Result<Message, String> {
+    let reading = Instant::now();
     loop {
         tokio::select! {
             () = tokio::time::sleep_until(keepalive.next_ping()) => {
@@ -246,11 +240,10 @@ pub(super) async fn next_message(
                 sent.map_err(|error| format!("cannot send a ping: {error}"))?;
                 keepalive.pinged = Some(Instant::now());
             }
-            () = tokio::time::sleep_until(keepalive.given_up()) => {
+            () = tokio::time::sleep_until(reading + keepalive.silence()) => {
                 return Err(format!("silent for {:?}", keepalive.silence()));
             }
             message = socket.next() => {
-                keepalive.heard = Instant::now();
                 return match message {
                     Some(message) => message.map_err(|error| format!("cannot read: {error}")),
                     None => Err("it ended without a close frame".into()),
@@ -341,29 +334,52 @@ mod tests {
 
     #[test]
     fn a_keepalive_pings_at_once() {
-        let before = Instant::now();
-        let keepalive = Keepalive::new(Duration::from_secs(10));
-        assert!(keepalive.next_ping() <= Instant::now());
-        assert!(keepalive.given_up() >= before + Duration::from_secs(25));
+        assert!(Keepalive::new(Duration::from_secs(10)).next_ping() <= Instant::now());
     }
 
     #[test]
-    fn a_new_ping_interval_counts_from_the_last_ping_and_moves_when_the_connection_is_given_up() {
+    fn a_new_ping_interval_counts_from_the_last_ping_and_lengthens_the_silence() {
         let now = Instant::now();
         let mut keepalive = Keepalive {
             interval: Duration::from_secs(10),
             pinged: Some(now),
-            heard: now,
         };
         keepalive.interval = Duration::from_secs(120);
         assert_eq!(keepalive.next_ping(), now + Duration::from_secs(120));
-        // 晚于下次 ping：否则平台还没机会回应，好连接就被当成断开。
-        assert_eq!(keepalive.given_up(), now + Duration::from_secs(245));
+        // 长于 ping 的间隔：否则平台还没机会回应，好连接就被当成断开。
+        assert_eq!(keepalive.silence(), Duration::from_secs(245));
     }
 
     #[test]
     fn the_silence_margin_shrinks_to_a_short_interval() {
         assert_eq!(Keepalive::new(Duration::from_secs(3)).silence(), Duration::from_secs(9));
+    }
+
+    /// 读一条消息之后忙得比静默的时限还久，再接着读：期间没有人读，连接不算静默。
+    #[tokio::test]
+    async fn the_time_spent_on_a_message_does_not_count_as_silence() {
+        let platform = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", platform.local_addr().unwrap());
+        // 只回应 ping 的平台。
+        tokio::spawn(async move {
+            let (stream, _) = platform.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let mut socket = open_socket(&url, &Proxy::Direct, Duration::from_secs(20))
+            .await
+            .unwrap();
+        let mut keepalive = Keepalive::new(Duration::from_secs(1));
+        let ping = Message::Ping(tungstenite::Bytes::new());
+
+        let first = next_message(&mut socket, &mut keepalive, &ping).await;
+        assert!(matches!(first, Ok(Message::Pong(_))), "{first:?}");
+        tokio::time::pause();
+        tokio::time::advance(keepalive.silence() * 2).await;
+        tokio::time::resume();
+
+        let next = next_message(&mut socket, &mut keepalive, &ping).await;
+        assert!(matches!(next, Ok(Message::Pong(_))), "{next:?}");
     }
 
     #[test]
