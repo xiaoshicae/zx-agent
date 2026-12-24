@@ -14,9 +14,9 @@ struct Lists {
     approvers: Vec<(String, UserId)>,
 }
 
-/// 谁可以使用服务端（[`ServerConfig::access`]）：它在其中回答的聊天，以及在没有自己审批人的聊天里
-/// 其点击能决定审批的用户。它的克隆共用这些名单：宿主留一份，在服务端运行前和运行中替换它们
-/// （[`replace`](Self::replace)）。
+/// 谁可以使用服务端（[`ServerConfig::access`]）：它在其中回答的聊天，
+/// 以及在没有自己审批人的聊天里其点击能决定审批的用户。它的克隆共用这些名单：宿主留一份，
+/// 在服务端运行前和运行中替换它们（[`replace`](Self::replace)）。
 ///
 /// [`ServerConfig::access`]: super::ServerConfig::access
 #[derive(Clone, Default)]

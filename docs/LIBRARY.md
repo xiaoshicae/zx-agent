@@ -1,8 +1,25 @@
 # 作为库使用
 
-库分三层：内核 `zx-core`（按域分模块：`agent`、`tools`、`policy`、`hooks`、`transcript` 等）、模型层 `zx-ai`（含 provider `zx_ai::openai` 与 `zx_ai::anthropic`），以及应用层 `zx-app`：附带的实现 `zx_app::builtin`，以及 `config.toml`、agent 文件、追踪导出与进程的收尾（见[与命令行共用配置](#与命令行共用配置)）。命令行与 IM 服务是建在库上的程序。各 crate 都不发布到 crates.io。
+库分三层：模型层 `zx-ai`、内核 `zx-core`、应用层 `zx-app`；命令行与 IM 服务是建在库上的程序。
 
-只要内核时可以只依赖 `zx-core` 与 `zx-ai`；`zx-ai` 的 provider 各在一个默认开启的 feature 后（`openai`、`anthropic`），以 `default-features = false` 依赖它时不编译 HTTP 客户端，按需再打开其中一个。`zx-core` 默认开启的 feature `json-schema`（按 JSON Schema 校验工具参数）可以关掉，关掉时只检查参数是 JSON 对象。用到内置工具、执行环境、策略或 JSONL 会话文件时依赖 `zx-app`。测试用的脚本化 provider `zx_ai::faux::FauxProvider` 在默认关闭的 feature `testing` 后，宿主的测试在 `[dev-dependencies]` 里打开它。
+| 要用什么 | 依赖 | 说明 |
+|---|---|---|
+| 内核 | `zx-core` 与 `zx-ai` | `zx-ai` 写 `default-features = false` 时不编译 HTTP 客户端 |
+| 自带的 provider | `zx-ai` 的 feature `openai`、`anthropic` | 默认都开启 |
+| 按 JSON Schema 校验工具参数 | `zx-core` 的 feature `json-schema` | 默认开启；关掉时只检查参数是 JSON 对象 |
+| 内置工具、执行环境、策略、钩子、JSONL 会话文件、MCP | `zx-app` 的 `builtin` 模块 | |
+| `config.toml`、agent 文件、追踪导出、进程的收尾 | `zx-app` | 见[与命令行共用配置](#与命令行共用配置) |
+| 测试用的脚本化 provider `zx_ai::faux::FauxProvider` | `zx-ai` 的 feature `testing` | 默认关闭，在 `[dev-dependencies]` 里打开 |
+
+各 crate 都不发布到 crates.io，从仓库依赖，几个 crate 写同一个提交：
+
+```toml
+[dependencies]
+zx-core = { git = "https://github.com/xiaoshicae/zx-agent", rev = "<提交>" }
+zx-ai = { git = "https://github.com/xiaoshicae/zx-agent", rev = "<提交>", default-features = false, features = ["openai"] }
+```
+
+用法如下，其中的 `provider`、`tools` 与 `policy` 由宿主建好，能运行的完整例子是 `crates/zx-app/examples/library.rs`（`cargo build --example library`）：
 
 ```rust
 let mut config = AgentConfig { system_prompt, tools, ..AgentConfig::new(provider, model) };
@@ -16,7 +33,7 @@ while let Some(event) = run.next().await {
 let report = run.wait().await;                // 只要结果时直接 session.send(..)?.wait().await
 ```
 
-库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。完整的组装见 `crates/zx-app/examples/library.rs`（`cargo build --example library`），这些它都做了。
+库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。`library.rs` 设了请求数与时间的上限、截断后续写一次与两条策略，并对命令隐藏、在输出里脱敏 API key；其余仍是默认值。
 
 ## 扩展点
 
@@ -75,8 +92,17 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage_store`（`UsageStore`） |
 | 统计运行 | `Server::new` 的 `ServerSink`：每次运行结束收到 `ServerEvent::Ran`（`RunRecord`） |
 
-直接用库的 `Server` 时：`ServerConfig::chats` 给聊天自己的 agent 与审批人（其中的 agent 要把会话存在服务的 agent 的存储里），`Server::new` 核对它并返回 `Result`；`ServerConfig::peers` 给出可以互相 @ 的其他 agent，主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`；`ServerConfig::worktrees` 让每个对话在自己的 git worktree 里工作，用 `Worktrees::open` 构造，git 不能看到的变量取 `ConfiguredAgent::hidden_env`，怎么用 worktree 由宿主写进提示词；每天的上限用 `DailyLimit::new` 构造；运行期间换名单时，留一份 `ServerConfig::access` 的克隆，用它的 `Access::replace`；触发用 `Server::triggers`。服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
+不经 `Program`、直接用库的 `Server` 时，下面这些由宿主给出：
+
+- 聊天自己的 agent 与审批人：`ServerConfig::chats`，其中的 agent 要把会话存在服务的 agent 的存储里；`Server::new` 核对它并返回 `Result`。
+- 可以互相 @ 的其他 agent：`ServerConfig::peers`。主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`。
+- 每个对话自己的 git worktree：`ServerConfig::worktrees`，用 `Worktrees::open` 构造，git 不能看到的变量取 `ConfiguredAgent::hidden_env`；怎么用 worktree 由宿主写进提示词。
+- 每天的上限：用 `DailyLimit::new` 构造。
+- 运行期间换名单：留一份 `ServerConfig::access` 的克隆，用它的 `Access::replace`。
+- 触发：`Server::triggers`。
+
+服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
 
 ---
 
-LIBRARY.md · v0.61 · 2026年12月
+LIBRARY.md · v0.62 · 2026年12月

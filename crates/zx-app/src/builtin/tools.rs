@@ -152,8 +152,8 @@ fn looks_binary(bytes: &[u8]) -> bool {
 /// 被调用的取消中止的读取所报的错误；装配的 read_skill 也用它。
 pub(crate) const READ_CANCELLED: &str = "the read was cancelled";
 
-/// 执行 `operation`，除非调用先被取消。公开但不属于 API：装配的 read_skill 与 zx-im 的会话工具
-/// 用到它。
+/// 执行 `operation`，除非调用先被取消。公开但不属于 API：装配的 read_skill 与 zx-im
+/// 的会话工具用到它。
 #[doc(hidden)]
 pub async fn unless_cancelled<T>(ctx: &ToolContext, operation: impl Future<Output = T>) -> Option<T> {
     tokio::select! {

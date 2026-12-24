@@ -58,16 +58,32 @@ input = ["text", "image"]                                  # 这个模型能看�
 | `provider.maxTokensField` | 仅 `openai`。输出上限（`maxTokens` 与 `compaction.maxSummaryTokens`）写进请求体的字段：`max_tokens`（默认）或 `max_completion_tokens`（OpenAI 的 o 系列模型只接受后者） |
 | `provider.fillMissingReasoning` | 仅 `openai`。`true` 时，只要此前有一个回答带 `reasoning_content`，其余回答发送时补一个空的，用于拒绝“只有部分回答带推理”的思考模式服务 |
 | `provider.promptCacheKey` | 仅 `openai`。`true` 时把会话 ID 作为 `prompt_cache_key` 发送；拒绝未知字段的服务不能打开 |
-| `provider.extraFields` | 加到每个请求体中的字段，TOML 的值按 JSON 发送。不能写 zx-agent 自己设置的字段：`openai` 为 `model`、`messages`、`stream`、`stream_options`、`tools`、`max_tokens`、`max_completion_tokens`（打开 `promptCacheKey` 时还有 `prompt_cache_key`），`anthropic` 为 `model`、`messages`、`system`、`tools`、`max_tokens`、`stream`。推理强度写入的字段（`openai` 按 `reasoningFormat`；`anthropic` 为 `thinking.type`、`thinking.display` 与 `output_config.effort`）在设了 `reasoning` 时不能写；没设时可以写，只在请求不带推理强度时发送（运行中经 `/reasoning` 或 ACP 设了强度的请求不发送，`off` 也算） |
+| `provider.extraFields` | 加到每个请求体中的字段，TOML 的值按 JSON 发送；不能写的字段见表后 |
 | `provider.headers` | 每个请求都发送的请求头，如网关的路由头；不能是携带 API key 的头（`openai` 的 `Authorization`，`anthropic` 由 `apiKeyHeader` 定） |
 | `provider.idleTimeoutSecs` | 等待响应头或下一段流的最长时间，秒，至少 1，默认 120 |
 | `provider.maxRetries` | 临时性错误的重试次数，默认 3 |
 | `execution` | 命令在哪里执行：`local`（默认，本机）、`container`（见下文“容器执行”），或宿主经 `register_executor` 注册的名字；没有注册的名字以 2 报错 |
-| `[[models]]` | 模型元数据：`id`（必填，不能重复）、`contextWindow`（大于零，决定自动摘要最晚何时触发，见[上下文管理](#上下文管理)）、`cost`（每百万 token 的单价：`input`、`output` 必填，`cacheRead`、`cacheWrite` 默认 0，都不小于零，币种自定但须一致；`input` 指不读也不写缓存的提示词 token）、`input`（`["text"]`（默认）或 `["text", "image"]`；不含 `"image"` 时图片换成一句说明，见 [REFERENCE.md](REFERENCE.md#图片)）。没有内置的模型表；有单价时回复带 `usage.totalCost`，花费预算需要单价 |
+| `[[models]]` | 模型元数据，见下文“模型元数据” |
 | `[[mcp]]` | 外部 MCP 服务器，见下文“MCP 服务器” |
 | `[proxy]` | 程序自己的出网连接经过的代理，见下文“代理” |
 
+`provider.extraFields` 不能写 zx-agent 自己设置的字段：
+
+- 总是不能写的：`openai` 为 `model`、`messages`、`stream`、`stream_options`、`tools`、`max_tokens`、`max_completion_tokens`（打开 `promptCacheKey` 时还有 `prompt_cache_key`），`anthropic` 为 `model`、`messages`、`system`、`tools`、`max_tokens`、`stream`。
+- 推理强度写入的（`openai` 按 `reasoningFormat`；`anthropic` 为 `thinking.type`、`thinking.display` 与 `output_config.effort`）：设了 `reasoning` 时不能写；没设时可以写，只在请求不带推理强度时发送（运行中经 `/reasoning` 或 ACP 设了强度的请求不发送，`off` 也算）。
+
 `reasoning`、`maxTokens` 与 provider 中决定请求体写法的键（`systemUpdates`、`reasoningFormat`、`maxTokensField`、`fillMissingReasoning`、`promptCacheKey`、`extraFields`）随请求记入会话；服务地址、`headers` 与 API key 不记录。
+
+### 模型元数据
+
+`[[models]]` 每项写一个模型，没有内置的模型表。
+
+| 键 | 语义 |
+|---|---|
+| `id` | 必填，模型 ID，不能重复 |
+| `contextWindow` | 上下文窗口的 token 数，大于零；决定自动摘要最晚何时触发，见[上下文管理](#上下文管理) |
+| `cost` | 每百万 token 的单价：`input`（不读也不写缓存的提示词 token）与 `output` 必填，`cacheRead`、`cacheWrite` 默认 0；都不小于零，币种自定但须一致。有单价时回复带 `usage.totalCost`，花费预算需要单价 |
+| `input` | `["text"]`（默认）或 `["text", "image"]`；不含 `"image"` 时图片换成一句说明，见 [REFERENCE.md](REFERENCE.md#图片) |
 
 ### provider 示例：Anthropic
 
@@ -98,7 +114,7 @@ extraFields = { thinking = { block_binding = { prefix_mismatch_behavior = "drop_
 
 ### provider 示例：DeepSeek
 
-⚠ COMPLIANCE REVIEW: [对话内容、命令输出与工具结果会发往该服务的 API，属于远程访问与数据外发] 使用前须经法务 / 出口合规审批（Subject to Legal/Export Compliance approval）。
+⚠ COMPLIANCE REVIEW: [DeepSeek：对话内容、命令输出与工具结果发往该服务的 API，属于远程访问与数据外发] Subject to Legal/Export Compliance approval。
 
 DeepSeek（官方文档页面没有写明公司所在地；据公开信息为中国公司，未核实）的 API 兼容 OpenAI 格式（[官方文档](https://api-docs.deepseek.com/)），用默认的 `openai` provider：
 
@@ -260,7 +276,7 @@ shortFlags = ["A"]
 | `ask` | 要审批的工具名，不能写 `bash(...)`。run 没有人审批而拒绝，chat 在终端询问，zx-im 发审批卡片，acp 交给客户端。有人审批时（后三者），bash 不写在这里也要审批 |
 | `allow` | `bash(<前缀>)`：以该前缀开头的命令不经审批直接执行，只在 bash 需要审批时起作用，匹配规则见 [SECURITY.md](SECURITY.md#自动放行)。MCP 工具名：该工具直接执行（MCP 工具默认都要审批）。写内置工具名，或同一工具同时在 `ask` 与 `allow` 中，报错 |
 | `allowExcept` | 命令中出现其中的字词（不分大小写）时，`allow` 放行的命令仍要审批 |
-| `allowOptions.<程序>` | 该程序的命令不经审批时可以带的选项：`long`（不带 `--` 的长选项名）、`shortWithValue`（带值的单字母选项，如 `-oyaml`）、`shortFlags`（不带值、须单独出现，如 `-A`）。其他选项一律审批，没有列出的程序不限选项。程序须是 `allow` 中某条 `bash(...)` 的第一个词，否则以 2 报错 |
+| `allowOptions.<程序>` | 该程序的命令不经审批时可以带的选项：`long`（不带 `--` 的长选项名）、`shortWithValue`（带值的单字母选项，如 `-oyaml`）、`shortFlags`（不带值、须单独出现，如 `-A`）。其他选项一律审批，没有列出的程序不限选项。程序写成一个小写的词，须是 `allow` 中某条 `bash(...)` 的第一个词，否则以 2 报错 |
 | `deny` | 工具名：拒绝该工具，批准也不能覆盖。`bash(<文本>)`：拒绝任何位置含该文本的命令，不分大小写。内置的拒绝规则始终保留 |
 | `approveAll` | `true` 时不询问任何审批，拒绝规则仍然生效。只能与隔离命令的执行环境一起使用（内置的只有 `execution = "container"`），`ask` 须为空（扩展 `assistant` 时写 `ask = []`） |
 
@@ -301,11 +317,13 @@ trustReadOnly = true
 
 ## skills
 
-skills 只来自 agent 的 `[[skills]]`，不扫描全局目录，不解析 SKILL.md 的 frontmatter，不执行其中的脚本。每个 skill 的名称、简介与正文文件的路径进入系统提示词；正文只在模型调用 `read_skill` 时读取，与其他工具结果一样经过策略、脱敏与审计。命令行的 `--tools` 为一次运行去掉 `read_skill` 时，这次运行没有 skill。最多登记 64 个；`name` 为 1–64 个小写字母、数字或连字符，不能重复；`description` 为 1–1024 字节；正文至多 64 KiB，分页读取，一页连同脚注至多 50 KiB。
+- 来源：只有 agent 的 `[[skills]]`，不扫描全局目录，不解析 SKILL.md 的 frontmatter，不执行其中的脚本。
+- 读取：每个 skill 的名称、简介与正文文件的路径进入系统提示词；正文只在模型调用 `read_skill` 时读取，与其他工具结果一样经过策略、脱敏与审计。命令行的 `--tools` 为一次运行去掉 `read_skill` 时，这次运行没有 skill。
+- 上限：最多登记 64 个；`name` 为 1–64 个小写字母、数字或连字符，不能重复；`description` 为 1–1024 字节；正文至多 64 KiB，分页读取，一页连同脚注至多 50 KiB。
 
 ## 上下文管理
 
-自动摘要由 `compaction.triggerTokens` 开启；手动 `/compact` 不需要它。每次请求前估算上下文的 token 数，超过触发点就先摘要。触发点是 `triggerTokens` 与模型窗口的 70% 中较小的一个：窗口是 `[[models]]` 给会话当时所用模型的 `contextWindow`，没写按 128000 算。一次提问之内的工具调用超过触发点时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前。
+自动摘要由 `compaction.triggerTokens` 开启；手动 `/compact` 不需要它。每次请求前估算上下文的 token 数，超过触发点就先摘要。触发点是 `triggerTokens` 与模型窗口的 70% 中较小的一个：窗口是 `[[models]]` 给会话当时所用模型的 `contextWindow`，没写按 128000 算。窗口小到触发点不高于 `keepRecentBytes / 4` 时不提前摘要，只在模型以上下文过长拒绝请求之后摘要。一次提问之内的工具调用超过触发点时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前。
 
 | 键 | 语义 |
 |---|---|
@@ -334,7 +352,11 @@ Unix 上新目录与文件的权限为 0700 与 0600。
 
 ## im.toml
 
-`zx-im --config <im.toml>` 读取的 IM 服务配置，与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段必须写。服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[worktrees]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`、`[[peers]]`）以外，每个段配置以段名注册的平台：内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
+`zx-im --config <im.toml>` 读取的 IM 服务配置。行为见 [REFERENCE.md](REFERENCE.md#im-服务)，接入步骤见 [IM_SETUP.md](IM_SETUP.md)。
+
+- 文件：与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。
+- 必须写的：`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段。
+- 平台的段：服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[worktrees]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`、`[[peers]]`）以外，每个段配置以段名注册的平台。内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。
 
 ```toml
 [slack]
@@ -411,4 +433,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.67 · 2026年12月
+CONFIGURATION.md · v0.68 · 2026年12月

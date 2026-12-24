@@ -1,4 +1,6 @@
-//! 非 CLI 宿主使用显式给出的配置，持有装配好的会话，并给 agent 提供自己的部件。
+//! 宿主不经命令行，直接经 `Application` 得到 agent：配置的检查、会话的创建与续接、启动提示；
+//! 它加的工具、钩子、策略与凭据和自带的同等对待，provider 与执行环境按登记的名字选用；
+//! 以及跳过审批，与要求隔离命令的 `approveAll`。
 
 use std::collections::BTreeMap;
 use std::path::Path;

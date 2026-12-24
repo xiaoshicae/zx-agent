@@ -182,9 +182,9 @@ impl Accumulator {
         };
     }
 
-    /// 回答停止的原因，或它为什么算失败：只有已知的结束方式算成功，其他任何值都说明服务端中断或拒绝了
-    /// 回答，这是 [`of_finish_reason`] 给出的那一种失败，以该原因为错误码。没有结束原因就结束的流是
-    /// 中途断开了，例如被网关或代理切断。
+    /// 回答停止的原因，或它为什么算失败：只有已知的结束方式算成功，
+    /// 其他任何值都说明服务端中断或拒绝了回答，这是 [`of_finish_reason`] 给出的那一种失败，
+    /// 以该原因为错误码。没有结束原因就结束的流是中途断开了，例如被网关或代理切断。
     pub(crate) fn outcome(&self) -> Result<StopReason, Failure> {
         let Some(reason) = self.finish_reason.as_deref() else {
             return Err(Failure::error(

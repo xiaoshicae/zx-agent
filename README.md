@@ -1,6 +1,6 @@
 # zx-agent
 
-一个用 Rust 编写的通用 agent 内核：同一个内核支撑人机对话、无人值守运行和被其他程序嵌入。场景之间的差异通过 agent（提示词、工具、权限、上限）和插件表达，不改内核。分层方式、循环语义和会话文件格式沿用 [pi](https://github.com/earendil-works/pi)（commit `a92283056`），不同之处见[与 pi 的差异](docs/REFERENCE.md#与-pi-的差异)。
+一个用 Rust 编写的通用 agent 内核：同一个内核支撑人机对话、无人值守运行和被其他程序嵌入。场景之间的差异通过 agent（提示词、工具、权限、上限）和扩展表达，不改内核。分层方式、循环语义和会话文件格式沿用 [pi](https://github.com/earendil-works/pi)（commit `a92283056`），不同之处见[与 pi 的差异](docs/REFERENCE.md#与-pi-的差异)。
 
 当前版本为 v0.1.0，已实现：
 
@@ -10,7 +10,7 @@
 - 主目录中的 `config.toml`（环境）与 agent 文件（角色），项目 `AGENTS.md`；命令策略与 ask / allow / deny 权限；已知密钥脱敏；可选的容器执行。
 - 只追加的会话记录（默认 JSONL 文件，可续跑），自动与手动摘要，长工具结果落盘；模型请求数、时间、token 与花费上限；JSONL 事件流与 OpenTelemetry 追踪导出。
 
-尚未完成的部分见[路线图](docs/ROADMAP.md)。
+在真实环境验证到哪一步、还缺什么，见[路线图](docs/ROADMAP.md)。
 
 ## 快速开始
 
@@ -21,6 +21,8 @@ cargo build --release
 export OPENAI_API_KEY=...
 ./target/release/zx-agent run --model <模型 ID> "检查本机磁盘与内存使用情况，找出资源占用最高的进程"
 ```
+
+`run` 没有人审批：模型给出的 bash 命令以当前用户的权限直接在本机执行，只有[拒绝规则](docs/SECURITY.md#命令策略)拦着。想自己批准时用 `chat`（`grep`、`head` 等少数只读命令仍直接执行）。下文的 `zx-agent`、`zx-im` 指 `target/release/` 下的两个程序。
 
 本地或私有部署的 OpenAI 兼容服务（vLLM、Ollama、llama.cpp server 等）用 `ZX_BASE_URL` 指定地址；找不到 API key 时请求不带认证头。Anthropic 的 API 见[配置说明](docs/CONFIGURATION.md#provider-示例anthropic)。
 
@@ -85,11 +87,11 @@ zx-agent run \
 echo "exit code: $?"
 ```
 
-`allow` 之外的命令要审批，`run` 没有人审批，因此拒绝（规则见[安全模型](docs/SECURITY.md#自动放行)）。退出码表达结果：0 完成，1 失败，2 参数或配置错误，其余见[参考手册](docs/REFERENCE.md#run-退出码)。在 Kubernetes 中常驻部署见 [deploy/kubernetes/README.md](deploy/kubernetes/README.md)。
+`ask` 使 `allow` 之外的命令都要审批，而 `run` 没有人审批，因此拒绝（规则见[安全模型](docs/SECURITY.md#自动放行)）。退出码表达结果：0 完成，1 失败，2 参数或配置错误，其余见[参考手册](docs/REFERENCE.md#run-退出码)。在 Kubernetes 中常驻部署见 [deploy/kubernetes/README.md](deploy/kubernetes/README.md)。
 
 ### IM 服务
 
-`zx-im` 作为常驻进程接入 Slack（Socket Mode）与飞书（长连接），都只需出网：私聊整段是一个会话，频道里一个线程一个会话，自动放行之外的调用在 IM 里审批；几个 agent 可以在 Slack 的一个线程里互相 @、交接工作；几个对话同时改一个仓库时，可以各用自己的 git worktree。⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台] 该平台的使用 Subject to Legal/Export Compliance approval。别的平台可以在宿主自己的程序里加入（见[作为库使用](docs/LIBRARY.md#im-平台)）。
+`zx-im` 作为常驻进程接入 Slack（Socket Mode）与飞书（长连接），都只需出网：私聊整段是一个会话，频道里一个线程一个会话，自动放行之外的调用在 IM 里审批；几个 agent 可以在 Slack 的一个线程里互相 @、交接工作；几个对话同时改一个仓库时，可以各用自己的 git worktree。⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台] Subject to Legal/Export Compliance approval。别的平台可以在宿主自己的程序里加入（见[作为库使用](docs/LIBRARY.md#im-平台)）。
 
 ```bash
 export SLACK_APP_TOKEN=xapp-...   # app-level token，用于 Socket Mode
@@ -139,8 +141,7 @@ zx-testing  集成测试共用的测试设施，只作测试依赖
 | [docs/REFERENCE.md](docs/REFERENCE.md) | 命令行参数、退出码，chat、ACP 与 IM 的行为，循环语义，事件、追踪与会话文件的格式 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 安全模型与容器执行 |
 | [docs/LIBRARY.md](docs/LIBRARY.md) | 作为库使用：扩展点与用法 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | 设计目标、已定决策与当前阶段 |
-| [docs/TESTS.md](docs/TESTS.md) | 每个测试文件覆盖什么（开发用） |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | 已定决策与理由、验收状态、已知缺口 |
 | [deploy/kubernetes/README.md](deploy/kubernetes/README.md) | 在 Kubernetes 中部署（只在仓库中，不在发布包里） |
 
 ## 开发
@@ -155,7 +156,7 @@ cargo fmt --check -- --config group_imports=StdExternalCrate   # 导入按规则
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-在仓库根目录运行时覆盖全部 crate；加 `-p <crate>` 只处理一个。每个测试文件在哪、覆盖什么见 [docs/TESTS.md](docs/TESTS.md)。`crates/zx-app/tests/real_api.rs` 会产生费用：每个测试都标为 `#[ignore]`，没有设置 `ZX_E2E_AUTHORIZED=1` 时在发出请求前失败，运行方式见该文件开头的注释。
+在仓库根目录运行时覆盖全部 crate；加 `-p <crate>` 只处理一个。每个测试文件覆盖什么写在它开头的注释里。`crates/zx-app/tests/real_api.rs` 会产生费用：每个测试都标为 `#[ignore]`，没有设置 `ZX_E2E_AUTHORIZED=1` 时在发出请求前失败，运行方式见该文件开头的注释。
 
 代码注释（含 rustdoc）用中文写，代码、标识符与字符串保持英文；细则见 `.claude/rules/01-code-style.md` 的“注释用中文”。
 

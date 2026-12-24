@@ -179,8 +179,7 @@ impl Transcript {
     }
 
     /// 用来读、不用来写的已存储会话记录：[`TranscriptStore::read`] 返回的内容，
-    /// 也可以是别的写入者正在写的会话记录。检查方式同 [`Transcript::open`]；对快照的每次追加都失
-    /// 败。
+    /// 也可以是别的写入者正在写的会话记录。检查方式同 [`Transcript::open`]；对快照的每次追加都失败。
     pub fn snapshot(loaded: LoadedTranscript) -> Result<Self> {
         let mut transcript = Self::replay(loaded)?;
         transcript.stopped = Some(WritesStopped::ReadOnly);
@@ -218,8 +217,8 @@ impl Transcript {
         Ok(transcript)
     }
 
-    /// 是否有一次追加失败、超时或被中断，以致这份此前一直在写的会话记录与存储不再一致。快照从没写
-    /// 过，不算。
+    /// 是否有一次追加失败、超时或被中断，以致这份此前一直在写的会话记录与存储不再一致。快照从没写过，
+    /// 不算。
     pub(crate) fn lost_its_store(&self) -> bool {
         match self.stopped {
             Some(WritesStopped::Interrupted | WritesStopped::TimedOut(_) | WritesStopped::Failed(_)) => true,
@@ -272,8 +271,8 @@ impl Transcript {
         self.append(EntryKind::Message(MessageEntry { message, actor })).await
     }
 
-    /// 当前分支最新输入的发送者：与最后一条提示一起记下的发送者，提示即人发来的消息或钩子要求的消
-    /// 息。那条消息没有写明发送者时，以及分支上没有提示时，为 `None`。
+    /// 当前分支最新输入的发送者：与最后一条提示一起记下的发送者，提示即人发来的消息或钩子要求的消息。
+    /// 那条消息没有写明发送者时，以及分支上没有提示时，为 `None`。
     pub fn latest_actor(&self) -> Option<&str> {
         self.ancestors(self.leaf.as_deref())
             .find_map(|entry| match &entry.kind {
@@ -283,8 +282,8 @@ impl Transcript {
     }
 
     /// 省略（`None`）或替换当前分支上一条消息的文本，只影响以后的模型上下文。
-    /// 目标在存储里保留原始内容。不能直接修正 system 消息和合成的摘要消息。修正一条被摘要读过的记
-    /// 录，等于更正了它的依据：这份摘要随即整体失效，原始记录重新投影。
+    /// 目标在存储里保留原始内容。不能直接修正 system 消息和合成的摘要消息。修正一条被摘要读过的记录，
+    /// 等于更正了它的依据：这份摘要随即整体失效，原始记录重新投影。
     pub async fn append_context_edit(&mut self, target_id: &str, replacement: Option<String>) -> Result<String> {
         self.append(EntryKind::ContextEdit(ContextEditEntry {
             target_id: target_id.to_string(),

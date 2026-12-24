@@ -26,8 +26,8 @@ enum Destination {
     Unresponsive,
 }
 
-/// 测试用的、只存一份会话记录的存储，记录去向由测试决定：去往一个 sink、一个 channel，或哪里都不
-/// 去。它持有会话记录时只打开一次，不读取也不列出任何东西。
+/// 测试用的、只存一份会话记录的存储，记录去向由测试决定：去往一个 sink、一个 channel，或哪里都不去。
+/// 它持有会话记录时只打开一次，不读取也不列出任何东西。
 pub(crate) struct TestStore {
     destination: Destination,
     held: Mutex<Option<LoadedTranscript>>,

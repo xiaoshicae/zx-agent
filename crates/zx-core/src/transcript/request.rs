@@ -21,8 +21,7 @@ pub struct RequestConfig {
     /// 请求的提示缓存键，未设置时没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_key: Option<String>,
-    /// 模型是否接受图片，它决定请求在图片的位置发了什么（[`Request::takes_images`]）；不接受时没
-    /// 有。
+    /// 模型是否接受图片，它决定请求在图片的位置发了什么（[`Request::takes_images`]）；不接受时没有。
     #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
     pub takes_images: bool,
     pub provider_options: Value,
@@ -145,9 +144,8 @@ impl Transcript {
         Ok(())
     }
 
-    /// 请求检查点遵守的规则：它的配置是它所在分支上生效的那个，
-    /// 与 [`Transcript::record_request`] 记录的一致；如果它请求的是一份摘要（由内核自己的请求来
-    /// 做），那次摘要在它的分支上。
+    /// 请求检查点遵守的规则：它的配置是它所在分支上生效的那个，与 [`Transcript::record_request`]
+    /// 记录的一致；如果它请求的是一份摘要（由内核自己的请求来做），那次摘要在它的分支上。
     pub(super) fn validate_request_start(&self, parent: Option<&str>, started: &RequestStartedEntry) -> Result<()> {
         ensure!(
             self.request_config_at(parent)

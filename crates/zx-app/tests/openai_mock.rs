@@ -1,5 +1,5 @@
-//! OpenAI 兼容 provider 经真实 HTTP 对接本地假服务器：SSE 解析、回传工具结果、重试、超时与取消。
-//! 不需要网络或 API key。
+//! OpenAI 兼容 provider 经真实 HTTP 对接本地假服务器：SSE 解析、回传工具结果、失败的归类与重试、
+//! 上限与超时、取消、请求头、API key 的来源与缓存键。不需要网络或 API key。
 
 use std::sync::Arc;
 use std::time::Duration;

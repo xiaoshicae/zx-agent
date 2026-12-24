@@ -1,6 +1,6 @@
-//! 以独立进程对本地假服务器执行 `zx-agent run`：退出码、输出模式及其转义、会话与 `--continue`、
-//! provider 与推理设置、预算、被拒绝的调用、追踪导出、config.toml 的代理，以及只有 main.rs
-//! 做的接线。不需要网络和 API key。
+//! 以独立进程对本地假服务器执行 `zx-agent run`：退出码、输出模式及其转义、会话的续接与 `--continue`、
+//! `@` 附的图片、provider 与推理设置、预算、被拒绝的调用、追踪导出与代理、信号，
+//! 以及 stdout 或 stderr 已关闭时。不需要网络和 API key。
 
 mod common;
 #[cfg(unix)]

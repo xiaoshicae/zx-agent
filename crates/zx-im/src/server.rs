@@ -271,8 +271,9 @@ pub struct ChatConfig {
 /// 会话属于该 agent，在有自己 agent 的聊天里则属于那个 agent（[`ServerConfig::chats`]）：
 /// 由它选择模型、工具、策略与上限，并把会话存在它的存储里，其中 [`SessionKey::labels`]
 /// 标出属于某个对话的会话。这些会话的审批必须等待宿主
-/// （[`ApprovalMode::Wait`](zx_core::policy::ApprovalMode::Wait)）：服务端在对话里为每个请求发一张卡片，
-/// 审批人点击时解决该请求。打不开的会话会在 [`Replies::cannot_open`] 之后报告给对话；下一条消息会再试。
+/// （[`ApprovalMode::Wait`](zx_core::policy::ApprovalMode::Wait)）：
+/// 服务端在对话里为每个请求发一张卡片，审批人点击时解决该请求。打不开的会话会在
+/// [`Replies::cannot_open`] 之后报告给对话；下一条消息会再试。
 ///
 /// - 一个私聊是一个对话。单独发 `/new` 立即为这个对话开始一个新会话，之前的会话保留：
 ///   进行中的运行先被取消，在那次运行结束前提的问题在新会话里回答。
@@ -313,9 +314,9 @@ impl Server {
     /// 报告。
     ///
     /// [`ServerConfig::idle`] 为零，某个上限大到无法计数，有同伴（[`ServerConfig::peers`]）
-    /// 的字段为空或重复，或有自己设置的聊天（[`ServerConfig::chats`]）不在
-    /// [`ServerConfig::access`] 中、或给出了不止一次时，返回配置错误。名单只在这里检查：之后（服务端运行前或
-    /// 运行中）被 [`Access::replace`] 从名单中去掉的聊天，只是不再用到它的设置。
+    /// 的字段为空或重复，或有自己设置的聊天（[`ServerConfig::chats`]）不在 [`ServerConfig::access`]
+    /// 中、或给出了不止一次时，返回配置错误。名单只在这里检查：之后（服务端运行前或运行中）被
+    /// [`Access::replace`] 从名单中去掉的聊天，只是不再用到它的设置。
     pub fn new(config: ServerConfig, agent: Agent, sink: Arc<dyn ServerSink>) -> Result<Self, ImError> {
         if config.idle.is_zero() {
             return Err(ImError::Config("the idle time must be greater than zero".into()));

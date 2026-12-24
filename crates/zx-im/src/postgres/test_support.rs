@@ -1,4 +1,13 @@
 //! 各存储的测试共用的部分：每个测试一个数据库，放在它自己的 schema 里，以及它的更多副本。
+//!
+//! 只在设置了 `ZX_TEST_POSTGRES_URL` 时连库，没有时在 stderr 说一句后跳过；schema 用完不删。
+//! 在本机起一个库来运行：
+//!
+//! ```sh
+//! docker run --detach --name zx-im-postgres --publish 127.0.0.1:5432:5432 \
+//!   --env POSTGRES_USER=zx --env POSTGRES_DB=zx --env POSTGRES_HOST_AUTH_METHOD=trust postgres:16
+//! ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im
+//! ```
 
 use std::sync::Arc;
 

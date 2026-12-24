@@ -157,8 +157,8 @@ impl Database {
         .await
     }
 
-    /// 在时限内执行 `statement`，它用共用的连接。超时后不再用这个连接，下一条语句重新连接：它可能早已断开而
-    /// 没有人知道，继续用它，之后的每条语句也都等到超时。
+    /// 在时限内执行 `statement`，它用共用的连接。超时后不再用这个连接，下一条语句重新连接：
+    /// 它可能早已断开而没有人知道，继续用它，之后的每条语句也都等到超时。
     async fn answered<T>(&self, statement: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
         let result = timed(statement).await;
         if matches!(result, Err(Failure::TimedOut)) {

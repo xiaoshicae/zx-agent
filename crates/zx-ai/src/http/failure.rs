@@ -45,8 +45,8 @@ impl ErrorReport {
         })
     }
 
-    /// 没有以事件流回应的 `response` 所报告的失败。无法读取的响应体只是少了文字；成功状态的响应体里
-    /// 没有错误对象时，说明服务端不会流式回应，这就是失败本身。
+    /// 没有以事件流回应的 `response` 所报告的失败。无法读取的响应体只是少了文字；
+    /// 成功状态的响应体里没有错误对象时，说明服务端不会流式回应，这就是失败本身。
     pub(crate) async fn read(response: reqwest::Response, settings: &HttpSettings) -> Result<Self, Failure> {
         let status = response.status();
         let retry_after_ms = retry_after_ms(response.headers(), SystemTime::now());

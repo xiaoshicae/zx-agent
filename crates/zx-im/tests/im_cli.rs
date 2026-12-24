@@ -1,7 +1,12 @@
-//! 程序 `zx-im`：配置错误、开始服务前连接的 MCP 服务器，以及对接假 Slack 与假模型的完整流程：@
-//! 机器人、审批卡片及其点击、隐藏与脱敏的 Slack token、会话文件、操作日志、停机、
-//! 被杀后的重启（状态消息被替换，尚未处理的消息得到回答）、聊天自己的 agent，
-//! 两个进程的 agent 在一个线程里互相移交工作，以及两个线程各在自己的 git worktree 里改同一个仓库。
+//! 程序 `zx-im`，对接假 Slack 与假模型：
+//!
+//! - 配置错误，与开始服务前的检查和 MCP 服务器；
+//! - 完整的流程：@ 机器人、审批卡片及其点击、隐藏与脱敏的 Slack token、会话文件、操作日志、停机，
+//!   以及 SIGHUP 重读名单；
+//! - 被杀后的重启：状态消息被替换，尚未处理的消息得到回答；
+//! - 聊天自己的 agent，两个进程的 agent 在一个线程里互相移交工作，
+//!   两个线程各在自己的 git worktree 里改同一个仓库；
+//! - 会话存在 Postgres 时的重启与两个副本的主备，没有 `ZX_TEST_POSTGRES_URL` 时跳过。
 
 #[cfg(unix)]
 #[path = "common/git.rs"]
@@ -308,6 +313,7 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
     let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     let log: Vec<Value> = json_lines(&stdout(&output));
+    assert!(log.iter().all(|line| line["timeMs"].is_u64()), "{log:?}");
     let approval_line = logged(&log, "approval");
     assert_eq!(
         (

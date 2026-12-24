@@ -79,8 +79,8 @@ pub(super) struct ServerSections {
 }
 
 impl ConfigFile {
-    /// 文件中服务端的各段，已检查。只依据文件自己，配置的平台就是它有段的那些，所以重读与重启
-    /// 对同一份文件的判断相同。
+    /// 文件中服务端的各段，已检查。只依据文件自己，配置的平台就是它有段的那些，
+    /// 所以重读与重启对同一份文件的判断相同。
     pub(super) fn server_sections(&self) -> Result<ServerSections> {
         let platforms: HashSet<&str> = self.platforms.iter().map(|(name, _)| name.as_str()).collect();
         let (served_chats, approvers) = access(&self.access, &platforms)?;

@@ -2,7 +2,7 @@
 
 `zx-im` 把 agent 接入 Slack 与飞书。下面按顺序列出接入一个平台要做的事：建应用、开权限与事件、交出凭据、写 `im.toml`、把群和人加进名单，以及实测中遇到过的问题。键的说明见 [CONFIGURATION.md](CONFIGURATION.md#imtoml)，服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)，部署到 Kubernetes 见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
 
-⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台；审批人可以放行在 `zx-im` 所在机器上执行的命令] Subject to Legal/Export Compliance approval.
+⚠ COMPLIANCE REVIEW: [飞书：对话内容、命令输出与用户 ID 发往该平台；审批人可以放行在 `zx-im` 所在机器上执行的命令] Subject to Legal/Export Compliance approval。
 
 ## 总览
 
@@ -55,9 +55,9 @@
    | `im:chat.members:read` | 否 | `zx-im` 不用；只为管理员列出群成员的 open_id（见下文“取得 ID”） |
    | `im:resource` 或 `im:resource:upload` | 否 | 发文件（单个至多 30 MB）：太长的回答作为文件发出，agent 用工具 `send_file` 发报告或图片；没有时长回答照旧分段发文字，工具报错 |
 
-   ⚠ COMPLIANCE REVIEW: [飞书：`im:message.group_msg` 读取群内全部消息与历史消息] Subject to Legal/Export Compliance approval.
+   ⚠ COMPLIANCE REVIEW: [飞书：`im:message.group_msg` 读取群内全部消息与历史消息] Subject to Legal/Export Compliance approval。
 
-   ⚠ COMPLIANCE REVIEW: [飞书：`im:resource` 向该平台上传 agent 产出的文件（数据）] Subject to Legal/Export Compliance approval.
+   ⚠ COMPLIANCE REVIEW: [飞书：`im:resource` 向该平台上传 agent 产出的文件（数据）] Subject to Legal/Export Compliance approval。
 3. **凭据。** 在凭证与基础信息中取得 App ID 与 App Secret，即 `FEISHU_APP_ID` 与 `FEISHU_APP_SECRET`。
 4. **先启动 `zx-im`。** 按下文“im.toml 与启动”写好 `[feishu]` 段并启动。官方文档要求保存长连接设置时长连接在线，所以这一步要在下一步之前。
 5. **事件与回调。** 在事件与回调中：
@@ -222,4 +222,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.8 · 2026年12月
+IM_SETUP.md · v0.9 · 2026年12月

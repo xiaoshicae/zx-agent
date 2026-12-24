@@ -258,8 +258,8 @@ fn host_tools(app: &Application) -> HostTools {
     }
 }
 
-/// agent 的所有会话共用的工具：先是 agent 的 `enabled`
-/// 工具列出的宿主工具（与列出内置工具的方式相同），再是每个 agent 都提供的 MCP 服务器工具。
+/// agent 的所有会话共用的工具：先是 agent 的 `enabled` 工具列出的宿主工具
+/// （与列出内置工具的方式相同），再是每个 agent 都提供的 MCP 服务器工具。
 fn shared_tools(app: &Application, enabled: &[String]) -> Vec<Arc<dyn Tool>> {
     app.tools
         .iter()

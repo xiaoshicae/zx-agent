@@ -109,8 +109,8 @@ impl JsonlStore {
         Ok(())
     }
 
-    /// 取出会话 `id` 的文件去写记录 `seq`。会话不在写入中、`seq` 不是下一条记录的编号，或者先前的追加
-    /// 还没有交还文件时失败。
+    /// 取出会话 `id` 的文件去写记录 `seq`。会话不在写入中、`seq` 不是下一条记录的编号，
+    /// 或者先前的追加还没有交还文件时失败。
     fn take(&self, id: &str, seq: u64) -> Result<JsonlFile> {
         let mut writing = lock(&self.writing);
         let held = writing

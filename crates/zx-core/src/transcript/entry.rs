@@ -17,8 +17,7 @@ use crate::time::now_ms;
 /// 会话记录开头的、从不改变的部分：何时何地开始，以及宿主对它的说明。存储把它保存在各条记录之前，
 /// 即会话文件的第一行。
 ///
-/// 它不写模型：模型可以在请求之间更换，
-/// 每次请求用的模型在为它记录的请求配置里
+/// 它不写模型：模型可以在请求之间更换，每次请求用的模型在为它记录的请求配置里
 /// （[`RequestConfig::model`](super::RequestConfig::model)）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

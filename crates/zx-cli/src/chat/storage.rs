@@ -35,8 +35,8 @@ impl Storage {
 ///
 /// - `no_session`：在内存中；
 /// - `session`：在这个文件中，继续其中的会话，或新建这个文件；
-/// - 否则在主目录的会话文件中：`resume` 继续在 `cwd` 中启动的会话，ID 以给出的值开头的那个，没有值时是
-///   最近的那个。
+/// - 否则在主目录的会话文件中：`resume` 继续在 `cwd` 中启动的会话，ID 以给出的值开头的那个，
+///   没有值时是最近的那个。
 pub(super) async fn opening(
     no_session: bool,
     session: Option<PathBuf>,

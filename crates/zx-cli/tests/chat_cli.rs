@@ -1,4 +1,5 @@
-//! 交互式前端对本地假 HTTP 服务的契约测试；不调用付费 API。
+//! `chat` 对接本地假模型：对话与斜杠命令、摘要、审批与跳过审批、输出的写法、信号与终端输入，
+//! 以及会话写不进去时退出。不调用付费 API。
 
 mod common;
 #[cfg(unix)]
@@ -414,8 +415,8 @@ async fn a_session_that_can_no_longer_be_written_ends_the_chat() {
     let long = "long ".repeat(16 * 1024);
     let server = MockServer::start(vec![Reply::text("fits"), Reply::text(&long), Reply::text("never")]).await;
     configure(dir.path(), "", "");
-    // 会话文件长到 32 KiB 就写不进去（`ulimit -f` 以 512 字节计）；忽略 XFSZ，写入才是失败，而不是由信号
-    // 结束进程。
+    // 会话文件长到 32 KiB 就写不进去（`ulimit -f` 以 512 字节计）；忽略 XFSZ，写入才是失败，
+    // 而不是由信号结束进程。
     let limited = r#"ulimit -f 64; trap '' XFSZ; exec "$0" "$@""#;
     let mut child = program::command(Path::new("sh"), dir.path(), Home::User(&dir.path().join(".home")))
         .args(["-c", limited, env!("CARGO_BIN_EXE_zx-agent"), "chat"])

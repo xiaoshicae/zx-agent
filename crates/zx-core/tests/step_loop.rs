@@ -1,5 +1,5 @@
-//! 循环语义，对照 pi 的 agent-loop 行为：步骤与工具执行、provider 失败与取消、系统提示词，
-//! 以及参数、进度与详情的准备。
+//! 循环语义，对照 pi 的 agent-loop 行为：工具的往返与次序、各种失败、截断、步数上限、取消、
+//! 插话与后续消息，系统提示词的记录，以及工具的参数预处理、进度、详情与用量。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;

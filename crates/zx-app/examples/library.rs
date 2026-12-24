@@ -88,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
     config
         .hooks
         .push("redact_secrets", Arc::new(RedactSecrets::new(api_key)));
-    // 没有给存储时，agent 把会话保存在内存里；这里的存储放在当前目录。
+    // 没有给存储，所以会话只保存在内存里；它在当前目录工作。
     let agent = Agent::new(config)?;
     let session = agent.create_session(SessionOptions::new(cwd)).await?;
 

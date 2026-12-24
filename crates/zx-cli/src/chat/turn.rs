@@ -20,8 +20,8 @@ use crate::render::{describe_arguments, describe_call};
 
 const APPROVAL_PROMPT: &str = "[approval] choose 1, 2 or 3:";
 
-/// 把 `session` 的 `run` 读到结束，同时由终端接收插话、审批与信号。返回它的报告；它被信号或输入的一行
-/// 取消时，还有 REPL 接下来要做的事。
+/// 把 `session` 的 `run` 读到结束，同时由终端接收插话、审批与信号。返回它的报告；
+/// 它被信号或输入的一行取消时，还有 REPL 接下来要做的事。
 pub(super) async fn drive<T>(
     session: &Session,
     mut run: Run<T>,

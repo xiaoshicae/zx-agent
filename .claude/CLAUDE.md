@@ -2,9 +2,9 @@
 
 ## 背景
 
-- **是什么**：Rust 编写的通用 agent 内核，同一个内核支撑和人对话、无人值守运行（cron、Kubernetes Job）与被其他程序嵌入；场景差异由内核之外的 agent 文件、提示词和插件表达。
+- **是什么**：Rust 编写的通用 agent 内核，同一个内核支撑和人对话、无人值守运行（cron、Kubernetes Job）与被其他程序嵌入；场景差异由内核之外的 agent 文件、提示词和扩展表达。
 - **参照**：分层、循环语义和会话格式沿用 pi（https://github.com/earendil-works/pi ，commit `a92283056`），差异见 `docs/REFERENCE.md` 的“与 pi 的差异”。
-- **现状**：v0.1.0，程序 `zx-agent`（子命令 `run`、`chat`、`acp`、`sessions`）与 IM 服务 `zx-im`（Slack 与飞书）。改动前先看 `docs/ROADMAP.md` 的当前阶段。
+- **现状**：v0.1.0，程序 `zx-agent`（子命令 `run`、`chat`、`acp`、`sessions`）与 IM 服务 `zx-im`（Slack 与飞书）。改动前先看 `docs/ROADMAP.md` 的决策与已知缺口。
 
 ## 架构
 
@@ -12,13 +12,13 @@
 
 | crate | 负责 |
 |---|---|
-| `zx-util` | 各 crate 共用、没有业务含义的小工具（加锁、文本截短、随机数、时钟、只有本用户能读的目录等），不属于 API。只收至少两个 crate 要用、只依赖标准库与 tokio 的函数，其余留在用它的 crate |
-| `zx-ai` | 模型层：消息类型、流式事件、`Provider` 契约与实现 provider 的共用件（`provider` 模块），连接经过的代理（`Proxy`）；两个 provider `openai`、`anthropic`（同名 feature，默认开启，互不引用）与它们共用的私有模块 `http`（连接设置 `HttpSettings`、取 key 与发请求、按限额读事件流、失败回应与 Retry-After）；`http_client`（feature `http`，不属于 API）是经代理发送的客户端，程序的其他 HTTP 客户端如 MCP、IM 平台、追踪导出也用它。协议的写法与失败的归类留在各 provider。工作区以 `default-features = false` 引用它，内核不打开 provider |
+| `zx-util` | 几个 crate 共用、没有业务含义的小工具，不属于 API；准入条件见它的 `lib.rs` |
+| `zx-ai` | 模型层：消息类型、流式事件、`Provider` 契约，两个 provider 与它们共用的 `http`，以及程序的其他 HTTP 客户端也用的 `http_client`（代理）。协议的写法与失败的归类留在各 provider。工作区以 `default-features = false` 引用它，内核不打开 provider |
 | `zx-core` | 内核：入口 `Agent`、`Session`、`Run`，循环，会话记录与存储接口，摘要，工具、策略、钩子的接口 |
-| `zx-app` | 应用层，命令行、IM 服务与其他宿主共用：附带的实现（`builtin`：内置工具、执行环境（本机与容器）、命令与规则策略、续写、脱敏、落盘、会话文件存储（JSONL）、MCP、图片的适配），`config.toml` 与 agent 文件（`config`）、装配 agent 的 `Application`、追踪导出（`otel`）、进程收尾（`shutdown`）。不知道命令行、终端与协议，不打印，要说的返回给宿主 |
-| `zx-cli` | 程序 `zx-agent`（代码都在库里，`main.rs` 只调用它）：参数、输出与退出码；agent 经 `zx_app::Application` 得到 |
-| `zx-im` | 程序 `zx-im`（同上）：`ImChannel` 与由 `im.toml` 的段建出它的 `PlatformFactory`、按会话分派的 `Server`、各平台、Postgres 存储（feature `feishu` 与 `postgres` 默认开启）、`im.toml`、参数、操作日志与退出码；agent 经 `zx_app::Application` 得到，宿主自己的程序经 `Program` 加平台与部件 |
-| `zx-testing` | 各包集成测试共用的测试设施，只作 `[dev-dependencies]`，不依赖 `zx-im`；crate 自己的单元测试不用它。用到 `zx-app` 的会话文件辅助在 feature `jsonl` 后，`zx-core` 的测试不打开它：否则经 `zx-app` 绕回内核，重新打开内核关掉的 feature |
+| `zx-app` | 应用层，各程序与别的宿主共用：附带的实现（`builtin`）、`config.toml` 与 agent 文件（`config`）、装配 agent 的 `Application`、追踪导出、进程收尾。不知道命令行、终端与协议，不打印，要说的返回给宿主 |
+| `zx-cli` | 程序 `zx-agent`（代码都在库里，`main.rs` 只调用它）：参数、输出与退出码 |
+| `zx-im` | 程序 `zx-im`（同上）：`im.toml`、各平台、按会话分派的服务、Postgres 存储；宿主自己的程序经 `Program` 加平台与部件 |
+| `zx-testing` | 集成测试共用的设施，只作 `[dev-dependencies]`，单元测试不用它；`zx-core` 的测试不打开它的 feature `jsonl`，否则经 `zx-app` 重新打开内核关掉的 feature |
 
 设计取舍（改动前先理解原因；括号里是 `docs/ROADMAP.md` 的决策编号）：
 
@@ -37,7 +37,7 @@
 
 - 格式：`cargo fmt -- --config group_imports=StdExternalCrate`（按规则 01 给导入分组）
 - lint：`cargo clippy --all-targets -- -D warnings`，零警告。改到以下部分时另跑 `cargo clippy -p <crate> --no-default-features --all-targets -- -D warnings`，检查关掉默认 feature 的构建：`zx-core` 的工具校验（feature `json-schema`，工作区不默认打开，由 `zx-app` 打开）、`zx-ai` 的 provider 与 HTTP 部分（`openai`、`anthropic`、`http`）、`zx-im`（`feishu` 与 `postgres`）
-- 测试：`cargo test`，不需要网络和 API key。只跑一个文件：`cargo test --test step_loop`；按名字过滤：`cargo test retries_transient`。zx-im 的 Postgres 存储测试没有 `ZX_TEST_POSTGRES_URL` 时跳过，起库的命令见 `docs/TESTS.md`
+- 测试：`cargo test`，不需要网络和 API key。只跑一个文件：`cargo test --test step_loop`；按名字过滤：`cargo test retries_transient`。zx-im 的 Postgres 存储测试没有 `ZX_TEST_POSTGRES_URL` 时跳过，起库的命令见 `crates/zx-im/src/postgres/test_support.rs`
 - 文档：`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`（引号不能省），零警告，断掉的文档链接也算
 - MSRV：`cargo +1.88.0 check --all-targets`，用到新语法或新标准库 API 时运行
 - 自查：提交前运行 `.claude/scripts/self-check.sh`，它列出的每一处都要能说出理由
@@ -58,7 +58,7 @@
 2. 生产代码不用 `unwrap()`。`expect("原因")` 只用于可以证明成立的不变量。测试代码可以用 `unwrap()`。
 3. 不用 `#[allow(...)]` 压制警告。确实需要例外时用 `#[expect(lint, reason = "...")]`。
 4. 持有 `std::sync::Mutex` 的 guard 时不 `.await`；async 代码里不调用阻塞 API，少量、有界的同步 I/O 除外（规则 04）。
-5. 不新增依赖、不升级依赖、不修改 `rust-version`、不修改 `edition`，除非用户明确同意（规则 07；已获授权的依赖见 `docs/ROADMAP.md` 的 D2）。
+5. 不新增依赖、不升级依赖、不修改 `rust-version`、不修改 `edition`，除非用户明确同意（规则 07；根目录 `Cargo.toml` 的 `[workspace.dependencies]` 里的是已经同意的）。
 6. 不使用 Rust 1.88 之后才稳定的语言特性和标准库 API。标准库 API 由 clippy 的 `incompatible_msrv` 检查；语言特性用 `cargo +1.88.0 check --all-targets` 验证。
 7. 测试失败时先查实现，不改断言去迁就错误的实现，不删除或 `#[ignore]` 失败的测试。`#[ignore]` 只用于付费的真实 API 测试。
 8. 不编造 crate、API、feature 名。不确定时查 `~/.cargo/registry/src/` 里对应版本的源码。
@@ -85,10 +85,10 @@
 
 | 新能力 | 本仓库的做法 | 参照 |
 |---|---|---|
-| provider | 遵守不变量 1；每个失败归入 `ProviderErrorKind`，服务的状态、错误码与措辞属于哪一种只写在 provider 自己的模块里，解析与归类写单元测试；用 `ai::provider` 的事件通道与 `end` 结束流，走 HTTP 的写在 `zx-ai` 里，另用 `http` 的共用件。由 `provider.api` 按名字选用的再实现 `zx_app::ProviderFactory` | `crates/zx-app/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
+| provider | 遵守不变量 1；每个失败归入 `ProviderErrorKind`，解析与归类写单元测试；用 `ai::provider` 的事件通道与 `end`，走 HTTP 的写在 `zx-ai` 里，用它的 `http`。由 `provider.api` 按名字选用的再实现 `zx_app::ProviderFactory` | `crates/zx-app/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
 | 工具 | 遵守不变量 8；参数是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-app/src/builtin/tools/` |
-| 策略 | 无法判断时返回 `Deny`，所有策略取最严的结论；钩子不做放行判断 | `crates/zx-app/src/builtin/policy/` |
-| 钩子 | 回调必须异步让出执行权，`transform_context` 不能追加 system 消息；运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-core/tests/hooks.rs` |
-| 会话存储 | 实现 `TranscriptStore`：`append` 存好才返回，已有的 `seq` 拒绝而不覆盖（`check_seq`）；第二个写入者在打开或追加时失败；在最后一个 `.await` 之后才把调用方登记为写入者，`close` 是同步的、不等慢操作；接口里不出现文件路径；列出时用 `TranscriptList::new` 排序与截断（整份读出再回放的用 `TranscriptList::replay`），读头部时把读得出的头部都交给 `TranscriptQuery::arrange_headers` | `crates/zx-core/src/transcript/memory.rs`；数据库式的 `crates/zx-core/tests/session_storage.rs` 的 `TableStore` |
-| 接入方式（如 Web 服务） | 独立的 crate，不放进库（`zx-core`、`zx-ai`、`zx-app`）：只要内核时依赖 `zx-core`；与命令行共用配置时依赖 `zx-app`，经 `Application` 得到 agent（D34），收尾用 `zx_app::shutdown` | `crates/zx-cli`、`crates/zx-im` |
-| IM 平台 | `zx-im` 的 `platform` 下一个模块实现 `ImChannel`：每次投递交给 `Inlet::deliver`，由它先存入 backlog 再确认、转交（去重也在这里）；服务停止时 `run` 被直接丢弃，不另收取消信号；用 `platform.rs` 的共用件（地址检查 `address` 与 `ApiBase`、`split_text`）、`platform/socket.rs` 的连接（`open_socket`、`next_message`、`Backoff`）与 `platform/rate_limit.rs` 的限频（`Pacer`、`RateLimitWaits`），文案用 `CardLabels`。它的 `im.toml` 段、默认的变量名、要对命令隐藏的密钥变量与 `PlatformFactory` 都在这个模块里，在 `platform::built_in` 登记；可选的平台放在 cargo feature 后 | `crates/zx-im/src/platform/slack.rs`；`crates/zx-im/tests/im_server/main.rs` 的 `FakeChannel` |
+| 策略 | 无法判断时返回 `Deny`；钩子不做放行判断 | `crates/zx-app/src/builtin/policy/` |
+| 钩子 | 运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-core/tests/hooks.rs` |
+| 会话存储 | 契约都在 `TranscriptStore` 的 rustdoc；接口里不出现文件路径 | `crates/zx-core/src/transcript/memory.rs`；数据库式的 `crates/zx-core/tests/session_storage.rs` 的 `TableStore` |
+| 接入方式（如 Web 服务） | 独立的 crate，不放进库：只要内核时依赖 `zx-core`；与命令行共用配置时依赖 `zx-app`，经 `Application` 得到 agent（D34），收尾用 `zx_app::shutdown` | `crates/zx-cli`、`crates/zx-im` |
+| IM 平台 | `zx-im` 的 `platform` 下一个模块，实现 `ImChannel` 与 `PlatformFactory`，在 `platform::built_in` 登记；用 `platform.rs` 与它的 `socket`、`rate_limit` 的共用件，`im.toml` 段、变量名与要隐藏的密钥都在这个模块里；可选的平台放在 cargo feature 后 | `crates/zx-im/src/platform/slack.rs`；`crates/zx-im/tests/im_server/main.rs` 的 `FakeChannel` |
