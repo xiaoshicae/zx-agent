@@ -1,11 +1,13 @@
 //! 聊天平台为服务做的事 [`ImChannel`]、它放置收到内容的地方 [`Inlet`]，以及它报告的失败 [`ImError`]。
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
+use zx_util::sync::lock;
 
-use crate::backlog::{self, Backlog, Kept};
+use crate::backlog::{self, Backlog, Kept, MessageKey};
 use crate::{Attachment, Destination, ImageRef, Inbound, MessageRef, Post, Replacement, Said, UserId};
 
 /// 一个聊天平台，例如 Slack。
@@ -105,6 +107,9 @@ pub struct Inlet {
     platform: String,
     events: mpsc::Sender<(String, Inbound)>,
     backlog: Arc<dyn Backlog>,
+    /// 存入时报错、不知道存没存上的消息，等平台再次投递。平台不再投递的留到进程结束，
+    /// 所以数量以 backlog 出错期间收到的消息为限。
+    in_doubt: Mutex<HashSet<MessageKey>>,
 }
 
 impl Inlet {
@@ -119,6 +124,7 @@ impl Inlet {
             platform: platform.into(),
             events,
             backlog,
+            in_doubt: Mutex::default(),
         }
     }
 
@@ -126,7 +132,7 @@ impl Inlet {
     /// backlog，再确认，然后才转交。平台会重发几秒内没有确认的投递，所以确认不等任何处理。
     ///
     /// - 有消息存不进时报告给 `on_error`，不确认，留给平台再次投递；其余内容照常转交；
-    /// - backlog 里已有的消息是平台再次投递的，不转交；
+    /// - backlog 里已有的消息是平台再次投递的，不转交，除非上次存入时报了错：那时没有转交过它；
     /// - 确认发不出去时也照样转交：平台随后会再次投递这些消息，但那时 backlog 已认得它们，就没有人会再转交了。
     ///
     /// 丢弃这个 future 等同于进程在那一刻崩溃：没确认的由平台再次投递，存入了的由下次启动处理。
@@ -156,18 +162,23 @@ impl Inlet {
         acknowledged
     }
 
-    /// 把 `event` 存入 backlog；点击不存，总是新的：审批随发起它的进程一起结束。
-    ///
-    /// 不限时：超时后才存入的消息在再次投递时会被认出来，于是要等到下次启动才处理，而不是现在处理。
+    /// 把 `event` 存入 backlog，返回它是否要转交；点击不存，总要转交：审批随发起它的进程一起结束。
     async fn keep(&self, event: &Inbound) -> Result<Kept, ImError> {
         let Inbound::Message(message) = event else {
             return Ok(Kept::New);
         };
         let (key, record) = backlog::record(&self.platform, message);
-        self.backlog
-            .keep(&key, &record)
-            .await
-            .map_err(|error| ImError::Transport(format!("cannot keep message {}: {error}", key.message)))
+        match self.backlog.keep(&key, &record).await {
+            Ok(kept) => {
+                let was_in_doubt = lock(&self.in_doubt).remove(&key);
+                Ok(if was_in_doubt { Kept::New } else { kept })
+            }
+            Err(error) => {
+                let failed = ImError::Transport(format!("cannot keep message {}: {error}", key.message));
+                lock(&self.in_doubt).insert(key);
+                Err(failed)
+            }
+        }
     }
 }
 
@@ -190,14 +201,9 @@ pub enum ImError {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::Mutex;
-
-    use zx_util::sync::lock;
 
     use super::*;
-    use crate::{
-        Addressee, ApprovalId, ChatId, ChatKind, Choice, MemoryBacklog, MessageId, MessageKey, Received, SenderKind,
-    };
+    use crate::{Addressee, ApprovalId, ChatId, ChatKind, Choice, MemoryBacklog, MessageId, Received, SenderKind};
 
     /// 某人在群里发的、@ 了机器人的消息 `id`。
     fn message(id: &str) -> Inbound {
@@ -231,6 +237,28 @@ mod tests {
 
         async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
             Ok(Vec::new())
+        }
+    }
+
+    /// 新消息都存入了、却报错的 backlog，像提交了但回应没有及时到达的数据库。
+    #[derive(Default)]
+    struct Unanswered(MemoryBacklog);
+
+    #[async_trait]
+    impl Backlog for Unanswered {
+        async fn keep(&self, key: &MessageKey, record: &str) -> Result<Kept, String> {
+            match self.0.keep(key, record).await? {
+                Kept::New => Err("took longer than 30 seconds".into()),
+                Kept::Again => Ok(Kept::Again),
+            }
+        }
+
+        async fn complete(&self, key: &MessageKey) -> Result<(), String> {
+            self.0.complete(key).await
+        }
+
+        async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
+            self.0.pending().await
         }
     }
 
@@ -282,6 +310,22 @@ mod tests {
         assert_eq!(*lock(&reports), ["cannot keep message m1: no space left on device"]);
         // 同一次投递中的其余内容照常转交。
         assert_eq!(passed.try_recv().ok(), Some(("slack".into(), click)));
+        assert!(passed.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_message_kept_without_an_answer_is_passed_on_when_it_is_delivered_again() {
+        let (events, mut passed) = mpsc::channel(4);
+        let inlet = Inlet::new("slack", events, Arc::new(Unanswered::default()));
+        let on_error: ErrorReport = Arc::new(|_: &ImError| {});
+        let deliver = || inlet.deliver(vec![message("m1")], &on_error, async { Ok::<(), &str>(()) });
+
+        deliver().await.unwrap();
+        assert!(passed.try_recv().is_err(), "whether it was kept is not known");
+        deliver().await.unwrap();
+        assert_eq!(passed.try_recv().ok(), Some(("slack".into(), message("m1"))));
+        // 从此与其他消息一样：再投递时认得它。
+        deliver().await.unwrap();
         assert!(passed.try_recv().is_err());
     }
 }

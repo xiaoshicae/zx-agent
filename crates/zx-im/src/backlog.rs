@@ -62,6 +62,10 @@ pub enum Kept {
 pub trait Backlog: Send + Sync {
     /// 存入由 `record` 描述的消息 `key`。`key` 正待处理或最近已完成时返回 [`Kept::Again`]，
     /// 什么也不存：多近算“最近”由 backlog 决定，但至少要覆盖平台会再次投递消息的时长。
+    ///
+    /// 报错时消息可能已经存入，例如数据库提交了、回应却没有到达：平台再次投递时照常返回 [`Kept::Again`]，
+    /// 服务记得那次报过错，仍会处理它。服务停止时会丢弃没有完成的调用：消息要么连同记录存入了，
+    /// 要么像没有存过，否则它再次投递时没有人回答。
     async fn keep(&self, key: &MessageKey, record: &str) -> Result<Kept, String>;
 
     /// 消息 `key` 已处理完。完成一条不在待处理中的消息也算成功。
