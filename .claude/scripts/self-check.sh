@@ -40,3 +40,6 @@ check '#[allow] / #![allow]' -e '#\[allow' -e '#!\[allow' crates/
 check_production 'unwrap()' '[.]unwrap[(][)]'
 check_production 'let _ =' 'let _ ='
 check '调试代码' 'dbg!\|todo!\|unimplemented!' crates/
+
+echo "== docs/ROADMAP.md 超过 20 KB（只留取舍、验收状态与缺口，过程在 PR 与 git）"
+find docs/ROADMAP.md -size +20k | grep . || echo "(无)"

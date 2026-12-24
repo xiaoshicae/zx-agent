@@ -1,6 +1,6 @@
 # zx-agent
 
-一个用 Rust 编写的通用 agent 内核：同一个内核支撑人机对话、无人值守运行和被其他程序嵌入。场景之间的差异通过 agent（提示词、工具、权限、上限）和插件表达，不改内核。分层方式、循环语义和会话文件格式沿用 [pi](https://github.com/earendil-works/pi)（commit `a92283056`），不同之处见[与 pi 的差异](docs/REFERENCE.md#与-pi-的差异)。
+一个用 Rust 编写的通用 agent 内核：同一个内核支撑人机对话、无人值守运行和被其他程序嵌入。场景之间的差异通过 agent（提示词、工具、权限、上限）和扩展表达，不改内核。分层方式、循环语义和会话文件格式沿用 [pi](https://github.com/earendil-works/pi)（commit `a92283056`），不同之处见[与 pi 的差异](docs/REFERENCE.md#与-pi-的差异)。
 
 当前版本为 v0.1.0，已实现：
 
@@ -10,7 +10,7 @@
 - 主目录中的 `config.toml`（环境）与 agent 文件（角色），项目 `AGENTS.md`；命令策略与 ask / allow / deny 权限；已知密钥脱敏；可选的容器执行。
 - 只追加的会话记录（默认 JSONL 文件，可续跑），自动与手动摘要，长工具结果落盘；模型请求数、时间、token 与花费上限；JSONL 事件流与 OpenTelemetry 追踪导出。
 
-尚未完成的部分见[路线图](docs/ROADMAP.md)。
+在真实环境验证到哪一步、还缺什么，见[路线图](docs/ROADMAP.md)。
 
 ## 快速开始
 
@@ -139,7 +139,7 @@ zx-testing  集成测试共用的测试设施，只作测试依赖
 | [docs/REFERENCE.md](docs/REFERENCE.md) | 命令行参数、退出码，chat、ACP 与 IM 的行为，循环语义，事件、追踪与会话文件的格式 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 安全模型与容器执行 |
 | [docs/LIBRARY.md](docs/LIBRARY.md) | 作为库使用：扩展点与用法 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | 设计目标、已定决策与当前阶段 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | 已定决策与理由、验收状态、已知缺口 |
 | [docs/TESTS.md](docs/TESTS.md) | 每个测试文件覆盖什么（开发用） |
 | [deploy/kubernetes/README.md](deploy/kubernetes/README.md) | 在 Kubernetes 中部署（只在仓库中，不在发布包里） |
 

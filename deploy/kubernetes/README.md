@@ -144,9 +144,9 @@ kubectl delete namespace zx-agent
 
 应用过 `operator.yaml` 时，先执行 `kubectl delete -f deploy/kubernetes/operator.yaml --ignore-not-found`。启用 IM 时另删 `zx-agent-im-config` 与 `zx-agent-im`；启用多集群时另删 `zx-agent-kubeconfig` 与 `zx-agent-clusters`，并在每个远端集群删除 `remote.yaml`。会话文件是否随存储卷声明删除，取决于 StorageClass 的回收策略。
 
-## 验证记录
+## 验证
 
-见 [`docs/ROADMAP.md`](../../docs/ROADMAP.md) 第 6 节。
+在哪些集群上跑过、哪些还没有，见路线图的[验收状态](../../docs/ROADMAP.md#4-验收状态)。
 
 ---
 

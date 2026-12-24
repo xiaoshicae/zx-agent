@@ -278,7 +278,7 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 - 只追加：修正上下文靠追加 `context_edit`，原始记录保留；`context_edit` 不能指向 system 或摘要消息。
 - 同一文件同一时间只有一个写入者（`flock`）；被占用时 `run` 与 `chat` 以 2 结束。Unix 以外的平台不加锁。
 - 崩溃留下的未写完的尾记录在下次打开时略过并在 stderr 报告，在追加下一条记录之前截掉；其他损坏报错，文件保持原样。一次写入失败、超时或被中断后不再写入，会话随即关闭。
-- 只读写版本 18，其他版本的文件拒绝打开，不做升级。SDK 正式上线后才兼容旧版本（`ROADMAP.md` 的 D15）。zx-im 的对话索引跳过其他版本的会话：这样的对话下次被回答时新建会话。
+- 只读写版本 18，其他版本的文件拒绝打开，不做升级。SDK 正式上线后才兼容旧版本。zx-im 的对话索引跳过其他版本的会话：这样的对话下次被回答时新建会话。
 - 头部记格式版本、会话 ID、开始时间与工作目录，创建后不变；可选的 `labels`（宿主给会话的标签）与 `forkedFrom`（复制分支时的来源会话）。模型可以中途更换，每次请求用的在 `request_config` 里。
 - 每次模型请求前记录 `request_started`（配置变化时先记 `request_config`），可还原当时的请求；`source.kind` 是 `task` 或 `summary`。不记录 API key、URL 与 HTTP 头。
 - 用户消息与工具结果可以带 `images`（`mimeType` 与 base64 的 `data`）；用户消息可以带 `actor`（谁发的，由接入方给出，不发给模型）。

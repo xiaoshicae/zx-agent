@@ -2,9 +2,9 @@
 
 ## 背景
 
-- **是什么**：Rust 编写的通用 agent 内核，同一个内核支撑和人对话、无人值守运行（cron、Kubernetes Job）与被其他程序嵌入；场景差异由内核之外的 agent 文件、提示词和插件表达。
+- **是什么**：Rust 编写的通用 agent 内核，同一个内核支撑和人对话、无人值守运行（cron、Kubernetes Job）与被其他程序嵌入；场景差异由内核之外的 agent 文件、提示词和扩展表达。
 - **参照**：分层、循环语义和会话格式沿用 pi（https://github.com/earendil-works/pi ，commit `a92283056`），差异见 `docs/REFERENCE.md` 的“与 pi 的差异”。
-- **现状**：v0.1.0，程序 `zx-agent`（子命令 `run`、`chat`、`acp`、`sessions`）与 IM 服务 `zx-im`（Slack 与飞书）。改动前先看 `docs/ROADMAP.md` 的当前阶段。
+- **现状**：v0.1.0，程序 `zx-agent`（子命令 `run`、`chat`、`acp`、`sessions`）与 IM 服务 `zx-im`（Slack 与飞书）。改动前先看 `docs/ROADMAP.md` 的决策与已知缺口。
 
 ## 架构
 
@@ -58,7 +58,7 @@
 2. 生产代码不用 `unwrap()`。`expect("原因")` 只用于可以证明成立的不变量。测试代码可以用 `unwrap()`。
 3. 不用 `#[allow(...)]` 压制警告。确实需要例外时用 `#[expect(lint, reason = "...")]`。
 4. 持有 `std::sync::Mutex` 的 guard 时不 `.await`；async 代码里不调用阻塞 API，少量、有界的同步 I/O 除外（规则 04）。
-5. 不新增依赖、不升级依赖、不修改 `rust-version`、不修改 `edition`，除非用户明确同意（规则 07；已获授权的依赖见 `docs/ROADMAP.md` 的 D2）。
+5. 不新增依赖、不升级依赖、不修改 `rust-version`、不修改 `edition`，除非用户明确同意（规则 07；根目录 `Cargo.toml` 的 `[workspace.dependencies]` 里的是已经同意的）。
 6. 不使用 Rust 1.88 之后才稳定的语言特性和标准库 API。标准库 API 由 clippy 的 `incompatible_msrv` 检查；语言特性用 `cargo +1.88.0 check --all-targets` 验证。
 7. 测试失败时先查实现，不改断言去迁就错误的实现，不删除或 `#[ignore]` 失败的测试。`#[ignore]` 只用于付费的真实 API 测试。
 8. 不编造 crate、API、feature 名。不确定时查 `~/.cargo/registry/src/` 里对应版本的源码。
