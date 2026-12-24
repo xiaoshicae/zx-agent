@@ -2,17 +2,15 @@
 //! 提示词以命令开头时运行命令而不是发送提示词：`/name` 给会话命名，`/compact`
 //! 摘要对话中较早的部分，自成一个回合。
 
-use agent_client_protocol::Client;
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, PromptResponse, SessionId, SessionInfoUpdate,
-    SessionUpdate, StopReason, UnstructuredCommandInput,
+    AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, PromptResponse, SessionInfoUpdate, SessionUpdate,
+    StopReason, UnstructuredCommandInput,
 };
 use anyhow::Result;
 use zx_core::Session;
 use zx_core::transcript::TranscriptName;
 
-use super::updates;
+use super::updates::ClientSession;
 use crate::render::preview_text;
 
 /// 给会话命名的命令，不含斜杠。
@@ -47,7 +45,7 @@ pub(super) fn parse(text: &str) -> Option<Command> {
 }
 
 /// 告诉客户端会话提供哪些命令。
-pub(super) fn offer(cx: &ConnectionTo<Client>, session_id: &SessionId) {
+pub(super) fn offer(client: &ClientSession) {
     let name = AvailableCommand::new(
         NAME,
         "Name this session; lists show the name instead of the first prompt",
@@ -59,28 +57,17 @@ pub(super) fn offer(cx: &ConnectionTo<Client>, session_id: &SessionId) {
         COMPACT,
         "Summarize the earlier part of the conversation, which makes room in the model's context",
     );
-    updates::send(
-        cx,
-        session_id,
-        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![name, compact])),
-    );
+    client.send(SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(
+        vec![name, compact],
+    )));
 }
 
-/// 给 `session` 命名，客户端 `cx` 称它为 `session_id`。它回答的回合立即结束，不请求模型。
-pub(super) async fn name(
-    cx: &ConnectionTo<Client>,
-    session_id: &SessionId,
-    session: &Session,
-    name: TranscriptName,
-) -> Result<PromptResponse> {
+/// 给 `session`（客户端打开的 `client`）命名。它回答的回合立即结束，不请求模型。
+pub(super) async fn name(client: &ClientSession, session: &Session, name: TranscriptName) -> Result<PromptResponse> {
     // 此后 `session/list` 给出的会话标题。
     let title = preview_text(name.as_str());
     session.set_name(name).await?;
-    updates::send(
-        cx,
-        session_id,
-        SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new().title(title)),
-    );
+    client.send(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new().title(title)));
     Ok(PromptResponse::new(StopReason::EndTurn))
 }
 

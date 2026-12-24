@@ -33,7 +33,7 @@
 | D16 | IM 按人的对话直觉：私聊整段一个会话，群聊一个线程一个会话；机器人参与过的线程里不 @ 它的消息只作上下文，刚被它回答的人接着说不必 @；在频道里直接 @ 时先读入上次 @ 之后的消息（至多 50 条），“上次”以平台上的消息为准，不另存游标，不加开关 |
 | D17 | `config.toml` 是环境，agent 文件是角色，都在主目录，agent 的 front matter 用 TOML。没有项目级配置文件，项目内容不能改变环境或权限；主目录的 `agents/<名字>.md` 替换同名内置 agent，没有 `--agent`，其他名字的文件只在宿主选用时读取（zx-im 按聊天选，D39）。命令行设置权限的唯一例外是 `--dangerously-skip-approvals`（D47） |
 | D18 | 没有命令白名单与幂等键（增量摘要见 D60） |
-| D19 | CLI 精简：chat 没有执行时间线、状态行、fork 与会话树命令（会话树与复制在 SDK）；otel 只导出 span；审批等待只有 `approvalTimeoutSecs` 一个设置；`--session` 只属于 `run` 与 `chat`；`[[mcp]]` 没有不看进度的总超时 |
+| D19 | CLI 精简：chat 没有执行时间线、状态行、fork 与会话树命令（会话树与复制在 SDK），不合并粘贴的多行，会话写不进去时退出而不重开；otel 只导出 span；审批等待只有 `approvalTimeoutSecs` 一个设置；`--session` 只属于 `run` 与 `chat`；`[[mcp]]` 没有不看进度的总超时 |
 | D20 | 会话可以起名（pi 的 `/name`）：追加 `name` 记录，不改头部与文件名，不进入模型上下文，不能清除；只经 ACP 的 `/name` 与 SDK 的 `Session::set_name` 设置，chat 按 D13 不加命令；`session/set_title` 在协议中仍不稳定，不实现 |
 | D21 | 唯一入口是 `Agent`、`Session` 与由调用方读取的 `Run`；`Runner`、`StepLoop`、`RunnerConfig` 与 `Toolbox` 是内核内部类型 |
 | D22 | 摘要功能统一叫 compaction：操作及其记录、模块、类型与 ID 都叫 compaction；summary 只指 compaction 产出的文本、它的限额与要这段文本的请求（`kind: summary`）；任务请求叫 task（`kind: task`） |
@@ -69,7 +69,7 @@
 | D52 | 会话的缓存键只有 provider 一个开关：内核给每个任务请求带上会话 ID（`Request::cache_key`），发不发由 provider 的设置决定，会话 ID 随请求配置记入会话。`Agent::new` 拒绝空的模型名与不是有限非负数的花费预算 |
 | D53 | 一条规则在每个入口都检查：① 请求带推理强度时，请求体里由强度写入的字段只由它决定（`off` 也一样）；② 自定义记录的类型是 `transcript::CustomType`，拒绝空白；③ provider 名不能为空（`Agent::new`、`Session::set_model` 与建 provider 时检查）；④ 模型单价须是不小于零的有限数，规则只在 `ModelCost::is_valid`；⑤ 为零的时长与上限由收下它的一方拒绝；⑥ `TranscriptQuery::arrange_headers` 去掉其他格式的会话 |
 | D54 | 应用层的规则：① 哪些工具要审批只决定一次，策略与提示词的 `<approvals>` 段读同一份清单，有人回答时的 bash 也在其中；② 宿主自己构建的 `Config` 与 `config.toml` 同样保护凭据，占位符只在读文件时展开；③ 不起作用的设置要说出来（登记了 skill 却没有 `read_skill` 报错，`[container]` 没被用到时提示）；④ `build(名字, 模型, …)` 是唯一入口，凭据经 `add_credentials` 给出；⑤ `[[mcp]]` 到 `mcp::ServerConfig` 的转换只写一处；⑥ `${NAME}` 的解析只有 zx-app 用，在它的 `config::env` |
-| D55 | IM 服务与命令行的规则：① 聊天自己的设置只在建服务时核对一次（`Server::new` 返回 `Result`），换名单时不再核对；② 平台的地址在建 channel 时检查，错误里不写地址本身；③ `DailyLimit` 自己校验（`DailyLimit::new`）；④ 平台调用的出站时限是常量 30 秒；⑤ `--deltas` 须与 `--output jsonl` 同用 |
+| D55 | IM 服务与命令行的规则：① 聊天自己的设置只在建服务时核对一次（`Server::new` 返回 `Result`），换名单时不再核对；② 平台的地址在建 channel 时检查，错误里不写地址本身；③ `DailyLimit` 自己校验（`DailyLimit::new`）；④ 平台调用的出站时限是常量 30 秒；⑤ 流式增量是 `--output` 的取值 `jsonl-deltas`，不设单独的开关 |
 | D56 | 重读名单不让聊天按别的设置开始服务：重读时比较文件给聊天的 `[[chats]]` 项与生效中的那一项，重读前不在名单里、两项不同的聊天等重启才服务，已在名单里的聊天仍用生效中的设置，都记 `deferred`。理由：否则本该用只读 agent、只让值班的人审批的聊天，会先按默认的 agent 与审批人服务，日志里看不出来。库的 `Access::replace` 不核对设置，由宿主决定 |
 | D57 | 会话格式版本 16：删去头部的 `model`、`compaction` 记录的 `firstKeptEntryId` 与摘要请求里重复的 provider、模型与输出上限，这些事实各有一处原本；版本 15 及更早的会话被拒绝，不写升级代码（还没有使用者）。此后的规则见 D15 |
 | D58 | 模型层的规则：① 流只以一个 `StreamEvent::End` 结束，成败看 `stop_reason`；② `AssistantMessage::tool_calls` 返回借用的迭代器；③ 空的 API key 不论怎样给出都不带凭据；④ 回答的 `provider` 与 `model` 须是 provider 的名字与请求的模型（推理内容按这两个字段回放，D10）；⑤ 类型按主题分模块，只有实现 provider 才用的项在 `zx_ai::provider`；⑥ 用户消息是具名的 `UserMessage`；⑦ 选项方法叫 `Provider::provider_options`；⑧ 结束流的共用件（`Failure`、`end`）在 `zx_ai::provider`，第三方 provider 不必打开 `zx-ai` 的 feature `http`；⑨ `[provider]` 中决定请求体写法的键直接读进 provider 的 `BodyOptions`，会话的 `providerOptions` 记的也是它：两处的名字与取值是同一份定义，改键名就是改会话格式（D15） |
@@ -129,7 +129,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - 执行环境扩展前，需让执行器提供文件资源身份；当前文件锁按宿主路径协调。
 - 集成测试还没有全放进被测的 crate（规则 06）：`crates/zx-cli/tests/` 的 `container.rs` 与 `crash_recovery.rs` 里有只用库的测试；拆分要先把假 docker 移进 `zx-testing`。
 - OpenAI 的 Responses API 没有实现：需要时另写一个 provider，经 `register_provider` 登记。
-- 没有确定性测试的行为：chat 在会话自行关闭后重开、尾记录修复不阻塞运行时、MCP 放弃通知的 10 秒超时、provider 在接收端被丢弃后不再读流、文件写入失败时原文件不变、`acp` 慢的会话准备不挡其他请求。
+- 没有确定性测试的行为：尾记录修复不阻塞运行时、MCP 放弃通知的 10 秒超时、provider 在接收端被丢弃后不再读流、文件写入失败时原文件不变、`acp` 慢的会话准备不挡其他请求。
 
 待评估与暂缓：
 
@@ -178,4 +178,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.104 · 2026年12月
+ROADMAP.md · v0.105 · 2026年12月

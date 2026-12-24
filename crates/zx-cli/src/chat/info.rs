@@ -1,71 +1,34 @@
 //! 对话的运行环境（启动时与 `/status` 显示），以及 `/help`。
 
-use std::path::PathBuf;
-
 use anyhow::Result;
-use zx_app::ConfiguredAgent;
 use zx_app::builtin::tools::BASH;
-use zx_core::Session;
-use zx_core::transcript::ListedTranscript;
+use zx_core::transcript::{ListedTranscript, Transcript};
 
-use super::output::{self, Output};
+use super::output::{self, Output, Totals};
 use super::term::Tone;
-use super::{APPROVAL_MENU, QUIT_INTERRUPT_WINDOW};
-use crate::render::{local_time, visible};
-
-/// 对话的运行环境，启动时与 `/status` 显示。
-pub(super) struct About {
-    pub(super) agent: String,
-    pub(super) tools: Vec<String>,
-    /// [`ConfiguredAgent::auto_approve_commands`]：没有任何 bash 命令需要询问时为 `None`。
-    pub(super) auto_approve_commands: Option<Vec<String>>,
-    /// 命令是否在与本机隔离的环境（如容器）中运行。
-    pub(super) isolated: bool,
-    pub(super) cwd: PathBuf,
-    pub(super) file: Option<PathBuf>,
-    /// 会话文件中已有对话时，列表里显示的该对话信息。
-    pub(super) resumed: Option<ListedTranscript>,
-}
-
-impl About {
-    /// `agent` 的 `session` 的运行环境，在首次运行前读取；`file` 是会话的文件，内存中的会话为
-    /// `None`。
-    pub(super) fn of(agent: &ConfiguredAgent, session: &Session, file: Option<PathBuf>) -> Result<Self> {
-        Ok(Self {
-            agent: agent.name().to_string(),
-            tools: session.tool_names().to_vec(),
-            auto_approve_commands: agent.auto_approve_commands().map(<[String]>::to_vec),
-            isolated: agent.isolates_commands(),
-            cwd: session.cwd().to_path_buf(),
-            file,
-            resumed: session.with_transcript(|transcript| {
-                (!transcript.entries().is_empty()).then(|| ListedTranscript::of(transcript))
-            })?,
-        })
-    }
-}
-
-fn session_text(about: &About) -> String {
-    about
-        .file
-        .as_deref()
-        .map_or_else(|| "memory".to_string(), |path| path.display().to_string())
-}
+use super::{APPROVAL_MENU, Conversation, QUIT_INTERRUPT_WINDOW};
+use crate::render::local_time;
 
 /// `prefix` 之后的 `model= · agent= · session= · cwd=`，用于启动横幅与 `/status`。
-fn about_line(prefix: &str, model: &str, about: &About) -> String {
-    format!(
-        "{prefix} model={} · agent={} · session={} · cwd={}",
-        visible(model),
-        visible(&about.agent),
-        visible(&session_text(about)),
-        visible(&about.cwd.display().to_string())
-    )
+fn about_line(prefix: &str, conversation: &Conversation) -> Result<String> {
+    let Conversation { agent, session, file } = conversation;
+    let kept = file
+        .as_deref()
+        .map_or_else(|| "memory".to_string(), |path| path.display().to_string());
+    Ok(format!(
+        "{prefix} model={} · agent={} · session={kept} · cwd={}",
+        session.model()?,
+        agent.name(),
+        session.cwd().display()
+    ))
 }
 
-/// 会话文件中已有之前的对话时，其中有多少内容。
-fn resumed_line(about: &About) -> Option<String> {
-    let resumed = about.resumed.as_ref()?;
+/// 会话中已有之前的对话时，其中有多少内容。
+fn resumed_line(transcript: &Transcript) -> Option<String> {
+    if transcript.entries().is_empty() {
+        return None;
+    }
+    let resumed = ListedTranscript::of(transcript);
     let when = local_time(resumed.last_activity_ms)
         .map(|time| format!("; last activity {time}"))
         .unwrap_or_default();
@@ -75,34 +38,35 @@ fn resumed_line(about: &About) -> Option<String> {
     ))
 }
 
-/// 对话的运行环境，启动时显示一次。
-pub(super) fn banner(output: &Output, model: &str, about: &About) {
-    output.line(Tone::Dim, &about_line("[chat]", model, about));
-    if let Some(line) = resumed_line(about) {
+/// 对话的运行环境，在第一次运行前显示一次。
+pub(super) fn banner(output: &mut Output, conversation: &Conversation) -> Result<()> {
+    let Conversation { agent, session, .. } = conversation;
+    output.line(Tone::Dim, &about_line("[chat]", conversation)?);
+    if let Some(line) = session.with_transcript(resumed_line)? {
         output.line(Tone::Dim, &line);
     }
+    let tools = session.tool_names();
+    let commands = commands_part(tools, agent.auto_approve_commands(), agent.isolates_commands());
     output.line(
         Tone::Dim,
-        &format!(
-            "[chat] tools={}{} · /help for commands",
-            visible(&about.tools.join(",")),
-            commands_part(about)
-        ),
+        &format!("[chat] tools={}{commands} · /help for commands", tools.join(",")),
     );
+    Ok(())
 }
 
 /// 启动横幅中的 ` · <which bash commands ask> · <where commands run>`，在对话有 bash 时显示；
-/// 否则为空。
-fn commands_part(about: &About) -> String {
-    if !about.tools.iter().any(|tool| tool == BASH) {
+/// 否则为空。`auto_approved` 与 `isolated` 是 [`ConfiguredAgent`](zx_app::ConfiguredAgent)
+/// 的同名信息。
+fn commands_part(tools: &[String], auto_approved: Option<&[String]>, isolated: bool) -> String {
+    if !tools.iter().any(|tool| tool == BASH) {
         return String::new();
     }
-    let asks = match &about.auto_approve_commands {
-        Some(prefixes) if prefixes.is_empty() => "every bash command asks first".to_string(),
-        Some(prefixes) => format!("bash asks first, except {}", visible(&prefixes.join(", "))),
+    let asks = match auto_approved {
+        Some([]) => "every bash command asks first".to_string(),
+        Some(prefixes) => format!("bash asks first, except {}", prefixes.join(", ")),
         None => "bash runs without asking".to_string(),
     };
-    let place = if about.isolated {
+    let place = if isolated {
         "commands run isolated from this machine"
     } else {
         "commands run with this process's permissions"
@@ -110,24 +74,21 @@ fn commands_part(about: &About) -> String {
     format!(" · {asks} · {place}")
 }
 
-pub(super) fn status(output: &Output, model: &str, about: &About) {
-    output.line(Tone::Dim, &about_line("[status]", model, about));
-    let totals = output.totals();
-    output.line(
-        Tone::Dim,
-        &format!(
-            "[status] this conversation: {} turn(s) · {} request(s) · {} in · {} out · {} cached{}",
-            totals.turns,
-            totals.requests,
-            totals.input_tokens,
-            totals.output_tokens,
-            totals.cached_tokens,
-            totals.total_cost.map(output::cost_part).unwrap_or_default()
-        ),
+pub(super) fn status(output: &mut Output, conversation: &Conversation) -> Result<()> {
+    output.line(Tone::Dim, &about_line("[status]", conversation)?);
+    let Totals { turns, requests, usage } = &output.totals;
+    let line = format!(
+        "[status] this conversation: {turns} turn(s) · {requests} request(s) · {} in · {} out · {} cached{}",
+        usage.input,
+        usage.output,
+        usage.cache_read,
+        usage.total_cost.map(output::cost_part).unwrap_or_default()
     );
+    output.line(Tone::Dim, &line);
+    Ok(())
 }
 
-pub(super) fn help(output: &Output) {
+pub(super) fn help(output: &mut Output) {
     let quit = format!(
         "                      twice within {} seconds while idle: exit",
         QUIT_INTERRUPT_WINDOW.as_secs()
@@ -145,7 +106,6 @@ pub(super) fn help(output: &Output) {
         "Ctrl+C                cancel the current task or approval; keep the conversation",
         &quit,
         "While a task runs, a typed line is steering: the model sees it before its next request.",
-        "Lines pasted together are sent as one message; a slash command is always one line.",
         &approvals,
     ] {
         output.line(Tone::Plain, line);
@@ -156,30 +116,18 @@ pub(super) fn help(output: &Output) {
 mod tests {
     use super::*;
 
-    fn about(tools: &[&str], auto_approve_commands: Option<Vec<String>>, isolated: bool) -> About {
-        About {
-            agent: "assistant".into(),
-            tools: tools.iter().map(ToString::to_string).collect(),
-            auto_approve_commands,
-            isolated,
-            cwd: PathBuf::from("/work"),
-            file: None,
-            resumed: None,
-        }
-    }
-
     #[test]
     fn the_banner_says_which_commands_ask_and_where_they_run() {
-        let asking = Some(vec!["grep".into(), "head".into()]);
+        let tools = ["read_file".to_string(), "bash".to_string()];
         assert_eq!(
-            commands_part(&about(&["bash"], asking, false)),
+            commands_part(&tools, Some(&["grep".into(), "head".into()]), false),
             " · bash asks first, except grep, head · commands run with this process's permissions"
         );
         assert_eq!(
-            commands_part(&about(&["read_file", "bash"], None, true)),
+            commands_part(&tools, None, true),
             " · bash runs without asking · commands run isolated from this machine"
         );
         // 没有 bash 时不运行任何命令。
-        assert_eq!(commands_part(&about(&["read_file"], Some(Vec::new()), false)), "");
+        assert_eq!(commands_part(&tools[..1], Some(&[]), false), "");
     }
 }

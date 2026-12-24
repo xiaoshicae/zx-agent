@@ -1,24 +1,49 @@
-//! 子命令所依托的应用，每个进程读取与连接一次；以及它的 agent 的会话，打开时要说的话写到 stderr。
+//! 子命令所依托的应用，每个进程读取与连接一次，连同它的追踪导出；以及它的 agent 的会话。它们要说的话写到
+//! stderr。
 
 use anyhow::Result;
 use zx_app::config::Config;
+use zx_app::otel::{self, Telemetry, TraceHook};
 use zx_app::{Application, ConfiguredAgent, NoModel, Overrides};
 use zx_core::Session;
 use zx_core::transcript::Transcript;
 use zx_util::stdio::eprint_line;
 
-use crate::render::visible;
+/// 环境没有指明服务名时，追踪数据的 `service.name`：程序的名字。
+const SERVICE_NAME: &str = "zx-agent";
 
-/// 进程共享的部分，以环境的配置 `config` 连接一次，启动时的提示写到 stderr。没有模型时，
-/// 报错列出本程序给出模型的方式。zx-im 也以同样的方式连接：zx-app 既不打印，也不提及各程序的选项，
-/// 两个程序不共用代码。
-pub(crate) async fn connect(config: Config, overrides: Overrides) -> Result<Application> {
-    let app = Application::connect(config, overrides).await.map_err(with_model_hint)?;
-    // 提示可能引用 MCP 服务器的内容，例如协商好的协议版本。
-    for notice in app.notices() {
-        eprint_line(&visible(notice));
+/// 运行子命令 `body`，它得到按环境的配置与 `overrides` 连接好的应用，启动时的提示已写到 stderr。
+/// 读不了的 config.toml、导出器拒绝的端点与缺少模型都是配置错误，在 `body` 开始前报告。
+///
+/// 环境指定了 OTLP 端点时导出追踪数据（[`otel::with_telemetry`]），由 `traces` 给出的钩子观察各次运行，
+/// 并在 stderr 上说明；没能全部导出时在 `body` 返回后说明原因。导出从不改变退出码。
+///
+/// zx-im 也以同样的方式连接：zx-app 既不打印，也不提及各程序的选项，两个程序不共用代码。
+pub(crate) async fn with_application<B>(
+    overrides: Overrides,
+    traces: fn(&Telemetry) -> TraceHook,
+    body: B,
+) -> Result<u8>
+where
+    B: AsyncFnOnce(Application) -> Result<u8>,
+{
+    let config = Config::from_environment()?;
+    let proxy = config.proxy.clone();
+    let (code, exported) = otel::with_telemetry(SERVICE_NAME, &proxy, async move |telemetry: Option<&Telemetry>| {
+        if telemetry.is_some() {
+            eprint_line(otel::EXPORT_NOTICE);
+        }
+        let app = Application::connect(config, overrides).await.map_err(with_model_hint)?;
+        for notice in app.notices() {
+            eprint_line(notice);
+        }
+        body(app.set_traces(telemetry.map(traces))).await
+    })
+    .await?;
+    if let Err(error) = exported {
+        eprint_line(&format!("[otel] {error:#}"));
     }
-    Ok(app)
+    code
 }
 
 /// `error`；没有给出模型时，改为列出给出模型的方式：`--model` 优先于应用读取的 `ZX_MODEL`，

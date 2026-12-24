@@ -27,7 +27,7 @@ use zx_util::stdio::eprint_line;
 
 use self::shown::{result_content, text_content};
 use super::tool_kind;
-use crate::render::{call_label, visible};
+use crate::render::call_label;
 
 /// agent 只能发给声明过的客户端的会话更新，以及这个客户端是否声明过。
 #[derive(Clone, Copy, Debug, Default)]
@@ -49,10 +49,37 @@ impl ClientSupport {
     }
 }
 
+/// 客户端打开的一个会话：连接，以及客户端对它的称呼。
+pub(super) struct ClientSession {
+    pub(super) cx: ConnectionTo<Client>,
+    pub(super) id: SessionId,
+}
+
+impl ClientSession {
+    pub(super) fn new(cx: &ConnectionTo<Client>, id: &SessionId) -> Self {
+        Self {
+            cx: cx.clone(),
+            id: id.clone(),
+        }
+    }
+
+    /// 把关于会话的 `update` 发给客户端。
+    ///
+    /// SDK 把它放进队列，不设上限也不等待（`send_notification` 把它放进无界通道）：客户端不再读取
+    /// stdout 时，流式更新会在内存中堆积，尽管运行本身的事件是有界的。要设上限需要能等待的发送，而 SDK
+    /// 没有提供。
+    pub(super) fn send(&self, update: SessionUpdate) {
+        let notification = SessionNotification::new(self.id.clone(), update);
+        if let Err(error) = self.cx.send_notification(notification) {
+            // 连接正在断开；进行中的操作仍会结束，其响应会说明结果。
+            eprint_line(&format!("[acp] cannot send a session update: {error}"));
+        }
+    }
+}
+
 /// 把运行事件转成 `session/update` 通知。每个回合拥有自己运行的更新。
 pub(super) struct Updates {
-    cx: ConnectionTo<Client>,
-    session_id: SessionId,
+    session: ClientSession,
     cwd: PathBuf,
     client: ClientSupport,
     /// 进行中的回答已流式发送过文本，所以回答结束时不必重复。
@@ -62,11 +89,10 @@ pub(super) struct Updates {
 }
 
 impl Updates {
-    /// 会话 `session_id`（在 `cwd` 中工作）发给客户端 `cx` 的更新；`client` 说明客户端能展示什么。
-    pub(super) fn new(cx: ConnectionTo<Client>, session_id: SessionId, cwd: PathBuf, client: ClientSupport) -> Self {
+    /// 在 `cwd` 中工作的 `session` 的更新；`client` 说明客户端能展示什么。
+    pub(super) fn new(session: ClientSession, cwd: PathBuf, client: ClientSupport) -> Self {
         Self {
-            cx,
-            session_id,
+            session,
             cwd,
             client,
             wrote_text: false,
@@ -74,18 +100,13 @@ impl Updates {
         }
     }
 
-    /// 更新发往的客户端。
-    pub(super) fn cx(&self) -> &ConnectionTo<Client> {
-        &self.cx
-    }
-
     /// 更新所属的会话。
-    pub(super) fn session_id(&self) -> &SessionId {
-        &self.session_id
+    pub(super) fn session(&self) -> &ClientSession {
+        &self.session
     }
 
     fn send(&self, update: SessionUpdate) {
-        send(&self.cx, &self.session_id, update);
+        self.session.send(update);
     }
 
     fn text_chunk(text: &str) -> ContentChunk {
@@ -287,7 +308,7 @@ impl Updates {
                 Notice::new(severity, title).description(description.to_string()),
             ));
         } else {
-            eprint_line(&format!("[acp] {}: {}", visible(&title), visible(description)));
+            eprint_line(&format!("[acp] {title}: {description}"));
         }
     }
 
@@ -316,18 +337,6 @@ impl Updates {
             None => update,
         };
         self.send(SessionUpdate::CompactionUpdate(update));
-    }
-}
-
-/// 把关于 `session_id` 的 `update` 发给客户端。
-///
-/// SDK 把它放进队列，不设上限也不等待（`send_notification` 把它放进无界通道）：客户端不再读取
-/// stdout 时，流式更新会在内存中堆积，尽管运行本身的事件是有界的。要设上限需要能等待的发送，而 SDK
-/// 没有提供。
-pub(super) fn send(cx: &ConnectionTo<Client>, session_id: &SessionId, update: SessionUpdate) {
-    if let Err(error) = cx.send_notification(SessionNotification::new(session_id.clone(), update)) {
-        // 连接正在断开；进行中的操作仍会结束，其响应会说明结果。
-        eprint_line(&format!("[acp] cannot send a session update: {error}"));
     }
 }
 
@@ -414,7 +423,7 @@ impl Updates {
             | EventKind::MessageUpdate { .. }
             | EventKind::MessageEnd { .. }
             | EventKind::ToolDecision { .. }
-            | EventKind::ApprovalRequested { .. }
+            | EventKind::ApprovalRequested(_)
             | EventKind::ApprovalResolved { .. }
             | EventKind::ToolExecutionEnd { .. }
             | EventKind::StepEnd { .. }

@@ -75,6 +75,20 @@ impl RequestKind {
     }
 }
 
+/// 等待宿主审批的调用。
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequest {
+    /// 宿主用 [`Session::resolve_approval`](crate::Session::resolve_approval) 回答的 ID。
+    pub approval_id: String,
+    pub tool_call_id: String,
+    pub tool_name: String,
+    /// 调用将要使用的参数。
+    pub args: Value,
+    /// 策略为什么询问。
+    pub reason: String,
+}
+
 /// 一次审批怎样结束。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalResult {
@@ -246,18 +260,9 @@ pub enum EventKind {
         #[serde(flatten)]
         decision: PolicyDecision,
     },
-    /// 策略询问了一个调用，调用现在等待宿主审批：
-    /// 宿主用 [`Session::resolve_approval`](crate::Session::resolve_approval) 回答 `approval_id`。
-    /// `args` 是调用将要使用的参数。
-    /// 没有人回答审批时（[`ApprovalMode::Deny`](crate::policy::ApprovalMode::Deny)），
-    /// 请求立即被拒绝。
-    ApprovalRequested {
-        approval_id: String,
-        tool_call_id: String,
-        tool_name: String,
-        args: Value,
-        reason: String,
-    },
+    /// 策略询问了一个调用，调用现在等待宿主审批。没有人回答审批时
+    /// （[`ApprovalMode::Deny`](crate::policy::ApprovalMode::Deny)），请求立即被拒绝。
+    ApprovalRequested(ApprovalRequest),
     /// 一次审批结束。`remembered` 不跟在请求之后，所以没有 `approval_id`：没有询问任何人。
     ApprovalResolved {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -457,13 +462,13 @@ mod tests {
                 tool_name: "bash".into(),
                 decision: PolicyDecision::Ask("writes files".into()),
             },
-            EventKind::ApprovalRequested {
+            EventKind::ApprovalRequested(ApprovalRequest {
                 approval_id: "a".into(),
                 tool_call_id: "c".into(),
                 tool_name: "bash".into(),
                 args: json!({"command": "touch x"}),
                 reason: "writes files".into(),
-            },
+            }),
             EventKind::ApprovalResolved {
                 approval_id: Some("a".into()),
                 tool_call_id: "c".into(),

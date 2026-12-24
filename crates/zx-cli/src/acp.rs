@@ -8,7 +8,6 @@
 //! - `commands`：agent 的斜杠命令，以命令开头的提示词会运行它
 //! - `options`：会话的配置选项，即模型与推理级别
 //! - `usage`：模型的上下文用了多少
-//! - `models`：config.toml 列出的模型，供上面两项使用
 //!
 //! 会话保存为文件，每个会话一个，放在 chat 为同一工作目录使用的目录里，这样客户端能列出它们，
 //! 并在之后的进程里再次加载：`session/load` 先把对话重放给客户端再继续，`session/resume`
@@ -21,7 +20,6 @@
 //! stdout 是协议通道：本进程的其他部分都不能向它输出。
 
 mod commands;
-mod models;
 mod options;
 mod permissions;
 mod sessions;
@@ -29,6 +27,7 @@ mod turn;
 mod updates;
 mod usage;
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use agent_client_protocol::v1::ConnectionTo;
@@ -44,27 +43,27 @@ use agent_client_protocol::{Agent, Client, Error, ErrorCode, JsonRpcResponse, Re
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use zx_app::builtin::tools::{BASH, EDIT_FILE, FIND, GREP, LS, READ_FILE, WRITE_FILE};
-use zx_app::config::{Builtin, Config};
-use zx_app::otel::{Telemetry, TraceHook};
-use zx_app::{Approvals, ConfiguredAgent, SessionPlace};
+use zx_ai::ModelMeta;
+use zx_app::builtin::tools::{BASH, EDIT_FILE, FIND, GREP, LS, READ_FILE, READ_OUTPUT, WRITE_FILE};
+use zx_app::config::{Builtin, READ_SKILL};
+use zx_app::otel::Telemetry;
+use zx_app::{Application, Approvals, ConfiguredAgent, SessionPlace};
 use zx_core::Session;
 use zx_util::stdio::eprint_line;
 
 use self::commands::Command;
-use self::models::Models;
 use self::turn::{Prompt, Running, Turn};
-use self::updates::{ClientSupport, Updates};
-use crate::application::connect;
+use self::updates::{ClientSession, ClientSupport, Updates};
+use crate::application::with_application;
 use crate::cli::AcpArgs;
-use crate::process::{EXIT_COMPLETED, cancel_on_signals, with_telemetry};
+use crate::process::{EXIT_COMPLETED, cancel_on_signals};
 
 struct Host {
     /// 所有会话的 agent，客户端打开的会话也由它持有：其中的调用要征求客户端的审批。
     /// 与之一起的还有会话的保存位置：与 chat 相同的会话文件，或在 `--no-session` 时保存在内存里。
     configured: ConfiguredAgent,
     /// config.toml 列出的模型，与各回合共享，因为回合在各自的任务里运行。
-    models: Arc<Models>,
+    models: Arc<HashMap<String, ModelMeta>>,
     /// 进程被要求停止时取消：此时每个回合都取消自己的运行。
     stop: CancellationToken,
     /// 每个回合运行时持有这个通道的一个发送端，通道里从不发送任何东西：
@@ -77,7 +76,6 @@ struct Host {
 impl Host {
     /// 客户端能展示什么：它声明过的能力；`initialize` 之前则什么都没有。
     fn client(&self) -> ClientSupport {
-        // `initialize` 之前客户端什么都没有声明。
         self.client.get().copied().unwrap_or_default()
     }
 
@@ -196,19 +194,16 @@ impl Host {
         if prompt.is_empty() {
             return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, "the prompt is empty"));
         }
-        let session_id = request.session_id.clone();
+        let client = ClientSession::new(cx, &request.session_id);
         let command = commands::parse(&prompt.text);
         if command.is_some() && !prompt.images.is_empty() {
             return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, "a command takes no images"));
         }
         let started = match command {
             Some(Command::Name(name)) => {
-                return cx.spawn({
-                    let cx = cx.clone();
-                    async move {
-                        let answer = commands::name(&cx, &session_id, &session, name).await;
-                        responder.respond_with_result(answer.map_err(protocol_error))
-                    }
+                return cx.spawn(async move {
+                    let answer = commands::name(&client, &session, name).await;
+                    responder.respond_with_result(answer.map_err(protocol_error))
                 });
             }
             Some(Command::Invalid(hint)) => {
@@ -221,7 +216,7 @@ impl Host {
             Ok(running) => running,
             Err(error) => return responder.respond_with_error(protocol_error(error.into())),
         };
-        let updates = Updates::new(cx.clone(), session_id, session.cwd().to_path_buf(), self.client());
+        let updates = Updates::new(client, session.cwd().to_path_buf(), self.client());
         let turn = Turn::new(session, updates, self.stop.clone(), Arc::clone(&self.models));
         // 停止过程已等到所有回合结束时为 None：此时这个回合随进程一起结束。
         let in_progress = self.turns.upgrade();
@@ -247,7 +242,8 @@ impl Host {
         match options::set(&session, self.configured.provider(), &self.models, request) {
             Ok(options) => {
                 responder.respond(SetSessionConfigOptionResponse::new(options))?;
-                usage::of_session(cx, &request.session_id, &session, &self.models);
+                let client = ClientSession::new(cx, &request.session_id);
+                usage::of_session(&client, &session, &self.models);
                 Ok(())
             }
             Err(error) => responder.respond_with_error(protocol_error(error)),
@@ -274,24 +270,27 @@ impl Host {
 }
 
 pub(crate) async fn run(args: AcpArgs) -> Result<u8> {
-    with_telemetry(async move |config, telemetry| serve(args, config, telemetry.map(Telemetry::hook)).await).await
+    with_application(args.agent.overrides(), Telemetry::hook, async move |app| {
+        let place = if args.no_session {
+            SessionPlace::memory()
+        } else {
+            SessionPlace::home()?
+        };
+        serve(&app, &place).await?;
+        Ok(EXIT_COMPLETED)
+    })
+    .await
 }
 
-/// 经 stdio 为客户端服务，直到客户端关闭连接，或收到 SIGINT 或 SIGTERM。
+/// 经 stdio 为客户端服务，会话保存在 `place`，直到客户端关闭连接，或收到 SIGINT 或 SIGTERM。
 ///
 /// 收到信号时取消进行中的回合，并继续服务连接直到这些回合结束，让每个会话记录下回合如何结束；
 /// 不等待客户端是否还在读取回答。退出时丢弃连接与 agent，会话随之关闭，之后才导出剩余的追踪数据。
-async fn serve(args: AcpArgs, config: Config, traces: Option<TraceHook>) -> Result<u8> {
-    let app = connect(config, args.agent.overrides()).await?.set_traces(traces);
-    let place = if args.no_session {
-        SessionPlace::memory()
-    } else {
-        SessionPlace::home()?
-    };
+async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
     // 由客户端回答：每个审批请求变成一个 `session/request_permission`。
     let approvals = Approvals::Person;
-    let configured = app.build(Builtin::Assistant.name(), app.model(), &place, approvals)?;
-    let models = Arc::new(Models::new(app.models()));
+    let configured = app.build(Builtin::Assistant.name(), app.model(), place, approvals)?;
+    let models = Arc::new(app.models().clone());
     let stop = CancellationToken::new();
     cancel_on_signals(stop.clone());
     let (turns, mut turns_ended) = mpsc::channel::<()>(1);
@@ -315,7 +314,7 @@ async fn serve(args: AcpArgs, config: Config, traces: Option<TraceHook>) -> Resu
             }
         }
     }
-    Ok(EXIT_COMPLETED)
+    Ok(())
 }
 
 /// 经 stdio 与客户端的连接，每个请求与通知都由 `host` 处理，直到客户端关闭连接。
@@ -406,19 +405,19 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
 fn opened<T: JsonRpcResponse>(
     responder: Responder<T, V1>,
     cx: &ConnectionTo<Client>,
-    models: &Models,
+    models: &HashMap<String, ModelMeta>,
     result: Result<Session>,
     response: impl FnOnce(SessionId, Option<Vec<SessionConfigOption>>) -> T,
 ) -> Result<(), Error> {
     match result {
         Ok(session) => {
-            let id = SessionId::new(session.id());
+            let client = ClientSession::new(cx, &SessionId::new(session.id()));
             // 有回合在运行时为 None，例如客户端加载本进程正在运行的会话：此时读不到它的选项，
             // 响应里不含选项。
             let options = options::of(&session, models).ok();
-            responder.respond(response(id.clone(), options))?;
-            commands::offer(cx, &id);
-            usage::of_session(cx, &id, &session, models);
+            responder.respond(response(client.id.clone(), options))?;
+            commands::offer(&client);
+            usage::of_session(&client, &session, models);
             Ok(())
         }
         Err(error) => responder.respond_with_error(protocol_error(error)),
@@ -453,7 +452,7 @@ fn agent_capabilities(kept: bool) -> AgentCapabilities {
 fn tool_kind(name: &str) -> ToolKind {
     match name {
         BASH => ToolKind::Execute,
-        READ_FILE | LS => ToolKind::Read,
+        READ_FILE | READ_OUTPUT | READ_SKILL | LS => ToolKind::Read,
         EDIT_FILE | WRITE_FILE => ToolKind::Edit,
         GREP | FIND => ToolKind::Search,
         _ => ToolKind::Other,
@@ -470,6 +469,7 @@ mod tests {
         assert_eq!(tool_kind("edit_file"), ToolKind::Edit);
         assert_eq!(tool_kind("grep"), ToolKind::Search);
         assert_eq!(tool_kind("ls"), ToolKind::Read);
+        assert_eq!(tool_kind("read_skill"), ToolKind::Read);
         assert_eq!(tool_kind("prom__query"), ToolKind::Other);
     }
 }

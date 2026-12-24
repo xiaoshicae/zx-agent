@@ -1,23 +1,19 @@
-//! 流式的终端输出。模型文本渲染时去掉可执行的控制码。
+//! 对话运行时流式显示的内容：文本模式下是给人看的行，jsonl 模式下是每行一个事件。
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
-use std::sync::Mutex;
 use std::time::Duration;
 
-use zx_ai::{
-    AssistantMessage, ContentBlock, Delta, Message, Role, StopReason, ToolCall, ToolResultMessage, Usage, UserMessage,
-};
+use zx_ai::{AssistantMessage, ContentBlock, Delta, Message, Role, StopReason, ToolCall, ToolResultMessage, Usage};
 use zx_core::compaction;
 use zx_core::compaction::Outcome;
 use zx_core::events::{Event, EventKind, RunReport};
-use zx_util::sync::lock;
 use zx_util::text::{amount, clip};
 
 use super::term::{Style, Terminal, Tone, elapsed_text};
 use crate::cli::{ColorArg, OutputMode};
-use crate::process::{JsonlEvents, print_json_line};
-use crate::render::{Severity, answer_end_line, call_label, patch_of, progress_line, visible};
+use crate::process::{print_event, print_json_line};
+use crate::render::{Severity, call_label, patch_of, progress_line};
 
 /// 工具结果在其 `[tool]` 行下显示的行数。
 const PREVIEW_LINES: usize = 3;
@@ -25,51 +21,26 @@ const PREVIEW_LINES: usize = 3;
 const PATCH_PREVIEW_LINES: usize = 20;
 /// 预览的每一行保留的字符数。
 const LINE_PREVIEW_CHARS: usize = 120;
+
 /// 对话至今的用量，供 `/status` 显示。
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(super) struct Totals {
     pub(super) turns: u64,
     pub(super) requests: u64,
-    pub(super) input_tokens: u64,
-    pub(super) output_tokens: u64,
-    pub(super) cached_tokens: u64,
-    /// 有价格的响应的成本；还没有这样的响应时为 `None`。
-    pub(super) total_cost: Option<f64>,
-}
-
-impl Totals {
-    /// 计入回合或摘要的 `requests` 次模型请求及其用量。
-    fn count(&mut self, requests: u32, usage: &Usage) {
-        self.requests = self.requests.saturating_add(u64::from(requests));
-        self.input_tokens = self.input_tokens.saturating_add(usage.input);
-        self.output_tokens = self.output_tokens.saturating_add(usage.output);
-        self.cached_tokens = self.cached_tokens.saturating_add(usage.cache_read);
-        if let Some(cost) = usage.total_cost {
-            self.total_cost = Some(self.total_cost.unwrap_or(0.0) + cost);
-        }
-    }
-}
-
-struct TextState {
-    terminal: Terminal,
-    /// 最近一个回答中的工具调用，按调用编号存放，附上用于其结果行的标签。
-    labels: HashMap<String, String>,
-    wrote_text: bool,
-    totals: Totals,
-    /// 本次运行中最后输出的模型错误，这样重试行就不必重复它。
-    last_error: Option<String>,
-    /// 开始后失败的摘要的错误，发生时已输出，所以摘要的报告不必重复。
-    compaction_error: Option<String>,
+    pub(super) usage: Usage,
 }
 
 pub(super) struct Output {
     mode: OutputMode,
-    json: JsonlEvents,
-    text: Mutex<TextState>,
+    pub(super) terminal: Terminal,
+    /// 最近一个回答中的工具调用，按调用编号存放，附上用于其结果行的标签。
+    labels: HashMap<String, String>,
+    wrote_text: bool,
+    pub(super) totals: Totals,
 }
 
 impl Output {
-    pub(super) fn new(mode: OutputMode, deltas: bool, color: ColorArg) -> Self {
+    pub(super) fn new(mode: OutputMode, color: ColorArg) -> Self {
         let style = match color {
             ColorArg::Auto => Style::auto(std::io::stderr().is_terminal()),
             ColorArg::Always => Style::new(true),
@@ -78,221 +49,144 @@ impl Output {
         let spaced = std::io::stdout().is_terminal();
         Self {
             mode,
-            json: JsonlEvents { deltas },
-            text: Mutex::new(TextState {
-                terminal: Terminal::new(style, spaced),
-                labels: HashMap::new(),
-                wrote_text: false,
-                totals: Totals::default(),
-                last_error: None,
-                compaction_error: None,
-            }),
+            terminal: Terminal::new(style, spaced),
+            labels: HashMap::new(),
+            wrote_text: false,
+            totals: Totals::default(),
         }
-    }
-
-    pub(super) fn style(&self) -> Style {
-        lock(&self.text).terminal.style()
     }
 
     /// stderr 上的一行事务性信息。
-    pub(super) fn line(&self, tone: Tone, text: &str) {
-        lock(&self.text).terminal.line(tone, text);
+    pub(super) fn line(&mut self, tone: Tone, text: &str) {
+        self.terminal.line(&[(tone, text)]);
     }
 
-    pub(super) fn prompt(&self, text: &str) {
-        lock(&self.text).terminal.prompt(text);
-    }
-
-    /// 显示在输入提示符之后的文本，就像用户输入的一样。
-    pub(super) fn echo(&self, text: &str) {
-        lock(&self.text).terminal.echo(text);
-    }
-
-    /// 终端回显了用户输入的一行。
-    pub(super) fn input_echoed(&self) {
-        lock(&self.text).terminal.input_echoed();
-    }
-
-    /// 进程退出前结束未完成的行。
-    pub(super) fn finish(&self) {
-        lock(&self.text).terminal.finish();
-    }
-
-    pub(super) fn totals(&self) -> Totals {
-        lock(&self.text).totals
-    }
-
-    pub(super) fn reset_totals(&self) {
-        lock(&self.text).totals = Totals::default();
-    }
-
-    pub(super) fn report(&self, report: &RunReport, elapsed: Duration) {
+    pub(super) fn report(&mut self, report: &RunReport, elapsed: Duration) {
+        self.totals.turns = self.totals.turns.saturating_add(1);
+        self.count(report.model_requests, &report.usage);
         match self.mode {
             // 已写出的 `run_end` 事件带有报告。
-            OutputMode::Jsonl => {}
+            OutputMode::Jsonl | OutputMode::JsonlDeltas => {}
             OutputMode::Text => {
-                let mut state = lock(&self.text);
-                state.totals.turns = state.totals.turns.saturating_add(1);
-                state.totals.count(report.model_requests, &report.usage);
                 if let Some(error) = &report.error {
-                    state.terminal.line(Tone::Error, &format!("[chat] {}", visible(error)));
+                    self.line(Tone::Error, &format!("[chat] {error}"));
                 }
-                state.terminal.line(Tone::Dim, &turn_line(report, elapsed));
+                self.line(Tone::Dim, &turn_line(report, elapsed));
             }
         }
     }
 
-    pub(super) fn compaction_report(&self, report: &compaction::Report) {
+    pub(super) fn compaction_report(&mut self, report: &compaction::Report) {
+        // 不论摘要是否被保留，摘要请求都已花费。
+        self.count(report.requests, &report.usage);
         match self.mode {
-            OutputMode::Jsonl => print_json_line(&serde_json::json!({"type":"compaction_report","report":report})),
-            OutputMode::Text => {
-                let mut state = lock(&self.text);
-                // 不论摘要是否被保留，摘要请求都已花费。
-                state.totals.count(report.requests, &report.usage);
-                let printed = state.compaction_error.take();
-                match report.outcome {
-                    Outcome::Noop => state
-                        .terminal
-                        .line(Tone::Dim, "[compact] no eligible old messages to summarize"),
-                    Outcome::Completed => state.terminal.line(
-                        Tone::Dim,
-                        &format!(
-                            "[compact] requests={} tokens={}",
-                            report.requests, report.usage.total_tokens
-                        ),
+            OutputMode::Jsonl | OutputMode::JsonlDeltas => {
+                print_json_line(&serde_json::json!({"type":"compaction_report","report":report}));
+            }
+            OutputMode::Text => match (report.outcome, &report.error) {
+                (Outcome::Noop, _) => self.line(Tone::Dim, "[compact] no eligible old messages to summarize"),
+                (Outcome::Completed, _) => self.line(
+                    Tone::Dim,
+                    &format!(
+                        "[compact] requests={} tokens={}",
+                        report.requests, report.usage.total_tokens
                     ),
-                    // 开始后失败的摘要在失败发生时已说明原因。
-                    Outcome::Failed | Outcome::Cancelled => {
-                        if let Some(error) = &report.error
-                            && printed.as_ref() != Some(error)
-                        {
-                            state
-                                .terminal
-                                .line(Tone::Error, &format!("[compact] {}", visible(error)));
-                        }
-                    }
+                ),
+                (Outcome::Failed | Outcome::Cancelled, Some(error)) => {
+                    self.line(Tone::Error, &format!("[compact] {error}"));
                 }
+                (Outcome::Failed | Outcome::Cancelled, None) => {}
+            },
+        }
+    }
+
+    /// 把一次任务或摘要的 `requests` 次模型请求及其用量计入对话。
+    fn count(&mut self, requests: u32, usage: &Usage) {
+        self.totals.requests = self.totals.requests.saturating_add(u64::from(requests));
+        self.totals.usage.add(usage);
+    }
+
+    /// 结束回答：没有流式输出过的文本，以及其调用的标签。
+    fn answer_ended(&mut self, message: &AssistantMessage) {
+        let text = message.text();
+        if !self.wrote_text && !text.is_empty() {
+            self.terminal.answer_text(&text);
+        }
+        self.terminal.end_answer();
+        for block in &message.content {
+            if let ContentBlock::ToolCall(ToolCall {
+                id, name, arguments, ..
+            }) = block
+            {
+                self.labels.insert(id.clone(), call_label(name, arguments));
             }
         }
     }
-}
 
-/// 结束回答：没有流式输出过的文本、其调用的标签，以及它是如何结束的。
-fn answer_ended(state: &mut TextState, message: &AssistantMessage) {
-    let text = message.text();
-    if !state.wrote_text && !text.is_empty() {
-        state.terminal.answer_text(&visible(&text));
-    }
-    state.terminal.end_answer();
-    for block in &message.content {
-        if let ContentBlock::ToolCall(ToolCall {
-            id, name, arguments, ..
-        }) = block
-        {
-            state.labels.insert(id.clone(), call_label(name, arguments));
+    /// 说明调用如何结束的一行，然后预览它返回的内容。
+    fn tool_result(&mut self, result: &ToolResultMessage) {
+        let label = self
+            .labels
+            .remove(&result.tool_call_id)
+            .unwrap_or_else(|| result.tool_name.clone());
+        let status = if result.is_error {
+            (Tone::Error, "error")
+        } else {
+            (Tone::Ok, "ok")
+        };
+        let duration = result.duration_ms.map(|ms| format!(" {ms}ms")).unwrap_or_default();
+        self.terminal.line(&[
+            (Tone::Dim, "[tool]"),
+            (Tone::Plain, &format!(" {label} -> ")),
+            status,
+            (Tone::Dim, &duration),
+        ]);
+        for (tone, line) in preview(result) {
+            self.line(tone, &format!("    {line}"));
         }
     }
-    if let Some(error) = &message.error_message {
-        state.last_error = Some(error.clone());
-    }
-    // 被取消的请求只报告一次，随运行的报告一起。
-    if message.stop_reason != StopReason::Aborted
-        && let Some((severity, line)) = answer_end_line(message)
-    {
-        state.terminal.line(tone(severity), &line);
-    }
-}
 
-/// 说明调用如何结束的一行，然后预览它返回的内容。
-fn tool_result(state: &mut TextState, result: &ToolResultMessage) {
-    let label = state
-        .labels
-        .remove(&result.tool_call_id)
-        .unwrap_or_else(|| visible(&result.tool_name));
-    let style = state.terminal.style();
-    let status = if result.is_error {
-        style.paint(Tone::Error, "error")
-    } else {
-        style.paint(Tone::Ok, "ok")
-    };
-    let duration = result.duration_ms.map(|ms| format!(" {ms}ms")).unwrap_or_default();
-    let line = format!(
-        "{} {label} -> {status}{}",
-        style.paint(Tone::Dim, "[tool]"),
-        style.paint(Tone::Dim, &duration)
-    );
-    state.terminal.line(Tone::Plain, &line);
-    for line in preview(result, style) {
-        state.terminal.line(Tone::Plain, &format!("    {line}"));
+    /// chat 没有专门显示方式的事件：像 `run` 那样输出。
+    fn progress(&mut self, event: &EventKind) {
+        if let Some((severity, line)) = progress_line(event) {
+            self.line(tone(severity), &line);
+        }
     }
-}
 
-/// chat 没有专门显示方式的事件：像 `run` 那样输出。
-fn progress(state: &mut TextState, event: &EventKind) {
-    if let Some((severity, line)) = progress_line(event) {
-        state.terminal.line(tone(severity), &line);
-    }
-}
-
-/// 扩展发送并要求显示的消息：先是它的类型，然后预览其内容。
-fn custom_message(state: &mut TextState, custom_type: &str, content: &str) {
-    let style = state.terminal.style();
-    state.terminal.line(Tone::Dim, &format!("[{}]", visible(custom_type)));
-    for line in limited(content, PREVIEW_LINES, style, |_| Tone::Plain) {
-        state.terminal.line(Tone::Plain, &format!("  {line}"));
-    }
-}
-
-impl Output {
     /// 显示进行中运行的 `event`。
-    pub(super) fn emit(&self, event: &Event) {
-        if self.mode == OutputMode::Jsonl {
-            self.json.emit(event);
+    pub(super) fn emit(&mut self, event: &Event) {
+        if self.mode != OutputMode::Text {
+            print_event(event, self.mode);
             return;
         }
-        let mut state = lock(&self.text);
         match &event.event {
-            EventKind::RunStart { .. } => state.last_error = None,
-            EventKind::MessageStart { role: Role::Assistant } => state.wrote_text = false,
+            EventKind::MessageStart { role: Role::Assistant } => self.wrote_text = false,
             EventKind::MessageUpdate {
                 delta: Delta::Text { text },
             } => {
-                state.terminal.answer_text(&visible(text));
-                state.wrote_text = true;
+                self.terminal.answer_text(text);
+                self.wrote_text = true;
             }
             EventKind::MessageEnd {
                 message: Message::Assistant(message),
                 ..
-            } => answer_ended(&mut state, message),
+            } => {
+                self.answer_ended(message);
+                // 被取消的请求只报告一次，随运行的报告一起。
+                if message.stop_reason != StopReason::Aborted {
+                    self.progress(&event.event);
+                }
+            }
             EventKind::MessageEnd {
                 message: Message::ToolResult(result),
                 ..
-            } => tool_result(&mut state, result),
-            // 扩展发送的消息，在它要求时显示（pi: `display`）。
-            EventKind::MessageEnd {
-                message: Message::User(UserMessage { content, .. }),
-                custom: Some(info),
-                ..
-            } if info.display => custom_message(&mut state, &info.custom_type, content),
-            // 随后的结果行会说明调用如何结束。
-            EventKind::ToolExecutionStart { .. } | EventKind::ToolExecutionEnd { .. } => {}
-            // 失败的响应刚刚说过错误：重试不必重复。
-            EventKind::RetryScheduled {
-                retry,
-                max_retries,
-                delay_ms,
-                error,
-            } if state.last_error.as_ref() == Some(error) => {
-                let line = format!("[retry] {retry}/{max_retries} in {delay_ms}ms (same error)");
-                state.terminal.line(Tone::Warn, &line);
-            }
-            // 随后的摘要报告不必重复这个错误。
-            EventKind::CompactionFailed { error, .. } => {
-                state.compaction_error = Some(error.clone());
-                progress(&mut state, &event.event);
-            }
+            } => self.tool_result(result),
+            // 随后的结果行说明调用如何结束，随后的摘要报告说明 /compact 为什么失败。
+            EventKind::ToolExecutionStart { .. }
+            | EventKind::ToolExecutionEnd { .. }
+            | EventKind::CompactionFailed { automatic: false, .. } => {}
             // 其他事件都像 `run` 那样输出；`progress_line` 涵盖所有事件。
-            other => progress(&mut state, other),
+            other => self.progress(other),
         }
     }
 }
@@ -327,9 +221,9 @@ pub(super) fn cost_part(total_cost: f64) -> String {
 
 /// 结果行下显示的着色的行：工具在详情里放了补丁（`edit_file` 改了什么）时取补丁的前几行，
 /// 否则取其文本的前几行。
-fn preview(result: &ToolResultMessage, style: Style) -> Vec<String> {
+fn preview(result: &ToolResultMessage) -> Vec<(Tone, String)> {
     match patch_of(&result.tool_name, result.details.as_ref()) {
-        Some(patch) => limited(patch, PATCH_PREVIEW_LINES, style, |line| {
+        Some(patch) => limited(patch, PATCH_PREVIEW_LINES, |line| {
             // unified diff：增加与删除的行突出显示，头部与上下文行不突出。
             if line.starts_with('+') && !line.starts_with("+++") {
                 Tone::Ok
@@ -339,20 +233,20 @@ fn preview(result: &ToolResultMessage, style: Style) -> Vec<String> {
                 Tone::Dim
             }
         }),
-        None => limited(&result.content, PREVIEW_LINES, style, |_| Tone::Dim),
+        None => limited(&result.content, PREVIEW_LINES, |_| Tone::Dim),
     }
 }
 
-/// `text` 的前 `max_lines` 行，每行截短并着色，然后说明还有多少行。
-fn limited(text: &str, max_lines: usize, style: Style, tone: impl Fn(&str) -> Tone) -> Vec<String> {
+/// `text` 的前 `max_lines` 行，每行截短并带上色调，然后说明还有多少行。
+fn limited(text: &str, max_lines: usize, tone: impl Fn(&str) -> Tone) -> Vec<(Tone, String)> {
     let total = text.lines().count();
-    let mut lines: Vec<String> = text
+    let mut lines: Vec<_> = text
         .lines()
         .take(max_lines)
-        .map(|line| style.paint(tone(line), &clip(&visible(line), LINE_PREVIEW_CHARS)))
+        .map(|line| (tone(line), clip(line, LINE_PREVIEW_CHARS)))
         .collect();
     if total > max_lines {
-        lines.push(style.paint(Tone::Dim, &format!("… {} more line(s)", total - max_lines)));
+        lines.push((Tone::Dim, format!("… {} more line(s)", total - max_lines)));
     }
     lines
 }
@@ -413,15 +307,14 @@ mod tests {
 
     #[test]
     fn previews_show_the_first_lines_and_count_the_rest() {
-        let plain = Style::new(false);
-        assert_eq!(preview(&result("", None), plain), Vec::<String>::new());
-        assert_eq!(preview(&result("one\ntwo", None), plain), ["one", "two"]);
+        let shown = |content: &str| preview(&result(content, None)).into_iter().map(|(_, line)| line);
+        assert_eq!(shown("").count(), 0);
+        assert!(shown("one\ntwo").eq(["one", "two"]));
         let long = format!("{}\nb\nc\nd\ne", "a".repeat(LINE_PREVIEW_CHARS + 1));
-        let lines = preview(&result(&long, None), plain);
+        let lines: Vec<String> = shown(&long).collect();
         assert_eq!(lines.len(), PREVIEW_LINES + 1);
         assert_eq!(lines[0].chars().count(), LINE_PREVIEW_CHARS + 3, "{}", lines[0]);
         assert_eq!(lines[3], "… 2 more line(s)");
-        assert_eq!(preview(&result("\u{1b}[2Jx", None), plain), ["\\u{1b}[2Jx"]);
     }
 
     #[test]
@@ -434,13 +327,18 @@ mod tests {
                 Some(json!({PATCH_DETAIL: patch, "path": "f"})),
             )
         };
+        let shown = preview(&message);
+        let shown: Vec<_> = shown.iter().map(|(tone, line)| (*tone, line.as_str())).collect();
         assert_eq!(
-            preview(&message, Style::new(false)),
-            ["--- f", "+++ f", "@@ -1,2 +1,2 @@", "-old", "+new", " same"]
+            shown,
+            [
+                (Tone::Dim, "--- f"),
+                (Tone::Dim, "+++ f"),
+                (Tone::Dim, "@@ -1,2 +1,2 @@"),
+                (Tone::Error, "-old"),
+                (Tone::Ok, "+new"),
+                (Tone::Dim, " same"),
+            ]
         );
-        let colored = preview(&message, Style::new(true));
-        assert_eq!(colored[0], "\x1b[2m--- f\x1b[0m");
-        assert_eq!(colored[3], "\x1b[31m-old\x1b[0m");
-        assert_eq!(colored[4], "\x1b[32m+new\x1b[0m");
     }
 }

@@ -1,16 +1,11 @@
-//! 各子命令共用的进程相关部分：退出码、stdout 上的 JSON 行，以及子命令在 stderr
-//! 上关于停止信号（由 `zx_app::shutdown` 执行）与追踪导出（由 `zx_app::otel` 执行）要说的话。
+//! 各子命令共用的进程相关部分：退出码、停止信号（由 `zx_app::shutdown` 监听），以及 stdout 上的 JSON 行。
 
-use anyhow::Result;
 use tokio_util::sync::CancellationToken;
-use zx_app::config::Config;
-use zx_app::otel;
-use zx_app::otel::Telemetry;
 use zx_app::shutdown::spawn_signal_handler;
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_util::stdio::{eprint_line, print_line};
 
-use crate::render::visible;
+use crate::cli::OutputMode;
 
 /// 退出码，让调度器不必解析输出就能作出反应。
 pub(crate) const EXIT_COMPLETED: u8 = 0;
@@ -24,9 +19,6 @@ const EXIT_TOKEN_BUDGET: u8 = 7;
 const EXIT_COST_BUDGET: u8 = 8;
 /// `run --fail-on-denied`：已完成，但有策略或审批拒绝了工具调用。
 pub(crate) const EXIT_DENIED: u8 = 9;
-
-/// 环境没有指明服务名时，追踪数据的 `service.name`：程序的名字。
-const SERVICE_NAME: &str = "zx-agent";
 
 /// 报告 `outcome` 的退出码。
 pub(crate) fn exit_code(outcome: RunOutcome) -> u8 {
@@ -61,41 +53,9 @@ pub(crate) fn print_json_line(value: &impl serde::Serialize) {
     print_line(&line);
 }
 
-/// 把每个事件写成 stdout 上的一行 JSON。
-pub(crate) struct JsonlEvents {
-    pub(crate) deltas: bool,
-}
-
-impl JsonlEvents {
-    pub(crate) fn emit(&self, event: &Event) {
-        if !self.deltas && matches!(event.event, EventKind::MessageUpdate { .. }) {
-            return;
-        }
+/// 把 `event` 写成 stdout 上的一行 JSON；流式增量只在 `mode` 要求时写。
+pub(crate) fn print_event(event: &Event, mode: OutputMode) {
+    if mode == OutputMode::JsonlDeltas || !matches!(event.event, EventKind::MessageUpdate { .. }) {
         print_json_line(event);
     }
-}
-
-/// 运行子命令 `body`，带上 [`otel::with_telemetry`] 的追踪导出，经 config.toml 的代理发送：
-/// 导出追踪数据时在 stderr 上说明，没能全部导出时在 `body` 返回后说明原因。遥测从不改变退出码。
-///
-/// `body` 得到读好的环境配置。导出器拒绝的端点是配置错误，在 `body` 开始前报告，
-/// 无法读取的 config.toml 也一样。
-pub(crate) async fn with_telemetry<B>(body: B) -> Result<u8>
-where
-    B: AsyncFnOnce(Config, Option<&Telemetry>) -> Result<u8>,
-{
-    let config = Config::from_environment()?;
-    let proxy = config.proxy.clone();
-    let (code, exported) = otel::with_telemetry(SERVICE_NAME, &proxy, async move |telemetry: Option<&Telemetry>| {
-        if telemetry.is_some() {
-            eprint_line(otel::EXPORT_NOTICE);
-        }
-        body(config, telemetry).await
-    })
-    .await?;
-    if let Err(error) = exported {
-        // 错误中会引用收集器的回答。
-        eprint_line(&visible(&format!("[otel] {error:#}")));
-    }
-    code
 }

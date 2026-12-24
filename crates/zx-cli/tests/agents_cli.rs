@@ -603,7 +603,7 @@ async fn chat_keeps_shell_approval_even_when_the_agent_has_no_ask_rule() {
     child.stdin.take().unwrap().write_all(b"go\n1\n/quit\n").await.unwrap();
     let output = ended_output(child).await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(stderr(&output).contains("[approval 1]"));
+    assert!(stderr(&output).contains("[approval] bash: printf approved > marker"));
     assert_eq!(std::fs::read_to_string(dir.path().join("marker")).unwrap(), "approved");
 }
 

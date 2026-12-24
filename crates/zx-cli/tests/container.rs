@@ -1179,10 +1179,14 @@ async fn chat_in_a_container_still_asks_unless_the_agent_approves_every_call() {
     let fake = FakeDocker::new();
     let server = MockServer::start(vec![Reply::bash("c1", "rm -r build"), Reply::text("done")]).await;
 
-    // 输入在回答之前结束，这会拒绝该调用。
+    // 输入在回答之前结束，任务随之取消，调用不执行。
     let output = zx_chat_in_container(&fake, &server, "", "go\n").await;
 
-    assert!(stderr(&output).contains("[approval 1]"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("[approval] bash: rm -r build"),
+        "{}",
+        stderr(&output)
+    );
     assert!(fake.execs("zx-agent-run").is_empty());
 }
 

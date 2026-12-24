@@ -6,8 +6,10 @@
 use std::io::Write;
 use std::time::Duration;
 
+use zx_util::stdio::visible;
+
 /// 开启颜色时一行如何着色。
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tone {
     /// 模型的回答，以及用户必须原样阅读的内容。
     Plain,
@@ -84,11 +86,7 @@ impl Terminal {
         }
     }
 
-    pub(super) fn style(&self) -> Style {
-        self.style
-    }
-
-    /// 回答的一段，写到 stdout。[`Self::end_answer`] 之后的第一段从新的一行开始；
+    /// 回答的一段，写到 stdout，控制字符经 [`visible`] 转义。[`Self::end_answer`] 之后的第一段从新的一行开始；
     /// 在交互式终端上前面先留一个空行。
     pub(super) fn answer_text(&mut self, text: &str) {
         if !self.in_answer {
@@ -98,7 +96,7 @@ impl Terminal {
                 self.ensure_blank_line(Stream::Stdout);
             }
         }
-        self.write(Stream::Stdout, text);
+        self.write(Stream::Stdout, &visible(text));
     }
 
     /// 回答已完成：结束它所在的行，在交互式终端上再留一个空行。
@@ -113,11 +111,14 @@ impl Terminal {
         }
     }
 
-    /// stderr 上单独占一行的一行文字。
-    pub(super) fn line(&mut self, tone: Tone, text: &str) {
+    /// stderr 上单独占一行的一行文字，由各自着色的几段组成。控制字符在这里转义，调用方不必转义。
+    pub(super) fn line(&mut self, spans: &[(Tone, &str)]) {
         self.ensure_line_start();
-        let painted = self.style.paint(tone, text);
-        self.write(Stream::Stderr, &format!("{painted}\n"));
+        let line: String = spans
+            .iter()
+            .map(|(tone, text)| self.style.paint(*tone, &visible(text)))
+            .collect();
+        self.write(Stream::Stderr, &format!("{line}\n"));
     }
 
     /// stderr 上的输入提示符，不带行尾符。
@@ -125,11 +126,6 @@ impl Terminal {
         self.ensure_line_start();
         let painted = self.style.paint(Tone::Prompt, text);
         self.write(Stream::Stderr, &painted);
-    }
-
-    /// 显示在输入提示符之后的文本，就像用户输入的一样，并结束这一行。
-    pub(super) fn echo(&mut self, text: &str) {
-        self.write(Stream::Stderr, &format!("{text}\n"));
     }
 
     /// 终端回显了用户输入的一行，所以光标位于新一行的开头，在已绘制的内容下方。

@@ -11,9 +11,9 @@ use zx_core::Session;
 use zx_core::transcript::ListedTranscript;
 use zx_util::stdio::eprint_line;
 
-use super::updates::{ClientSupport, Updates};
+use super::updates::{ClientSession, ClientSupport, Updates};
 use crate::application::open_session;
-use crate::render::{preview_text, utc_time, visible};
+use crate::render::{preview_text, utc_time};
 
 /// `cwd` 的会话 `id`，用来接着进行：本进程已打开的那个，或保存在会话文件中、在 `cwd`
 /// 中启动的那个（将其打开）。`session/resume` 按原样接着进行，不重放：客户端保留它已显示的内容；
@@ -57,18 +57,18 @@ pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &P
     Ok(session)
 }
 
-/// 从 `request` 的 `cwd` 对应的会话目录加载它指明的会话，先把对话重放给客户端。
+/// 从 `request` 的 `cwd` 对应的会话目录加载它指明的会话，先把对话重放给客户端；`support` 说明客户端能展示什么。
 ///
 /// 本进程已打开的会话按原样重放，不再打开它的文件。
 pub(super) async fn load(
     configured: &ConfiguredAgent,
     cx: &ConnectionTo<Client>,
-    client: ClientSupport,
+    support: ClientSupport,
     request: &LoadSessionRequest,
 ) -> Result<Session> {
     let id = &request.session_id;
     let session = resume(configured, id, &request.cwd).await?;
-    let updates = Updates::new(cx.clone(), id.clone(), session.cwd().to_path_buf(), client);
+    let updates = Updates::new(ClientSession::new(cx, id), session.cwd().to_path_buf(), support);
     session
         .with_transcript(|transcript| updates.replay(transcript))
         .with_context(|| format!("cannot replay session {}", id.0))?;
@@ -93,7 +93,7 @@ pub(super) async fn list(configured: &ConfiguredAgent, request: &ListSessionsReq
     let kept = configured.place().started_in(&cwd).await?;
     // 客户端得到能读出的部分；其余的由 agent 在 stderr 上报告。
     for unreadable in &kept.unreadable {
-        eprint_line(&format!("[acp] {}", visible(&unreadable.error)));
+        eprint_line(&format!("[acp] {}", unreadable.error));
     }
     Ok(kept.transcripts.iter().map(session_info).collect())
 }

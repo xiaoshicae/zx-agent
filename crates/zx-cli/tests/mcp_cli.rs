@@ -321,10 +321,7 @@ async fn chat_asks_before_an_mcp_tool_that_needs_approval() {
     let output = ended_output(child).await;
     let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
-    assert!(
-        stderr.contains("[approval 1]") && stderr.contains("prom__range"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("[approval] prom__range:"), "{stderr}");
     assert_eq!(fake.requests("tools/call").len(), 1);
     assert_eq!(tool_results(&model), [r#"range: {"q":"up"}"#]);
 }
