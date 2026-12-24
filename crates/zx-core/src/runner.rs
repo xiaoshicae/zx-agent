@@ -24,6 +24,7 @@ mod step_loop;
 mod trace;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -93,11 +94,11 @@ impl Runner {
     pub(crate) async fn compact(&mut self, link: &RunLink) -> compaction::Report {
         let cancel = link.cancel.child_token();
         let _cancel_on_drop = cancel.drop_guard_ref();
-        self.scope(link, &cancel).compact(Initiative::Manual).await.into()
+        self.scope(link, &cancel, None).compact(Initiative::Manual).await.into()
     }
 
-    /// `link` 指定的运行的范围，由 `cancel` 取消。
-    fn scope<'a>(&'a mut self, link: &'a RunLink, cancel: &CancellationToken) -> RunScope<'a> {
+    /// `link` 指定的运行的范围，由 `cancel` 取消；给出 `limit` 时，经过这段时间也取消。
+    fn scope<'a>(&'a mut self, link: &'a RunLink, cancel: &CancellationToken, limit: Option<Duration>) -> RunScope<'a> {
         let Self {
             config,
             transcript,
@@ -110,6 +111,7 @@ impl Runner {
             run_start: transcript.entries().len(),
             trace: config.trace(transcript, link, cancel.clone()),
             accounting: RunAccounting::new(&config.limits),
+            timer: limit.map(|limit| RunTimer::start(limit, cancel)),
             overflow_recovered: false,
             transcript,
             config,
@@ -159,8 +161,7 @@ impl Runner {
         let cancel = link.cancel.child_token();
         // 丢弃这个 future 必须取消后台的 provider，即使会话让运行的取消令牌继续存活。
         let _cancel_on_drop = cancel.drop_guard_ref();
-        let _timer = self.config.limits.timeout.map(|limit| cancel_after(limit, &cancel));
-        self.scope(link, &cancel).run(start).await
+        self.scope(link, &cancel, self.config.limits.timeout).run(start).await
     }
 }
 
@@ -239,9 +240,9 @@ impl RunScope<'_> {
             Ending::Truncated => Some(TRUNCATED.to_string()),
             Ending::BudgetExhausted(exhausted) if truncated => Some(format!("{exhausted}; {TRUNCATED}")),
             Ending::BudgetExhausted(exhausted) => Some(exhausted.to_string()),
-            Ending::Cancelled => match self.config.limits.timeout {
-                Some(limit) if self.trace.timed_out() => {
-                    let error = format!("run exceeded the {limit:?} time limit");
+            Ending::Cancelled => match &self.timer {
+                Some(timer) if timer.stopped_the_run() => {
+                    let error = format!("run exceeded the {:?} time limit", timer.limit);
                     return (RunOutcome::TimedOut, Some(error));
                 }
                 Some(_) | None => Some("run was cancelled".to_string()),
@@ -253,7 +254,7 @@ impl RunScope<'_> {
 
 /// 没有失败时，一次尝试（以及随之的运行）怎样结束。失败不在其中：它带着原因（[`Halt::Failed`]、
 /// [`RunStop::Failed`]）。时间上限也不在其中：它取消运行，报告时再与调用方的取消区分开
-/// （[`RunTrace::timed_out`]）。
+/// （[`RunTimer`]）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Ending {
     Completed,
@@ -287,13 +288,34 @@ pub(crate) enum Start {
     Continue,
 }
 
-/// 经过 `limit` 就取消 `cancel` 的任务；丢弃它就不再取消。
-fn cancel_after(limit: Duration, cancel: &CancellationToken) -> AbortOnDrop<()> {
-    let cancel = cancel.clone();
-    AbortOnDrop(tokio::spawn(async move {
-        tokio::time::sleep(limit).await;
-        cancel.cancel();
-    }))
+/// 运行的时间上限：从创建时起经过 `limit` 就取消运行。丢弃它就不再取消。
+struct RunTimer {
+    limit: Duration,
+    /// 上限到时运行还没有被取消：停止它的是上限，不是调用方。
+    first: Arc<AtomicBool>,
+    _task: AbortOnDrop<()>,
+}
+
+impl RunTimer {
+    fn start(limit: Duration, cancel: &CancellationToken) -> Self {
+        let first = Arc::new(AtomicBool::new(false));
+        let (flag, cancel) = (Arc::clone(&first), cancel.clone());
+        let task = AbortOnDrop(tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            flag.store(!cancel.is_cancelled(), Ordering::SeqCst);
+            cancel.cancel();
+        }));
+        Self {
+            limit,
+            first,
+            _task: task,
+        }
+    }
+
+    /// 停止运行的是否是这个上限：调用方先取消了运行时不是。
+    fn stopped_the_run(&self) -> bool {
+        self.first.load(Ordering::SeqCst)
+    }
 }
 
 #[cfg(test)]
