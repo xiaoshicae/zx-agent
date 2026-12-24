@@ -65,7 +65,7 @@ async fn the_status_posted_as_a_run_goes_on_after_an_answer_is_kept_in_its_turn(
 async fn a_status_left_by_an_earlier_process_is_replaced_and_forgotten() {
     let left = left_in("m0", "s0");
     let mut h = start(Setup {
-        statuses: Some(vec![(key("m0"), left.clone())]),
+        statuses: Some(vec![(PLATFORM.into(), left.clone())]),
         ..Setup::default()
     });
     h.updated(&left, text(&h.replies.interrupted)).await;
@@ -79,7 +79,7 @@ async fn a_status_left_by_an_earlier_process_is_replaced_and_forgotten() {
 async fn a_left_status_the_platform_does_not_replace_is_reported_and_forgotten() {
     let left = left_in("m0", "s0");
     let mut h = start(Setup {
-        statuses: Some(vec![(key("m0"), left.clone())]),
+        statuses: Some(vec![(PLATFORM.into(), left.clone())]),
         updates: Updates::Refused,
         ..Setup::default()
     });
@@ -103,7 +103,7 @@ async fn a_left_status_of_a_platform_not_served_is_reported_and_forgotten() {
     };
     let left = left_in("m0", "s0");
     let mut h = start(Setup {
-        statuses: Some(vec![(gone.clone(), left.clone())]),
+        statuses: Some(vec![(gone.platform.clone(), left.clone())]),
         ..Setup::default()
     });
     assert_eq!(h.next().await, Sent::Forgot(left));
@@ -121,7 +121,7 @@ async fn a_left_status_of_a_platform_not_served_is_reported_and_forgotten() {
 async fn the_stop_gives_up_replacing_left_statuses_and_keeps_them() {
     let left = left_in("m0", "s0");
     let mut h = start(Setup {
-        statuses: Some(vec![(key("m0"), left.clone())]),
+        statuses: Some(vec![(PLATFORM.into(), left.clone())]),
         updates: Updates::Hang,
         ..Setup::default()
     });
@@ -129,7 +129,7 @@ async fn the_stop_gives_up_replacing_left_statuses_and_keeps_them() {
     h.updated(&left, text(&h.replies.interrupted)).await;
     let statuses = h.statuses.clone().unwrap();
     h.stop().await.unwrap();
-    assert_eq!(statuses.kept(), [(key("m0"), left)]);
+    assert_eq!(statuses.kept(), [(PLATFORM.to_string(), left)]);
 }
 
 #[tokio::test]

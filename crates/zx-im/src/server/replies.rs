@@ -1,14 +1,6 @@
-//! 服务端在模型回答之外说的话：回复文案，以及告诉模型其回答如何送达人的提示词段落。
+//! 服务端在模型回答之外发出的文案。
 
 use serde::Deserialize;
-
-/// 告诉模型它在服务端运行的对话中看不到的情况的提示词段落：一条消息是谁说的，
-/// 以及它写的所有内容中只有回答会发出，工具调用前的文字不会。agent 的指令不提任何宿主，所以由构建
-/// agent 的宿主加上这一段。
-pub(crate) const CONVERSATION_SECTION: &str = "conversation";
-pub(crate) const CONVERSATION: &str = "You talk with people through a chat platform. In a group several people write, \
-     and each message starts with its sender's name. Only your final answer to a message is posted there, not the \
-     text you write before a tool call nor a tool's output, so the final answer must be complete on its own.";
 
 /// 服务端在模型回答之外发出的文案。默认为英文；部署时设成其用户的语言，例如在程序 `zx-im` 的配置
 /// im.toml 中（`[replies]`，字段用 camelCase，每个都可选）。

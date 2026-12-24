@@ -10,7 +10,7 @@ use serde::Deserialize;
 use zx_app::config::{Credentials, Holds, expand_table, read_text};
 
 use crate::server::check_peers;
-use crate::{CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Peer, Replies, ServerConfig, Trigger, UserId};
+use crate::{Access, CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Peer, Replies, ServerConfig, Trigger, UserId};
 
 /// im.toml 中属于服务端的段；其余每段配置以其名字登记的平台。
 const SERVER_SECTIONS: [&str; 9] = [
@@ -387,16 +387,10 @@ fn access(section: &AccessSection, platforms: &HashSet<&str>) -> Result<(ServedC
 }
 
 /// 文件给出的服务端设置：覆盖默认值的上限、文案，以及谁可以使用服务端。
-pub(super) fn server_config(
-    limits: &LimitsSection,
-    replies: Replies,
-    served_chats: ServedChats,
-    approvers: Approvers,
-) -> ServerConfig {
+pub(super) fn server_config(limits: &LimitsSection, replies: Replies, access: Access) -> ServerConfig {
     let defaults = ServerConfig::default();
     ServerConfig {
-        served_chats,
-        approvers,
+        access,
         replies,
         max_running: limits.max_running.unwrap_or(defaults.max_running),
         max_conversations: limits.max_conversations.unwrap_or(defaults.max_conversations),

@@ -5,7 +5,7 @@ mod git;
 
 use self::git::{GIT_ENV, git, repository};
 use super::*;
-use crate::{ChatId, ThreadId};
+use crate::{ChatId, Destination, ThreadId};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -13,8 +13,10 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 fn thread(root: &str) -> SessionKey {
     SessionKey {
         platform: "slack".into(),
-        chat: ChatId("C1".into()),
-        thread: Some(ThreadId(root.into())),
+        at: Destination {
+            chat: ChatId("C1".into()),
+            thread: Some(ThreadId(root.into())),
+        },
     }
 }
 
@@ -305,8 +307,10 @@ fn a_conversation_names_its_directory_with_nothing_a_shell_expands() {
     let named = |platform: &str, chat: &str, thread: Option<&str>| {
         directory_name(&SessionKey {
             platform: platform.into(),
-            chat: ChatId(chat.into()),
-            thread: thread.map(|id| ThreadId(id.into())),
+            at: Destination {
+                chat: ChatId(chat.into()),
+                thread: thread.map(|id| ThreadId(id.into())),
+            },
         })
     };
     assert_eq!(

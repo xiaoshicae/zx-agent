@@ -15,7 +15,7 @@ use zx_im::{
 
 /// 运行中的通道：它转交的内容，以及如何停止它。
 pub(crate) struct Running {
-    inbound: mpsc::Receiver<Inbound>,
+    inbound: mpsc::Receiver<(String, Inbound)>,
     wait: Duration,
     cancel: CancellationToken,
     task: JoinHandle<Result<(), ImError>>,
@@ -52,6 +52,7 @@ impl Running {
             .await
             .expect("nothing was passed on in time")
             .expect("the channel is running")
+            .1
     }
 
     /// 通道是否没有转交测试尚未读取的内容。

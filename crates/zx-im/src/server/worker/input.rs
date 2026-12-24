@@ -5,50 +5,67 @@ use zx_core::input::{Input, PendingInput};
 
 use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
 use crate::server::admission::Limit;
-use crate::server::talk::{Asked, said, unshown, with_notes};
-use crate::{Addressee, MessageRef};
+use crate::server::talk::{Asked, by, said, unshown, with_notes};
+use crate::{Addressee, Received};
 
 impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
         match input {
             WorkerInput::Message(incoming) => self.message(*incoming).await,
+            WorkerInput::Trigger { source, prompt } => {
+                let input = Input::User {
+                    text: by(&source, &prompt),
+                    images: Vec::new(),
+                    actor: Some(source),
+                };
+                let asked = Asked {
+                    input: input.into(),
+                    message: None,
+                    peer: None,
+                };
+                self.ask(asked).await;
+            }
             WorkerInput::Decision { user, approval, choice } => self.decide(user, approval, choice).await,
         }
     }
 
-    /// 机器人是否回答 `incoming`：消息 @ 了机器人（私聊消息都算），或者没有 @
+    /// 机器人是否回答 `message`：它 @ 了机器人（私聊消息都算），或者没有 @
     /// 任何人且来自机器人刚回答过的人。
-    fn answers(&self, incoming: &Incoming) -> bool {
-        match incoming.addressee {
+    fn answers(&self, message: &Received) -> bool {
+        match message.addressee {
             Addressee::Bot => true,
-            Addressee::Nobody => self.answering.as_ref() == Some(&incoming.sender),
+            Addressee::Nobody => self.answering.as_ref() == Some(&message.sender),
             Addressee::Others => false,
         }
     }
 
     async fn message(&mut self, incoming: Incoming) {
-        let answer = self.answers(&incoming);
-        let by_peer = self.out.is_peer(&incoming.sender.0);
+        let Incoming {
+            message,
+            permit,
+            mut receipt,
+        } = incoming;
+        let answer = self.answers(&message);
+        let peer = self.out.is_peer(&message.sender.0).then(|| message.sender.clone());
         // 命令是给人用的：同伴写的总是消息。
         if answer
-            && !by_peer
-            && let Some(command) = Command::parse(&incoming.text)
+            && peer.is_none()
+            && let Some(command) = Command::parse(&message.text)
         {
             return self.obey(command).await;
         }
+        receipt.left = self.left.clone();
+        let posted = message.reference();
         // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
         let (images, notes) = if answer {
-            self.out.images(&incoming.message, &incoming.images).await
+            self.out.images(&posted, &message.images).await
         } else {
-            (Vec::new(), incoming.images.iter().map(unshown).collect())
+            (Vec::new(), message.images.iter().map(unshown).collect())
         };
-        let text = with_notes(&incoming.text, &notes);
-        let content = self.out.attributed(&incoming.sender, &text).await;
-        let permit = match incoming.permit {
-            Some(permit) => permit.resize(content.len()),
-            None => self.budget.try_reserve(content.len()),
-        };
-        let Some(permit) = permit else {
+        let text = with_notes(&message.text, &notes);
+        let content = self.out.attributed(&message.sender, &text).await;
+        // 写着命令、却不是对机器人下的命令：现在才占份额。
+        let Some(permit) = permit.or_else(|| self.budget.try_reserve(message.text.len())) else {
             self.out.failed(Limit::Pending.refusal().into());
             // 机器人只记录的闲谈被拒绝时，不在对话里回复。
             if answer {
@@ -57,13 +74,13 @@ impl Worker {
             return;
         };
         // 同伴说了什么，都不改变人的下一条消息是不是说给机器人的。
-        if !by_peer {
-            self.answering = answer.then(|| incoming.sender.clone());
+        if peer.is_none() {
+            self.answering = answer.then(|| message.sender.clone());
         }
-        let hold = (permit, incoming.receipt);
+        let hold = (permit, receipt);
         if !answer {
             self.heard.push(Heard {
-                message: said(content, Some(incoming.sender_kind)),
+                message: said(content, Some(message.sender_kind)),
                 hold,
             });
             self.record_heard().await;
@@ -72,37 +89,35 @@ impl Worker {
         let input = Input::User {
             text: content,
             images,
-            actor: Some(incoming.sender.0),
+            actor: Some(message.sender.0),
         };
-        self.ask(Asked(PendingInput::held(input, hold)), incoming.message, by_peer)
-            .await;
+        let asked = Asked {
+            input: PendingInput::held(input, hold),
+            message: Some(posted),
+            peer,
+        };
+        self.ask(asked).await;
     }
 
-    /// 回答 `asked`，即消息 `message` 提的问题：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
-    /// 同伴的消息（`by_peer`）等它结束后单独运行。
-    async fn ask(&mut self, asked: Asked, message: MessageRef, by_peer: bool) {
-        let taken = match &mut self.phase {
-            Phase::Running(running) if running.after == AfterRun::Continue && !by_peer => {
-                running.open.session.queues().steer(asked.0);
-                true
-            }
-            // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
-            Phase::Running(running) => {
-                running.asked.push(asked);
-                true
-            }
-            Phase::Waiting(waiting) => {
-                waiting.asked.push(asked);
-                false
-            }
+    /// 回答 `asked`：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
+    /// 同伴的消息等它结束后单独运行。
+    async fn ask(&mut self, asked: Asked) {
+        let message = asked.message.clone();
+        match &mut self.phase {
             Phase::Idle { open, .. } => {
                 let open = open.take();
-                self.begin(open, vec![asked], Some(message.clone())).await;
-                false
+                self.asked.push(asked);
+                return self.begin(open).await;
             }
-        };
+            Phase::Waiting { .. } => return self.asked.push(asked),
+            Phase::Running(running) if running.after == AfterRun::Continue && asked.peer.is_none() => {
+                running.open.session.queues().steer(asked.input);
+            }
+            // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
+            Phase::Running(_) => self.asked.push(asked),
+        }
         // 插进运行，或留给下一次运行：无论哪种都会得到回答。
-        if taken {
+        if let Some(message) = message {
             self.out.acknowledge(&message).await;
         }
     }
@@ -122,11 +137,11 @@ impl Worker {
                 self.record_in(&session).await;
             }
             Phase::Idle { .. } if self.out.shared.session_of(&self.out.key).is_some() => {
-                self.begin(None, Vec::new(), None).await;
+                self.begin(None).await;
             }
             // 丢弃它们会归还它们占用的预算份额，并把它们移出 backlog。
             Phase::Idle { .. } => self.heard.clear(),
-            Phase::Waiting(_) | Phase::Running(_) => {}
+            Phase::Waiting { .. } | Phase::Running(_) => {}
         }
     }
 

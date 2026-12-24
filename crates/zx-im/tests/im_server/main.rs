@@ -60,7 +60,7 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog, MessageId, MessageRef,
-    Peer, Post, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
+    Peer, Post, Received, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
     ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
@@ -159,11 +159,16 @@ struct FakeChannel {
     names: HashMap<String, String>,
     /// 平台保存的图片，按 key 索引，或平台给不出图片的原因。
     images: HashMap<String, Result<Vec<u8>, String>>,
+    /// 有关口时，挡住平台的两种调用：取图片与发文本。
+    platform_gate: Option<Arc<Gate>>,
 }
 
 #[async_trait]
 impl ImChannel for FakeChannel {
     async fn image(&self, _message: &MessageRef, image: &ImageRef, max_bytes: usize) -> Result<Vec<u8>, ImError> {
+        if let Some(gate) = &self.platform_gate {
+            gate.pass().await;
+        }
         match self.images.get(&image.key) {
             Some(Ok(bytes)) if bytes.len() > max_bytes => {
                 Err(ImError::Transport(format!("the file is larger than {max_bytes} bytes")))
@@ -174,15 +179,17 @@ impl ImChannel for FakeChannel {
         }
     }
 
-    async fn thread_history(&self, _at: &Destination, _limit: usize) -> Result<Vec<Said>, ImError> {
-        if let Some(gate) = &self.history_gate {
-            gate.pass().await;
-        }
-        Ok(self.history.clone())
-    }
-
-    async fn chat_history(&self, _mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
-        Ok(self.chat.clone())
+    async fn history(&self, mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
+        let said = if mention.at.thread.is_none() {
+            &self.chat
+        } else {
+            if let Some(gate) = &self.history_gate {
+                gate.pass().await;
+            }
+            &self.history
+        };
+        // `mention` 之前的，与各平台一样。
+        Ok(said.iter().take_while(|said| said.id != mention.id).cloned().collect())
     }
 
     async fn display_name(&self, user: &UserId) -> Result<Option<String>, ImError> {
@@ -236,6 +243,9 @@ impl ImChannel for FakeChannel {
                 posted: posted.clone(),
             })
             .unwrap();
+        if let (Post::Text(_), Some(gate)) = (message, &self.platform_gate) {
+            gate.pass().await;
+        }
         if matches!((message, &self.refused_post), (Post::Text(text), Some(refused)) if text == refused) {
             return Err(ImError::Transport("post refused".into()));
         }
@@ -305,22 +315,22 @@ const STORE_ERROR: &str = "store unavailable";
 /// 内存中的状态消息存储。每次插入与删除（无论成败）也会作为要求通道做的事交给测试，
 /// 让测试看到它们的顺序。
 struct Statuses {
-    kept: Mutex<Vec<(SessionKey, MessageRef)>>,
+    kept: Mutex<Vec<(String, MessageRef)>>,
     sent: mpsc::UnboundedSender<Sent>,
     broken: Option<Broken>,
 }
 
 impl Statuses {
-    fn kept(&self) -> Vec<(SessionKey, MessageRef)> {
+    fn kept(&self) -> Vec<(String, MessageRef)> {
         self.kept.lock().unwrap().clone()
     }
 }
 
 #[async_trait]
 impl StatusStore for Statuses {
-    async fn insert(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String> {
+    async fn insert(&self, platform: &str, status: &MessageRef) -> Result<(), String> {
         if self.broken != Some(Broken::Insert) {
-            self.kept.lock().unwrap().push((key.clone(), status.clone()));
+            self.kept.lock().unwrap().push((platform.to_string(), status.clone()));
         }
         self.sent.send(Sent::Kept(status.clone())).unwrap();
         match self.broken {
@@ -329,7 +339,7 @@ impl StatusStore for Statuses {
         }
     }
 
-    async fn remove(&self, _key: &SessionKey, status: &MessageRef) -> Result<(), String> {
+    async fn remove(&self, _platform: &str, status: &MessageRef) -> Result<(), String> {
         if self.broken != Some(Broken::Remove) {
             self.kept.lock().unwrap().retain(|(_, kept)| kept != status);
         }
@@ -340,7 +350,7 @@ impl StatusStore for Statuses {
         }
     }
 
-    async fn list(&self) -> Result<Vec<(SessionKey, MessageRef)>, String> {
+    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String> {
         match self.broken {
             Some(Broken::List) => Err(STORE_ERROR.into()),
             _ => Ok(self.kept()),
@@ -599,7 +609,7 @@ struct Setup {
     /// 服务器停机时通道转交的事件。
     late: Vec<Inbound>,
     /// 先前进程留下的状态消息；`None` 表示不保存状态消息。
-    statuses: Option<Vec<(SessionKey, MessageRef)>>,
+    statuses: Option<Vec<(String, MessageRef)>>,
     broken: Option<Broken>,
     updates: Updates,
     /// 通道拒绝发出的文本。
@@ -612,6 +622,7 @@ struct Setup {
     names: HashMap<String, String>,
     /// 通道给出的图片，按 key 索引。
     images: HashMap<String, Result<Vec<u8>, String>>,
+    platform_gate: Option<Arc<Gate>>,
     /// `/compact` 原样保留多少最近的对话内容；没有时用 agent 的默认值。
     keep_recent_bytes: Option<usize>,
     /// 宿主的摘要器在摘要之前等待的地方；没有时由模型摘要。
@@ -625,11 +636,13 @@ impl Default for Setup {
         Self {
             steps: Vec::new(),
             config: ServerConfig {
-                served_chats: vec![
-                    (PLATFORM.into(), ChatId(CHAT.into())),
-                    (PLATFORM.into(), ChatId(DIRECT.into())),
-                ],
-                approvers: vec![(PLATFORM.into(), UserId(APPROVER.into()))],
+                access: Access::new(
+                    vec![
+                        (PLATFORM.into(), ChatId(CHAT.into())),
+                        (PLATFORM.into(), ChatId(DIRECT.into())),
+                    ],
+                    vec![(PLATFORM.into(), UserId(APPROVER.into()))],
+                ),
                 ..ServerConfig::default()
             },
             approval_timeout: WAIT,
@@ -650,6 +663,7 @@ impl Default for Setup {
             chat: Vec::new(),
             names: HashMap::new(),
             images: HashMap::new(),
+            platform_gate: None,
             keep_recent_bytes: None,
             summary_gate: None,
             answer_gate: None,
@@ -725,6 +739,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         chat: setup.chat,
         names: setup.names,
         images: setup.images,
+        platform_gate: setup.platform_gate,
     });
     let (events_to, events) = mpsc::unbounded_channel();
     let (ran_to, ran) = mpsc::unbounded_channel();
@@ -740,9 +755,9 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         events: events_to,
         ran: ran_to,
     };
+    let access = config.access.clone();
     let server = Server::new(config, agent.clone(), Arc::new(sink)).unwrap();
     let triggers = server.triggers();
-    let access = server.access();
     before_run(&access);
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
@@ -761,6 +776,17 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         backlog,
         triggers,
         access,
+    }
+}
+
+/// 服务器不能用 `config` 创建的原因。
+fn refused_config(config: ServerConfig) -> String {
+    let provider = Arc::new(FauxProvider::new(Vec::new()));
+    let agent = Agent::new(zx_testing::config(provider, Vec::new())).unwrap();
+    match Server::new(config, agent, Arc::new(NullServerSink)) {
+        Err(ImError::Config(error)) => error,
+        Err(error) => panic!("expected a configuration error, got {error:?}"),
+        Ok(_) => panic!("a server was made"),
     }
 }
 
@@ -814,7 +840,7 @@ fn group_message(
     addressee: Addressee,
     text: &str,
 ) -> Inbound {
-    Inbound::Message {
+    Inbound::Message(Received {
         id: MessageId(id.into()),
         at: Destination {
             chat: ChatId(chat.into()),
@@ -826,7 +852,7 @@ fn group_message(
         sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
-    }
+    })
 }
 
 impl Harness {
@@ -847,7 +873,7 @@ impl Harness {
 
     /// 提问者在私聊里写消息。
     async fn say_directly(&self, id: &str, text: &str) {
-        let message = Inbound::Message {
+        let message = Inbound::Message(Received {
             id: MessageId(id.into()),
             at: direct(),
             chat_kind: ChatKind::Direct,
@@ -856,7 +882,7 @@ impl Harness {
             sender_kind: SenderKind::Person,
             text: text.into(),
             images: Vec::new(),
-        };
+        });
         self.inject.send(message).await.unwrap();
     }
 
@@ -973,8 +999,7 @@ impl Harness {
 fn key(root: &str) -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
-        chat: ChatId(CHAT.into()),
-        thread: Some(ThreadId(root.into())),
+        at: thread(root),
     }
 }
 
@@ -982,8 +1007,7 @@ fn key(root: &str) -> SessionKey {
 fn direct_key() -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
-        chat: ChatId(DIRECT.into()),
-        thread: None,
+        at: direct(),
     }
 }
 

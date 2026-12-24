@@ -8,19 +8,21 @@ use serde_json::Value;
 use super::FeishuChannel;
 use super::events::text_and_images;
 use crate::platform::report;
-use crate::{Addressee, Destination, ImError, MessageId, MessageRef, Said, UserId};
+use crate::{Addressee, ImError, MessageId, MessageRef, Said, ThreadId, UserId};
 
 /// 消息列表一页要取的消息数：它给出的上限（`page_size`，“取值范围：1 ～ 50”）。
 const PAGE_MESSAGES: &str = "50";
 
 impl FeishuChannel {
-    /// `at` 所在的话题，从旧到新，最多是最新的 `limit` 条消息：单独读取根消息以得到它指向的话题，
-    /// 再读取话题消息的一页（最新的在前）。
+    /// 根消息为 `root` 的话题在 `mention` 之前的消息，从旧到新，最多是最新的 `limit` 条：单独读取根消息以得到
+    /// 它指向的话题，再读取话题消息的一页（最新的在前）。
     /// 根消息不指向任何话题时（例如话题之外的回复所引用的消息），就只有根消息本身。
-    pub(super) async fn topic_history(&self, at: &Destination, limit: usize) -> Result<Vec<Said>, ImError> {
-        let Some(root) = &at.thread else {
-            return Ok(Vec::new());
-        };
+    pub(super) async fn topic_history(
+        &self,
+        mention: &MessageRef,
+        root: &ThreadId,
+        limit: usize,
+    ) -> Result<Vec<Said>, ImError> {
         let me = self.me().await;
         let root = self.message(&MessageId(root.0.clone())).await?;
         let mut latest = Vec::new();
@@ -28,8 +30,11 @@ impl FeishuChannel {
             let page = self
                 .list(&[("container_id_type", "thread"), ("container_id", topic)])
                 .await?;
-            // 文档没有说明根消息是否在其中。
-            let replies = items(&page).filter(|item| item["message_id"] != root["message_id"]);
+            // `mention` 不在这一页里时，这一页都在它之后。文档没有说明根消息是否在其中。
+            let replies = items(&page)
+                .skip_while(|item| item["message_id"] != mention.id.0.as_str())
+                .skip(1)
+                .filter(|item| item["message_id"] != root["message_id"]);
             latest.extend(replies.filter_map(|item| self.said(item, me)));
         }
         latest.extend(self.said(&root, me));

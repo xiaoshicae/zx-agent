@@ -111,14 +111,9 @@ impl Exchange {
     }
 
     /// 同伴 `user` 接着发来的消息是提问时的提问者；agent 在等它时为 `None`：那是答复，不用再回答。
-    pub(super) fn asker(&self, user: &str) -> Option<Asker> {
-        if self.awaited.iter().any(|peer| peer == user) {
-            return None;
-        }
-        Some(Asker {
-            user: UserId(user.to_string()),
-            since: self.entries,
-        })
+    pub(super) fn asker(&self, user: UserId) -> Option<Asker> {
+        let since = self.entries;
+        (!self.awaited.contains(&user.0)).then_some(Asker { user, since })
     }
 }
 

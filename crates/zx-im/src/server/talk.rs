@@ -5,25 +5,24 @@ use serde_json::json;
 use zx_core::input::{Input, PendingInput};
 use zx_core::transcript::{CustomMessage, CustomType};
 
-use crate::{ImageRef, SenderKind};
+use crate::{ImageRef, MessageRef, SenderKind, UserId};
 
 /// 记录人们所说、机器人未回答的内容的自定义消息的类型。
 const SAID_TYPE: &str = "im_message";
 /// 这类消息的 `details` 中写明说话的是人还是机器人的键。
 const SENDER_KIND: &str = "senderKind";
 
-/// 一个人或一个同伴问机器人的内容：模型读到的文本，以及发送者。
-pub(super) struct Asked(pub(super) PendingInput);
+/// 一个人或一个同伴问机器人的内容。
+pub(super) struct Asked {
+    /// 模型读到的文本，以及发送者。
+    pub(super) input: PendingInput,
+    /// 提问的那条消息；从会话的队列收回的没有。
+    pub(super) message: Option<MessageRef>,
+    /// 提问的同伴；人提的问没有。
+    pub(super) peer: Option<UserId>,
+}
 
 impl Asked {
-    /// 发送者的用户 ID。
-    pub(super) fn sender(&self) -> Option<&str> {
-        match self.0.input() {
-            Input::User { actor, .. } => actor.as_deref(),
-            Input::Custom(_) => None,
-        }
-    }
-
     /// 把几条消息合成一个提示词，带上所有图片，并持有每条消息原本持有的东西，直到会话记录下它；
     /// 回答是给最后一条消息的发送人的。
     pub(super) fn joined(asked: Vec<Self>) -> PendingInput {
@@ -31,8 +30,8 @@ impl Asked {
         let mut images = Vec::new();
         let mut actor = None;
         let mut holds = Vec::with_capacity(asked.len());
-        for Asked(pending) in asked {
-            let (input, hold) = pending.into_parts();
+        for Asked { input, .. } in asked {
+            let (input, hold) = input.into_parts();
             if let Input::User {
                 text,
                 images: sent,
@@ -52,6 +51,11 @@ impl Asked {
         };
         PendingInput::held(prompt, holds)
     }
+}
+
+/// 模型读到的、名为 `name` 的人在有好几个人说话的地方说的 `text`。
+pub(super) fn by(name: &str, text: &str) -> String {
+    format!("{name}: {text}")
 }
 
 /// 有人说了话而机器人没有回答，按会话记录的形式：模型在下一个提示词时读到它。`by`

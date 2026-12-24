@@ -39,19 +39,24 @@ impl Worker {
 
     /// `/cancel`：取消进行中的运行，或正在等运行名额的输入。
     async fn cancel(&mut self) {
-        if let Phase::Running(running) = &mut self.phase {
-            // 运行以中止结束，其状态消息随即说明这一点。插进运行的消息随之丢弃，
-            // 运行刚好在此之前结束时也一样；此后的提问等下一次运行。
-            running.open.session.cancel();
-            if running.after == AfterRun::Continue {
-                running.after = AfterRun::Cancel;
-                // 等它结束的同伴消息与插话一样丢弃。
-                running.asked.clear();
+        let open = match self.phase.take() {
+            Phase::Running(mut running) => {
+                // 运行以中止结束，其状态消息随即说明这一点。插进运行的消息随之丢弃，
+                // 运行刚好在此之前结束时也一样；此后的提问等下一次运行。
+                running.open.session.cancel();
+                if running.after == AfterRun::Continue {
+                    running.after = AfterRun::Cancel;
+                    // 等它结束的同伴消息与插话一样丢弃。
+                    self.asked.clear();
+                }
+                self.phase = Phase::Running(running);
+                return;
             }
-            return;
-        }
-        let asked = self.stop_waiting();
-        self.out.answer_cancel(asked.len()).await;
+            Phase::Waiting { open, .. } | Phase::Idle { open, .. } => open,
+        };
+        self.phase = Phase::idle(open);
+        let dropped = std::mem::take(&mut self.asked).len();
+        self.out.answer_cancel(dropped).await;
         // 只为记下听到的内容而等待的，不属于要取消的东西：它会重新等待。
         self.record_heard().await;
     }
@@ -65,17 +70,17 @@ impl Worker {
             Phase::Running(mut running) => {
                 if running.after == AfterRun::Continue {
                     // 等它结束的同伴消息说的是之前的事，与听到的话一样丢弃。
-                    running.asked.clear();
+                    self.asked.clear();
                 }
                 running.after = AfterRun::Renew;
                 running.open.session.cancel();
                 self.phase = Phase::Running(running);
                 return;
             }
-            Phase::Waiting(waiting) => waiting.open,
-            Phase::Idle { open, .. } => open,
+            Phase::Waiting { open, .. } | Phase::Idle { open, .. } => open,
         };
-        let open = self.out.start_over(open, &self.stop).await;
+        self.asked.clear();
+        let open = self.out.start_over(open).await;
         self.phase = Phase::idle(open);
     }
 
@@ -87,33 +92,28 @@ impl Worker {
         if self.out.daily_limit_refuses().await {
             return;
         }
-        let free = match self.phase.take() {
+        let free = match &mut self.phase {
             Phase::Idle { open, .. } => {
                 if open.is_none() && self.out.shared.session_of(&self.out.key).is_none() {
                     self.out.post(self.out.replies().nothing_to_compact.clone()).await;
                     return;
                 }
-                match Arc::clone(&self.out.shared.run_slots).try_acquire_owned() {
-                    Ok(slot) => Ok((open, slot)),
-                    Err(_) => Err(Phase::idle(open)),
-                }
+                let slot = Arc::clone(&self.out.shared.run_slots).try_acquire_owned();
+                // 失败就是没有空闲名额，与正在运行一样回复。
+                slot.ok().map(|slot| (open.take(), slot))
             }
-            busy @ (Phase::Waiting(_) | Phase::Running(_)) => Err(busy),
+            Phase::Waiting { .. } | Phase::Running(_) => None,
         };
-        let (open, slot) = match free {
-            Ok(free) => free,
-            Err(busy) => {
-                self.phase = busy;
-                self.out.post(self.out.replies().busy.clone()).await;
-                return;
-            }
+        let Some((open, slot)) = free else {
+            self.out.post(self.out.replies().busy.clone()).await;
+            return;
         };
-        let open = match self.opened(open, None).await {
+        let open = match self.opened(open).await {
             Ok(open) => open,
             Err(OpenFailure::Stopped) => return,
             Err(OpenFailure::Failed(error)) => return self.out.cannot_open(&error).await,
         };
-        let work = self.out.compact(&open.session, self.stop.clone());
-        self.start(open, slot, work, None, Vec::new()).await;
+        let work = self.out.compact(&open.session);
+        self.start(open, slot, work, None).await;
     }
 }

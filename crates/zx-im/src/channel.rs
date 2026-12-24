@@ -28,10 +28,9 @@ use crate::backlog::{Backlog, Kept};
 ///   在服务要时才去取（[`image`](Self::image)）：只在那时取，backlog 的记录就能保持很小；
 /// - 把发送排队，不超出平台的限频。
 ///
-/// [`thread_history`](Self::thread_history)、[`chat_history`](Self::chat_history)、
-/// [`display_name`](Self::display_name)、[`acknowledge`](Self::acknowledge)、[`image`](Self::image)、
-/// [`send_file`](Self::send_file) 与 [`mention`](Self::mention)
-/// 的默认实现什么也不做，供做不到这些的平台或缺少权限的应用使用。
+/// [`history`](Self::history)、[`display_name`](Self::display_name)、
+/// [`acknowledge`](Self::acknowledge)、[`image`](Self::image)、[`send_file`](Self::send_file) 与
+/// [`mention`](Self::mention) 的默认实现什么也不做，供做不到这些的平台或缺少权限的应用使用。
 #[async_trait]
 pub trait ImChannel: Send + Sync {
     /// 在配置与日志、其对话所属会话的标签（[`SessionKey::labels`](crate::SessionKey::labels)）
@@ -79,18 +78,11 @@ pub trait ImChannel: Send + Sync {
         )))
     }
 
-    /// 线程 `at` 中到目前为止说过的话，包括其他机器人的消息，从旧到新：最多是最新的 `limit` 条，
-    /// 不含机器人自己的。机器人第一次在别人发起的线程里被 @ 时读取。默认实现什么也不读。
-    async fn thread_history(&self, _at: &Destination, _limit: usize) -> Result<Vec<Said>, ImError> {
-        Ok(Vec::new())
-    }
-
-    /// 在 `mention` 之前直接发在其所在聊天里（不含聊天中的线程）的话，包括其他机器人的消息，
-    /// 从旧到新：最多是最新的 `limit` 条，不含机器人自己的。`mention` 是直接发在聊天里 @
-    /// 机器人的消息，在它发起对话时读取；
+    /// 在 `mention` 之前、在它所在的地方说过的话，包括其他机器人的消息，从旧到新：最多是最新的 `limit` 条，
+    /// 不含机器人自己的。`mention` 在线程里时是那个线程；直接发在聊天里时是聊天，不含其中的线程，
     /// 服务只保留其中最后一条发给机器人的消息之后的内容（[`Said::addressee`]）。
-    /// 默认实现什么也不读。
-    async fn chat_history(&self, _mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
+    /// 机器人在一个对话里第一次被 @ 时读取，可能比 `mention` 晚很多。默认实现什么也不读。
+    async fn history(&self, _mention: &MessageRef, _limit: usize) -> Result<Vec<Said>, ImError> {
         Ok(Vec::new())
     }
 
@@ -120,14 +112,18 @@ pub trait ImChannel: Send + Sync {
 /// 通道放置收到内容的地方（[`ImChannel::run`]）：每条消息先存入服务的 backlog，然后事件再交给服务。
 pub struct Inlet {
     platform: String,
-    events: mpsc::Sender<Inbound>,
+    events: mpsc::Sender<(String, Inbound)>,
     backlog: Arc<dyn Backlog>,
 }
 
 impl Inlet {
     /// 名为 `platform`（[`ImChannel::platform`]）的通道放置收到内容的地方：消息存入 `backlog`，
-    /// 事件转交给 `events`。
-    pub fn new(platform: impl Into<String>, events: mpsc::Sender<Inbound>, backlog: Arc<dyn Backlog>) -> Self {
+    /// 事件连同平台名转交给 `events`。
+    pub fn new(
+        platform: impl Into<String>,
+        events: mpsc::Sender<(String, Inbound)>,
+        backlog: Arc<dyn Backlog>,
+    ) -> Self {
         Self {
             platform: platform.into(),
             events,
@@ -152,14 +148,14 @@ impl Inlet {
 
     /// 投递确认后把 `event` 转交给服务；服务不再读取（正在停止）时返回 false。
     pub async fn pass(&self, event: Inbound) -> bool {
-        self.events.send(event).await.is_ok()
+        self.events.send((self.platform.clone(), event)).await.is_ok()
     }
 }
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub struct $name(pub String);
 
         impl fmt::Display for $name {
@@ -192,7 +188,8 @@ id!(
 );
 
 /// 消息发往的地方，或收到的消息所在的地方。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Destination {
     pub chat: ChatId,
     /// 线程的根消息；直接发在聊天里的消息为 `None`。
@@ -200,7 +197,8 @@ pub struct Destination {
 }
 
 /// 一条已发出的消息，供 [`ImChannel::update`] 使用。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MessageRef {
     pub at: Destination,
     pub id: MessageId,
@@ -249,7 +247,7 @@ pub enum SenderKind {
     Bot,
 }
 
-/// 别人早先发的一条消息，由 [`ImChannel::thread_history`] 与 [`ImChannel::chat_history`] 读出。
+/// 别人早先发的一条消息，由 [`ImChannel::history`] 读出。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     pub id: MessageId,
@@ -270,21 +268,38 @@ pub struct ImageRef {
     pub name: String,
 }
 
+/// 某人（一个人或另一个机器人）在平台上发的一条消息；通道转交哪些消息见 [`ImChannel`]。backlog 原样保存它。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Received {
+    pub id: MessageId,
+    pub at: Destination,
+    pub chat_kind: ChatKind,
+    pub addressee: Addressee,
+    pub sender: UserId,
+    /// 只写出机器人：绝大多数消息是人发的。
+    #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
+    pub sender_kind: SenderKind,
+    pub text: String,
+    /// 附带的图片，按发出的顺序排列。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageRef>,
+}
+
+impl Received {
+    /// 平台用来称呼这条消息的内容。
+    pub(crate) fn reference(&self) -> MessageRef {
+        MessageRef {
+            at: self.at.clone(),
+            id: self.id.clone(),
+        }
+    }
+}
+
 /// 来自平台的一个事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
-    /// 某人（一个人或另一个机器人）发的消息；通道转交哪些消息见 [`ImChannel`]。
-    Message {
-        id: MessageId,
-        at: Destination,
-        chat_kind: ChatKind,
-        addressee: Addressee,
-        sender: UserId,
-        sender_kind: SenderKind,
-        text: String,
-        /// 附带的图片，按发出的顺序排列。
-        images: Vec<ImageRef>,
-    },
+    Message(Received),
     /// 点击审批卡片上的按钮。`at` 是卡片发出的位置。
     Decision {
         at: Destination,

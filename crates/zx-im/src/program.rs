@@ -45,8 +45,7 @@ use self::log::{Log, failure_log};
 use self::session_tools::ConversationTools;
 use self::stores::{LeadLost, Leadership, Stores};
 use crate::platform::{PlatformFactory, PlatformInput};
-use crate::server::{CONVERSATION, CONVERSATION_SECTION};
-use crate::{ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers, platform};
+use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers, platform};
 
 /// 退出码，让监管进程不必解析输出就能做出反应：服务按要求结束、服务中某个平台失败，或配置、
 /// 凭据被拒绝。
@@ -57,6 +56,14 @@ const EXIT_USAGE: u8 = 2;
 const SERVICE_NAME: &str = "zx-im";
 /// 所有没有自己的 agent 的聊天里，对话所用的 agent。
 const SERVER_AGENT: Builtin = Builtin::Assistant;
+
+/// 告诉模型它在服务端运行的对话中看不到的情况的提示词段落：一条消息是谁说的，
+/// 以及它写的所有内容中只有回答会发出，工具调用前的文字不会。agent 的指令不提任何宿主，所以由构建
+/// agent 的宿主加上这一段。
+const CONVERSATION_SECTION: &str = "conversation";
+const CONVERSATION: &str = "You talk with people through a chat platform. In a group several people write, \
+     and each message starts with its sender's name. Only your final answer to a message is posted there, not the \
+     text you write before a tool call nor a tool's output, so the final answer must be complete on its own.";
 
 /// 宿主交给程序的应用的内容（[`Program::customize`]）。
 type Customization = Box<dyn FnOnce(Application) -> Application + Send>;
@@ -199,7 +206,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 chats: built_chats,
                 peers,
                 daily,
-                ..server_config(&file.limits, file.replies, served_chats, approvers)
+                ..server_config(&file.limits, file.replies, Access::new(served_chats, approvers))
             };
             let files = Files {
                 im_toml: &path,
@@ -378,6 +385,8 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
     // 会话文件是每个对话的记录；操作日志记录审批、触发与失败（Log），导出时追踪记录时间线。
     // 在轮到本进程之前就创建，这样期间的 SIGHUP 也能更新它的名单；
     // 聊天自己的设置在这里对照启动时的名单检查，而不是轮到时才检查。
+    #[cfg(unix)]
+    let access = config.access.clone();
     let server = Server::new(config, agent.agent().clone(), Arc::new(Log))?;
     #[cfg(unix)]
     let reloading = reload::on_hangup(
@@ -385,7 +394,7 @@ async fn serve(config: ServerConfig, agent: &ConfiguredAgent, serving: Serving, 
             path: files.im_toml.to_path_buf(),
             chats: files.own_chats,
         },
-        server.access(),
+        access,
         cancel.clone(),
     );
     let served = match leadership.take(&cancel).await {

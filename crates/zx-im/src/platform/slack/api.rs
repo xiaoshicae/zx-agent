@@ -66,19 +66,22 @@ impl SlackChannel {
         }
     }
 
-    /// `at` 所在聊天的线程 `thread` 的一页：`cursor` 指向的那一页，为空时是第一页。最多为限频等待
+    /// 线程 `thread` 在 `mention` 之前的一页：`cursor` 指向的那一页，为空时是第一页。最多为限频等待
     /// `rate_limit_retries` 次。
     pub(super) async fn replies_page(
         &self,
-        at: &Destination,
+        mention: &MessageRef,
         thread: &ThreadId,
         cursor: &str,
         rate_limit_retries: u32,
     ) -> Result<Value, ImError> {
         let page_size = HISTORY_PAGE_MESSAGES.to_string();
+        // `latest` 把 @ 消息本身与之后的排除在外：“Only messages before this Unix timestamp will be
+        // included in results”。
         let mut args = vec![
-            ("channel", at.chat.0.as_str()),
+            ("channel", mention.at.chat.0.as_str()),
             ("ts", thread.0.as_str()),
+            ("latest", mention.id.0.as_str()),
             ("limit", page_size.as_str()),
         ];
         if !cursor.is_empty() {

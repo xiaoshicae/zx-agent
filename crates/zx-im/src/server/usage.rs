@@ -1,7 +1,6 @@
 //! 一天的工作总共与每个聊天可以用多少，以及用了多少：每项工作结束时计入，日期变化时（00:00 UTC）
 //! 从头开始，服务端有存储时保存在其中，这样重启后或另一个副本能接着统计当天。
 
-use std::collections::HashMap;
 use std::num::NonZeroU64;
 
 use async_trait::async_trait;
@@ -45,9 +44,12 @@ impl DailyLimit {
         self.cost
     }
 
-    /// `used` 是否已用尽这个上限。
-    pub(super) fn reached_by(self, used: Used) -> bool {
-        self.tokens.is_some_and(|tokens| used.tokens >= tokens.get()) || self.cost.is_some_and(|cost| used.cost >= cost)
+    /// 各聊天的用量 `used` 合起来是否已用尽这个上限。
+    pub(super) fn reached_by<'a>(self, used: impl Iterator<Item = &'a ChatUsage>) -> bool {
+        let (tokens, cost) = used.fold((0_u64, 0.0), |(tokens, cost), used| {
+            (tokens.saturating_add(used.tokens), cost + used.cost)
+        });
+        self.tokens.is_some_and(|limit| tokens >= limit.get()) || self.cost.is_some_and(|limit| cost >= limit)
     }
 }
 
@@ -82,6 +84,10 @@ impl ChatUsage {
             cost: usage.total_cost.unwrap_or(0.0),
         }
     }
+
+    pub(super) fn is_in(&self, platform: &str, chat: &ChatId) -> bool {
+        self.platform == platform && self.chat == *chat
+    }
 }
 
 /// 保存每天的工作用了多少（[`ServerConfig::usage_store`]），
@@ -97,61 +103,31 @@ pub trait UsageStore: Send + Sync {
     async fn add(&self, day: u64, used: &ChatUsage) -> Result<(), String>;
 }
 
-/// 一次工作的用量：token 数（输入加输出）与花费。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Used {
-    tokens: u64,
-    cost: f64,
-}
-
-impl Used {
-    fn add(&mut self, used: &ChatUsage) {
-        self.tokens = self.tokens.saturating_add(used.tokens);
-        self.cost += used.cost;
-    }
-}
-
-/// 某一天（由 `day` 指明）的工作用量，含总量与各聊天的用量。
+/// 某一天（由 `day` 指明，自 1970-01-01 UTC 起的天数）的工作用量，每个聊天一份。
 #[derive(Default)]
 pub(super) struct DayUsage {
-    /// 自 1970-01-01 起的天数，UTC。
-    day: u64,
-    all: Used,
-    chats: HashMap<(String, ChatId), Used>,
+    pub(super) day: u64,
+    pub(super) chats: Vec<ChatUsage>,
 }
 
 impl DayUsage {
-    /// `day` 的工作到目前的用量：总量，以及 `platform` 上聊天 `chat` 里的用量。
-    pub(super) fn used(&mut self, day: u64, platform: &str, chat: &ChatId) -> (Used, Used) {
-        self.go_to(day);
-        let in_chat = self
-            .chats
-            .get(&(platform.to_string(), chat.clone()))
-            .copied()
-            .unwrap_or_default();
-        (self.all, in_chat)
+    /// `day` 的工作到目前的用量；此前计的是另一天时，从头开始。
+    pub(super) fn on(&mut self, day: u64) -> &mut Vec<ChatUsage> {
+        if self.day != day {
+            *self = Self { day, chats: Vec::new() };
+        }
+        &mut self.chats
     }
 
     /// 计入 `used`，即其所在聊天在 `day` 的工作用量。
-    pub(super) fn add(&mut self, day: u64, used: &ChatUsage) {
-        self.go_to(day);
-        self.all.add(used);
-        let key = (used.platform.clone(), used.chat.clone());
-        self.chats.entry(key).or_default().add(used);
-    }
-
-    /// 按存储保存的那天的用量 `kept` 重新开始计算 `day`。
-    pub(super) fn load(&mut self, day: u64, kept: &[ChatUsage]) {
-        *self = Self { day, ..Self::default() };
-        for used in kept {
-            self.add(day, used);
-        }
-    }
-
-    /// 此前计的是另一天时，从头开始计算 `day`。
-    fn go_to(&mut self, day: u64) {
-        if self.day != day {
-            *self = Self { day, ..Self::default() };
+    pub(super) fn add(&mut self, day: u64, used: ChatUsage) {
+        let chats = self.on(day);
+        match chats.iter_mut().find(|kept| kept.is_in(&used.platform, &used.chat)) {
+            Some(kept) => {
+                kept.tokens = kept.tokens.saturating_add(used.tokens);
+                kept.cost += used.cost;
+            }
+            None => chats.push(used),
         }
     }
 }
@@ -179,43 +155,17 @@ mod tests {
     }
 
     #[test]
-    fn work_counts_in_all_and_in_its_chat_until_the_day_changes() {
-        let mut usage_of_day = DayUsage::default();
-        usage_of_day.add(7, &in_chat("slack", "C1", 100, 0.5));
-        usage_of_day.add(7, &in_chat("slack", "C2", 50, 0.0));
-        let (all, in_c1) = usage_of_day.used(7, "slack", &chat("C1"));
-        assert_eq!(all, Used { tokens: 150, cost: 0.5 });
-        assert_eq!(in_c1, Used { tokens: 100, cost: 0.5 });
+    fn a_day_counts_each_chat_and_the_next_day_starts_over() {
+        let mut usage = DayUsage::default();
+        usage.add(7, in_chat("slack", "C1", 60, 0.25));
+        usage.add(7, in_chat("slack", "C1", 40, 0.25));
         // 另一个平台上的同一个 ID 是另一个聊天。
-        assert_eq!(usage_of_day.used(7, "feishu", &chat("C1")).1, Used::default());
-        // 新的一天从零开始。
+        usage.add(7, in_chat("feishu", "C1", 50, 0.0));
         assert_eq!(
-            usage_of_day.used(8, "slack", &chat("C1")),
-            (Used::default(), Used::default())
+            *usage.on(7),
+            [in_chat("slack", "C1", 100, 0.5), in_chat("feishu", "C1", 50, 0.0)]
         );
-    }
-
-    #[test]
-    fn a_day_a_store_kept_counts_on_from_what_it_holds() {
-        let mut usage_of_day = DayUsage::default();
-        usage_of_day.add(6, &in_chat("slack", "C1", 999, 9.0));
-        usage_of_day.load(7, &[in_chat("slack", "C1", 100, 0.5), in_chat("slack", "C2", 50, 0.0)]);
-        usage_of_day.add(7, &in_chat("slack", "C1", 10, 0.25));
-        let (all, in_c1) = usage_of_day.used(7, "slack", &chat("C1"));
-        assert_eq!(
-            all,
-            Used {
-                tokens: 160,
-                cost: 0.75
-            }
-        );
-        assert_eq!(
-            in_c1,
-            Used {
-                tokens: 110,
-                cost: 0.75
-            }
-        );
+        assert!(usage.on(8).is_empty());
     }
 
     #[test]
@@ -239,14 +189,14 @@ mod tests {
 
     #[test]
     fn a_limit_is_reached_once_used_up_and_none_never_is() {
-        let used = Used { tokens: 100, cost: 0.5 };
+        let used = [in_chat("slack", "C1", 60, 0.25), in_chat("slack", "C2", 40, 0.25)];
         let tokens = |limit| DailyLimit::new(NonZeroU64::new(limit), None).unwrap();
-        assert!(tokens(100).reached_by(used));
-        assert!(!tokens(101).reached_by(used));
+        assert!(tokens(100).reached_by(used.iter()));
+        assert!(!tokens(101).reached_by(used.iter()));
         let cost = |limit| DailyLimit::new(None, Some(limit)).unwrap();
-        assert!(cost(0.5).reached_by(used));
-        assert!(!cost(0.51).reached_by(used));
-        assert!(!DailyLimit::default().reached_by(used));
+        assert!(cost(0.5).reached_by(used.iter()));
+        assert!(!cost(0.51).reached_by(used.iter()));
+        assert!(!DailyLimit::default().reached_by(used.iter()));
     }
 
     #[test]

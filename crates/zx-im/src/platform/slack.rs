@@ -329,59 +329,12 @@ impl ImChannel for SlackChannel {
         self.upload(to, file).await
     }
 
-    /// `conversations.replies`，逐页读到线程末尾（需要 `channels:history` 或 `groups:history`）：
-    /// Slack 按从旧到新返回线程的根消息与回复（“The earliest messages in the time range are
-    /// returned first”），所以最新的在最后一页。
-    ///
-    /// 只有第一页失败才让调用失败。之后某一页读不出，或线程超过 `MAX_HISTORY_PAGES` 页时，
-    /// 以到那时读到的最新消息结束读取，并报告。
-    async fn thread_history(&self, at: &Destination, limit: usize) -> Result<Vec<Said>, ImError> {
-        let Some(thread) = &at.thread else {
-            return Ok(Vec::new());
-        };
-        let me = self.me().await?;
-        let mut latest = Vec::new();
-        let mut cursor = String::new();
-        for page in 0..MAX_HISTORY_PAGES {
-            // 之后的页立即放弃：等过它的限频可能比调用方等得还久，已读到的页也会随之丢失。
-            let retries = if page == 0 { RATE_LIMIT_RETRIES } else { 0 };
-            let answer = match self.replies_page(at, thread, &cursor, retries).await {
-                Ok(answer) => answer,
-                Err(error) if page == 0 => return Err(error),
-                Err(error) => {
-                    report(
-                        self.config.on_error.as_ref(),
-                        &read_in_part(at, thread, &error.to_string()),
-                    );
-                    return Ok(latest);
-                }
-            };
-            latest.extend(history(&answer, me));
-            // 调用方只要最新的：随着各页读入，较旧的丢掉。
-            let older = latest.len().saturating_sub(limit);
-            latest.drain(..older);
-            match next_cursor(&answer) {
-                Some(next) => cursor = next.to_string(),
-                None => return Ok(latest),
-            }
+    /// 在线程里的读线程（`thread_history`），直接发在频道里的读频道（`channel_history`）。
+    async fn history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
+        match &mention.at.thread {
+            Some(thread) => self.thread_history(mention, thread, limit).await,
+            None => self.channel_history(mention, limit).await,
         }
-        let longer = format!("it has more than {MAX_HISTORY_PAGES} pages of {HISTORY_PAGE_MESSAGES} messages");
-        report(self.config.on_error.as_ref(), &read_in_part(at, thread, &longer));
-        Ok(latest)
-    }
-
-    /// 读到 `mention` 为止的 `conversations.history`（需要 `channels:history` 或
-    /// `groups:history`）：一页，Slack 按最新的在前返回（“The most recent messages in the time
-    /// range are returned first”），除非其中大部分被剔除（例如加入频道的消息），否则包含 `limit`
-    /// 条消息。这个方法把线程留给 `conversations.replies`（“To retrieve a message from a thread,
-    /// check out conversations.replies”）。
-    async fn chat_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
-        let me = self.me().await?;
-        let answer = self.history_page(mention).await?;
-        let mut latest = history(&answer, me);
-        latest.truncate(limit);
-        latest.reverse();
-        Ok(latest)
     }
 
     /// `users.info`（需要 `users:read`）：显示名，没有时用真实姓名。不以用户身份发消息的集成以其
@@ -446,6 +399,66 @@ impl ImChannel for SlackChannel {
 }
 
 impl SlackChannel {
+    /// `conversations.replies`，逐页读到 `mention` 为止（需要 `channels:history` 或 `groups:history`）：
+    /// Slack 按从旧到新返回线程的根消息与回复（“The earliest messages in the time range are
+    /// returned first”），所以最新的在最后一页。
+    ///
+    /// 只有第一页失败才让调用失败。之后某一页读不出，或线程超过 `MAX_HISTORY_PAGES` 页时，
+    /// 以到那时读到的最新消息结束读取，并报告。
+    async fn thread_history(
+        &self,
+        mention: &MessageRef,
+        thread: &ThreadId,
+        limit: usize,
+    ) -> Result<Vec<Said>, ImError> {
+        let me = self.me().await?;
+        let mut latest = Vec::new();
+        let mut cursor = String::new();
+        for page in 0..MAX_HISTORY_PAGES {
+            // 之后的页立即放弃：等过它的限频可能比调用方等得还久，已读到的页也会随之丢失。
+            let retries = if page == 0 { RATE_LIMIT_RETRIES } else { 0 };
+            let answer = match self.replies_page(mention, thread, &cursor, retries).await {
+                Ok(answer) => answer,
+                Err(error) if page == 0 => return Err(error),
+                Err(error) => {
+                    report(
+                        self.config.on_error.as_ref(),
+                        &read_in_part(&mention.at, thread, &error.to_string()),
+                    );
+                    return Ok(latest);
+                }
+            };
+            latest.extend(history(&answer, me));
+            // 调用方只要最新的：随着各页读入，较旧的丢掉。
+            let older = latest.len().saturating_sub(limit);
+            latest.drain(..older);
+            match next_cursor(&answer) {
+                Some(next) => cursor = next.to_string(),
+                None => return Ok(latest),
+            }
+        }
+        let longer = format!("it has more than {MAX_HISTORY_PAGES} pages of {HISTORY_PAGE_MESSAGES} messages");
+        report(
+            self.config.on_error.as_ref(),
+            &read_in_part(&mention.at, thread, &longer),
+        );
+        Ok(latest)
+    }
+
+    /// 读到 `mention` 为止的 `conversations.history`（需要 `channels:history` 或
+    /// `groups:history`）：一页，Slack 按最新的在前返回（“The most recent messages in the time
+    /// range are returned first”），除非其中大部分被剔除（例如加入频道的消息），否则包含 `limit`
+    /// 条消息。这个方法把线程留给 `conversations.replies`（“To retrieve a message from a thread,
+    /// check out conversations.replies”）。
+    async fn channel_history(&self, mention: &MessageRef, limit: usize) -> Result<Vec<Said>, ImError> {
+        let me = self.me().await?;
+        let answer = self.history_page(mention).await?;
+        let mut latest = history(&answer, me);
+        latest.truncate(limit);
+        latest.reverse();
+        Ok(latest)
+    }
+
     /// 把文件的私有 URL `key` 转成 bot token 可以访问的 URL：在 Slack 的文件主机上，或在 `api_base`
     /// 的主机上（例如测试服务器）。其他位置的文件（例如别的应用分享的远程文件）不去获取，直接拒绝：
     /// 它的 URL 不属于 Slack。

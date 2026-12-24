@@ -10,10 +10,20 @@
 //! - `turn`：下一次运行回答什么：人的消息，或者同伴的一条，以及同伴往来的上限
 //! - `commands`：`/cancel`、`/new` 与 `/compact`
 //! - `cards`：审批卡片，从发出到关闭
+//! - `session`：服务期间持有的会话：打开、新建，以及在其中运行
+//! - `reading`：从平台读取、给模型看的内容：之前说过的话、图片与发送人的名字
+//! - `progress`：运行进行中告诉 worker 的内容：它的审批，以及它接着继续的回答
+//! - `outlet`：对话往哪里发消息和报告
+//! - `render`：工作怎样结束，以及取代状态消息的文字
 
 mod cards;
 mod commands;
 mod input;
+mod outlet;
+mod progress;
+mod reading;
+mod render;
+mod session;
 mod turn;
 
 use std::future::Future;
@@ -21,7 +31,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{AcquireError, OwnedSemaphorePermit, TryAcquireError, mpsc};
+use tokio::sync::{AcquireError, OwnedSemaphorePermit, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -30,40 +40,37 @@ use zx_core::transcript::CustomMessage;
 
 use self::cards::Card;
 pub(super) use self::commands::Command;
+pub(super) use self::outlet::Outlet;
+use self::outlet::Status;
+use self::progress::RunUpdate;
+use self::render::{Ending, Finished, ending_of};
+use self::session::Opened;
 use self::turn::Turn;
 use super::admission::{InputBudget, InputPermit};
-use super::outlet::{Finished, Opened, Outlet, Status};
 use super::peers::Asker;
-use super::progress::RunUpdate;
 use super::received::Receipt;
-use super::render::{Ending, ending_of};
 use super::talk::Asked;
-use super::{ServerEvent, SessionKey, Shared};
-use crate::{Addressee, ApprovalId, Choice, ImChannel, ImageRef, MessageRef, SenderKind, UserId};
+use super::{ApprovalRecord, ServerEvent, SessionKey};
+use crate::{ApprovalId, Choice, Received, UserId};
 
-/// 等待 worker 处理的运行更新；为什么很少有更新需要等待，见
-/// [`RunEvents`](super::progress::RunEvents)。
+/// 等待 worker 处理的运行更新；满了时运行等着。
 const UPDATE_CAPACITY: usize = 16;
 
 /// 路由转交给对话的一条消息。
 pub(super) struct Incoming {
-    /// 消息发在哪里，用于确认。
-    pub(super) message: MessageRef,
-    pub(super) sender: UserId,
-    pub(super) sender_kind: SenderKind,
     /// 机器人发的消息中，只有同伴 @ 了本机器人的才算发给它。
-    pub(super) addressee: Addressee,
-    pub(super) text: String,
-    /// 附带的图片，只在机器人回答时才下载。
-    pub(super) images: Vec<ImageRef>,
+    pub(super) message: Received,
+    /// 命令不占份额，所以没有。
     pub(super) permit: Option<InputPermit>,
     /// 它在 backlog 中的位置，处理完之前一直随消息保留。
     pub(super) receipt: Receipt,
 }
 
 pub(super) enum WorkerInput {
-    /// 装箱：一条消息比一次点击大得多。
+    /// 装箱：一条消息比其他输入大得多。
     Message(Box<Incoming>),
+    /// 触发 `source` 在它开出的线程里提出 `prompt`。它不是平台上的消息：不占份额，也不确认。
+    Trigger { source: String, prompt: String },
     Decision {
         user: UserId,
         approval: ApprovalId,
@@ -78,90 +85,39 @@ pub(super) struct Retire {
     pub(super) received: u64,
 }
 
-pub(super) struct WorkerSetup {
-    pub(super) key: SessionKey,
-    pub(super) channel: Arc<dyn ImChannel>,
-    pub(super) shared: Arc<Shared>,
-    pub(super) inbox: mpsc::Receiver<WorkerInput>,
-    pub(super) budget: Arc<InputBudget>,
-    pub(super) retire_to: mpsc::Sender<Retire>,
-    pub(super) stop: CancellationToken,
-}
-
-/// 运行一个对话，直到路由丢弃它的收件箱。
+/// 服务一个对话，直到路由丢弃它的收件箱或服务器停机。
 ///
-/// 停机会取消进行中的运行，其状态消息随即说明这一点（[`Replies::stopped`]）。
-/// 服务器停机后输入不再运行，也不写入会话：worker 把收件箱读到底，所有没处理的消息都留在 backlog
-/// 里，等下次启动。
-pub(super) async fn run(setup: WorkerSetup) {
-    let mut worker = Worker::new(setup);
-    loop {
-        if worker.lifecycle == Lifecycle::Draining && matches!(worker.phase, Phase::Idle { .. }) {
-            break;
-        }
-        tokio::select! {
-            // 先处理更新：在发出它们的运行结束之前，卡片已登记、已关闭，
-            // 运行接着往下做之前的回答也已发出。
-            biased;
-            Some(update) = worker.updated.recv() => worker.update(update).await,
-            () = worker.stop.cancelled(), if !worker.lifecycle.closing() => {
-                worker.lifecycle = Lifecycle::Stopping;
-                // 等待名额的输入不会运行。运行经它的 token 停止，照常结束。
-                worker.stop_waiting();
-            }
-            input = worker.inbox.recv(), if worker.lifecycle.inbox_open() => match input {
-                Some(input) => {
-                    worker.received += 1;
-                    if worker.lifecycle == Lifecycle::Retiring {
-                        worker.lifecycle = Lifecycle::Serving;
-                    }
-                    // 服务器停机期间到达的输入不运行：消息留在 backlog 里，
-                    // 点击会发现它的审批已因停机结束。
-                    if !worker.lifecycle.closing() {
-                        worker.input(input).await;
-                    }
-                }
-                // 路由结束了这个对话，或服务器正在停机。
-                None => worker.lifecycle = Lifecycle::Draining,
-            },
-            // 正在收尾的对话等收件箱关闭，而不是等空闲时间。
-            step = step(&mut worker.phase, worker.out.shared.idle, worker.lifecycle) => match step {
-                Step::Slot(slot, waiting) => worker.slot(slot, waiting).await,
-                Step::Ended(ended, running) => worker.ended(ended, *running).await,
-                Step::Idle => worker.retire().await,
-            },
-        }
+/// 停机后不再开始运行：没处理的消息随 worker 一起丢弃，因而留在 backlog 里等下次启动。
+/// 进行中的运行经它的 token 取消，其状态消息随即说明这一点（[`Replies::stopped`]）。
+pub(super) async fn run(
+    out: Outlet,
+    inbox: mpsc::Receiver<WorkerInput>,
+    budget: InputBudget,
+    retire_to: mpsc::Sender<Retire>,
+) {
+    let (updates, updated) = mpsc::channel(UPDATE_CAPACITY);
+    let mut worker = Worker {
+        out,
+        inbox,
+        budget,
+        left: CancellationToken::new(),
+        received: 0,
+        retire_to,
+        updates,
+        updated,
+        phase: Phase::idle(None),
+        cards: Vec::new(),
+        answering: None,
+        asked: Vec::new(),
+        heard: Vec::new(),
+    };
+    while let Some(input) = worker.next().await {
+        worker.received += 1;
+        worker.input(input).await;
     }
-}
-
-/// 在路由与服务器看来，对话处在生命周期的哪个阶段。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lifecycle {
-    /// 输入照常运行；空闲时间过后释放会话。
-    Serving,
-    /// 空闲，会话已释放并已告知路由；再有输入时恢复服务。
-    Retiring,
-    /// 服务器正在停机：收件箱仍开着，但拒绝输入。
-    Stopping,
-    /// 收件箱已关闭；运行结束后 worker 随即结束。
-    Draining,
-}
-
-impl Lifecycle {
-    /// 输入不运行：服务器正在停机，或路由结束了这个对话。
-    fn closing(self) -> bool {
-        matches!(self, Self::Stopping | Self::Draining)
-    }
-
-    /// 收件箱还可能送来输入。
-    fn inbox_open(self) -> bool {
-        self != Self::Draining
-    }
-
-    /// 不再等待空闲时间。
-    fn ending(self) -> bool {
-        self != Self::Serving
-    }
+    worker.wind_up().await;
+    // 手里剩下的没有处理。
+    worker.left.cancel();
 }
 
 type Slot = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
@@ -172,18 +128,13 @@ enum Phase {
         since: Instant,
         open: Option<Opened>,
     },
-    Waiting(Waiting),
+    /// 在等运行名额。没有提问时，名额只用来打开会话、记下听到的内容。
+    Waiting {
+        /// 保留对话在名额队列中的位置。
+        slot: Slot,
+        open: Option<Opened>,
+    },
     Running(Running),
-}
-
-/// 输入在等运行名额。没有提问时，名额只用来打开会话、记下听到的内容。
-struct Waiting {
-    /// 保留对话在名额队列中的位置。
-    slot: Slot,
-    asked: Vec<Asked>,
-    open: Option<Opened>,
-    /// 提问的那条消息；第一次建会话时读线程读到它为止。
-    mention: Option<MessageRef>,
 }
 
 /// 一次提问或 `/compact` 在自己的任务里运行，占用一个运行名额。
@@ -196,9 +147,6 @@ struct Running {
     after: AfterRun,
     /// 运行回答的是同伴的提问时，提问的同伴：回答要 @ 它。
     asker: Option<Asker>,
-    /// 这次运行不接收、接下来运行的提问，方式由 `after` 决定：同伴的消息，以及 `/cancel` 或 `/new`
-    /// 停止运行之后的提问。
-    asked: Vec<Asked>,
     /// 工作开始的时间，用于这次运行的记录。
     started: Instant,
 }
@@ -231,8 +179,8 @@ impl Phase {
 }
 
 enum Step {
-    /// 等待中的输入拿到了运行名额，或名额已关闭。
-    Slot(Result<OwnedSemaphorePermit, AcquireError>, Waiting),
+    /// 等待中的对话拿到了运行名额，连同它保留的会话。
+    Slot(OwnedSemaphorePermit, Option<Opened>),
     /// 工作结束了：结果如何，或它为什么没有给出结果。装箱：运行持有的比等待名额时多得多。
     Ended(Result<Finished, String>, Box<Running>),
     Idle,
@@ -240,23 +188,20 @@ enum Step {
 
 /// 当前阶段在等什么。这些 future 完成之前一直留在 `phase` 里，
 /// 所以被另一个分支打断的步骤不会丢东西；等待的阶段随后随步骤一起取出，对话处于空闲且没有会话，
-/// 直到该步骤的处理代码设置接下来的阶段。对话的 `lifecycle` 进入结束阶段后，不再等待空闲时间。
-async fn step(phase: &mut Phase, idle: Duration, lifecycle: Lifecycle) -> Step {
+/// 直到该步骤的处理代码设置接下来的阶段。
+async fn step(phase: &mut Phase, idle: Duration) -> Step {
     match phase {
         Phase::Idle { since, .. } => {
             match since.checked_add(idle) {
-                Some(deadline) if !lifecycle.ending() => tokio::time::sleep_until(deadline).await,
-                // 已在结束，或空闲时间长得无法安排：没有要等的。
-                _ => std::future::pending::<()>().await,
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                // 空闲时间长得无法安排：没有要等的。
+                None => std::future::pending::<()>().await,
             }
             Step::Idle
         }
-        Phase::Waiting(waiting) => {
-            let slot = waiting.slot.as_mut().await;
-            let Phase::Waiting(waiting) = phase.take() else {
-                unreachable!("the phase that waited for the slot is still there");
-            };
-            Step::Slot(slot, waiting)
+        Phase::Waiting { slot, open } => {
+            let slot = slot.as_mut().await.expect("the server never closes the run slots");
+            Step::Slot(slot, open.take())
         }
         Phase::Running(running) => {
             let ended = match (&mut running.task).await {
@@ -284,20 +229,23 @@ enum OpenFailure {
 struct Worker {
     out: Outlet,
     inbox: mpsc::Receiver<WorkerInput>,
-    budget: Arc<InputBudget>,
+    budget: InputBudget,
+    /// 收尾之后取消：此后随 worker 丢弃的消息没有处理（[`Receipt`]）。
+    left: CancellationToken,
     /// 从收件箱取出的输入数，用于 [`Retire::received`]。
     received: u64,
     retire_to: mpsc::Sender<Retire>,
-    stop: CancellationToken,
     updates: mpsc::Sender<RunUpdate>,
     updated: mpsc::Receiver<RunUpdate>,
-    lifecycle: Lifecycle,
     phase: Phase,
     cards: Vec<Card>,
     /// 机器人最近接下其消息的人，前提是此后没有别人说话，同伴不算：这个人的下一条消息即使不 @
     /// 也是发给机器人的。
     answering: Option<UserId>,
-    /// 没有回答、也还没写进会话的消息，运行期间由运行代为持有。
+    /// 还没有运行的提问：在等运行名额，或在等进行中的运行结束（同伴的消息，以及 `/cancel` 或 `/new`
+    /// 停止运行之后的提问）。
+    asked: Vec<Asked>,
+    /// 没有回答、也还没写进会话的消息。
     heard: Vec<Heard>,
 }
 
@@ -309,85 +257,76 @@ struct Heard {
 }
 
 impl Worker {
-    fn new(setup: WorkerSetup) -> Self {
-        let WorkerSetup {
-            key,
-            channel,
-            shared,
-            inbox,
-            budget,
-            retire_to,
-            stop,
-        } = setup;
-        let (updates, updated) = mpsc::channel(UPDATE_CAPACITY);
-        Self {
-            out: Outlet {
-                to: key.destination(),
-                key,
-                channel,
-                shared,
-            },
-            inbox,
-            budget,
-            received: 0,
-            retire_to,
-            stop,
-            updates,
-            updated,
-            lifecycle: Lifecycle::Serving,
-            phase: Phase::idle(None),
-            cards: Vec::new(),
-            answering: None,
-            heard: Vec::new(),
+    /// 下一条输入；等它期间处理运行的更新，以及当前阶段等到的事。路由结束了这个对话，或服务器停机时为
+    /// `None`。
+    async fn next(&mut self) -> Option<WorkerInput> {
+        loop {
+            tokio::select! {
+                // 先处理更新：在发出它们的运行结束之前，卡片已登记、已关闭，
+                // 运行接着往下做之前的回答也已发出。
+                biased;
+                Some(update) = self.updated.recv() => self.update(update).await,
+                () = self.out.shared.stop.cancelled() => return None,
+                input = self.inbox.recv() => return input,
+                step = step(&mut self.phase, self.out.shared.config.idle) => match step {
+                    Step::Slot(slot, open) => self.open_and_start(open, slot).await,
+                    Step::Ended(ended, running) => self.ended(ended, *running).await,
+                    Step::Idle => return self.retire().await,
+                },
+            }
         }
     }
 
-    /// 有空闲的运行名额时，运行 `asked` 里的提问；没有提问时只记下听到的内容。
-    /// 打开会话要设置它运行所需的东西，这只有拿到名额才允许。`mention` 是提问的那条消息，
-    /// 第一次建会话时读线程读到它为止。
-    async fn begin(&mut self, open: Option<Opened>, asked: Vec<Asked>, mention: Option<MessageRef>) {
-        match Arc::clone(&self.out.shared.run_slots).try_acquire_owned() {
-            Ok(slot) => self.open_and_start(open, asked, slot, mention.as_ref()).await,
-            Err(TryAcquireError::NoPermits) => {
-                let answers_wait = !asked.is_empty();
-                self.phase = Phase::Waiting(Waiting {
-                    slot: Box::pin(Arc::clone(&self.out.shared.run_slots).acquire_owned()),
-                    asked,
-                    open,
-                    mention,
-                });
-                if answers_wait {
-                    self.out.post(self.out.replies().queued.clone()).await;
+    /// 等进行中的运行结束，并发出它的结束方式；等待名额的输入不再运行。
+    async fn wind_up(&mut self) {
+        while matches!(self.phase, Phase::Running(_)) {
+            tokio::select! {
+                // 理由同 `next`。
+                biased;
+                Some(update) = self.updated.recv() => self.update(update).await,
+                Step::Ended(ended, running) = step(&mut self.phase, self.out.shared.config.idle) => {
+                    self.ended(ended, *running).await;
                 }
             }
-            Err(TryAcquireError::Closed) => self.slots_closed(open),
         }
     }
 
-    /// 除非 `open` 已持有会话，否则打开会话，把听到的内容写进去，再在其中运行 `asked` 里的提问；
+    /// 有空闲的运行名额时，运行等着的提问；没有提问时只记下听到的内容。
+    /// 打开会话要设置它运行所需的东西，这只有拿到名额才允许。停机后不再开始，提问等下次启动。
+    async fn begin(&mut self, open: Option<Opened>) {
+        if self.out.shared.stop.is_cancelled() {
+            self.phase = Phase::idle(open);
+            return;
+        }
+        let slots = Arc::clone(&self.out.shared.run_slots);
+        if let Ok(slot) = Arc::clone(&slots).try_acquire_owned() {
+            return self.open_and_start(open, slot).await;
+        }
+        self.phase = Phase::Waiting {
+            slot: Box::pin(slots.acquire_owned()),
+            open,
+        };
+        if !self.asked.is_empty() {
+            self.out.post(self.out.replies().queued.clone()).await;
+        }
+    }
+
+    /// 除非 `open` 已持有会话，否则打开会话，把听到的内容写进去，再在其中运行等着的提问；
     /// 没有提问，或当天用量已用完时，名额只用于记录，随即释放。
-    async fn open_and_start(
-        &mut self,
-        open: Option<Opened>,
-        asked: Vec<Asked>,
-        slot: OwnedSemaphorePermit,
-        mention: Option<&MessageRef>,
-    ) {
+    async fn open_and_start(&mut self, open: Option<Opened>, slot: OwnedSemaphorePermit) {
         // 当天用量用完后，提问被丢弃，与 `/cancel` 之后一样；听到的内容仍会写入。
-        let asked = if !asked.is_empty() && self.out.daily_limit_refuses().await {
+        if !self.asked.is_empty() && self.out.daily_limit_refuses().await {
+            self.asked.clear();
             if self.heard.is_empty() {
                 self.phase = Phase::idle(open);
                 return;
             }
-            Vec::new()
-        } else {
-            asked
-        };
-        let open = match self.opened(open, mention).await {
+        }
+        let open = match self.opened(open).await {
             Ok(open) => open,
             Err(OpenFailure::Stopped) => return,
             // 没有人提问，所以只告诉运维人员。
-            Err(OpenFailure::Failed(error)) if asked.is_empty() => {
+            Err(OpenFailure::Failed(error)) if self.asked.is_empty() => {
                 self.out.failed(format!(
                     "cannot open the session; {} message(s) not recorded: {error}",
                     self.heard.len()
@@ -395,39 +334,44 @@ impl Worker {
                 self.heard.clear();
                 return;
             }
-            Err(OpenFailure::Failed(error)) => return self.out.cannot_open(&error).await,
+            Err(OpenFailure::Failed(error)) => {
+                self.asked.clear();
+                return self.out.cannot_open(&error).await;
+            }
         };
-        let Some(Turn { prompt, asker, later }) = Turn::next(&self.out, &open.session, asked).await else {
+        let Some(Turn { prompt, asker }) = Turn::next(&self.out, &open.session, &mut self.asked).await else {
             self.phase = Phase::idle(Some(open));
             return;
         };
-        let run = self.out.run(&open.session, prompt, &self.updates, self.stop.clone());
-        self.start(open, slot, run, asker, later).await;
+        let run = self.out.run(&open.session, prompt, &self.updates);
+        self.start(open, slot, run, asker).await;
     }
 
     /// 写入了听到的内容的对话会话；若 `open` 仍持有它则不重新打开。打开要等多久，取决于它等的东西：
     /// 平台的调用（每次都有上限）与会话的设置。
-    async fn opened(&mut self, open: Option<Opened>, mention: Option<&MessageRef>) -> Result<Opened, OpenFailure> {
+    async fn opened(&mut self, open: Option<Opened>) -> Result<Opened, OpenFailure> {
         let open = match open.filter(Opened::still_open) {
             Some(open) => open,
-            None => tokio::select! {
-                () = self.stop.cancelled() => return Err(OpenFailure::Stopped),
-                opened = self.out.open(mention) => opened.map_err(OpenFailure::Failed)?,
-            },
+            None => {
+                let mention = self.asked.first().and_then(|asked| asked.message.clone());
+                tokio::select! {
+                    () = self.out.shared.stop.cancelled() => return Err(OpenFailure::Stopped),
+                    opened = self.out.open(mention.as_ref()) => opened.map_err(OpenFailure::Failed)?,
+                }
+            }
         };
         self.record_in(&open.session).await;
         Ok(open)
     }
 
     /// 发出工作已开始的消息，然后在单独的任务里做 `work`（一次提问的运行或 `/compact`），
-    /// 该任务持有会话与运行名额直到结束。`asker` 是在等它的回答的同伴，`asked` 在它之后运行。
+    /// 该任务持有会话与运行名额直到结束。`asker` 是在等它的回答的同伴。
     async fn start(
         &mut self,
         open: Opened,
         slot: OwnedSemaphorePermit,
         work: impl Future<Output = Result<Finished, SessionError>> + Send + 'static,
         asker: Option<Asker>,
-        asked: Vec<Asked>,
     ) {
         let status = self.out.post_status().await;
         self.phase = Phase::Running(Running {
@@ -437,14 +381,35 @@ impl Worker {
             open,
             after: AfterRun::Continue,
             asker,
-            asked,
             started: Instant::now(),
         });
     }
 
     async fn update(&mut self, update: RunUpdate) {
         match update {
-            RunUpdate::Approval(update) => self.approval(update).await,
+            RunUpdate::ApprovalRequested { id, card } => self.post_card(id, card).await,
+            RunUpdate::ApprovalResolved {
+                id,
+                tool_call_id,
+                tool,
+                result,
+                ended_ms,
+            } => {
+                let (approval_id, user) = match id {
+                    Some(id) => self.close_card(&id, result).await,
+                    // 没有询问任何人。
+                    None => (None, None),
+                };
+                self.out.shared.sink.emit(&ServerEvent::Approval(ApprovalRecord {
+                    key: self.out.key.clone(),
+                    tool_call_id,
+                    tool,
+                    approval_id,
+                    user,
+                    result,
+                    ended_ms,
+                }));
+            }
             RunUpdate::Answered(answer) => self.answered(answer).await,
         }
     }
@@ -461,26 +426,9 @@ impl Worker {
         running.status = self.out.post_status().await;
     }
 
-    /// `waiting` 拿到运行名额后接着处理它保存的内容：运行提问，或记下听到的内容。
-    async fn slot(&mut self, slot: Result<OwnedSemaphorePermit, AcquireError>, waiting: Waiting) {
-        let Waiting {
-            asked, open, mention, ..
-        } = waiting;
-        match slot {
-            Ok(slot) => self.open_and_start(open, asked, slot, mention.as_ref()).await,
-            Err(_) => self.slots_closed(open),
-        }
-    }
-
-    /// 服务器从不关闭运行名额；万一关闭，提问会被丢弃，并告知运维人员。
-    fn slots_closed(&mut self, open: Option<Opened>) {
-        self.phase = Phase::idle(open);
-        self.out.failed("the run slots are closed".into());
-    }
-
     /// 发出 `running` 所做工作的回答，先把期间听到的内容写入，再运行运行结束时的提问。
     /// 工作先交出名额，让下一次运行像其他运行一样排队。`/new` 之后这些输入在新会话里运行，`/cancel`
-    /// 之后被丢弃；服务器停机时它们与听到的内容一起留在 backlog 里。
+    /// 之后被丢弃；服务器停机时它们留在 backlog 里。
     async fn ended(&mut self, ended: Result<Finished, String>, running: Running) {
         let Running {
             slot,
@@ -488,7 +436,6 @@ impl Worker {
             open,
             after,
             asker,
-            asked,
             started,
             ..
         } = running;
@@ -501,7 +448,7 @@ impl Worker {
             self.out.shared.sink.emit(&ServerEvent::Ran(record));
         }
         let cancelled = matches!(&ended, Ok(finished) if finished.cancelled());
-        let ending = if cancelled && self.lifecycle.closing() {
+        let ending = if cancelled && self.out.shared.stop.is_cancelled() {
             // 停机经 token 取消运行。停机前刚发的 `/cancel` 也以同样方式结束，得到同样的说明。
             Ending::Notice(self.out.replies().stopped.clone())
         } else {
@@ -511,88 +458,54 @@ impl Worker {
         self.out
             .end(ending, status, asker.as_ref().map(|asker| &asker.user))
             .await;
-        let (open, leftover) = self.leftover(open);
-        if self.lifecycle.closing() {
-            // 正在停机的服务器不再写入：没写入的提问或听到的内容留在 backlog 里，等下次启动。
-            self.phase = Phase::idle(open);
-            return;
-        }
-        let (open, leftover) = match after {
-            AfterRun::Continue => (open, leftover),
-            AfterRun::Renew => (self.out.start_over(open, &self.stop).await, leftover),
+        let mut leftover = open.leftover();
+        // 会话在对话不知情时被关闭（会话无法再写入记录时会自行关闭）：放掉它，重新打开后再回答。
+        let open = if open.still_open() {
+            Some(open)
+        } else {
+            self.let_go(open);
+            None
+        };
+        let open = match after {
+            AfterRun::Continue => open,
+            AfterRun::Renew => self.out.start_over(open).await,
             AfterRun::Cancel => {
                 // 取消到达之前运行已经自行结束，所以它的回答不说明取消做了什么。
                 if !cancelled {
                     self.out.answer_cancel(leftover.len()).await;
                 }
                 // 丢弃它们即归还它们占用的预算份额。
-                (open, Vec::new())
+                leftover.clear();
+                open
             }
         };
         // 运行不接收的提问，在它留下的内容之后运行。
-        let asked: Vec<Asked> = leftover.into_iter().chain(asked).collect();
-        if asked.is_empty() {
+        self.asked.splice(0..0, leftover);
+        if self.asked.is_empty() {
             self.phase = Phase::idle(open);
             self.record_heard().await;
         } else {
             // 为运行打开会话时，先写入听到的内容。
-            self.begin(open, asked, None).await;
+            self.begin(open).await;
         }
     }
 
-    /// 运行最后一次查看队列之后的提问，以及对话保留的会话：`open`；
-    /// 若会话在对话不知情时被关闭（会话无法再写入记录时会自行关闭），则为空，随后放掉它。
-    /// 已关闭的会话排队的消息已经确认过，所以收回来，在重新打开的会话里回答。
-    fn leftover(&self, open: Opened) -> (Option<Opened>, Vec<Asked>) {
-        match open.leftover() {
-            Ok(asked) => (Some(open), asked),
-            Err(SessionError::Closed) => {
-                let asked = open.taken_back();
-                self.let_go(open);
-                (None, asked)
-            }
-            Err(error) => {
-                self.out.failed(format!("cannot take the queued input: {error}"));
-                (Some(open), Vec::new())
-            }
+    /// 释放会话并告知路由，再等它的回答：它结束了这个对话（或在停机）时为 `None`；有消息正在路上时，
+    /// 是那条消息，对话接着服务。
+    async fn retire(&mut self) -> Option<WorkerInput> {
+        if let Phase::Idle { open: Some(open), .. } = self.phase.take() {
+            self.let_go(open);
         }
-    }
-
-    /// 从 Waiting 转为 Idle，保留会话：返回等待中的提问，对话不在等待时为空。
-    fn stop_waiting(&mut self) -> Vec<Asked> {
-        match self.phase.take() {
-            Phase::Waiting(waiting) => {
-                self.phase = Phase::idle(waiting.open);
-                waiting.asked
-            }
-            other => {
-                self.phase = other;
-                Vec::new()
-            }
-        }
-    }
-
-    /// 释放会话并告知路由；除非有消息正在路上，路由会结束这个对话：对话退场，
-    /// 若路由已不再读取则停机。
-    async fn retire(&mut self) {
-        self.release();
         let retire = Retire {
             key: self.out.key.clone(),
             received: self.received,
         };
-        self.lifecycle = match self.retire_to.send(retire).await {
-            Ok(()) => Lifecycle::Retiring,
-            // 路由不再读取：服务器正在停机。
-            Err(_) => Lifecycle::Stopping,
-        };
-    }
-
-    /// 放掉空闲对话持有的会话（空闲时间已过或会话已关闭），并告知运维人员：下一条消息会再次打开它。
-    fn release(&mut self) {
-        if let Phase::Idle { open, .. } = &mut self.phase
-            && let Some(opened) = open.take()
-        {
-            self.let_go(opened);
+        // 路由不再读取时服务器正在停机：收件箱随即关闭。
+        self.retire_to.send(retire).await.ok();
+        tokio::select! {
+            biased;
+            () = self.out.shared.stop.cancelled() => None,
+            input = self.inbox.recv() => input,
         }
     }
 

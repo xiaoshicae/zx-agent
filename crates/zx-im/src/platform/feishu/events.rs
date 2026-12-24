@@ -9,7 +9,7 @@ use super::connection::PREFIX;
 use crate::platform::report;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImError, ImageRef, Inbound,
-    MessageId, SenderKind, ThreadId, UserId,
+    MessageId, Received, SenderKind, ThreadId, UserId,
 };
 
 impl FeishuChannel {
@@ -29,13 +29,10 @@ impl FeishuChannel {
         match value["header"]["event_type"].as_str() {
             Some("im.message.receive_v1") => match message(&value["event"]) {
                 Some(said) => {
-                    if let Inbound::Message {
-                        chat_kind: ChatKind::Direct,
-                        at,
-                        ..
-                    } = &said
+                    if let Inbound::Message(message) = &said
+                        && message.chat_kind == ChatKind::Direct
                     {
-                        lock(&self.direct).insert(at.chat.0.clone());
+                        lock(&self.direct).insert(message.at.chat.0.clone());
                     }
                     vec![said]
                 }
@@ -82,7 +79,7 @@ fn message(event: &Value) -> Option<Inbound> {
         return None;
     }
     let (text, images) = text_and_images(kind, message["content"].as_str()?, mentions)?;
-    Some(Inbound::Message {
+    Some(Inbound::Message(Received {
         id: MessageId(message["message_id"].as_str()?.into()),
         at: Destination {
             chat: ChatId(message["chat_id"].as_str()?.into()),
@@ -95,7 +92,7 @@ fn message(event: &Value) -> Option<Inbound> {
         sender_kind: SenderKind::Person,
         text,
         images,
-    })
+    }))
 }
 
 /// 类型为 `kind`（文本、图片或富文本 `post`）、内容为 `content` 的消息中的文本与图片；`content`

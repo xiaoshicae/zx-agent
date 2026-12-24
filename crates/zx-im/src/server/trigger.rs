@@ -14,7 +14,7 @@ pub struct Trigger {
     /// `chat` 所在的平台，
     /// 按其通道给自己起的名字（[`ImChannel::platform`](crate::ImChannel::platform)）。
     pub platform: String,
-    /// 服务端所服务的一个频道或群（[`ServerConfig::served_chats`](crate::ServerConfig::served_chats)）。
+    /// 服务端所服务的一个频道或群（[`ServerConfig::access`](crate::ServerConfig::access)）。
     pub chat: ChatId,
     /// 开出线程的那条消息写什么，例如 `Hourly check`。
     pub title: String,

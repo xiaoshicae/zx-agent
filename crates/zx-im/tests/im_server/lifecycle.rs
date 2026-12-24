@@ -287,7 +287,7 @@ async fn a_session_that_cannot_be_opened_is_reported_and_tried_again() {
     h.posted(&thread("m1"), refused.clone()).await;
     match h.event().await {
         ServerEvent::Failed { key: Some(key), error } => {
-            assert_eq!(key.thread, Some(ThreadId("m1".into())));
+            assert_eq!(key.at.thread, Some(ThreadId("m1".into())));
             assert!(error.contains("disk full"), "{error}");
         }
         other => panic!("expected a failure, got {other:?}"),
@@ -296,6 +296,30 @@ async fn a_session_that_cannot_be_opened_is_reported_and_tried_again() {
     h.posted(&thread("m1"), refused).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
+}
+
+#[test]
+fn a_server_is_not_made_with_an_idle_time_of_zero() {
+    let config = ServerConfig {
+        idle: Duration::ZERO,
+        ..Setup::default().config
+    };
+    assert_eq!(refused_config(config), "the idle time must be greater than zero");
+}
+
+#[test]
+fn a_server_is_not_made_with_a_limit_too_large_to_count() {
+    let limits: [fn(&mut ServerConfig) -> &mut NonZeroUsize; 3] = [
+        |config| &mut config.max_running,
+        |config| &mut config.max_pending_messages,
+        |config| &mut config.max_pending_bytes,
+    ];
+    for limit in limits {
+        let mut config = Setup::default().config;
+        *limit(&mut config) = NonZeroUsize::MAX;
+        let error = refused_config(config);
+        assert!(error.contains("must each be at most"), "{error}");
+    }
 }
 
 #[tokio::test]
@@ -318,6 +342,7 @@ async fn two_channels_with_one_name_are_a_configuration_error() {
             chat: Vec::new(),
             names: HashMap::new(),
             images: HashMap::new(),
+            platform_gate: None,
         })
     };
     let h = start(Setup::default());
@@ -411,4 +436,26 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
     assert_eq!(h.requests()[1].last().map(String::as_str), Some("user:meanwhile"));
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_while_the_status_is_posted_cancels_the_run_and_leaves_nothing_pending() {
+    let gate = Gate::new();
+    let h = start(Setup {
+        steps: vec![FauxStep::Hang],
+        platform_gate: Some(gate.clone()),
+        ..Setup::default()
+    });
+    h.say("m1", None, "which branch?").await;
+    gate.entered.notified().await;
+    h.cancel.cancel();
+    gate.release.cancel();
+    let (backlog, stopped) = (h.backlog.clone(), h.replies.stopped.clone());
+    let (sent, _) = h.stop_and_take().await;
+    let told = sent
+        .iter()
+        .any(|sent| matches!(sent, Sent::Update { message: Replacement::Text(text), .. } if *text == stopped));
+    assert!(told, "{sent:?}");
+    // 对话已被告知重发，所以这条消息不再待处理。
+    assert!(pending(&backlog).await.is_empty(), "{:?}", pending(&backlog).await);
 }

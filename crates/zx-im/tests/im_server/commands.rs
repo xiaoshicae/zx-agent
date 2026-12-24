@@ -426,3 +426,48 @@ async fn cancel_drops_what_was_steered_into_the_run_it_cancels() {
         "no run for the steering the cancelled run did not take in: {sent:?}"
     );
 }
+
+#[tokio::test]
+async fn a_question_after_new_waits_for_the_next_start_when_the_server_stops() {
+    let gate = Gate::disarmed();
+    let release = CancellationToken::new();
+    let mut h = start(Setup {
+        steps: vec![echo_call()],
+        updates: Updates::Held(release.clone()),
+        platform_gate: Some(gate.clone()),
+        ..Setup::default()
+    });
+    h.say_directly("d1", "run echo").await;
+    h.posted(&direct(), text(&h.replies.working)).await;
+    let (id, card) = h.card(&direct()).await;
+    h.say_directly("d2", "/new").await;
+    let closed = Replacement::ApprovalResolved {
+        card: echo_card(),
+        id,
+        user: None,
+        result: ApprovalResult::Cancelled,
+    };
+    h.updated(&card, closed).await;
+    h.say_directly("d3", "which branch?").await;
+    // 路由拒绝了这一条，说明前一条已在对话的收件箱里。
+    h.say_in("C2", "m1", None, "hello").await;
+    let elsewhere = Destination {
+        chat: ChatId("C2".into()),
+        thread: Some(ThreadId("m1".into())),
+    };
+    h.posted(&elsewhere, text(&h.replies.unauthorized)).await;
+    gate.arm();
+    release.cancel();
+    h.acknowledged(&direct(), "d3").await;
+    // 新会话已建好，worker 正在说明这一点：这时停机。
+    gate.entered.notified().await;
+    h.cancel.cancel();
+    gate.release.cancel();
+    let (backlog, working) = (h.backlog.clone(), h.replies.working.clone());
+    let (sent, _) = h.stop_and_take().await;
+    let started = sent
+        .iter()
+        .any(|sent| matches!(sent, Sent::Post { message: Post::Text(posted), .. } if *posted == working));
+    assert!(!started, "work started after the stop: {sent:?}");
+    assert_eq!(pending(&backlog).await, ["d3"]);
+}

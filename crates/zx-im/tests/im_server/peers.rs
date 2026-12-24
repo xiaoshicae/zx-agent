@@ -52,8 +52,8 @@ impl Harness {
     /// 机器人 `sender` 在线程 m1 里写给 `addressee`。
     async fn bot_says(&self, sender: &str, id: &str, addressee: Addressee, text: &str) {
         let mut message = group_message(CHAT, id, Some("m1"), sender, addressee, text);
-        if let Inbound::Message { sender_kind, .. } = &mut message {
-            *sender_kind = SenderKind::Bot;
+        if let Inbound::Message(message) = &mut message {
+            message.sender_kind = SenderKind::Bot;
         }
         self.inject.send(message).await.unwrap();
     }
@@ -447,18 +447,58 @@ async fn peers_where_the_channel_talks_to_no_bots_are_a_configuration_error() {
     }
 }
 
-#[tokio::test]
-async fn a_server_is_not_made_with_a_peer_given_twice() {
-    let agent = start(Setup::default()).agent.clone();
+#[test]
+fn a_server_is_not_made_with_a_peer_given_twice() {
     let config = ServerConfig {
         peers: vec![reviewer(), reviewer()],
         ..Setup::default().config
     };
-    let Err(error) = Server::new(config, agent, Arc::new(NullServerSink)) else {
-        panic!("a server was made with a peer given twice");
-    };
-    assert!(
-        matches!(&error, ImError::Config(text) if text == "more than one peer on fake has the user \"U-reviewer\""),
-        "{error:?}"
+    assert_eq!(
+        refused_config(config),
+        "more than one peer on fake has the user \"U-reviewer\""
     );
+}
+
+/// 记下用量之前在关口处等待的用量存储。
+struct SlowUsage(Arc<Gate>);
+
+#[async_trait]
+impl UsageStore for SlowUsage {
+    async fn day(&self, _day: u64) -> Result<Vec<ChatUsage>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn add(&self, _day: u64, _used: &ChatUsage) -> Result<(), String> {
+        self.0.pass().await;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_stop_while_a_run_is_being_ended_starts_no_other_run() {
+    let gate = Gate::new();
+    let mut setup = with_reviewer(vec![echo_call(), FauxStep::text("first"), FauxStep::text("second")]);
+    setup.config.usage_store = Some(Arc::new(SlowUsage(gate.clone())));
+    let mut h = start(setup);
+    h.say("m1", None, "run echo").await;
+    h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let (id, _) = h.card(&thread("m1")).await;
+    // 等这次运行结束再单独回答。
+    h.reviewer_says("m2", "which branch?").await;
+    h.acknowledged(&thread("m1"), "m2").await;
+    h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
+    // 运行已结束，worker 正在记它的用量：这时停机。
+    gate.entered.notified().await;
+    h.cancel.cancel();
+    gate.release.cancel();
+    let (backlog, working) = (h.backlog.clone(), h.replies.working.clone());
+    let provider = Arc::clone(&h.sessions);
+    let (sent, _) = h.stop_and_take().await;
+    let started: Vec<_> = sent
+        .iter()
+        .filter(|sent| matches!(sent, Sent::Post { message: Post::Text(posted), .. } if *posted == working))
+        .collect();
+    assert_eq!(pending(&backlog).await, ["m2"], "the question waits for the next start");
+    assert!(started.is_empty(), "work started after the stop: {sent:?}");
+    assert_eq!(provider.provider.requests().len(), 2);
 }

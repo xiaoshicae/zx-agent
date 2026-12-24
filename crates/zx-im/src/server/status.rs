@@ -5,13 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
 use zx_util::fs::create_private_dir;
 
-use super::{SessionKey, Shared};
-use crate::files::{RECORD, blocking, read_record, record_paths, remove_record, segment, write_record};
-use crate::{ChatId, Destination, ImChannel, MessageId, MessageRef, Replacement, ThreadId};
+use super::{Channels, SessionKey, Shared};
+use crate::files::{RECORD, blocking, message_name, read_record, record_paths, remove_record, write_record};
+use crate::{MessageRef, Replacement};
 
 /// [`blocking`] 在其错误中所用的名称。
 const FILES: &str = "status files";
@@ -25,14 +23,14 @@ const FILES: &str = "status files";
 /// [`Replies::interrupted`](super::Replies::interrupted)。
 #[async_trait]
 pub trait StatusStore: Send + Sync {
-    /// 保存 `status`，它是在 `key` 的一次运行开始时发出的。
-    async fn insert(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String>;
+    /// 保存 `status`，它是一次运行开始时在 `platform` 上发出的。
+    async fn insert(&self, platform: &str, status: &MessageRef) -> Result<(), String>;
 
     /// 忘掉 `status`。忘掉没有保存的状态也算成功。
-    async fn remove(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String>;
+    async fn remove(&self, platform: &str, status: &MessageRef) -> Result<(), String>;
 
-    /// 保存的状态。服务端只调用一次，在接收任何内容之前。
-    async fn list(&self) -> Result<Vec<(SessionKey, MessageRef)>, String>;
+    /// 保存的状态，各连同它的平台。服务端只调用一次，在接收任何内容之前。
+    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String>;
 }
 
 /// 在一个目录中每个状态一个 JSON 文件的 [`StatusStore`]。
@@ -50,101 +48,37 @@ impl StatusFiles {
         Ok(Self { dir: dir.to_path_buf() })
     }
 
-    /// `<platform>.<conversation>.<message>.json`，每部分都经过编码（[`segment`]），因而永远不含
-    /// `.`。
-    fn path(&self, key: &SessionKey, status: &MessageRef) -> PathBuf {
-        self.dir.join(format!(
-            "{}.{}.{}.{RECORD}",
-            segment(&key.platform),
-            segment(&status.at.chat.0),
-            segment(&status.id.0)
-        ))
+    fn path(&self, platform: &str, status: &MessageRef) -> PathBuf {
+        let name = message_name(platform, &status.at.chat, &status.id);
+        self.dir.join(format!("{name}.{RECORD}"))
     }
 }
 
 #[async_trait]
 impl StatusStore for StatusFiles {
-    async fn insert(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String> {
-        let path = self.path(key, status);
-        let record = Record::new(key, status);
+    async fn insert(&self, platform: &str, status: &MessageRef) -> Result<(), String> {
+        let path = self.path(platform, status);
+        let record = (platform.to_string(), status.clone());
         blocking(FILES, move || write_record(&path, &record)).await
     }
 
-    async fn remove(&self, key: &SessionKey, status: &MessageRef) -> Result<(), String> {
-        let path = self.path(key, status);
+    async fn remove(&self, platform: &str, status: &MessageRef) -> Result<(), String> {
+        let path = self.path(platform, status);
         blocking(FILES, move || remove_record(&path)).await
     }
 
-    async fn list(&self) -> Result<Vec<(SessionKey, MessageRef)>, String> {
+    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String> {
         let dir = self.dir.clone();
-        blocking(FILES, move || read_records(&dir)).await
-    }
-}
-
-/// `dir` 中的记录，按名字排序。
-fn read_records(dir: &Path) -> Result<Vec<(SessionKey, MessageRef)>, String> {
-    let paths = record_paths(dir)?;
-    let mut kept = Vec::with_capacity(paths.len());
-    for path in paths {
-        let record: Record = read_record(&path, "status")?;
-        kept.push(record.into_parts());
-    }
-    Ok(kept)
-}
-
-/// 保存的一个状态，按存储的形式。
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Record {
-    platform: String,
-    chat: String,
-    /// 私聊为 `None`。
-    thread: Option<String>,
-    status: StoredStatus,
-}
-
-/// 按存储形式的状态消息：发在哪里，以及它的 ID。
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct StoredStatus {
-    chat: String,
-    thread: Option<String>,
-    id: String,
-}
-
-impl Record {
-    fn new(key: &SessionKey, status: &MessageRef) -> Self {
-        Self {
-            platform: key.platform.clone(),
-            chat: key.chat.0.clone(),
-            thread: key.thread.as_ref().map(|thread| thread.0.clone()),
-            status: StoredStatus {
-                chat: status.at.chat.0.clone(),
-                thread: status.at.thread.as_ref().map(|thread| thread.0.clone()),
-                id: status.id.0.clone(),
-            },
-        }
-    }
-
-    fn into_parts(self) -> (SessionKey, MessageRef) {
-        let key = SessionKey {
-            platform: self.platform,
-            chat: ChatId(self.chat),
-            thread: self.thread.map(ThreadId),
-        };
-        let status = MessageRef {
-            at: Destination {
-                chat: ChatId(self.status.chat),
-                thread: self.status.thread.map(ThreadId),
-            },
-            id: MessageId(self.status.id),
-        };
-        (key, status)
+        blocking(FILES, move || {
+            let paths = record_paths(&dir)?;
+            paths.iter().map(|path| read_record(path, "status")).collect()
+        })
+        .await
     }
 }
 
 /// 早先进程留下的状态；没有东西保存状态或读不出时为空，后者会报告。
-pub(super) async fn left_behind(shared: &Shared) -> Vec<(SessionKey, MessageRef)> {
+pub(super) async fn left_behind(shared: &Shared) -> Vec<(String, MessageRef)> {
     let Some(statuses) = shared.statuses() else {
         return Vec::new();
     };
@@ -158,20 +92,19 @@ pub(super) async fn left_behind(shared: &Shared) -> Vec<(SessionKey, MessageRef)
 ///
 /// 每个只试一次，这样平台不再允许机器人编辑的消息不会在每次启动时都去试。停机时放弃剩下的，
 /// 它们仍保存着。
-pub(super) async fn replace_left_behind(
-    left: Vec<(SessionKey, MessageRef)>,
-    channels: Vec<Arc<dyn ImChannel>>,
-    shared: Arc<Shared>,
-    stop: CancellationToken,
-) {
-    let text = Replacement::Text(shared.replies.interrupted.clone());
-    for (key, status) in left {
-        match channels.iter().find(|channel| channel.platform() == key.platform) {
+pub(super) async fn replace_left_behind(left: Vec<(String, MessageRef)>, channels: Channels, shared: Arc<Shared>) {
+    let text = Replacement::Text(shared.config.replies.interrupted.clone());
+    for (platform, status) in left {
+        let key = SessionKey {
+            platform,
+            at: status.at.clone(),
+        };
+        match channels.get(&key.platform) {
             Some(channel) => {
                 let act = format!("replace status {} that an earlier process left", status.id);
                 tokio::select! {
                     biased;
-                    () = stop.cancelled() => return,
+                    () = shared.stop.cancelled() => return,
                     _ = shared.bounded(Some(&key), &act, channel.update(&status, &text)) => {}
                 }
             }
@@ -191,18 +124,15 @@ pub(super) async fn replace_left_behind(
 mod tests {
     use super::*;
     use crate::test_support::names;
+    use crate::{ChatId, Destination, MessageId, ThreadId};
 
-    fn key(platform: &str, chat: &str, thread: &str) -> SessionKey {
-        SessionKey {
-            platform: platform.into(),
-            chat: ChatId(chat.into()),
-            thread: Some(ThreadId(thread.into())),
-        }
-    }
-
-    fn status(key: &SessionKey, id: &str) -> MessageRef {
+    /// 聊天 `chat` 的线程 `thread` 里 ID 为 `id` 的状态。
+    fn status(chat: &str, thread: &str, id: &str) -> MessageRef {
         MessageRef {
-            at: key.destination(),
+            at: Destination {
+                chat: ChatId(chat.into()),
+                thread: Some(ThreadId(thread.into())),
+            },
             id: MessageId(id.into()),
         }
     }
@@ -211,14 +141,13 @@ mod tests {
     async fn a_kept_status_is_listed_until_it_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let key = key("slack", "C1", "1700000000.000100");
-        let posted = status(&key, "1700000000.000200");
-        store.insert(&key, &posted).await.unwrap();
-        assert_eq!(store.list().await.unwrap(), [(key.clone(), posted.clone())]);
-        store.remove(&key, &posted).await.unwrap();
+        let posted = status("C1", "1700000000.000100", "1700000000.000200");
+        store.insert("slack", &posted).await.unwrap();
+        assert_eq!(store.list().await.unwrap(), [("slack".to_string(), posted.clone())]);
+        store.remove("slack", &posted).await.unwrap();
         assert!(store.list().await.unwrap().is_empty());
         // 再删除一次不改变任何东西。
-        store.remove(&key, &posted).await.unwrap();
+        store.remove("slack", &posted).await.unwrap();
         assert!(names(dir.path()).is_empty());
     }
 
@@ -226,39 +155,27 @@ mod tests {
     async fn a_record_is_one_json_file_named_after_its_message() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let key = key("slack", "C1", "1700000000.000100");
-        let posted = MessageRef {
-            at: Destination {
-                chat: ChatId("C1".into()),
-                thread: None,
-            },
-            id: MessageId("1700000000.000200".into()),
-        };
-        store.insert(&key, &posted).await.unwrap();
+        let posted = status("C1", "1700000000.000100", "1700000000.000200");
+        store.insert("slack", &posted).await.unwrap();
         let name = "slack.C1.1700000000%2E000200.json";
         assert_eq!(names(dir.path()), [name]);
         let record: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join(name)).unwrap()).unwrap();
         assert_eq!(
             record,
-            serde_json::json!({
-                "platform": "slack",
-                "chat": "C1",
-                "thread": "1700000000.000100",
-                "status": {"chat": "C1", "thread": null, "id": "1700000000.000200"},
-            })
+            serde_json::json!([
+                "slack",
+                {"at": {"chat": "C1", "thread": "1700000000.000100"}, "id": "1700000000.000200"},
+            ])
         );
-        assert_eq!(store.list().await.unwrap(), [(key, posted)]);
     }
 
     #[tokio::test]
     async fn ids_cannot_leave_the_directory_or_collide() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let odd = key("..", "a/b.c", "t");
-        let plain = key("a", "b", "t");
-        store.insert(&odd, &status(&odd, "../x")).await.unwrap();
-        store.insert(&plain, &status(&plain, "c.x")).await.unwrap();
+        store.insert("..", &status("a/b.c", "t", "../x")).await.unwrap();
+        store.insert("a", &status("b", "t", "c.x")).await.unwrap();
         assert_eq!(
             names(dir.path()),
             ["%2E%2E.a%2Fb%2Ec.%2E%2E%2Fx.json", "a.b.c%2Ex.json"]
@@ -270,7 +187,7 @@ mod tests {
     async fn a_write_cut_short_is_passed_over() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        std::fs::write(dir.path().join("slack.C1.m1.partial"), "{\"platform\":").unwrap();
+        std::fs::write(dir.path().join("slack.C1.m1.partial"), r#"["slack","#).unwrap();
         assert!(store.list().await.unwrap().is_empty());
     }
 
@@ -278,7 +195,7 @@ mod tests {
     async fn a_broken_record_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        std::fs::write(dir.path().join("slack.C1.m2.json"), "{\"platform\":").unwrap();
+        std::fs::write(dir.path().join("slack.C1.m2.json"), r#"["slack","#).unwrap();
         let error = store.list().await.unwrap_err();
         assert!(error.contains("slack.C1.m2.json is not a status record"), "{error}");
     }
@@ -290,8 +207,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        let key = key("slack", "C1", "t");
-        store.insert(&key, &status(&key, "m")).await.unwrap();
+        store.insert("slack", &status("C1", "t", "m")).await.unwrap();
         let mode = std::fs::metadata(dir.path().join("slack.C1.m.json"))
             .unwrap()
             .permissions()
@@ -305,14 +221,8 @@ mod tests {
         let running = dir.path().join("running");
         let store = StatusFiles::open(&running).unwrap();
         std::fs::remove_dir(&running).unwrap();
-        let key = key("slack", "C1", "t");
-        assert!(
-            store
-                .insert(&key, &status(&key, "m"))
-                .await
-                .unwrap_err()
-                .contains("cannot write")
-        );
+        let error = store.insert("slack", &status("C1", "t", "m")).await.unwrap_err();
+        assert!(error.contains("cannot write"), "{error}");
         assert!(store.list().await.unwrap_err().contains("cannot read"));
     }
 }

@@ -59,10 +59,10 @@ pub(super) fn failed(error: &str) {
 fn place(key: &SessionKey) -> Map<String, Value> {
     let mut place = Map::new();
     place.insert("platform".into(), json!(key.platform));
-    place.insert("chat".into(), json!(key.chat.0));
+    place.insert("chat".into(), json!(key.at.chat.0));
     place.insert(
         "thread".into(),
-        json!(key.thread.as_ref().map(|thread| thread.0.as_str())),
+        json!(key.at.thread.as_ref().map(|thread| thread.0.as_str())),
     );
     place
 }
@@ -164,15 +164,17 @@ mod tests {
     use zx_core::events::Budget;
 
     use super::*;
-    use crate::ThreadId;
+    use crate::{Destination, ThreadId};
 
     /// slack:C1 某个线程中以 `end` 结束的一次运行。
     fn record(end: RunEnd) -> RunRecord {
         RunRecord {
             key: SessionKey {
                 platform: "slack".into(),
-                chat: ChatId("C1".into()),
-                thread: Some(ThreadId("t1".into())),
+                at: Destination {
+                    chat: ChatId("C1".into()),
+                    thread: Some(ThreadId("t1".into())),
+                },
             },
             end,
             model_requests: 3,

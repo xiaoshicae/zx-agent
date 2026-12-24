@@ -1,59 +1,34 @@
 //! 每天的工作用了多少，每天每个聊天在 `zx_im_usage` 里占一行。
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use tokio_postgres::Row;
 
 use super::{Database, Failure, bigint};
 use crate::{ChatId, ChatUsage, UsageStore};
 
-/// 存在数据库里的每日用量。
-pub(crate) struct PostgresUsage {
-    database: Arc<Database>,
-}
-
-impl PostgresUsage {
-    pub(crate) fn new(database: Arc<Database>) -> Self {
-        Self { database }
-    }
-}
-
 #[async_trait]
-impl UsageStore for PostgresUsage {
+impl UsageStore for Database {
     async fn day(&self, day: u64) -> Result<Vec<ChatUsage>, String> {
-        let read = async {
-            let number = bigint(day, "the day")?;
-            let rows = self
-                .database
-                .query(
-                    "SELECT platform, chat, tokens, cost FROM zx_im_usage WHERE day = $1 ORDER BY platform, chat",
-                    &[&number],
-                )
-                .await?;
-            rows.iter().map(used).collect::<Result<_, Failure>>()
-        };
-        read.await
-            .map_err(|failure| format!("cannot read what day {day} used: {failure}"))
+        let rows = self
+            .query(
+                "SELECT platform, chat, tokens, cost FROM zx_im_usage WHERE day = $1 ORDER BY platform, chat",
+                &[&bigint(day, "the day")?],
+            )
+            .await?;
+        Ok(rows.iter().map(used).collect::<Result<_, Failure>>()?)
     }
 
     async fn add(&self, day: u64, used: &ChatUsage) -> Result<(), String> {
-        let write = async {
-            let (number, tokens) = (bigint(day, "the day")?, bigint(used.tokens, "the tokens")?);
-            self.database
-                .write(
-                    "INSERT INTO zx_im_usage (day, platform, chat, tokens, cost) \
-                     SELECT $1::bigint, $2::text, $3::text, $4::bigint, $5::float8 WHERE zx_im_fence($6) \
-                     ON CONFLICT (day, platform, chat) DO UPDATE \
-                     SET tokens = zx_im_usage.tokens + EXCLUDED.tokens, cost = zx_im_usage.cost + EXCLUDED.cost",
-                    &[&number, &used.platform, &used.chat.0, &tokens, &used.cost],
-                )
-                .await
-        };
-        write
-            .await
-            .map(drop)
-            .map_err(|failure| format!("cannot keep what day {day} used: {failure}"))
+        let (day, tokens) = (bigint(day, "the day")?, bigint(used.tokens, "the tokens")?);
+        self.write(
+            "INSERT INTO zx_im_usage (day, platform, chat, tokens, cost) \
+             SELECT $1::bigint, $2::text, $3::text, $4::bigint, $5::float8 WHERE zx_im_fence($6) \
+             ON CONFLICT (day, platform, chat) DO UPDATE \
+             SET tokens = zx_im_usage.tokens + EXCLUDED.tokens, cost = zx_im_usage.cost + EXCLUDED.cost",
+            &[&day, &used.platform, &used.chat.0, &tokens, &used.cost],
+        )
+        .await?;
+        Ok(())
     }
 }
 
@@ -87,15 +62,14 @@ mod tests {
         let Some(database) = leading().await else {
             return;
         };
-        let store = PostgresUsage::new(database);
-        store.add(7, &used("C2", 10, 0.5)).await.unwrap();
-        store.add(7, &used("C1", 100, 1.0)).await.unwrap();
-        store.add(7, &used("C1", 20, 0.25)).await.unwrap();
-        store.add(8, &used("C1", 1, 0.0)).await.unwrap();
+        database.add(7, &used("C2", 10, 0.5)).await.unwrap();
+        database.add(7, &used("C1", 100, 1.0)).await.unwrap();
+        database.add(7, &used("C1", 20, 0.25)).await.unwrap();
+        database.add(8, &used("C1", 1, 0.0)).await.unwrap();
         assert_eq!(
-            store.day(7).await.unwrap(),
+            database.day(7).await.unwrap(),
             [used("C1", 120, 1.25), used("C2", 10, 0.5)]
         );
-        assert!(store.day(6).await.unwrap().is_empty());
+        assert!(database.day(6).await.unwrap().is_empty());
     }
 }
