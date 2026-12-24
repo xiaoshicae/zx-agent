@@ -4,9 +4,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{CompactionStartedEntry, Entry, SummarizedBy, Transcript, summary_input, summary_messages};
+use super::{Entry, EntryKind, SummarizedBy, Transcript, summary_input, summary_messages};
 use crate::ai::{Message, Reasoning, Request, ToolDef};
-use crate::time::now_ms;
 
 /// 请求中不涉密的字段。认证与传输用的凭据不记录。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,9 +32,6 @@ pub struct RequestConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestConfigEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub config: RequestConfig,
 }
 
@@ -61,9 +57,6 @@ pub enum RequestSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestStartedEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub config_id: String,
     pub source: RequestSource,
 }
@@ -90,40 +83,34 @@ impl Transcript {
         };
         let unchanged = self
             .request_config_at(self.leaf.as_deref())
-            .filter(|entry| entry.config == config)
-            .map(|entry| entry.id.clone());
+            .filter(|(_, current)| **current == config)
+            .map(|(id, _)| id.to_string());
         let config_id = match unchanged {
             Some(id) => id,
             None => {
-                self.append(Entry::RequestConfig(RequestConfigEntry {
-                    id: self.new_id(),
-                    parent_id: self.leaf.clone(),
-                    timestamp: now_ms(),
-                    config,
-                }))
-                .await?
+                self.append(EntryKind::RequestConfig(RequestConfigEntry { config }))
+                    .await?
             }
         };
-        self.append(Entry::RequestStarted(RequestStartedEntry {
-            id: self.new_id(),
-            parent_id: self.leaf.clone(),
-            timestamp: now_ms(),
-            config_id,
-            source,
-        }))
-        .await
+        self.append(EntryKind::RequestStarted(RequestStartedEntry { config_id, source }))
+            .await
     }
 
     /// 还原历史上某个发送检查点处与 provider 无关的确切请求，包括工具定义，
     /// 以及之后的修正或换模型之前的模型与选项。
     pub fn replay_request(&self, id: &str) -> Result<(RequestConfig, Request)> {
-        let Some(Entry::RequestStarted(started)) = self.get(id) else {
+        let Some(Entry {
+            parent_id,
+            kind: EntryKind::RequestStarted(started),
+            ..
+        }) = self.get(id)
+        else {
             bail!("request entry {id:?} not found");
         };
         let config = self.request_config(&started.config_id)?.clone();
         let request = Request {
             model: config.model.clone(),
-            messages: self.request_messages(&started.source, started.parent_id.as_deref())?,
+            messages: self.request_messages(&started.source, parent_id.as_deref())?,
             tools: config.tools.clone(),
             max_tokens: config.max_tokens,
             reasoning: config.reasoning,
@@ -133,28 +120,27 @@ impl Transcript {
         Ok((config, request))
     }
 
-    /// 条目 `id` 处生效的请求配置：它所在分支上最近的那个，也就是在那里记录的每个请求所指的配置。
-    fn request_config_at(&self, id: Option<&str>) -> Option<&RequestConfigEntry> {
-        let position = self.request_configs[*self.index.get(id?)?]?;
-        match &self.entries[position] {
-            Entry::RequestConfig(entry) => Some(entry),
+    /// 条目 `id` 处生效的请求配置及其条目的 ID：它所在分支上最近的那个，也就是在那里记录的每个请求所指的配置。
+    fn request_config_at(&self, id: Option<&str>) -> Option<(&str, &RequestConfig)> {
+        let entry = &self.entries[self.request_configs[*self.index.get(id?)?]?];
+        match &entry.kind {
+            EntryKind::RequestConfig(recorded) => Some((&entry.id, &recorded.config)),
             _ => None,
         }
     }
 
     fn request_config(&self, id: &str) -> Result<&RequestConfig> {
-        match self.get(id) {
-            Some(Entry::RequestConfig(entry)) => Ok(&entry.config),
+        match self.get(id).map(|entry| &entry.kind) {
+            Some(EntryKind::RequestConfig(entry)) => Ok(&entry.config),
             _ => bail!("request config {id:?} not found"),
         }
     }
 
     /// 请求配置遵守的规则：写明 provider 与模型。
-    pub(super) fn validate_request_config(entry: &RequestConfigEntry) -> Result<()> {
+    pub(super) fn validate_request_config(id: &str, entry: &RequestConfigEntry) -> Result<()> {
         ensure!(
             !entry.config.model.trim().is_empty() && !entry.config.provider.trim().is_empty(),
-            "request configuration {}: the model or the provider is empty",
-            entry.id
+            "request configuration {id}: the model or the provider is empty"
         );
         Ok(())
     }
@@ -162,11 +148,10 @@ impl Transcript {
     /// 请求检查点遵守的规则：它的配置是它所在分支上生效的那个，
     /// 与 [`Transcript::record_request`] 记录的一致；如果它请求的是一份摘要（由内核自己的请求来
     /// 做），那次摘要在它的分支上。
-    pub(super) fn validate_request_start(&self, started: &RequestStartedEntry) -> Result<()> {
-        let parent = started.parent_id.as_deref();
+    pub(super) fn validate_request_start(&self, parent: Option<&str>, started: &RequestStartedEntry) -> Result<()> {
         ensure!(
             self.request_config_at(parent)
-                .is_some_and(|config| config.id == started.config_id),
+                .is_some_and(|(id, _)| id == started.config_id),
             "request config {} is not the one in force on this branch",
             started.config_id
         );
@@ -174,18 +159,18 @@ impl Transcript {
         // 会让每条记录都克隆一遍分支上的消息。
         if let RequestSource::Summary { compaction_id, .. } = &started.source {
             let (_, start) = Self::compaction_start_on(&self.branch_path_from(parent), compaction_id)?;
-            Self::summary_instructions(start)?;
+            Self::summary_instructions(compaction_id, &start.by)?;
         }
         Ok(())
     }
 
-    /// 为开始于 `start` 的摘要做摘要的那次请求的说明。由宿主的摘要器来做时报错：
+    /// 由 `by` 来做的摘要 `compaction_id` 的请求的说明。由宿主的摘要器来做时报错：
     /// 这时会话记录里没有它的请求。
-    fn summary_instructions(start: &CompactionStartedEntry) -> Result<&str> {
-        match &start.by {
+    fn summary_instructions<'s>(compaction_id: &str, by: &'s SummarizedBy) -> Result<&'s str> {
+        match by {
             SummarizedBy::Request { instructions } => Ok(instructions),
             SummarizedBy::Summarizer(name) => {
-                bail!("compaction {} is summarized by {name:?}, not by a request", start.id)
+                bail!("compaction {compaction_id} is summarized by {name:?}, not by a request")
             }
         }
     }
@@ -202,12 +187,13 @@ impl Transcript {
                 system_timestamp,
                 user_timestamp,
             } => {
-                let (_, start) = Self::compaction_start_on(&self.branch_path_from(parent), compaction_id)?;
+                let path = self.branch_path_from(parent);
+                let (position, start) = Self::compaction_start_on(&path, compaction_id)?;
                 let reading = self
-                    .summary_reading(start.parent_id.as_deref(), &start.first_kept_entry_id)
+                    .summary_reading(path[position].parent_id.as_deref(), &start.first_kept_entry_id)
                     .with_context(|| format!("compaction {compaction_id}"))?;
                 Ok(summary_messages(
-                    Self::summary_instructions(start)?,
+                    Self::summary_instructions(compaction_id, &start.by)?,
                     summary_input(&reading)?,
                     *system_timestamp,
                     *user_timestamp,
@@ -234,10 +220,8 @@ mod tests {
         transcript
             .entries()
             .iter()
-            .filter_map(|entry| match entry {
-                Entry::RequestConfig(entry) => Some(entry.id.clone()),
-                _ => None,
-            })
+            .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig(_)))
+            .map(|entry| entry.id.clone())
             .collect()
     }
 
@@ -335,7 +319,7 @@ mod tests {
         let configs: Vec<Value> = transcript
             .entries()
             .iter()
-            .filter(|entry| matches!(entry, Entry::RequestConfig(_)))
+            .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig(_)))
             .map(|entry| serde_json::to_value(entry).unwrap())
             .collect();
         assert_eq!(configs[0]["config"].get("takesImages"), None, "absent when false");

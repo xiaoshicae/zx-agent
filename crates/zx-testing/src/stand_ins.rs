@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zx_ai::provider::{event_channel, send_event};
 use zx_ai::{AssistantMessage, EventReceiver, Provider, Request, StreamEvent, ToolDef};
+use zx_core::RunContext;
 use zx_core::hooks::HookContext;
 use zx_core::input::{Input, InputQueues};
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
@@ -189,7 +190,11 @@ impl Tool for EchoTool {
 
 /// 用于直接调用钩子的钩子上下文：名为 `session` 的会话中一次新的运行，在当前目录中。
 pub fn hook_context() -> HookContext {
-    HookContext::new("session".into(), PathBuf::from("."), CancellationToken::new())
+    HookContext::new(RunContext::new(
+        "session".into(),
+        PathBuf::from("."),
+        CancellationToken::new(),
+    ))
 }
 
 /// 用于在 `cwd` 中直接调用工具的工具上下文，没有任何东西会取消它。

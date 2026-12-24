@@ -11,7 +11,7 @@ use zx_ai::{Message, Usage, UserMessage};
 use zx_core::agent::RunLimits;
 use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, Outcome, Summarized, Summarizer, SummarySource};
 use zx_core::events::RunOutcome;
-use zx_core::transcript::{CompactionSummary, Entry, SummarizedBy, SummaryFact, Transcript};
+use zx_core::transcript::{CompactionSummary, EntryKind, SummarizedBy, SummaryFact, Transcript};
 use zx_testing::{Collect, Driven, RunnerSetup, config, refusal, seeded_session};
 
 /// 编排好的摘要器对一次调用的回答。
@@ -129,9 +129,9 @@ fn recorded(transcript: &Transcript) -> (Vec<SummarizedBy>, usize) {
     let mut starts = Vec::new();
     let mut requests = 0;
     for entry in transcript.entries() {
-        match entry {
-            Entry::CompactionStarted(started) => starts.push(started.by.clone()),
-            Entry::RequestStarted(_) => requests += 1,
+        match &entry.kind {
+            EntryKind::CompactionStarted(started) => starts.push(started.by.clone()),
+            EntryKind::RequestStarted(_) => requests += 1,
             _ => {}
         }
     }
@@ -207,8 +207,8 @@ async fn a_summarizer_that_fails_fails_the_compaction_and_the_session_records_wh
     assert_eq!(events.kinds(), ["compaction_start", "compaction_failed"]);
     let (failure, messages) = session
         .with_transcript(|transcript| {
-            let failure = transcript.entries().iter().find_map(|entry| match entry {
-                Entry::CompactionFailed(failed) => Some(failed.error.clone()),
+            let failure = transcript.entries().iter().find_map(|entry| match &entry.kind {
+                EntryKind::CompactionFailed(failed) => Some(failed.error.clone()),
                 _ => None,
             });
             (failure, transcript.messages())

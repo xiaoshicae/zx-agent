@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, ModelCost, ModelMeta, PREAMBLE, ProviderErrorKind, SystemPrompt, ToolCall, Usage, UserMessage};
 use zx_app::builtin::continuation::ContinueOnLength;
+use zx_core::RunContext;
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, EVENT_SCHEMA_VERSION, EventKind, RequestKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
-use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
-use zx_core::transcript::{Entry, LoadedTranscript};
+use zx_core::policy::{PolicyDecision, ToolPolicy};
+use zx_core::transcript::{EntryKind, LoadedTranscript};
 use zx_testing::{
     EchoTool, NotifyingProvider, RunnerSetup, Seed, Start, TestStore, config, fast_retry, header, read_lines,
     request_ids, summarize, take_queued_inputs,
@@ -316,7 +317,7 @@ struct DenyFirstAskSecond;
 
 #[async_trait]
 impl ToolPolicy for DenyFirstAskSecond {
-    async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         match call.id.as_str() {
             "c1" => PolicyDecision::Deny("not here".into()),
             "c2" => PolicyDecision::Ask("check first".into()),
@@ -676,8 +677,8 @@ async fn a_retried_failure_is_reported_as_a_context_edit() {
         .transcript()
         .entries()
         .iter()
-        .find_map(|entry| match entry {
-            Entry::ContextEdit(edit) => Some(edit.id.clone()),
+        .find_map(|entry| match &entry.kind {
+            EntryKind::ContextEdit(_) => Some(entry.id.clone()),
             _ => None,
         })
         .unwrap();
@@ -1205,8 +1206,8 @@ async fn messages_and_context_edits_name_their_session_entries() {
         .transcript()
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Message(_) | Entry::ContextEdit(_)))
-        .map(|entry| (entry.kind(), entry.id().to_string()))
+        .filter(|entry| matches!(entry.kind, EntryKind::Message(_) | EntryKind::ContextEdit(_)))
+        .map(|entry| (entry.kind.name(), entry.id.clone()))
         .collect();
     assert_eq!(reported, recorded);
     assert_eq!(reported.len(), 3, "the input, its rewrite and the answer");

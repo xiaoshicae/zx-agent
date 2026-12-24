@@ -16,8 +16,8 @@ use zx_ai::Message;
 use zx_app::builtin::jsonl::JsonlStore;
 use zx_core::SessionOptions;
 use zx_core::transcript::{
-    Entry, LoadedTranscript, MemoryStore, ToolCallStartedEntry, Transcript, TranscriptHeader, TranscriptList,
-    TranscriptQuery, TranscriptStore,
+    Entry, EntryKind, LoadedTranscript, MemoryStore, ToolCallStartedEntry, Transcript, TranscriptHeader,
+    TranscriptList, TranscriptQuery, TranscriptStore,
 };
 use zx_util::time::now_ms;
 
@@ -104,12 +104,17 @@ impl Seed {
         Ok(Self { store, transcript })
     }
 
-    /// 通过保存会话的存储把 `entry` 作为一条记录追加，就像刚写完它就停下的运行留下的那样：
+    /// 通过保存会话的存储把 `kind` 作为最后一条记录之后的记录 `entry_id` 追加，就像刚写完它就停下的运行留下的那样：
     /// 用于只有内核才会写的记录，例如工具调用或摘要的开始记录。随后从存储重新打开会话，
     /// 存储会像检查它打开的会话的每条记录那样检查这条记录；出错时说明存储或那项检查为什么拒绝它。
-    pub async fn append_record(&mut self, entry: Entry) -> anyhow::Result<()> {
+    pub async fn append_record(&mut self, entry_id: &str, kind: EntryKind) -> anyhow::Result<()> {
         let id = self.transcript.header().id.clone();
-        let json = serde_json::to_string(&entry)?;
+        let json = serde_json::to_string(&Entry {
+            id: entry_id.into(),
+            parent_id: self.transcript.leaf_id().map(String::from),
+            timestamp: now_ms(),
+            kind,
+        })?;
         // 会话唯一的写入者先离开，这样存储才会接受来自这里的记录。
         let header = self.transcript.header().clone();
         drop(std::mem::replace(&mut self.transcript, Transcript::in_memory(header)));
@@ -142,14 +147,11 @@ impl Seed {
     /// 的调用 `tool_call_id` 已开始：这是内核在执行有副作用的调用之前写的内容，
     /// 也是调用执行期间崩溃的运行留下的内容。
     pub async fn record_tool_call_started(&mut self, tool_call_id: &str, tool_name: &str) -> anyhow::Result<()> {
-        let entry = Entry::ToolCallStarted(ToolCallStartedEntry {
-            id: format!("started-{tool_call_id}"),
-            parent_id: self.transcript.leaf_id().map(String::from),
-            timestamp: now_ms(),
+        let started = EntryKind::ToolCallStarted(ToolCallStartedEntry {
             tool_call_id: tool_call_id.into(),
             tool_name: tool_name.into(),
         });
-        self.append_record(entry).await
+        self.append_record(&format!("started-{tool_call_id}"), started).await
     }
 }
 

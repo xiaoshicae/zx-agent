@@ -19,31 +19,30 @@ use crate::policy::{ApprovalDecision, ApprovalEnd, ApprovalMode, NO_HUMAN, Polic
 use crate::time::{duration_ms, now_ms};
 use crate::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, MAX_QUEUED_PROGRESS, Tool, ToolContext, ToolOutput};
 
-impl StepLoop<'_> {
+impl StepLoop<'_, '_> {
     /// 模型称为 `name` 的工具，以及它声明自己会改变什么。
     fn find_tool(&self, name: &str) -> Option<(Arc<dyn Tool>, Effects)> {
         let declared = self.scope.config.tools.declared(name)?;
         Some((Arc::clone(&declared.tool), declared.effects))
     }
 
-    /// 解析 `call` 并检查它的参数，然后运行策略，需要时请求审批。
-    /// 被阻止的调用改为携带模型看到的结果。
-    async fn check<'c>(&mut self, call: &'c ToolCall) -> Checked<'c> {
+    /// 解析 `call` 并检查它的参数，然后运行策略，需要时请求审批。错误说明调用为什么不运行。
+    async fn check<'c>(&mut self, call: &'c ToolCall) -> Result<Runnable<'c>, NotRun> {
         // 先解析与校验，再运行策略或询问宿主。
         let Some((tool, effects)) = self.find_tool(&call.name) else {
-            return Checked::blocked(not_executed(format_args!(
+            return Err(NotRun::Blocked(format!(
                 "there is no tool {:?}. Call one of the tools offered.",
                 call.name
             )));
         };
         if !self.scope.config.active_tools.is_active(&call.name) {
-            return Checked::blocked(not_executed(format_args!(
+            return Err(NotRun::Blocked(format!(
                 "the tool {:?} is not active now. Call one of the tools offered.",
                 call.name
             )));
         }
         if let Some(error) = &call.arguments_error {
-            return Checked::blocked(invalid_arguments(call, error));
+            return Err(NotRun::Blocked(invalid_arguments(call, error)));
         }
         let prepared = match std::panic::catch_unwind(AssertUnwindSafe(|| tool.prepare_arguments(&call.arguments))) {
             Ok(None) => Cow::Borrowed(call),
@@ -52,25 +51,24 @@ impl StepLoop<'_> {
                 ..call.clone()
             }),
             Err(_) => {
-                return Checked::blocked(not_executed(format_args!(
+                return Err(NotRun::Blocked(format!(
                     "preparing the arguments of {:?} panicked.",
                     call.name
                 )));
             }
         };
-        if let Err(text) = self.validate_arguments(tool.as_ref(), &prepared) {
-            return Checked::blocked(text);
-        }
+        self.validate_arguments(tool.as_ref(), &prepared)
+            .map_err(NotRun::Blocked)?;
         let authorized = self.authorize(&prepared).await;
         // 策略运行期间或调用等待审批期间被取消：不论它们的回答如何，调用都不开始，也没有人拒绝它。
         if self.scope.is_cancelled() {
-            return Checked::Ended(CallEnd::not_started());
+            return Err(NotRun::Cancelled);
         }
-        if let Err(text) = authorized {
-            self.accounting.denied_calls = self.accounting.denied_calls.saturating_add(1);
-            return Checked::blocked(text);
+        if let Err(why) = authorized {
+            self.scope.accounting.denied_calls = self.scope.accounting.denied_calls.saturating_add(1);
+            return Err(NotRun::Blocked(why));
         }
-        Checked::Ready(Runnable {
+        Ok(Runnable {
             tool,
             effects,
             call: prepared,
@@ -80,21 +78,25 @@ impl StepLoop<'_> {
     /// 把 `call` 作为一个回答的下一个调用来检查，这个回答到目前为止的调用 ID 为 `seen`。
     /// ID 重复的调用不经检查就被阻止：它的开始记录与结果无法与第一个调用的区分开。
     /// 被取消的运行不开始任何调用，也不就调用询问任何工具、策略或人。
-    async fn check_next<'c>(&mut self, call: &'c ToolCall, seen: &mut HashSet<&'c str>) -> Checked<'c> {
+    async fn check_next<'c>(
+        &mut self,
+        call: &'c ToolCall,
+        seen: &mut HashSet<&'c str>,
+    ) -> Result<Runnable<'c>, NotRun> {
         if self.scope.is_cancelled() {
-            return Checked::Ended(CallEnd::not_started());
+            return Err(NotRun::Cancelled);
         }
         if seen.insert(&call.id) {
             return self.check(call).await;
         }
-        Checked::blocked(not_executed(format_args!(
+        Err(NotRun::Blocked(format!(
             "an earlier call of this answer has the ID {:?} too. Give every call an ID of its own.",
             call.id
         )))
     }
 
     /// 检查 `call` 运行时用的参数：一个符合工具声明的 schema、并通过工具自己校验的 JSON 对象。
-    /// 错误是被阻止结果的文本。
+    /// 错误说明它们为什么不能用。
     fn validate_arguments(&self, tool: &dyn Tool, call: &ToolCall) -> Result<(), String> {
         if !call.arguments.is_object() {
             return Err(invalid_arguments(call, "expected a JSON object"));
@@ -105,27 +107,24 @@ impl StepLoop<'_> {
         match std::panic::catch_unwind(AssertUnwindSafe(|| tool.validate_arguments(&call.arguments))) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(invalid_arguments(call, error)),
-            Err(_) => Err(not_executed(format_args!(
-                "checking the arguments of {:?} panicked.",
-                call.name
-            ))),
+            Err(_) => Err(format!("checking the arguments of {:?} panicked.", call.name)),
         }
     }
 
-    /// 对 `call` 运行策略，策略要求时再请求宿主审批。错误是不能运行的调用的结果文本。
+    /// 对 `call` 运行策略，策略要求时再请求宿主审批。错误说明调用为什么不能运行。
     async fn authorize(&mut self, call: &ToolCall) -> Result<(), String> {
         let decision = self
             .scope
             .config
             .policies
-            .check(call, &self.scope.target.trace.policy_context())
+            .check(call, self.scope.trace.policy_context())
             .await;
         self.report_decision(call, decision.clone()).await;
         match decision {
             PolicyDecision::Allow => {}
-            PolicyDecision::Deny(reason) => return Err(blocked_by_policy(&reason)),
+            PolicyDecision::Deny(reason) => return Err(format!("a policy denied it: {reason}")),
             PolicyDecision::Ask(reason) => {
-                if self.approvals.allows(call) {
+                if self.scope.approvals.allows(call) {
                     // 会话级授权涵盖了这个调用：没有询问任何人。
                     self.emit(EventKind::ApprovalResolved {
                         approval_id: None,
@@ -137,7 +136,7 @@ impl StepLoop<'_> {
                     })
                     .await;
                 } else if let Err(denied) = self.ask(call, reason).await {
-                    return Err(not_executed(format_args!("approval denied: {denied}")));
+                    return Err(format!("approval denied: {denied}"));
                 }
             }
         }
@@ -149,7 +148,7 @@ impl StepLoop<'_> {
     async fn ask(&mut self, call: &ToolCall, reason: String) -> Result<(), String> {
         let waiting = match self.scope.config.approval_mode {
             ApprovalMode::Deny => None,
-            ApprovalMode::Wait(timeout) => Some((self.approvals.open(), timeout)),
+            ApprovalMode::Wait(timeout) => Some((self.scope.approvals.open(), timeout)),
         };
         let approval_id = waiting
             .as_ref()
@@ -171,7 +170,7 @@ impl StepLoop<'_> {
         let (approval, denial) = match answer {
             ApprovalEnd::Decided(ApprovalDecision::AllowOnce) => (ApprovalResult::AllowOnce, None),
             ApprovalEnd::Decided(ApprovalDecision::AllowSession) => {
-                self.approvals.remember(call);
+                self.scope.approvals.remember(call);
                 (ApprovalResult::AllowSession, None)
             }
             ApprovalEnd::Decided(ApprovalDecision::Deny(reason)) => (ApprovalResult::Denied, Some(reason)),
@@ -233,7 +232,7 @@ impl StepLoop<'_> {
         for &call in calls {
             self.tool_start(call).await;
             let checked = self.check_next(call, &mut seen).await;
-            if let Checked::Ready(runnable) = &checked {
+            if let Ok(runnable) = &checked {
                 self.record_start(runnable).await?;
             }
             let outcome = self.execute_checked(call, checked).await;
@@ -256,7 +255,7 @@ impl StepLoop<'_> {
         // 在检查期间被取消的运行一个都不开始。
         if !self.scope.is_cancelled() {
             for (_, checked) in &slots {
-                if let Checked::Ready(runnable) = checked {
+                if let Ok(runnable) = checked {
                     self.record_start(runnable).await?;
                 }
             }
@@ -297,10 +296,11 @@ impl StepLoop<'_> {
     /// 运行一个已检查的调用，或取得不运行的调用的结果，然后让结果经过输出钩子，并报告调用结束。
     /// 钩子看到的是调用运行时的样子，带着 `Tool::prepare_arguments` 改写过的参数；
     /// 运行的取消使调用没能开始或被中断时，内核对它的说明绕过这些钩子。
-    async fn execute_checked<'c>(&self, call: &'c ToolCall, checked: Checked<'c>) -> CallOutput {
+    async fn execute_checked<'c>(&self, call: &'c ToolCall, checked: Result<Runnable<'c>, NotRun>) -> CallOutput {
         let (prepared, ended) = match checked {
-            Checked::Ended(ended) => (Cow::Borrowed(call), ended),
-            Checked::Ready(Runnable {
+            Err(NotRun::Blocked(why)) => (Cow::Borrowed(call), CallEnd::Output(not_executed(&why))),
+            Err(NotRun::Cancelled) => (Cow::Borrowed(call), CallEnd::not_started()),
+            Ok(Runnable {
                 tool,
                 effects,
                 call: prepared,
@@ -374,7 +374,7 @@ impl StepLoop<'_> {
             .scope
             .config
             .hooks
-            .filter_tool_progress(call, ToolOutput::ok(text), &self.scope.target.trace.hook_context())
+            .filter_tool_progress(call, ToolOutput::ok(text), self.scope.trace.hook_context())
             .await
         {
             Ok(output) => {
@@ -398,7 +398,7 @@ impl StepLoop<'_> {
         let usage = outcome.output.usage.clone();
         self.append(Message::ToolResult(to_result(call, outcome))).await?;
         if let Some(usage) = &usage {
-            self.accounting.count_tool_usage(&call.name, usage);
+            self.scope.accounting.count_tool_usage(&call.name, usage);
         }
         Ok(terminate)
     }
@@ -408,7 +408,7 @@ impl StepLoop<'_> {
             .scope
             .config
             .hooks
-            .after_tool(call, outcome.output, &self.scope.target.trace.hook_context())
+            .after_tool(call, outcome.output, self.scope.trace.hook_context())
             .await
         {
             Ok(output) => output,
@@ -433,10 +433,11 @@ impl StepLoop<'_> {
     pub(super) async fn reject_truncated_tools(&mut self, calls: &[&ToolCall]) -> Result<(), Halt> {
         for &call in calls {
             self.tool_start(call).await;
-            let blocked = Checked::blocked(not_executed(
-                "the answer reached the output token limit, so its arguments may be cut short. Call the tool again with complete arguments.",
-            ));
-            let outcome = self.execute_checked(call, blocked).await;
+            let blocked = NotRun::Blocked(
+                "the answer reached the output token limit, so its arguments may be cut short. Call the tool again with complete arguments."
+                    .into(),
+            );
+            let outcome = self.execute_checked(call, Err(blocked)).await;
             self.record_result(call, outcome).await?;
         }
         Ok(())
@@ -470,29 +471,9 @@ struct CallOutput {
     duration_ms: Option<u64>,
 }
 
-impl CallOutput {
-    fn blocked(text: impl Into<String>) -> Self {
-        Self {
-            output: ToolOutput::error(text),
-            duration_ms: None,
-        }
-    }
-}
-
-/// 没有运行的调用的结果文本，以及原因。内核写的结果开头说明调用的下场：没有执行、被中断、失败了，
-/// 或者输出被扣下。
-fn not_executed(why: impl Display) -> String {
-    format!("Not executed: {why}")
-}
-
-/// 参数对其工具无效的调用的结果文本。
+/// 参数对其工具无效的调用为什么不运行。
 fn invalid_arguments(call: &ToolCall, reason: impl Display) -> String {
-    not_executed(format_args!("the arguments of {:?} are invalid: {reason}", call.name))
-}
-
-/// 被策略拒绝的调用的结果文本。
-fn blocked_by_policy(reason: &str) -> String {
-    not_executed(format_args!("a policy denied it: {reason}"))
+    format!("the arguments of {:?} are invalid: {reason}", call.name)
 }
 
 /// 一个调用的结局，在输出钩子之前。
@@ -504,23 +485,29 @@ enum CallEnd {
     Cancelled(CallOutput),
 }
 
+/// 检查之后不运行的调用。
+enum NotRun {
+    /// 某项检查因为这个原因阻止了它。
+    Blocked(String),
+    /// 运行先被取消，它没能开始。
+    Cancelled,
+}
+
 impl CallEnd {
-    /// 因运行先被取消而从未开始的调用的结束。
+    /// 因运行先被取消而从未开始的调用。
     fn not_started() -> Self {
-        Self::Cancelled(CallOutput::blocked(not_executed(CANCELLED_FIRST)))
+        Self::Cancelled(not_executed(
+            "the run was cancelled before this call started, so it had no effect.",
+        ))
     }
 }
 
-/// 经过检查的调用。
-enum Checked<'c> {
-    /// 调用不运行：被某项检查阻止，或运行的取消使它没能开始。这就是它的结束方式。
-    Ended(CallEnd),
-    Ready(Runnable<'c>),
-}
-
-impl Checked<'_> {
-    fn blocked(text: impl Into<String>) -> Self {
-        Self::Ended(CallEnd::Output(CallOutput::blocked(text)))
+/// 因 `why` 没有运行的调用的结果。内核写的结果开头说明调用的下场：没有执行、被中断、失败了，
+/// 或者输出被扣下。
+fn not_executed(why: &str) -> CallOutput {
+    CallOutput {
+        output: ToolOutput::error(format!("Not executed: {why}")),
+        duration_ms: None,
     }
 }
 
@@ -536,9 +523,6 @@ struct Runnable<'c> {
 fn details_fit(details: &Value) -> bool {
     serde_json::to_string(details).is_ok_and(|json| json.len() <= MAX_DETAILS_BYTES)
 }
-
-/// 运行先被取消时，调用为什么从未开始。
-const CANCELLED_FIRST: &str = "the run was cancelled before this call started, so it had no effect.";
 
 /// 被取消打断的调用的结果。与被崩溃打断的调用一样，有副作用的调用在停止之前可能已改变了状态。
 fn interrupted(effects: Effects) -> &'static str {

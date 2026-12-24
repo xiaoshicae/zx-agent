@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 use zx_ai::{Message, StopReason};
 use zx_core::Session;
-use zx_core::transcript::Entry;
+use zx_core::transcript::{Entry, EntryKind};
 
 use super::talk::said_by_a_person;
 use crate::UserId;
@@ -156,8 +156,8 @@ enum Fact<'a> {
 
 /// `entry` 对往来意味着什么；与往来无关时为 `None`。
 fn fact(entry: &Entry) -> Option<Fact<'_>> {
-    match entry {
-        Entry::Message(entry) => match &entry.message {
+    match &entry.kind {
+        EntryKind::Message(entry) => match &entry.message {
             Message::User(_) => entry.actor.as_deref().map(Fact::Took),
             Message::Assistant(answer) => match answer.stop_reason {
                 StopReason::Stop | StopReason::Length => Some(Fact::Answered),
@@ -169,15 +169,15 @@ fn fact(entry: &Entry) -> Option<Fact<'_>> {
             }
             Message::System(_) => None,
         },
-        Entry::CustomMessage(entry) => said_by_a_person(&entry.message).then_some(Fact::HeardAPerson),
-        Entry::ContextEdit(_)
-        | Entry::CompactionStarted(_)
-        | Entry::Compaction(_)
-        | Entry::CompactionFailed(_)
-        | Entry::RequestConfig(_)
-        | Entry::RequestStarted(_)
-        | Entry::ToolCallStarted(_)
-        | Entry::Custom(_)
-        | Entry::Name(_) => None,
+        EntryKind::CustomMessage(entry) => said_by_a_person(&entry.message).then_some(Fact::HeardAPerson),
+        EntryKind::ContextEdit(_)
+        | EntryKind::CompactionStarted(_)
+        | EntryKind::Compaction(_)
+        | EntryKind::CompactionFailed(_)
+        | EntryKind::RequestConfig(_)
+        | EntryKind::RequestStarted(_)
+        | EntryKind::ToolCallStarted(_)
+        | EntryKind::Custom(_)
+        | EntryKind::Name(_) => None,
     }
 }

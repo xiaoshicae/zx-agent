@@ -15,11 +15,11 @@ use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Reasoning, Request, Tool
 use zx_core::events::{Event, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, PendingInput};
-use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::policy::{ApprovalDecision, ApprovalMode, PolicyDecision, ToolPolicy};
 use zx_core::session::SessionError;
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
-use zx_core::transcript::{Entry, TranscriptName};
-use zx_core::{Run, Session};
+use zx_core::transcript::{EntryKind, TranscriptName};
+use zx_core::{Run, RunContext, Session};
 use zx_testing::{
     Collect, Driven, NotifyingProvider, RunnerSetup, Seed, Start, config, header, summarize, take_queued_inputs,
 };
@@ -362,8 +362,8 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
     let ids: Vec<String> = transcript
         .entries()
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::RequestStarted(started) => Some(started.id.clone()),
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::RequestStarted(_) => Some(entry.id.clone()),
             _ => None,
         })
         .collect();
@@ -372,7 +372,7 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
     let configs = transcript
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::RequestConfig(_)))
+        .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig(_)))
         .count();
     assert_eq!(configs, 3);
 }
@@ -572,7 +572,7 @@ struct Ask;
 
 #[async_trait]
 impl ToolPolicy for Ask {
-    async fn check(&self, _call: &zx_ai::ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &zx_ai::ToolCall, _ctx: &RunContext) -> PolicyDecision {
         PolicyDecision::Ask("review".into())
     }
 }
@@ -768,8 +768,8 @@ async fn switching_models_keeps_the_session_header_and_append_only_history() {
     let models: Vec<&str> = reopened
         .entries()
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::RequestConfig(entry) => Some(entry.config.model.as_str()),
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::RequestConfig(entry) => Some(entry.config.model.as_str()),
             _ => None,
         })
         .collect();

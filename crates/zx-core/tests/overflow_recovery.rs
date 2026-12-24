@@ -11,7 +11,7 @@ use zx_core::agent::RunLimits;
 use zx_core::compaction::Config;
 use zx_core::events::{EventKind, RunOutcome};
 use zx_core::tools::Tool;
-use zx_core::transcript::Entry;
+use zx_core::transcript::{Entry, EntryKind};
 use zx_testing::{
     Collect, Driven, EchoTool, RunnerSetup, Seed, config, fast_retry, seeded_session, summary_json, test_limits,
 };
@@ -103,7 +103,7 @@ async fn a_context_the_model_rejects_as_too_long_is_compacted_once_and_the_run_c
         .transcript()
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Message(message) if matches!(&message.message, Message::Assistant(answer) if answer.stop_reason == StopReason::Error)))
+        .filter(|entry| matches!(&entry.kind, EntryKind::Message(message) if matches!(&message.message, Message::Assistant(answer) if answer.stop_reason == StopReason::Error)))
         .count();
     assert_eq!(recorded, 1);
 
@@ -292,7 +292,10 @@ async fn an_overflow_is_recovered_from_while_automatic_compaction_is_paused() {
     assert_eq!(first.model_requests, 2);
     assert!(matches!(
         runner.transcript().entries().last(),
-        Some(Entry::CompactionFailed(_))
+        Some(Entry {
+            kind: EntryKind::CompactionFailed(_),
+            ..
+        })
     ));
 
     // 失败的摘要让自动摘要暂停到上下文增长为止，但溢出的上下文只有摘要后才能重新放得下：
@@ -337,6 +340,9 @@ async fn the_run_timeout_also_bounds_the_recovery_summary() {
     assert_eq!(report.model_requests, 2);
     assert!(matches!(
         runner.transcript().entries().last(),
-        Some(Entry::CompactionFailed(_))
+        Some(Entry {
+            kind: EntryKind::CompactionFailed(_),
+            ..
+        })
     ));
 }

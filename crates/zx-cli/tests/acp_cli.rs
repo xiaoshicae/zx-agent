@@ -1744,11 +1744,11 @@ async fn the_usage_follows_the_context_of_a_model_with_a_window() {
     let mut acp = Acp::start_configured(&server, dir.path(), &["--tools", ""], None, WINDOWED).await;
     let session = acp.session(dir.path()).await;
 
-    // 紧跟在命令之后：估算的系统提示词用量。
+    // 紧跟在命令之后：会话里还没有消息。
     let opened = acp.next_update().await;
     assert_eq!(opened["sessionUpdate"], "usage_update", "{opened}");
     assert_eq!(opened["size"], 1000, "{opened}");
-    assert!(opened["used"].as_u64().unwrap() > 0, "{opened}");
+    assert_eq!(opened["used"], 0, "{opened}");
     assert!(opened.get("cost").is_none(), "{opened}");
 
     acp.prompt(&session, "hello").await;

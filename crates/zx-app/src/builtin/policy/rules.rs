@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use async_trait::async_trait;
-use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::RunContext;
+use zx_core::policy::{PolicyDecision, ToolPolicy};
 
 use super::auto_approve::AutoApprove;
 use super::{BashCall, bash_call};
@@ -101,7 +102,7 @@ impl RulePolicy {
 
 #[async_trait]
 impl ToolPolicy for RulePolicy {
-    async fn check(&self, call: &ToolCall, ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, call: &ToolCall, ctx: &RunContext) -> PolicyDecision {
         self.decision(call, &ctx.cwd)
     }
 }

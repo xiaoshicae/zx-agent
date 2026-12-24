@@ -17,7 +17,7 @@ use serde::Serialize;
 pub(crate) use self::compactor::Compactor;
 use crate::ai::{Message, ModelMeta, Usage};
 use crate::guard::CancelSignal;
-use crate::transcript::{CompactionSummary, ProjectedMessage, Transcript, as_text, image_count};
+use crate::transcript::{CompactionSummary, ProjectedMessage, Transcript, as_text, images_of};
 
 /// 一次摘要最多读取的字节数，按请求发送时的形式计：装得下百万 token 窗口的整个上下文，
 /// 真实会话里一个 token 占 2.3 到 4.5 字节。
@@ -336,9 +336,10 @@ pub(crate) enum Initiative {
 
 /// `messages` 按模型可能看到的样子（不带工具结果的细节）序列化后的字节数，
 /// 每张图片按 [`IMAGE_BYTES`] 计而不按其数据计；不是 tokenizer，也不保证符合模型的上下文窗口。
-pub fn context_bytes(messages: &[Message]) -> Result<usize> {
-    let text = serialized_bytes(&as_text(messages))?;
-    Ok(text.saturating_add(image_count(messages).saturating_mul(IMAGE_BYTES)))
+pub fn context_bytes<'m>(messages: impl IntoIterator<Item = &'m Message>) -> Result<usize> {
+    messages.into_iter().try_fold(0, |total: usize, message| {
+        Ok(total.saturating_add(message_bytes(message)?))
+    })
 }
 
 /// 估算时一张图片折算成的序列化上下文字节数（pi: `ESTIMATED_IMAGE_CHARS`）：
@@ -386,9 +387,8 @@ pub(crate) fn estimated_tokens(bytes: usize) -> u64 {
 
 /// 一条消息按模型可能看到的样子的字节数，图片按 [`context_bytes`] 的方式计。
 fn message_bytes(message: &Message) -> Result<usize> {
-    let alone = std::slice::from_ref(message);
-    let text = serialized_bytes(&as_text(alone)[0])?;
-    Ok(text.saturating_add(image_count(alone).saturating_mul(IMAGE_BYTES)))
+    let text = serialized_bytes(&as_text(message))?;
+    Ok(text.saturating_add(images_of(message).len().saturating_mul(IMAGE_BYTES)))
 }
 
 #[cfg(test)]
@@ -431,11 +431,6 @@ mod tests {
         assert!(
             with > without + IMAGE_BYTES - 64 && with <= without + IMAGE_BYTES + 64,
             "{without} {with}"
-        );
-        assert_eq!(
-            message_bytes(&small[0]).unwrap(),
-            with - 2,
-            "the same count, without the array's brackets"
         );
     }
 

@@ -18,7 +18,7 @@ impl RunScope<'_> {
         for (result, recovered) in recovered_results(self.transcript, &self.config.tools) {
             self.append_from(result, None, None).await?;
             // 记录之后才报告，所以事件从不声称有会话里没有的结果。
-            self.target.emit(recovered).await;
+            self.trace.emit(recovered).await;
         }
         Ok(())
     }

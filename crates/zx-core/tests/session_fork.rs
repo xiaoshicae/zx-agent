@@ -12,7 +12,7 @@ use zx_core::transcript::{Entry, StartRecord, TRANSCRIPT_VERSION, Transcript, Tr
 use zx_testing::{RunnerSetup, Seed, config, header, replayed_requests, tool_call_answer};
 
 fn ids(entries: &[&Entry]) -> Vec<String> {
-    entries.iter().map(|entry| entry.id().to_string()).collect()
+    entries.iter().map(|entry| entry.id.clone()).collect()
 }
 
 #[tokio::test]

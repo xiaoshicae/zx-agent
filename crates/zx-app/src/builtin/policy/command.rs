@@ -1,7 +1,8 @@
 //! `bash` 工具的命令策略：拒绝的模式与程序。
 
 use async_trait::async_trait;
-use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::RunContext;
+use zx_core::policy::{PolicyDecision, ToolPolicy};
 
 use super::{BashCall, bash_call, non_empty, normalize};
 use crate::builtin::ai::ToolCall;
@@ -205,7 +206,7 @@ impl CommandPolicy {
 
 #[async_trait]
 impl ToolPolicy for CommandPolicy {
-    async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         self.decision(call)
     }
 }

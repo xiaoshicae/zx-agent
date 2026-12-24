@@ -27,7 +27,7 @@
 - **`Agent` 是唯一入口**（D21）：`AgentConfig` 是所有会话共用的角色，单个会话的工具、钩子与提示词段落由宿主的 `SessionSetup` 给出。`Session` 的 `send`、`continue_run`、`compact` 返回 `Run`，读它才推进；事件只从 `Run` 读出，观察所有运行用 `Hook::on_event`。
 - **审批由内核等待，不是接口**：策略询问时，默认（`ApprovalMode::Deny`）立即拒绝，`Wait` 时调用在内核里等宿主经 `Session::resolve_approval` 回答；审批不写入会话。
 - **没有打包的接口**（D51）：所有会话共用的部件进 `AgentConfig`，属于一个会话的由 `SessionSetup` 给出、随会话释放；一组部件由宿主的注册代码一起交付，不重新编译的扩展走 MCP。斜杠命令属于各入口，内核不保存。
-- **新能力优先实现 trait，不改循环**（见下文“新增功能放在哪里”）。调用者身份（会话的标签、输入的 actor）只经 `PolicyContext` 与 `HookContext` 传给策略与钩子，内核不据此判断。
+- **新能力优先实现 trait，不改循环**（见下文“新增功能放在哪里”）。调用者身份（会话的标签、输入的 actor）只经 `RunContext` 传给策略与钩子，内核不据此判断。
 - **分层由 crate 边界保证**（D24）：内核引用不到工具、执行环境、策略、MCP、IM 和命令行；同层模块互不引用（规则 08）。跨 crate 使用但不属于 API 的项写成 `#[doc(hidden)] pub` 并注明。
 - **界面交给 ACP 客户端**（D13）：`chat` 只作应急与脚本化入口，不再加功能。**安全靠部署隔离**：策略只是第一道防线（`docs/SECURITY.md`）。
 

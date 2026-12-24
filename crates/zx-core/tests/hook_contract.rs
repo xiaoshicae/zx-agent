@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zx_ai::{AssistantMessage, Message, Reasoning, StopReason, ToolCall, Usage};
+use zx_core::RunContext;
 use zx_core::hooks::{
     ContextEdit, FinishedStep, HookContext, RequestPlan, RequestSettings, StepDecision, StepDisposition,
 };
@@ -161,18 +162,29 @@ fn a_tool_call_names_its_fields_as_in_messages() {
 
 #[test]
 fn the_hook_context_leaves_out_its_cancellation_token() {
-    let ctx = HookContext::new("s1".into(), PathBuf::from("/srv"), CancellationToken::new());
+    let ctx = HookContext::new(RunContext::new(
+        "s1".into(),
+        PathBuf::from("/srv"),
+        CancellationToken::new(),
+    ));
 
     let value = serde_json::to_value(&ctx).unwrap();
 
-    assert_eq!(value, json!({"sessionId": "s1", "runId": ctx.run_id, "cwd": "/srv"}));
+    assert_eq!(
+        value,
+        json!({"sessionId": "s1", "runId": ctx.run.run_id, "cwd": "/srv"})
+    );
 }
 
 #[test]
 fn the_hook_context_names_the_labels_and_the_actor_when_it_has_them() {
-    let mut ctx = HookContext::new("s1".into(), PathBuf::from("/srv"), CancellationToken::new());
-    ctx.labels.insert("tenant".into(), "acme".into());
-    ctx.actor = Some("alice".into());
+    let mut ctx = HookContext::new(RunContext::new(
+        "s1".into(),
+        PathBuf::from("/srv"),
+        CancellationToken::new(),
+    ));
+    ctx.run.labels.insert("tenant".into(), "acme".into());
+    ctx.run.actor = Some("alice".into());
 
     let value = serde_json::to_value(&ctx).unwrap();
 
@@ -180,7 +192,7 @@ fn the_hook_context_names_the_labels_and_the_actor_when_it_has_them() {
         value,
         json!({
             "sessionId": "s1",
-            "runId": ctx.run_id,
+            "runId": ctx.run.run_id,
             "cwd": "/srv",
             "labels": {"tenant": "acme"},
             "actor": "alice",

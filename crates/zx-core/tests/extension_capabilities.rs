@@ -14,7 +14,6 @@ use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, QueueMode};
 use zx_core::session::SessionError;
 use zx_core::tools::ToolOutput;
-use zx_core::transcript::Entry;
 use zx_testing::{
     Collect, Driven, EchoTool, NotifyingProvider, RunnerSetup, Seed, StoredSession, config, custom_type, header, note,
     replayed_requests, summarize,
@@ -34,7 +33,13 @@ async fn stored_session(config: AgentConfig) -> (Driven, Arc<Collect>, StoredSes
 }
 
 async fn kinds(stored: &StoredSession) -> Vec<&'static str> {
-    stored.snapshot().await.entries().iter().map(Entry::kind).collect()
+    stored
+        .snapshot()
+        .await
+        .entries()
+        .iter()
+        .map(|entry| entry.kind.name())
+        .collect()
 }
 
 fn tool_names(provider: &FauxProvider, request: usize) -> Vec<String> {

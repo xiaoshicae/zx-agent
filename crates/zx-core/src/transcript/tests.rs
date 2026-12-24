@@ -55,13 +55,15 @@ async fn opening_rejects_a_context_edit_of_a_system_message() {
         .unwrap();
     transcript.append_message(Message::user("q")).await.unwrap();
     // 由另一个程序或手工写入：经会话记录追加时会拒绝它。
-    let edit = Entry::ContextEdit(ContextEditEntry {
+    let edit = Entry {
         id: "edit".into(),
         parent_id: transcript.leaf.clone(),
         timestamp: 0,
-        target_id: system,
-        replacement: None,
-    });
+        kind: EntryKind::ContextEdit(ContextEditEntry {
+            target_id: system,
+            replacement: None,
+        }),
+    };
     let mut records = records_of(&transcript);
     records.push(serde_json::to_string(&edit).unwrap());
 
@@ -236,11 +238,11 @@ async fn records_carry_the_serialized_type_of_every_entry_kind() {
         .await
         .unwrap();
 
-    let mut kinds: Vec<&str> = transcript.entries().iter().map(Entry::kind).collect();
+    let mut kinds: Vec<&str> = transcript.entries().iter().map(|entry| entry.kind.name()).collect();
     for ((_, json), entry) in records.try_iter().zip(transcript.entries()) {
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(value["type"], entry.kind());
-        assert_eq!(value["timestamp"], entry.timestamp());
+        assert_eq!(value["type"], entry.kind.name());
+        assert_eq!(value["timestamp"], entry.timestamp);
     }
     kinds.sort_unstable();
     kinds.dedup();

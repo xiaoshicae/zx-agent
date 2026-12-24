@@ -10,11 +10,10 @@ use zx_ai::{AssistantMessage, Message, StopReason, ToolResultMessage, Usage, Use
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_core::transcript::{
-    CompactionEntry, CompactionStartedEntry, CompactionSummary, Entry, MemoryStore, SummarizedBy, SummaryFact,
+    CompactionEntry, CompactionStartedEntry, CompactionSummary, EntryKind, MemoryStore, SummarizedBy, SummaryFact,
     TRANSCRIPT_VERSION, Transcript, TranscriptStore,
 };
 use zx_testing::{RunnerSetup, Seed, config, header, summarize};
-use zx_util::time::now_ms;
 
 fn summary(id: &str) -> CompactionSummary {
     CompactionSummary {
@@ -105,10 +104,7 @@ async fn record_compaction(seed: &mut Seed, first_kept: &str, kept_input: &str, 
         .take_while(|item| item.entry_id != first_kept)
         .map(|item| item.entry_id)
         .collect();
-    let started = Entry::CompactionStarted(CompactionStartedEntry {
-        id: "compaction-started".into(),
-        parent_id: seed.leaf_id().map(String::from),
-        timestamp: now_ms(),
+    let started = EntryKind::CompactionStarted(CompactionStartedEntry {
         first_kept_entry_id: first_kept.into(),
         kept_input_entry_id: Some(kept_input.into()),
         source_entry_ids,
@@ -117,16 +113,13 @@ async fn record_compaction(seed: &mut Seed, first_kept: &str, kept_input: &str, 
         },
         input_bytes: 1000,
     });
-    seed.append_record(started).await.unwrap();
-    let done = Entry::Compaction(CompactionEntry {
-        id: "compaction".into(),
-        parent_id: Some("compaction-started".into()),
-        timestamp: now_ms(),
+    seed.append_record("compaction-started", started).await.unwrap();
+    let done = EntryKind::Compaction(CompactionEntry {
         compaction_id: "compaction-started".into(),
         summary: summary(cited),
         usage: Usage::default(),
     });
-    seed.append_record(done).await.unwrap();
+    seed.append_record("compaction", done).await.unwrap();
 }
 
 #[tokio::test]

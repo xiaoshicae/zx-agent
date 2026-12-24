@@ -5,9 +5,8 @@ use std::collections::HashSet;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, Transcript};
+use super::{Entry, EntryKind, MessageEntry, Transcript};
 use crate::ai::{Message, StopReason, ToolCall};
-use crate::time::now_ms;
 
 /// 一个即将运行的有副作用的工具调用。
 ///
@@ -16,9 +15,6 @@ use crate::time::now_ms;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallStartedEntry {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub timestamp: u64,
     pub tool_call_id: String,
     pub tool_name: String,
 }
@@ -49,10 +45,7 @@ impl Transcript {
     /// 记录一个有副作用的调用即将运行。调用不在当前分支上、名字不同、已有结果或已经开始时，
     /// 失败且什么都不写。
     pub(crate) async fn append_tool_call_started(&mut self, tool_call_id: &str, tool_name: &str) -> Result<String> {
-        self.append(Entry::ToolCallStarted(ToolCallStartedEntry {
-            id: self.new_id(),
-            parent_id: self.leaf.clone(),
-            timestamp: now_ms(),
+        self.append(EntryKind::ToolCallStarted(ToolCallStartedEntry {
             tool_call_id: tool_call_id.into(),
             tool_name: tool_name.into(),
         }))
@@ -83,10 +76,12 @@ impl Transcript {
         let Some(position) = last_message else {
             return Vec::new();
         };
-        let Entry::Message(issuer) = path[position] else {
-            return Vec::new();
-        };
-        let Message::Assistant(answer) = &issuer.message else {
+        let issuer = path[position];
+        let EntryKind::Message(MessageEntry {
+            message: Message::Assistant(answer),
+            ..
+        }) = &issuer.kind
+        else {
             return Vec::new();
         };
         let never_ran = matches!(answer.stop_reason, StopReason::Error | StopReason::Aborted);
@@ -97,12 +92,12 @@ impl Transcript {
         let mut results = HashSet::new();
         let mut started = HashSet::new();
         for entry in &path[position + 1..] {
-            if let Entry::Message(entry) = entry
+            if let EntryKind::Message(entry) = &entry.kind
                 && let Message::ToolResult(result) = &entry.message
             {
                 results.insert(result.tool_call_id.as_str());
             }
-            if let Entry::ToolCallStarted(start) = entry {
+            if let EntryKind::ToolCallStarted(start) = &entry.kind {
                 started.insert(start.tool_call_id.as_str());
             }
         }
@@ -129,20 +124,20 @@ impl Transcript {
     /// 回答 `issuer_id` 的调用 `call_id` 是否在会话记录中任何地方有开始记录，包括对话已经离开的分
     /// 支。被之后的回答再次使用的调用 ID 属于那个之后的回答，开始记录也是如此。
     fn started_off_branch(&self, issuer_id: &str, call_id: &str) -> bool {
-        self.entries.iter().any(|entry| match entry {
-            Entry::ToolCallStarted(start) if start.tool_call_id == call_id => self
-                .ancestors(start.parent_id.as_deref())
-                .find(|entry| issued_call(entry, call_id).is_some())
-                .is_some_and(|entry| entry.id() == issuer_id),
-            _ => false,
+        self.entries.iter().any(|entry| {
+            matches!(&entry.kind, EntryKind::ToolCallStarted(start) if start.tool_call_id == call_id)
+                && self
+                    .ancestors(entry.parent_id.as_deref())
+                    .find(|entry| issued_call(entry, call_id).is_some())
+                    .is_some_and(|entry| entry.id == issuer_id)
         })
     }
 
     /// 调用必须是在这条分支上发出的，并且此后既没有结果，也没有更早的开始记录。
     /// 从开始记录沿分支向上走到发出调用的回答。
-    pub(super) fn validate_tool_call_start(&self, start: &ToolCallStartedEntry) -> Result<()> {
+    pub(super) fn validate_tool_call_start(&self, parent: Option<&str>, start: &ToolCallStartedEntry) -> Result<()> {
         let id = &start.tool_call_id;
-        for entry in self.ancestors(start.parent_id.as_deref()) {
+        for entry in self.ancestors(parent) {
             if let Some(call) = issued_call(entry, id) {
                 ensure!(
                     call.name == start.tool_name,
@@ -152,13 +147,13 @@ impl Transcript {
                 );
                 return Ok(());
             }
-            if let Entry::Message(entry) = entry
+            if let EntryKind::Message(entry) = &entry.kind
                 && let Message::ToolResult(result) = &entry.message
                 && result.tool_call_id == *id
             {
                 bail!("tool call {id:?} already has a result");
             }
-            if let Entry::ToolCallStarted(earlier) = entry
+            if let EntryKind::ToolCallStarted(earlier) = &entry.kind
                 && earlier.tool_call_id == *id
             {
                 bail!("tool call {id:?} has already started");
@@ -170,7 +165,7 @@ impl Transcript {
 
 /// `entry` 是发出调用 `id` 的助手消息时，返回这个调用。
 fn issued_call<'a>(entry: &'a Entry, id: &str) -> Option<&'a ToolCall> {
-    if let Entry::Message(entry) = entry
+    if let EntryKind::Message(entry) = &entry.kind
         && let Message::Assistant(answer) = &entry.message
     {
         answer.tool_calls().find(|call| call.id == id)

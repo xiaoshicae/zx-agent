@@ -22,7 +22,7 @@ use zx_ai::{
 use zx_app::builtin::tools::{EDIT_FILE, READ_FILE, WRITE_FILE};
 use zx_core::events::{ApprovalResult, Event, EventKind};
 use zx_core::policy::PolicyDecision;
-use zx_core::transcript::{Entry, ProjectedMessage, Transcript};
+use zx_core::transcript::{EntryKind, ProjectedMessage, Transcript};
 use zx_util::stdio::eprint_line;
 
 use self::shown::{result_content, text_content};
@@ -126,7 +126,8 @@ impl Updates {
                     kind: UserMessageKind::Custom,
                     ..
                 }) => {
-                    if let Some(Entry::CustomMessage(entry)) = transcript.get(&item.entry_id)
+                    if let Some(EntryKind::CustomMessage(entry)) =
+                        transcript.get(&item.entry_id).map(|entry| &entry.kind)
                         && entry.message.display
                     {
                         self.send(SessionUpdate::UserMessageChunk(Self::text_chunk(content)));

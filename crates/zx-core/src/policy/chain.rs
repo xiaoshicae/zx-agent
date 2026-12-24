@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{PolicyContext, PolicyDecision, ToolPolicy};
+use super::{PolicyDecision, ToolPolicy};
 use crate::ai::ToolCall;
-use crate::guard::{Priority, bounded};
+use crate::guard::{Priority, RunContext, bounded};
 
 /// 宿主没有另给时，一次策略检查的时间界限。
 pub const DEFAULT_POLICY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -47,7 +47,7 @@ impl PolicyChain {
 
     /// 对 `call` 的决定：第一个拒绝，否则第一个询问，否则允许。panic、
     /// 超时或被取消打断的策略拒绝这个调用，原因中写明它。
-    pub(crate) async fn check(&self, call: &ToolCall, ctx: &PolicyContext) -> PolicyDecision {
+    pub(crate) async fn check(&self, call: &ToolCall, ctx: &RunContext) -> PolicyDecision {
         let mut strictest = PolicyDecision::Allow;
         for entry in &self.policies {
             let checked = bounded(
@@ -83,8 +83,8 @@ mod tests {
     use super::*;
     use crate::test_support::tool_call;
 
-    fn context() -> PolicyContext {
-        PolicyContext::new("session".into(), PathBuf::from("."), CancellationToken::new())
+    fn context() -> RunContext {
+        RunContext::new("session".into(), PathBuf::from("."), CancellationToken::new())
     }
 
     struct Decides {
@@ -95,7 +95,7 @@ mod tests {
 
     #[async_trait]
     impl ToolPolicy for Decides {
-        async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+        async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
             self.seen.lock().unwrap().push(self.index);
             self.decision.clone()
         }
@@ -158,7 +158,7 @@ mod tests {
 
     #[async_trait]
     impl ToolPolicy for Never {
-        async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+        async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
             std::future::pending().await
         }
     }
@@ -177,7 +177,7 @@ mod tests {
 
     #[async_trait]
     impl ToolPolicy for Panics {
-        async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+        async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
             panic!("policy bug");
         }
     }
@@ -196,7 +196,7 @@ mod tests {
     async fn a_cancelled_run_denies_the_call_a_policy_is_still_checking() {
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let ctx = PolicyContext::new("session".into(), PathBuf::from("."), cancel);
+        let ctx = RunContext::new("session".into(), PathBuf::from("."), cancel);
         let mut chain = PolicyChain::new();
         chain.push("waiting", Arc::new(Never));
         assert_eq!(

@@ -14,13 +14,13 @@ use zx_ai::{
     EventReceiver, Message, PREAMBLE, Provider, ProviderErrorKind, Request, StopReason, SystemPrompt, ToolCall,
     ToolDef, Usage,
 };
-use zx_core::AgentConfig;
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult, RequestPlan, RequestSettings};
 use zx_core::input::Input;
-use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, Tool, ToolContext, ToolOutput};
+use zx_core::{AgentConfig, RunContext};
 use zx_testing::{
     Collect, Driven, EchoTool, RunnerSetup, config, run_prompt, run_prompt_with, summarize, take_queued_inputs,
     tool_call_block,
@@ -108,7 +108,7 @@ async fn a_run_goes_by_what_its_tools_declared_when_the_session_was_made() {
         .transcript()
         .entries()
         .iter()
-        .filter(|entry| entry.kind() == "tool_call_started")
+        .filter(|entry| entry.kind.name() == "tool_call_started")
         .count();
     assert_eq!(started, 1, "declared with side effects, the call's start is recorded");
 }
@@ -304,7 +304,7 @@ struct PanickingPolicy;
 
 #[async_trait]
 impl ToolPolicy for PanickingPolicy {
-    async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         panic!("policy bug");
     }
 }
@@ -335,7 +335,7 @@ struct WaitingPolicy(Arc<tokio::sync::Notify>);
 
 #[async_trait]
 impl ToolPolicy for WaitingPolicy {
-    async fn check(&self, _call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, _call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         self.0.notify_one();
         std::future::pending().await
     }
@@ -369,7 +369,7 @@ struct DenyEcho;
 
 #[async_trait]
 impl ToolPolicy for DenyEcho {
-    async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         if call.name == "echo" {
             PolicyDecision::Deny("echo is disabled".into())
         } else {
@@ -728,7 +728,7 @@ struct ArgumentRecordingPolicy(Mutex<Vec<Value>>);
 
 #[async_trait]
 impl ToolPolicy for ArgumentRecordingPolicy {
-    async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         self.0.lock().unwrap().push(call.arguments.clone());
         PolicyDecision::Allow
     }

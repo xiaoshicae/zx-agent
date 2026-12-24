@@ -11,7 +11,7 @@ use zx_core::compaction;
 use zx_core::compaction::Config;
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
-use zx_core::transcript::{Entry, Transcript, TranscriptHeader};
+use zx_core::transcript::{EntryKind, Transcript, TranscriptHeader};
 use zx_testing::{
     EchoTool, EditingProvider, RunnerSetup, Seed, answer_reporting, config, header, seeded_session, summary_json,
 };
@@ -218,10 +218,14 @@ async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept()
         "the summary request, then the task request"
     );
     assert!(runner.transcript().latest_compaction().is_none());
-    let failed = runner.transcript().entries().iter().find_map(|entry| match entry {
-        Entry::CompactionFailed(failed) => Some(failed.error.clone()),
-        _ => None,
-    });
+    let failed = runner
+        .transcript()
+        .entries()
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            EntryKind::CompactionFailed(failed) => Some(failed.error.clone()),
+            _ => None,
+        });
     assert!(
         failed
             .as_deref()
@@ -354,7 +358,7 @@ async fn the_context_estimate_starts_from_the_last_reported_usage() {
         compaction::context_tokens(&session_of(&messages).await).unwrap(),
         all.div_ceil(4) as u64
     );
-    assert_eq!(compaction::context_tokens(&session_of(&[]).await).unwrap(), 1);
+    assert_eq!(compaction::context_tokens(&session_of(&[]).await).unwrap(), 0);
 }
 
 /// 关于上下文容量为 `tokens` 的模型的已知信息，不含价格。
@@ -433,8 +437,8 @@ async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
         .transcript()
         .entries()
         .iter()
-        .find_map(|entry| match entry {
-            Entry::RequestStarted(started) => Some(runner.transcript().replay_request(&started.id).unwrap().1),
+        .find_map(|entry| match &entry.kind {
+            EntryKind::RequestStarted(_) => Some(runner.transcript().replay_request(&entry.id).unwrap().1),
             _ => None,
         })
         .unwrap();

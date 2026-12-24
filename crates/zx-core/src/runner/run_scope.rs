@@ -1,5 +1,4 @@
-//! 一次运行的范围：它从运行器借来的东西（记录所用的会话、带着做摘要的模型与摘要设置的配置，
-//! 以及暂停状态）与它自己的东西（事件去往哪里、从哪里开始），以及它跨各次尝试用这些做的事。
+//! 一次运行的范围：它从运行器借来的东西与它自己的状态，以及它跨各次尝试用这些做的事。
 //! 运行器为每次运行构建一个，每次尝试的循环都经由它记录：记录写入会话，与没有运行时一样；
 //! 准备上下文时可能对其做摘要（pi: AgentSession 在 `message_end` 时写入）。
 
@@ -7,11 +6,12 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 use super::accounting::check_priced;
-use super::{Ending, EventTarget, FirstInput, Halt, LoopConfig, RunAccounting, Start};
+use super::{Ending, RunAccounting, RunTrace, RunnerConfig, Start};
 use crate::ai::{Message, StopReason};
 use crate::compaction::{self, Compacted, Compactor, End, Initiative, SummaryReply};
 use crate::events::EventKind;
-use crate::input::{Input, Queue};
+use crate::input::{Input, PendingInput, Queue};
+use crate::policy::ApprovalGate;
 use crate::transcript::Transcript;
 
 /// 会话无法记录条目时，给错误加的上下文说明。
@@ -23,6 +23,17 @@ pub(super) enum RunStop {
     Ended(Ending),
     /// 运行因为这个原因失败。
     Failed(String),
+}
+
+/// 一次尝试以什么开始。
+pub(super) enum FirstInput {
+    /// 运行开始时的消息，在第一次请求之前记录；记录之后它的占位结束。
+    Message(PendingInput),
+    /// 没有新内容：尝试按对话现在的样子回答，与重试一样。
+    Conversation,
+    /// 队列中等待的后续消息，像在步骤之间那样取出：每次取队列所说的条数，
+    /// 且每条只在会话记录它之后才取走。
+    QueuedFollowUps,
 }
 
 /// 模型读到的对话中最后一条不是 system 的消息。
@@ -48,7 +59,7 @@ pub(super) struct CompactionPause(Option<u64>);
 
 impl CompactionPause {
     /// 暂停期间自动摘要等待的触发点。
-    fn resume_above(&self) -> Option<u64> {
+    pub(super) fn resume_above(&self) -> Option<u64> {
         self.0
     }
 
@@ -70,28 +81,32 @@ impl CompactionPause {
 }
 
 /// 暂停的自动摘要等待的触发点，按 `transcript` 现在的上下文与 `config` 所请求的模型计算。
-fn resume_above(transcript: &Transcript, config: &LoopConfig) -> Option<u64> {
+fn resume_above(transcript: &Transcript, config: &RunnerConfig) -> Option<u64> {
     // 度量失败不会启动摘要：它无法度量的上下文，
     // 会让下一次自动摘要的运行在检查触发点之前就停止（`prepare_context`）。
     let now = compaction::context_tokens(transcript).ok()?;
     config.compaction.retry_tokens_for(&config.models, &config.model, now)
 }
 
-/// 一次运行用到的一切：它从运行器借来的东西（会话、带着钩子、模型、预算与摘要设置的配置，
-/// 以及暂停状态），以及它自己的事件目标与起点。每次尝试的循环与 `compactor` 都经由它工作。
+/// 一次运行用到的一切：它从运行器借来的东西（会话、配置、审批的关口与暂停状态），
+/// 以及它自己的追踪、花费与起点。每次尝试的循环与 `compactor` 都经由它工作。
 pub(super) struct RunScope<'a> {
     pub(super) transcript: &'a mut Transcript,
+    pub(super) config: &'a RunnerConfig,
+    pub(super) approvals: &'a ApprovalGate,
+    pub(super) pause: &'a mut CompactionPause,
+    pub(super) trace: RunTrace<'a>,
+    pub(super) accounting: RunAccounting,
     /// 运行开始时会话有多少条目：之后的都属于这次运行。
     pub(super) run_start: usize,
-    pub(super) target: EventTarget<'a>,
-    pub(super) config: &'a LoopConfig,
-    pub(super) pause: &'a mut CompactionPause,
+    /// 已经从上下文溢出中恢复过一次。
+    pub(super) overflow_recovered: bool,
 }
 
-impl<'a> RunScope<'a> {
+impl RunScope<'_> {
     /// 运行的取消。
-    pub(super) fn cancel(&self) -> &'a CancellationToken {
-        self.target.trace.cancel()
+    pub(super) fn cancel(&self) -> &CancellationToken {
+        self.trace.cancel()
     }
 
     /// 运行是否已被取消。
@@ -109,7 +124,7 @@ impl<'a> RunScope<'a> {
                 .append_custom_entry(entry.custom_type.clone(), entry.data)
                 .await
                 .context(PERSIST_FAILED)?;
-            self.target
+            self.trace
                 .emit(EventKind::CustomEntry {
                     entry_id,
                     custom_type: entry.custom_type.into(),
@@ -119,17 +134,27 @@ impl<'a> RunScope<'a> {
         Ok(())
     }
 
-    /// 追加 `message`：它是人的输入时由 `actor` 发送；`queued` 指明某个队列时，
-    /// 它就是该队列队首的那条消息，与队列中保存的一样。先报告它的开始，记录它，再报告它的结束。
-    /// 它一记录就离开队列，早于观察者看到它：在观察者运行期间被丢弃的运行，不会再次取走同一条输入。
-    /// 返回它的条目 ID。
+    /// 追加一条整条到达的 `message`：报告它的开始，再像 [`record`](Self::record) 那样记录它并报告它的结束。
     pub(super) async fn append_from(
         &mut self,
         message: Message,
         actor: Option<String>,
         queued: Option<(Queue, Input)>,
     ) -> anyhow::Result<String> {
-        self.target.emit(EventKind::MessageStart { role: message.role() }).await;
+        self.trace.emit(EventKind::MessageStart { role: message.role() }).await;
+        self.record(message, actor, queued).await
+    }
+
+    /// 记录 `message`，再报告它的结束：它是人的输入时由 `actor` 发送；`queued` 指明某个队列时，
+    /// 它就是该队列队首的那条消息，与队列中保存的一样。
+    /// 它一记录就离开队列，早于观察者看到它：在观察者运行期间被丢弃的运行，不会再次取走同一条输入。
+    /// 返回它的条目 ID。
+    pub(super) async fn record(
+        &mut self,
+        message: Message,
+        actor: Option<String>,
+        queued: Option<(Queue, Input)>,
+    ) -> anyhow::Result<String> {
         // 报告消息的事件持有它，所以会话存一份副本。
         let entry_id = self
             .transcript
@@ -139,7 +164,7 @@ impl<'a> RunScope<'a> {
         if let Some((queue, original)) = queued {
             self.config.queues.remove_front(queue, &original);
         }
-        self.target
+        self.trace
             .emit(EventKind::MessageEnd {
                 message,
                 entry_id: entry_id.clone(),
@@ -149,22 +174,11 @@ impl<'a> RunScope<'a> {
         Ok(entry_id)
     }
 
-    /// 同一个范围，借用更短的时间。
-    pub(super) fn reborrow(&mut self) -> RunScope<'_> {
-        RunScope {
-            transcript: &mut *self.transcript,
-            run_start: self.run_start,
-            target: self.target,
-            config: self.config,
-            pause: &mut *self.pause,
-        }
-    }
-
     /// 开启运行：发布它，为中断的运行留下的、没有结果的每个调用记录结果，并找到运行开始时的输入。
     /// 错误说明运行为什么无法开始。
     pub(super) async fn open(&mut self, start: Start) -> Result<FirstInput, String> {
         let config = self.config;
-        self.target
+        self.trace
             .emit(EventKind::RunStart {
                 model: config.model.clone(),
                 provider: config.provider.name().into(),
@@ -185,10 +199,9 @@ impl<'a> RunScope<'a> {
     }
 
     /// 以 `initiative` 发起摘要，摘要旧的前缀；暂停状态随结束方式变化。以 `Completed` 结束时，
-    /// 会话的投影就是新的上下文。`attempt` 是执行摘要的那次运行的尝试序号，用于摘要的事件；
-    /// 在运行之外为 1。由运行的模型来做、但缺少费用预算所需价格的摘要，
+    /// 会话的投影就是新的上下文。由运行的模型来做、但缺少费用预算所需价格的摘要，
     /// 会在记录或请求任何东西之前失败。
-    pub(super) async fn compact(&mut self, initiative: Initiative, attempt: u32) -> Compacted {
+    pub(super) async fn compact(&mut self, initiative: Initiative) -> Compacted {
         // 只有宿主没有摘要器时，内核才请求模型。
         if self.config.summarizer.is_none()
             && let Err(error) = check_priced(&self.config.models, &self.config.model, self.config.limits.cost_budget)
@@ -202,11 +215,12 @@ impl<'a> RunScope<'a> {
             models: &self.config.models,
             summarizer: self.config.summarizer.as_deref(),
             compaction: &self.config.compaction,
-            events: &self.target,
+            events: &self.trace,
             // 用字段，不用 `cancel()`：上面的会话记录正被可变借用。
-            cancel: self.target.trace.cancel(),
+            cancel: self.trace.cancel(),
             initiative,
-            attempt,
+            // 手动摘要不在任何尝试之内，算作第一次。
+            attempt: self.accounting.attempts.max(1),
         };
         let compacted = compactor.run().await;
         let (transcript, config) = (&*self.transcript, self.config);
@@ -268,48 +282,11 @@ impl<'a> RunScope<'a> {
             .unwrap_or(LastMessage::Nothing)
     }
 
-    /// 自动摘要的触发点（估算的 token 数），对运行现在请求的模型：即会话的模型，两次运行之间的切换会改变它。
-    fn trigger(&self) -> Option<u64> {
-        self.config
-            .compaction
-            .trigger_tokens_for(&self.config.models, &self.config.model)
-    }
-
-    /// 在任务请求之前准备上下文：开启了自动摘要且上下文越过触发点时，先做摘要；
-    /// 摘要记录的内容之后会体现在投影中。返回摘要是否改变了上下文：没有可做的或摘要失败时不算。
-    /// 每个摘要请求及其用量都计入 `accounting`，包括失败的，这样不论结果如何都计入运行的预算。
-    ///
-    /// 触发点低于模型能接受的上限，所以无法让上下文降到触发点以下的摘要（因为摘要失败，
-    /// 或没有足够旧的内容可摘要），会让上下文保持原样，运行带着它继续：
-    /// 只有模型以过长为由拒绝上下文时才必须摘要，从这种溢出中恢复时会尝试。
-    /// 运行在之后的请求之前不再尝试。自动摘要暂停期间，运行改为等待暂停时更高的触发点。
-    ///
-    /// 错误会停止循环：上下文无法度量或摘要被取消（[`Halt::Failed`]），
-    /// 或会话无法记录（[`Halt::Unrecorded`]）。
-    pub(super) async fn prepare_context(&mut self, accounting: &mut RunAccounting) -> Result<bool, Halt> {
-        let Some(trigger) = self.pause.resume_above().or_else(|| self.trigger()) else {
-            return Ok(false);
-        };
-        let tokens = compaction::context_tokens(self.transcript)
-            .map_err(|error| Halt::Failed(format!("cannot measure context: {error:#}")))?;
-        if tokens <= trigger || accounting.automatic_compaction_failed {
-            return Ok(false);
-        }
-        match self.compact_for_run(accounting).await.end {
-            End::Completed { .. } => Ok(true),
-            End::Failed(_) | End::Noop => {
-                accounting.automatic_compaction_failed = true;
-                Ok(false)
-            }
-            End::Unrecorded(error) => Err(Halt::Unrecorded(error)),
-            End::Cancelled(error) => Err(Halt::Failed(error)),
-        }
-    }
-
-    /// 由运行发起摘要，在请求之前或为了从上下文溢出中恢复，把摘要的请求与用量计入 `accounting`。
-    pub(super) async fn compact_for_run(&mut self, accounting: &mut RunAccounting) -> Compacted {
-        let compacted = self.compact(Initiative::Automatic, accounting.attempts).await;
-        accounting.count_requests(compacted.reply.requests(), &compacted.usage);
+    /// 由运行发起摘要，在请求之前或为了从上下文溢出中恢复，把摘要的请求与用量计入运行的花费。
+    pub(super) async fn compact_for_run(&mut self) -> Compacted {
+        let compacted = self.compact(Initiative::Automatic).await;
+        self.accounting
+            .count_requests(compacted.reply.requests(), &compacted.usage);
         compacted
     }
 }

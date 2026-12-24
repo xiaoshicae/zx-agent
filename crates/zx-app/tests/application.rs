@@ -15,12 +15,12 @@ use zx_app::{
     Application, Approvals, Asking, ExecutorFactory, ExecutorSession, Overrides, ProviderFactory, ProviderInput,
     SessionPlace, SessionTools,
 };
-use zx_core::SessionOptions;
 use zx_core::compaction::{Summarized, Summarizer, SummarySource};
 use zx_core::hooks::{Hook, HookContext, HookResult};
-use zx_core::policy::{PolicyContext, PolicyDecision, ToolPolicy};
+use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::transcript::{TranscriptHeader, TranscriptName, TranscriptQuery};
+use zx_core::{RunContext, SessionOptions};
 use zx_testing::EchoTool;
 use zx_testing::fake_mcp::{self, Era, FakeMcp};
 use zx_testing::mock_server::{Captured, MockServer, Reply};
@@ -140,7 +140,7 @@ struct ProbeOff;
 
 #[async_trait]
 impl ToolPolicy for ProbeOff {
-    async fn check(&self, call: &ToolCall, _ctx: &PolicyContext) -> PolicyDecision {
+    async fn check(&self, call: &ToolCall, _ctx: &RunContext) -> PolicyDecision {
         if call.name == "probe" {
             PolicyDecision::Deny("the host keeps probe off".into())
         } else {

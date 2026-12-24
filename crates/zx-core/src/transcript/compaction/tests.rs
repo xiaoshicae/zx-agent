@@ -7,7 +7,7 @@ use crate::ai::{
 };
 use crate::time::now_ms;
 use crate::transcript::test_support::{header, loaded, plan, records_of, seeded, summary};
-use crate::transcript::{Entry, RequestSource, Transcript};
+use crate::transcript::{EntryKind, RequestSource, Transcript};
 
 /// 每条消息写成角色加内容，例如 `user:latest input`，与集成测试的 `zx_testing::summarize` 写法相
 /// 同。
@@ -284,7 +284,7 @@ async fn serialized_compaction_records_use_camel_case_fields_and_snake_case_tags
         .append_compaction(&started, summary(&old), Usage::default())
         .await
         .unwrap();
-    let Entry::Compaction(entry) = transcript.entries().last().unwrap() else {
+    let EntryKind::Compaction(entry) = &transcript.entries().last().unwrap().kind else {
         panic!("compaction");
     };
     let json = serde_json::to_value(transcript.entries().last().unwrap()).unwrap();
@@ -297,10 +297,10 @@ async fn serialized_compaction_records_use_camel_case_fields_and_snake_case_tags
     assert_eq!(
         fields,
         [
-            "type",
             "id",
             "parentId",
             "timestamp",
+            "type",
             "compactionId",
             "summary",
             "usage"
@@ -418,8 +418,8 @@ async fn a_start_records_either_the_request_or_the_name_of_the_summarizer() {
     let recorded: Vec<&SummarizedBy> = reopened
         .entries()
         .iter()
-        .filter_map(|entry| match entry {
-            Entry::CompactionStarted(started) => Some(&started.by),
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::CompactionStarted(started) => Some(&started.by),
             _ => None,
         })
         .collect();
