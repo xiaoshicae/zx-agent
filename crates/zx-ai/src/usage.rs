@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::ModelMeta;
+use crate::model::{ModelCost, ModelMeta};
 
 /// 一个响应的 token 数，或几个响应之和。服务端没有报告的计数为 0；`cacheWrite` 与 `reasoning` 为 0
 /// 时不写进 JSON。
@@ -40,9 +40,25 @@ impl Usage {
     /// 按 `models` 中 `model`（即请求的模型）的价格为这些计数计价：审计记录的就是这个名字，
     /// 而服务端可能报告另一个，例如某个别名带日期的版本。价格未知时用量保持未计价。
     pub fn price(&mut self, models: &HashMap<String, ModelMeta>, model: &str) {
-        if let Some(cost) = models.get(model).and_then(|meta| meta.cost) {
-            self.total_cost = Some(cost.of(self));
+        if let Some(price) = models.get(model).and_then(|meta| meta.cost) {
+            self.total_cost = Some(self.cost_at(&price));
         }
+    }
+
+    /// 按 `price` 计的成本：缓存之外的提示词 token 按输入价格，读自与写入缓存的按各自的价格，
+    /// 输出按输出价格。
+    fn cost_at(&self, price: &ModelCost) -> f64 {
+        let fresh = self
+            .input
+            .saturating_sub(self.cache_read)
+            .saturating_sub(self.cache_write);
+        // token 数远小于 2^53，所以转换是精确的。
+        let cost = |count: u64, price: f64| count as f64 * price;
+        (cost(fresh, price.input)
+            + cost(self.cache_read, price.cache_read)
+            + cost(self.cache_write, price.cache_write)
+            + cost(self.output, price.output))
+            / 1_000_000.0
     }
 
     /// 把 `other` 饱和地加到这些计数上：计数由服务端报告，所以不可信。
@@ -65,6 +81,34 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn prices_apply_per_million_tokens_with_the_cache_priced_separately() {
+        let price = ModelCost {
+            input: 1.0,
+            output: 4.0,
+            cache_read: 0.1,
+            cache_write: 2.0,
+        };
+        let usage = Usage {
+            input: 1_000_000,
+            output: 500_000,
+            cache_read: 200_000,
+            cache_write: 100_000,
+            reasoning: 100_000,
+            total_tokens: 1_500_000,
+            total_cost: None,
+        };
+        // 每百万计：70 万新输入按 1 + 20 万缓存读取按 0.1 + 10 万缓存写入按 2 + 50 万输出按 4。
+        assert!((usage.cost_at(&price) - (0.7 + 0.02 + 0.2 + 2.0)).abs() < 1e-9);
+        // 缓存计数大于输入时也不会下溢。
+        let odd = Usage {
+            input: 10,
+            cache_read: 20,
+            ..Usage::default()
+        };
+        assert!((odd.cost_at(&price) - 20.0 * 0.1 / 1_000_000.0).abs() < 1e-12);
+    }
 
     #[test]
     fn usage_add_sums_every_count() {

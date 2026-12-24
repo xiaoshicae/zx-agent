@@ -2,8 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::usage::Usage;
-
 /// 宿主从配置中得知的模型信息（pi: `Model`）。没有内置的模型表：一个服务有哪些模型、价格多少，
 /// 由宿主配置。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -46,55 +44,11 @@ impl ModelCost {
             .iter()
             .all(|price| price.is_finite() && *price >= 0.0)
     }
-
-    /// `usage` 以价格单位计的成本：缓存之外的提示词 token 按输入价格，读自缓存的按缓存价格，
-    /// 输出按输出价格。
-    pub fn of(&self, usage: &Usage) -> f64 {
-        let fresh = usage
-            .input
-            .saturating_sub(usage.cache_read)
-            .saturating_sub(usage.cache_write);
-        // token 数远小于 2^53，所以转换是精确的。
-        let cost = |count: u64, price: f64| count as f64 * price;
-        (cost(fresh, self.input)
-            + cost(usage.cache_read, self.cache_read)
-            + cost(usage.cache_write, self.cache_write)
-            + cost(usage.output, self.output))
-            / 1_000_000.0
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn prices_apply_per_million_tokens_with_the_cache_priced_separately() {
-        let cost = ModelCost {
-            input: 1.0,
-            output: 4.0,
-            cache_read: 0.1,
-            cache_write: 2.0,
-        };
-        let usage = Usage {
-            input: 1_000_000,
-            output: 500_000,
-            cache_read: 200_000,
-            cache_write: 100_000,
-            reasoning: 100_000,
-            total_tokens: 1_500_000,
-            total_cost: None,
-        };
-        // 每百万计：70 万新输入按 1 + 20 万缓存读取按 0.1 + 10 万缓存写入按 2 + 50 万输出按 4。
-        assert!((cost.of(&usage) - (0.7 + 0.02 + 0.2 + 2.0)).abs() < 1e-9);
-        // 缓存计数大于输入时也不会下溢。
-        let odd = Usage {
-            input: 10,
-            cache_read: 20,
-            ..Usage::default()
-        };
-        assert!((cost.of(&odd) - 20.0 * 0.1 / 1_000_000.0).abs() < 1e-12);
-    }
 
     #[test]
     fn prices_are_valid_when_each_is_a_number_that_is_zero_or_more() {
