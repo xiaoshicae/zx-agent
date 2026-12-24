@@ -110,7 +110,7 @@ kubeconfig 用 `tokenFile` 引用 Secret 中各集群的 token，本身不含密
 - 尽量把两个 Pod 分到不同节点；
 - 去掉只能在一个节点上挂载的卷 `zx-agent-data`：会话在库里，命令在工作目录里写的文件随 Pod 而去。
 
-主的日志有一行 `[im] leading, term <n>`，备的有一行 `[im] another replica leads; this one waits to take over`。主的进程结束时（滚动更新或崩溃）备在 2 秒内接手；主所在的节点或网络出了问题时，库约半分钟后放出锁（按 TCP keepalive 推算，没有实测），原来的主约 10 秒内发现自己已不再是主，以退出码 1 结束，由 Kubernetes 重启为备。
+主的日志有一行 `[im] leading, term <n>`，备的有一行 `[im] another replica leads; this one waits to take over`。主的进程结束时（滚动更新或崩溃）备在 2 秒内接手；主所在的节点或网络出了问题时，库约半分钟后放出锁，原来的主约 10 秒内发现自己已不再是主，以退出码 1 结束，由 Kubernetes 重启为备。
 
 只改了 `[access]` 时，向每个 Pod 发 SIGHUP，待命的那个也会重读，接手时用新的名单。也可以 `rollout restart`；同时改了 `[[chats]]` 时只能这样（见上文）。列出这两个 Pod：`kubectl -n zx-agent get pods -l app.kubernetes.io/name=zx-agent -o name`。
 
@@ -150,4 +150,4 @@ kubectl delete namespace zx-agent
 
 ---
 
-deploy/kubernetes/README.md · v0.15 · 2026年11月
+deploy/kubernetes/README.md · v0.16 · 2026年12月

@@ -101,7 +101,7 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 - 真实 MCP 服务器：对 Streamable HTTP 服务器跑通列出、调用与审批；HTTPS 未测，请求头、停机后恢复与重新握手只对假服务器测过。
 - zx-im 发文件只对假的平台测过：Slack 的三步上传与飞书的 multipart 上传按官方文档写成。
 - ACP 客户端：只用手写客户端与 SDK 示例客户端验证过；客户端是否发 `session/close` 待确认，再考虑空闲释放；会话自行关闭后不自动重开。
-- 主备（D44）只在本机与 CI 的 Postgres 16 上测过，`im-replicas` 组件只用 kustomize 渲染核对过；主所在网络断开时约半分钟放锁是按 TCP keepalive 推算的。
+- 主备（D44）只在本机与 CI 的 Postgres 16 上测过，`im-replicas` 组件只用 kustomize 渲染核对过。
 - 读频道与话题的历史（D16）只对模拟服务测过；飞书待真实租户核实：历史消息里 @ 机器人的 `mentions[].id` 是否就是 `/bot/v3/info` 给的 `open_id`、富文本在列消息接口里的结构、话题的根消息是否在 `thread` 容器的结果里、`end_time` 是否包含边界那一秒。⚠ COMPLIANCE REVIEW: [飞书：读取群与话题的历史消息（数据）] Subject to Legal/Export Compliance approval。
 - 图片（D36）：Anthropic provider 收发图片没有在真实 API 上验证；IM 的图片只验证过飞书只开 `im:message` 时的下载，`im:message:readonly` 与 `im:message.history:readonly` 没有试。⚠ COMPLIANCE REVIEW: [飞书平台模块下载用户发送的图片（软件/数据）] Subject to Legal/Export Compliance approval。
 - Slack 线程里其他机器人的消息（只读 `text` 与附件的文字、不读 `blocks`）与带 `file_share` 子类型的消息，处理方式依据 Slack 文档，没有在真实工作区验证。
@@ -178,4 +178,4 @@ P0–P5、P10–P14、P16–P19 已完成（P19 是常驻 agent 的八项能力�
 
 ---
 
-ROADMAP.md · v0.105 · 2026年12月
+ROADMAP.md · v0.106 · 2026年12月

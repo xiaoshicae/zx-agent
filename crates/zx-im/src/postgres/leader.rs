@@ -12,8 +12,10 @@ use tokio_postgres::types::{FromSqlOwned, ToSql};
 use super::{Database, Failure, timed};
 
 /// 服务端在持有锁的连接上维持的保活设置，使主所在的网络断开后约半分钟内锁就被释放：静默 10
-/// 秒后探测一次，之后每 5 秒一次，3 次无应答即结束连接。
-const KEEPALIVES: &str = "SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3";
+/// 秒后探测一次，之后每 5 秒一次，3 次无应答即结束连接。断开时有回应还在途中的，服务端不探测而是重传，
+/// 默认约 15 分钟才放弃：最后一项（毫秒）让它同样在 25 秒后结束。
+const KEEPALIVES: &str = "SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; \
+                          SET tcp_keepalives_count = 3; SET tcp_user_timeout = 25000";
 /// 主核对自己仍然为主时，等数据库回答的时长。
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
