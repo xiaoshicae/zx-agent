@@ -28,8 +28,8 @@ fn a_missing_file_is_an_empty_one() {
     assert_eq!(config.provider.retry.max_retries, 3);
     assert_eq!(config.execution, LOCAL);
     assert_eq!(config.tool_output.threshold_bytes, Some(8 * 1024));
-    // 位于每个会话的工作目录中，保留一周。
-    assert_eq!(config.tool_output.directory, Path::new(".zx-agent/outputs"));
+    // 在主目录下，保留一周。
+    assert_eq!(config.tool_output.directory, Path::new("outputs"));
     assert_eq!(
         config.tool_output.max_age,
         Some(std::time::Duration::from_secs(7 * 24 * 60 * 60))
@@ -210,7 +210,7 @@ fn the_executors_refusals_of_container_settings_name_their_keys() {
         ),
         (
             "[container]\nimage = 'x'\nnetwork = 'host'",
-            "container.network \"host\" would share a network namespace outside the sandbox",
+            "container.network \"host\" could share a network namespace outside the sandbox",
         ),
         (
             "execution = 'container'",
@@ -223,12 +223,9 @@ fn the_executors_refusals_of_container_settings_name_their_keys() {
 }
 
 #[test]
-fn an_output_directory_is_relative_to_the_file_and_settings_validate() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    std::fs::write(&path, "[toolOutput]\ndirectory = 'results'\nthresholdBytes = 0").unwrap();
-    let config = Config::load(dir.path()).unwrap();
-    assert_eq!(config.tool_output.directory, dir.path().join("results"));
+fn output_settings_replace_the_defaults_and_validate() {
+    let config = load_text("[toolOutput]\ndirectory = 'results'\nthresholdBytes = 0").unwrap();
+    assert_eq!(config.tool_output.directory, Path::new("results"));
     assert_eq!(config.tool_output.threshold_bytes, None);
     // 结果按整天保留，为 0 时永久保留。
     let days = |text: &str| load_text(text).unwrap().tool_output.max_age;

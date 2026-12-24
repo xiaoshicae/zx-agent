@@ -1,9 +1,8 @@
 //! 策略的测试共用的东西。
 
 use serde_json::Value;
+use zx_ai::ToolCall;
 use zx_core::policy::PolicyDecision;
-
-use crate::builtin::ai::ToolCall;
 
 /// 以 `arguments` 调用工具 `name`。
 pub(super) fn call(name: &str, arguments: Value) -> ToolCall {

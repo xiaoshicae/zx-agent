@@ -14,7 +14,7 @@ use zx_ai::{
     UserMessage,
 };
 use zx_app::builtin::continuation::ContinueOnLength;
-use zx_app::builtin::redact::{RedactSecrets, check_secret_files, short_secret_files};
+use zx_app::builtin::redact::{RedactSecrets, check_secret_files};
 use zx_app::builtin::tools::BashTool;
 use zx_core::agent::RunLimits;
 use zx_core::events::{ApprovalResult, Budget, Event, EventKind, RunOutcome};
@@ -764,7 +764,7 @@ fn secret_files_that_cannot_be_matched_are_found_before_use() {
         !error.contains("token") && !error.contains("latin1") && !error.contains("absent"),
         "{error}"
     );
-    assert_eq!(check_secret_files(&[usable.path().to_path_buf()]), Ok(()));
+    assert!(check_secret_files(&[usable.path().to_path_buf()]).is_ok());
 }
 
 #[test]
@@ -778,7 +778,7 @@ fn secret_files_with_short_values_are_found() {
     // 八个字符，按字符而不是字节计数。
     std::fs::write(dir.path().join("eight"), "界界界界界界界界").unwrap();
 
-    let short = short_secret_files(&[dir.path().to_path_buf(), dir.path().join("absent")]);
+    let short = check_secret_files(&[dir.path().to_path_buf(), dir.path().join("absent")]).unwrap();
 
     assert_eq!(short, [dir.path().join("port"), dir.path().join("username")]);
 }

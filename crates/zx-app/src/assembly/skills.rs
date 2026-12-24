@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use zx_ai::ToolDef;
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 
-use crate::builtin::tools::paging::{Links, Pager, read_text};
+use crate::builtin::tools::paging::{Pager, read_text};
 use crate::builtin::tools::truncate::MAX_BYTES;
 use crate::builtin::tools::{READ_CANCELLED, parse_args, unless_cancelled};
 use crate::config::{MAX_CONFIG_FILE_BYTES, READ_SKILL, Skill};
@@ -101,7 +101,7 @@ impl Tool for ReadSkillTool {
         let args: Args = parse_args(&args)?;
         let skill = self.find(&args.name)?;
         // 不论命令在哪里执行，skills 都是本机上登记的文件；登记它的 agent 文件可以经链接指向它。
-        let text = unless_cancelled(ctx, read_text(&skill.path, MAX_CONFIG_FILE_BYTES, Links::Follow))
+        let text = unless_cancelled(ctx, read_text(&skill.path, MAX_CONFIG_FILE_BYTES))
             .await
             .ok_or(READ_CANCELLED)?
             .map_err(|error| format!("cannot read skill {:?}: {error}", skill.name))?;

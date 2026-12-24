@@ -23,6 +23,7 @@ async-trait.workspace = true
 base64.workspace = true
 futures.workspace = true
 image.workspace = true
+jiff.workspace = true
 opentelemetry.workspace = true
 opentelemetry-otlp.workspace = true
 opentelemetry_sdk.workspace = true

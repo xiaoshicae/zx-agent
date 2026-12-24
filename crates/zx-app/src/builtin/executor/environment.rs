@@ -9,9 +9,6 @@
 
 use std::path::Path;
 
-use crate::builtin::calendar::civil_from_days;
-use crate::builtin::time::now_ms;
-
 /// 说明命令运行在什么系统上的那一行的标签。
 pub(super) const OS_LABEL: &str = "OS: ";
 /// 说明段落生成时间的那一行的标签。
@@ -36,8 +33,9 @@ pub(super) fn machine_section(cwd: &Path) -> String {
 
 /// 当前的 UTC 时间，已知时附上本机的时区，按 environment 段落的写法。
 pub(super) fn current_time() -> String {
-    let utc = format_utc(now_ms() / 1000);
-    match time_zone() {
+    let now = jiff::ZonedDateTime::now();
+    let utc = now.timestamp().strftime("%Y-%m-%d %H:%M UTC").to_string();
+    match now.time_zone().iana_name() {
         Some(zone) => format!("{utc} (local time zone: {zone})"),
         None => utc,
     }
@@ -85,37 +83,9 @@ fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
     Some(value.trim())
 }
 
-/// IANA 时区名，例如 `Asia/Shanghai`，取自 `TZ` 或 `/etc/localtime` 链接。
-fn time_zone() -> Option<String> {
-    // `TZ` 未设置或不是 Unicode 时，退回到下面的系统设置。
-    let from_env = std::env::var("TZ").ok().filter(|zone| !zone.trim().is_empty());
-    if let Some(zone) = from_env {
-        return Some(zone.trim_start_matches(':').to_string());
-    }
-    // 没有链接（或不是链接）表示时区未知；提示词中就不写时区。
-    let target = std::fs::read_link("/etc/localtime").ok()?;
-    let target = target.to_string_lossy();
-    let (_, zone) = target.split_once("zoneinfo/")?;
-    Some(zone.to_string())
-}
-
-/// 把自 Unix 纪元以来的秒数写成 `YYYY-MM-DD HH:MM UTC`。
-fn format_utc(secs: u64) -> String {
-    let (hour, minute) = (secs % 86_400 / 3600, secs % 3600 / 60);
-    let (year, month, day) = civil_from_days(secs / 86_400);
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn formats_utc_times_including_leap_days() {
-        assert_eq!(format_utc(0), "1970-01-01 00:00 UTC");
-        assert_eq!(format_utc(951_782_400), "2000-02-29 00:00 UTC");
-        assert_eq!(format_utc(1_700_000_000), "2023-11-14 22:13 UTC");
-    }
 
     #[test]
     fn environment_names_the_os_the_time_the_session_was_opened_and_the_directory() {

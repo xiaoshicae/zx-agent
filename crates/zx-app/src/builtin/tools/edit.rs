@@ -5,12 +5,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use zx_ai::ToolDef;
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::edit_text::{Edit, NO_EDITS, add_patch, apply_edits, split_bom};
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
 use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_cancelled};
-use crate::builtin::ai::ToolDef;
 use crate::builtin::executor::{Executor, LocalExecutor};
 
 /// 在一个不超过 [`DEFAULT_MAX_FILE_BYTES`](super::DEFAULT_MAX_FILE_BYTES) 字节的文件中，替换确切、
@@ -99,40 +99,26 @@ impl Tool for EditFileTool {
     /// 字符串的数组、单个编辑对象，或顶层的 `oldText` 与 `newText`（它们会成为额外的一个编辑）。
     fn prepare_arguments(&self, args: &Value) -> Option<Value> {
         let mut object = args.as_object()?.clone();
-        let mut changed = false;
-        if let Some(Value::String(text)) = object.get("edits") {
-            match serde_json::from_str::<Value>(text) {
-                Ok(parsed @ Value::Array(_)) => {
-                    object.insert("edits".into(), parsed);
-                    changed = true;
-                }
-                Ok(parsed) if is_single_edit(&parsed) => {
-                    object.insert("edits".into(), Value::Array(vec![parsed]));
-                    changed = true;
-                }
-                // 原样保留，由 schema 检查说明哪里不对。
-                Ok(_) | Err(_) => {}
-            }
-        } else if let Some(single) = object.get("edits").filter(|edits| is_single_edit(edits)).cloned() {
-            object.insert("edits".into(), Value::Array(vec![single]));
-            changed = true;
+        // 其他字符串原样保留，由 schema 检查说明哪里不对。
+        if let Some(Value::String(text)) = object.get("edits")
+            && let Ok(parsed) = serde_json::from_str::<Value>(text)
+            && (parsed.is_array() || is_single_edit(&parsed))
+        {
+            object.insert("edits".into(), parsed);
         }
-        if let (Some(Value::String(_)), Some(Value::String(_))) = (object.get("oldText"), object.get("newText")) {
-            let mut top_level = Map::new();
-            for key in ["oldText", "newText"] {
-                if let Some(value) = object.remove(key) {
-                    top_level.insert(key.into(), value);
-                }
-            }
+        if let Some(edits) = object.get_mut("edits").filter(|edits| is_single_edit(edits)) {
+            *edits = json!([edits.take()]);
+        }
+        if is_single_edit(args) {
+            let top_level = json!({"oldText": object.remove("oldText"), "newText": object.remove("newText")});
             match object.get_mut("edits") {
-                Some(Value::Array(edits)) => edits.push(Value::Object(top_level)),
+                Some(Value::Array(edits)) => edits.push(top_level),
                 _ => {
-                    object.insert("edits".into(), Value::Array(vec![Value::Object(top_level)]));
+                    object.insert("edits".into(), json!([top_level]));
                 }
             }
-            changed = true;
         }
-        changed.then_some(Value::Object(object))
+        (Some(&object) != args.as_object()).then_some(Value::Object(object))
     }
 
     fn validate_arguments(&self, args: &Value) -> Result<(), String> {

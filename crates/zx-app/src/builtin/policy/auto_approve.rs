@@ -1,14 +1,13 @@
 //! 在规则原本会询问时不经询问即可运行的 bash 命令，以及其他命令要询问的原因。
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use serde::Deserialize;
+use zx_util::text::clip;
 
 use super::{collapse_whitespace, non_empty, normalize};
-use crate::builtin::text::clip;
 
-/// [`Uncovered::Unlisted`] 引用的管道段最多的字符数：足以看出是哪一段，而审批时会显示整条命令。
+/// 说明中引用的管道段最多的字符数：足以看出是哪一段，而审批时会显示整条命令。
 const MAX_QUOTED_SEGMENT_CHARS: usize = 60;
 
 /// 不经询问即批准的命令中，除字母、数字与空白外可以含有的标点。这些标点都不能让 shell
@@ -73,44 +72,6 @@ impl ProgramOptions {
     }
 }
 
-/// bash 命令中 [`AutoApprove`] 列表没有涵盖、因而让命令需要询问的部分：按那里所列条件的顺序，
-/// 取找到的第一个。它的文本告诉审批的人这条命令为什么没有被自动批准。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Uncovered {
-    /// 不是字母、数字、空白或普通标点的字符，例如引号、`$` 或 `>`。
-    Syntax(char),
-    /// URL（`://`）。
-    Url,
-    /// [`except`](AutoApprove::except) 中的某个文本，按比较时的形式给出。
-    Excepted(String),
-    /// 不以任何一个前缀开头的管道段，空白已合并。
-    Unlisted(String),
-    /// 某段带了、但该段程序的 [`options`](AutoApprove::options) 没有列出的选项，
-    /// 程序名按查找时的形式给出。
-    Option { program: String, option: String },
-}
-
-impl fmt::Display for Uncovered {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Syntax(character) => write!(
-                formatter,
-                "it contains {character:?}, which can change what the shell runs"
-            ),
-            Self::Url => write!(formatter, "it contains a URL"),
-            Self::Excepted(text) => write!(formatter, "it contains {text:?}, which keeps commands asking"),
-            Self::Unlisted(segment) => write!(
-                formatter,
-                "{:?} starts with none of the auto-approved commands",
-                clip(segment, MAX_QUOTED_SEGMENT_CHARS)
-            ),
-            Self::Option { program, option } => {
-                write!(formatter, "{option} is not among the options listed for {program}")
-            }
-        }
-    }
-}
-
 /// 在规则原本会要求审批时不经询问即可运行的 bash 命令。
 ///
 /// 一条命令只有同时满足以下所有条件才被涵盖：
@@ -165,21 +126,23 @@ impl AutoApprove {
         self.prefixes.is_empty()
     }
 
-    /// `command` 中这个列表没有涵盖、因而让它需要询问的部分；可以不经询问运行时为 `None`。
-    /// 空列表不涵盖任何命令。
-    pub fn uncovered(&self, command: &str) -> Option<Uncovered> {
+    /// 这个列表为什么没有涵盖 `command`，写给审批的人看：按上面所列条件的顺序，取没有满足的第一个。
+    /// 可以不经询问运行时为 `None`；空列表不涵盖任何命令。
+    pub fn uncovered(&self, command: &str) -> Option<String> {
         if let Some(character) = command
             .chars()
             .find(|&c| !(c.is_alphanumeric() || c == ' ' || c == '\t' || PLAIN_PUNCTUATION.contains(&c)))
         {
-            return Some(Uncovered::Syntax(character));
+            return Some(format!(
+                "it contains {character:?}, which can change what the shell runs"
+            ));
         }
         let normalized = normalize(command);
         if normalized.contains("://") {
-            return Some(Uncovered::Url);
+            return Some("it contains a URL".into());
         }
         if let Some(text) = self.except.iter().find(|text| normalized.contains(text.as_str())) {
-            return Some(Uncovered::Excepted(text.clone()));
+            return Some(format!("it contains {text:?}, which keeps commands asking"));
         }
         // 命令里没有引号，所以每个 `|` 都分隔两段。
         command.split('|').find_map(|raw| {
@@ -187,24 +150,24 @@ impl AutoApprove {
             if self.prefixes.iter().any(|prefix| begins_with(&segment, prefix)) {
                 self.unlisted_option(&segment)
             } else {
-                Some(Uncovered::Unlisted(segment))
+                Some(format!(
+                    "{:?} starts with none of the auto-approved commands",
+                    clip(&segment, MAX_QUOTED_SEGMENT_CHARS)
+                ))
             }
         })
     }
 
-    /// 管道段（空白已合并）带了、但其程序不允许带的第一个选项。与前缀不同，
+    /// 管道段（空白已合并）带了、但其程序不允许带的第一个选项的说明。与前缀不同，
     /// 程序按不区分大小写的方式查找：这只会让更多的段受选项列表约束。
-    fn unlisted_option(&self, segment: &str) -> Option<Uncovered> {
+    fn unlisted_option(&self, segment: &str) -> Option<String> {
         let mut words = segment.split(' ');
         let program = words.next()?.to_lowercase();
         let options = self.options.get(&program)?;
         let option = words
             .filter(|word| word.starts_with('-'))
             .find(|option| !options.allows(option))?;
-        Some(Uncovered::Option {
-            program,
-            option: option.to_string(),
-        })
+        Some(format!("{option} is not among the options listed for {program}"))
     }
 }
 
@@ -224,62 +187,41 @@ mod tests {
         let list = AutoApprove::new(["kubectl get", "grep"])
             .except(["Secret"])
             .options("kubectl", kubectl_read_only());
-        for (command, uncovered) in [
-            ("grep x app.log > copy", Uncovered::Syntax('>')),
-            ("grep \"a b\" app.log", Uncovered::Syntax('"')),
-            ("grep a\nrm b", Uncovered::Syntax('\n')),
-            ("kubectl get -f https://example.com/pods.yaml", Uncovered::Url),
-            ("kubectl get SECRETS -A", Uncovered::Excepted("secret".into())),
-            ("kubectl get pods |  rm  -rf x", Uncovered::Unlisted("rm -rf x".into())),
+        for (command, reason) in [
             (
-                "kubectl get pods -n prod -w",
-                Uncovered::Option {
-                    program: "kubectl".into(),
-                    option: "-w".into(),
-                },
+                "grep x app.log > copy",
+                "it contains '>', which can change what the shell runs",
             ),
-        ] {
-            assert_eq!(list.uncovered(command), Some(uncovered), "{command}");
-        }
-        assert_eq!(list.uncovered("kubectl get pods -n prod | grep web"), None);
-        // 空列表什么也不涵盖，并说明它发现哪一段未列出。
-        assert_eq!(
-            AutoApprove::default().uncovered("ls"),
-            Some(Uncovered::Unlisted("ls".into()))
-        );
-    }
-
-    #[test]
-    fn why_a_command_asks_is_told_in_words_for_the_approver() {
-        for (uncovered, text) in [
             (
-                Uncovered::Syntax('$'),
-                "it contains '$', which can change what the shell runs",
+                "grep \"a b\" app.log",
+                "it contains '\"', which can change what the shell runs",
             ),
-            (Uncovered::Url, "it contains a URL"),
             (
-                Uncovered::Excepted("secret".into()),
+                "grep a\nrm b",
+                "it contains '\\n', which can change what the shell runs",
+            ),
+            ("kubectl get -f https://example.com/pods.yaml", "it contains a URL"),
+            (
+                "kubectl get SECRETS -A",
                 "it contains \"secret\", which keeps commands asking",
             ),
             (
-                Uncovered::Unlisted("rm -rf x".into()),
+                "kubectl get pods |  rm  -rf x",
                 "\"rm -rf x\" starts with none of the auto-approved commands",
             ),
             (
-                Uncovered::Option {
-                    program: "kubectl".into(),
-                    option: "--raw".into(),
-                },
-                "--raw is not among the options listed for kubectl",
+                "kubectl get pods -n prod -w",
+                "-w is not among the options listed for kubectl",
             ),
         ] {
-            assert_eq!(uncovered.to_string(), text);
+            assert_eq!(list.uncovered(command).as_deref(), Some(reason), "{command}");
         }
-        // 长的段只引用到足以看出是哪一段为止。
-        let long = Uncovered::Unlisted("x".repeat(MAX_QUOTED_SEGMENT_CHARS + 1)).to_string();
+        assert_eq!(list.uncovered("kubectl get pods -n prod | grep web"), None);
+        // 空列表什么也不涵盖。长的段只引用到足以看出是哪一段为止。
+        let long = AutoApprove::default().uncovered(&"x".repeat(MAX_QUOTED_SEGMENT_CHARS + 1));
         assert!(
-            long.starts_with(&format!("\"{}...\"", "x".repeat(MAX_QUOTED_SEGMENT_CHARS))),
-            "{long}"
+            long.unwrap()
+                .starts_with(&format!("\"{}...\"", "x".repeat(MAX_QUOTED_SEGMENT_CHARS)))
         );
     }
 

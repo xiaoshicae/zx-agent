@@ -13,12 +13,12 @@ use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
 use super::{CONFIG_FILE, env_value, read_text};
-use crate::builtin::executor::{Access, ContainerConfig, InvalidContainerConfig};
+use crate::builtin::executor::{Access, ContainerConfig};
 use crate::builtin::mcp::ServerConfig;
-use crate::builtin::output_store::{InvalidOutputStoreConfig, MAX_FILE_BYTES, MIN_THRESHOLD_BYTES, OutputStoreConfig};
+use crate::builtin::output_store::OutputStoreConfig;
 
-/// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：相对于每个会话的工作目录。
-const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = ".zx-agent/outputs";
+/// `toolOutput.directory` 没有另行指定时长工具结果存放的位置：与会话一样在 zx-agent 主目录下。
+const DEFAULT_TOOL_OUTPUT_DIRECTORY: &str = "outputs";
 
 /// `toolTimeoutSecs` 没有另行指定时，bash 命令可以运行、MCP 调用可以等待的时长。
 const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -141,7 +141,7 @@ pub struct Config {
     pub execution: String,
     /// `execution` 为 [`CONTAINER`] 时使用。
     pub container: ContainerSettings,
-    /// 启用 read_output 时长工具结果保存在哪里。
+    /// 启用 read_output 时长工具结果怎样保存；相对的目录在 zx-agent 主目录下，不知道主目录时要给绝对路径。
     pub tool_output: OutputStoreConfig,
     /// 关于模型的已知信息，按 ID（`[[models]]`）：上下文窗口与单价。
     pub models: HashMap<String, ModelMeta>,
@@ -361,7 +361,7 @@ impl Config {
         for (id, meta) in &self.models {
             check_model(id, meta)?;
         }
-        self.tool_output.validate().map_err(|error| tool_output_error(&error))?;
+        self.tool_output.validate()?;
         // 没有镜像就不会启动容器，[container] 的其余设置也用不到。
         if self.execution == CONTAINER || self.container.image.is_some() {
             self.container.container_config()?;
@@ -405,7 +405,7 @@ impl ContainerSettings {
             config.pids_limit = limit;
         }
         if let Some(network) = network {
-            config.network = network.parse().map_err(container_error)?;
+            config.network.clone_from(network);
         }
         if let Some(access) = *workspace {
             config.workspace_access = access;
@@ -413,46 +413,9 @@ impl ContainerSettings {
         if let Some(access) = *rootfs {
             config.rootfs_access = access;
         }
-        config.validate().map_err(container_error)?;
+        config.validate()?;
         Ok(config)
     }
-}
-
-/// 执行环境拒绝的容器设置，以 config.toml 中的键来表述。
-fn container_error(error: InvalidContainerConfig) -> anyhow::Error {
-    let message = match error {
-        InvalidContainerConfig::EmptyImage => "container.image must not be empty".to_string(),
-        InvalidContainerConfig::EmptyUser => "container.user must not be empty".to_string(),
-        InvalidContainerConfig::RootUser(user) => {
-            format!("container.user {user:?} is root; commands must run as an unprivileged user")
-        }
-        InvalidContainerConfig::EmptyMemory => "container.memory must not be empty".to_string(),
-        InvalidContainerConfig::ZeroPidsLimit => "container.pidsLimit must be greater than zero".to_string(),
-        InvalidContainerConfig::EmptyNetwork => "container.network must not be empty".to_string(),
-        InvalidContainerConfig::SharedNetwork(network) => format!(
-            "container.network {network:?} would share a network namespace outside the sandbox; use bridge, none or a network of your own"
-        ),
-    };
-    anyhow::anyhow!(message)
-}
-
-/// 长工具结果的存储拒绝的设置，以 config.toml 中的键来表述；在 config.toml 中阈值为 0
-/// 表示什么都不存。
-fn tool_output_error(error: &InvalidOutputStoreConfig) -> anyhow::Error {
-    let message = match error {
-        InvalidOutputStoreConfig::EmptyDirectory => "toolOutput.directory must not be empty".to_string(),
-        InvalidOutputStoreConfig::MaxFileBytes(_) => {
-            format!("toolOutput.maxFileBytes must be 1..={MAX_FILE_BYTES}")
-        }
-        InvalidOutputStoreConfig::ThresholdBytes { max_file_bytes, .. } => format!(
-            "toolOutput.thresholdBytes must be 0, which keeps results inline, or {MIN_THRESHOLD_BYTES}..={max_file_bytes} (toolOutput.maxFileBytes)"
-        ),
-        // config.toml 给出的整天数永远不会太少；自己设置时长的宿主会收到这条报错。
-        InvalidOutputStoreConfig::MaxAge(_) => {
-            "toolOutput.maxAgeDays must be 0, which keeps the results, or at least 1".to_string()
-        }
-    };
-    anyhow::anyhow!(message)
 }
 
 impl RawConfig {
@@ -487,7 +450,7 @@ impl RawConfig {
             provider: ProviderSettings::from_table(provider)?,
             execution: execution.unwrap_or_else(|| LOCAL.to_string()),
             container,
-            tool_output: tool_output.into_config(home)?,
+            tool_output: tool_output.into_config(),
             models: HashMap::new(),
             mcp,
             proxy: proxy.map_or(Proxy::FromEnvironment, |RawProxy { http, https, no_proxy }| {
@@ -558,9 +521,8 @@ fn resolved_secret_files(paths: Vec<PathBuf>, parent: &Path) -> Result<Vec<PathB
 }
 
 impl RawToolOutput {
-    /// 叠加在默认值之上的设置：位于每个会话工作目录中的 [`DEFAULT_TOOL_OUTPUT_DIRECTORY`]，
-    /// 或显式给出的目录（相对于 `parent`）；阈值为零时什么都不存，时长为零时结果一直保留。
-    fn into_config(self, parent: &Path) -> Result<OutputStoreConfig> {
+    /// 叠加在默认值之上的设置：阈值为零时什么都不存，时长为零时结果一直保留。
+    fn into_config(self) -> OutputStoreConfig {
         let Self {
             directory,
             threshold_bytes,
@@ -569,9 +531,7 @@ impl RawToolOutput {
         } = self;
         let mut config = OutputStoreConfig::new(DEFAULT_TOOL_OUTPUT_DIRECTORY);
         if let Some(path) = directory {
-            // 在这里检查：空路径与 `parent` 拼接后会指向 `parent` 本身。
-            ensure!(!path.as_os_str().is_empty(), "toolOutput.directory must not be empty");
-            config.directory = parent.join(path);
+            config.directory = path;
         }
         if let Some(bytes) = threshold_bytes {
             config.threshold_bytes = (bytes > 0).then_some(bytes);
@@ -582,7 +542,7 @@ impl RawToolOutput {
         if let Some(days) = max_age_days {
             config.max_age = (days > 0).then(|| Duration::from_secs(u64::from(days) * SECONDS_PER_DAY));
         }
-        Ok(config)
+        config
     }
 }
 

@@ -4,9 +4,9 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use zx_core::tools::MAX_DETAILS_BYTES;
+use zx_util::text::prefix_noted;
 
 use super::PATCH_DETAIL;
-use crate::builtin::text::prefix_noted;
 
 /// 模型要求的一处替换。
 #[derive(Debug, Deserialize)]

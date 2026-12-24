@@ -1,9 +1,8 @@
 //! 续写因输出 token 上限而截断的回答的钩子。
 
 use async_trait::async_trait;
+use zx_ai::StopReason;
 use zx_core::hooks::{FinishedStep, Hook, HookContext, HookResult, StepDecision, StepDisposition};
-
-use crate::builtin::ai::StopReason;
 
 /// 回答被截断时钩子默认对模型说的话；内核不依赖这段措辞。
 pub const DEFAULT_PROMPT: &str = "Your previous response was cut off at the output token limit. Continue exactly \

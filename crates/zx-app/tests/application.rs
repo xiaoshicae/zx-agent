@@ -655,6 +655,25 @@ async fn the_summarizer_a_host_sets_is_the_agents() {
     assert!(format!("{error:#}").contains("the summarizer has no name"), "{error:#}");
 }
 
+#[tokio::test]
+async fn an_agent_that_reads_long_results_needs_a_directory_for_them() {
+    let build = async |config: Config| {
+        let app = Application::connect(config, Overrides::default()).await.unwrap();
+        app.build("assistant", app.model(), &SessionPlace::memory(), Approvals::Nobody)
+    };
+
+    let error = build(configured()).await.err().unwrap();
+    let mut elsewhere = configured();
+    elsewhere.tool_output.directory = std::env::temp_dir().join("results");
+    let built = build(elsewhere).await;
+
+    assert!(
+        format!("{error:#}").contains("cannot find the home directory for long tool results"),
+        "{error:#}"
+    );
+    assert!(built.is_ok(), "{:#}", built.err().unwrap());
+}
+
 /// 宿主登记的 provider：一个按脚本回答的模型，以其键中的 `answer` 作答。
 struct Scripted;
 

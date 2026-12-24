@@ -1,16 +1,15 @@
 //! 会话的命令在哪里执行：按 config.toml 在 `execution` 中所给名字登记的工厂为每个会话启动执行环境。
-//! 内置的有 `local`（本机）与 `container`（每个会话一个 Docker 容器），后者带有所需的检查，失败以
-//! config.toml 的说法报告；宿主用
+//! 内置的有 `local`（本机）与 `container`（每个会话一个 Docker 容器），后者带有所需的检查；宿主用
 //! [`Application::register_executor`](super::Application::register_executor) 登记其他执行环境。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use zx_util::registry::Registry;
 
-use crate::builtin::executor::{ContainerConfig, ContainerExecutor, Executor, LocalExecutor, UnusableWorkspace};
+use crate::builtin::executor::{ContainerExecutor, Executor, LocalExecutor};
 use crate::config::{CONTAINER, Config, ContainerSettings, LOCAL};
 
 /// 为指名它的 config.toml `execution` 启动执行环境，每个会话用它执行命令。
@@ -35,6 +34,8 @@ pub struct ExecutorSession<'a> {
     /// 它的记录在本机上存放的位置：它的文件，或文件所在的目录；在内存或宿主的存储中时为 `None`。
     /// 能读取工作目录的隔离环境不能触及它们。
     pub location: Option<&'a Path>,
+    /// 它的长工具结果在本机上存放的目录，agent 不启用 read_output 时为 `None`。隔离环境同样不能触及它。
+    pub outputs: Option<&'a Path>,
     /// 命令不能看到的变量：API key 与其他凭据的变量。
     pub hidden_env: &'a [String],
 }
@@ -92,72 +93,76 @@ impl ExecutorFactory for Container {
 
     /// 配置错误在容器启动之前报告。
     async fn start(&self, session: ExecutorSession<'_>) -> Result<Arc<dyn Executor>> {
-        // 几次同步读取元数据：位置中尚不存在的部分，以及其余部分的真实路径。
-        check_session_outside(session.location, session.cwd)?;
-        let config = ContainerConfig {
-            label: session.id.into(),
-            ..self.0.container_config()?
-        };
-        let container = ContainerExecutor::start(config, session.cwd)
+        // 几次同步读取元数据：两个位置途经的目录的真实路径。
+        check_outside("the session file", session.location, session.cwd)?;
+        check_outside("toolOutput.directory", session.outputs, session.cwd)?;
+        let container = ContainerExecutor::start(self.0.container_config()?, session.cwd, session.id)
             .await
-            .map_err(in_config_terms)
             .context("cannot start the container")?;
         Ok(Arc::new(container))
     }
 }
 
-/// 容器能读取整个工作目录，所以会话文件必须在它之外：只遮住一个路径，
-/// 指向它的硬链接和旁边较早的会话文件仍然可读。`location` 是会话文件或存放它的目录；在内存中时为
-/// `None`。
-fn check_session_outside(location: Option<&Path>, cwd: &Path) -> Result<()> {
-    if let Some(path) = location {
-        anyhow::ensure!(
-            !resolve_location(path)?.starts_with(cwd),
-            "container execution needs the session file outside the working directory, which the container can read: {}; keep the sessions outside {}",
-            path.display(),
-            cwd.display()
-        );
-    }
+/// 检查 agent 自己在本机使用的 `path`（`what`）不经过 `cwd`，容器能读写整个工作目录：那里的会话文件会被读到
+/// （只遮住一个路径，指向它的硬链接和旁边较早的会话文件仍然可读），那里的目录与文件会被换成链接，
+/// 让 agent 代为读写本机的其他文件。没有这个路径时为 `None`。
+fn check_outside(what: &str, path: Option<&Path>, cwd: &Path) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let absolute = std::path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))?;
+    // 除 `..` 以外，每一段都按名字在它的上一级目录里查找，还不存在的会建在那里，所以上一级也不能在 `cwd` 中。
+    let searched = absolute
+        .ancestors()
+        .filter(|at| at.file_name().is_some())
+        .filter_map(Path::parent);
+    let inside = std::iter::once(absolute.as_path())
+        .chain(searched)
+        .any(|at| at.canonicalize().is_ok_and(|real| real.starts_with(cwd)));
+    anyhow::ensure!(
+        !inside,
+        "container execution needs {what} outside the working directory, which the container can read: {}; keep it outside {}",
+        path.display(),
+        cwd.display()
+    );
     Ok(())
 }
 
-/// 把最深的已存在祖先解析之后的 `path`，这样尚不存在的文件也按它将被创建的位置比较。
-fn resolve_location(path: &Path) -> Result<PathBuf> {
-    let absolute = std::env::current_dir()
-        .context("cannot find the current directory")?
-        .join(path);
-    let mut existing = absolute.as_path();
-    let mut missing = Vec::new();
-    while std::fs::symlink_metadata(existing).is_err() {
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                existing = parent;
-            }
-            _ => break,
-        }
-    }
-    let mut resolved = existing
-        .canonicalize()
-        .with_context(|| format!("cannot resolve {}", existing.display()))?;
-    resolved.extend(missing.iter().rev());
-    Ok(resolved)
-}
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::symlink;
 
-/// 容器启动失败的 `error`，其中提及执行环境设置的建议改用 config.toml 的键来表述。
-fn in_config_terms(error: anyhow::Error) -> anyhow::Error {
-    let Some(problem) = error.downcast_ref::<UnusableWorkspace>() else {
-        return error;
-    };
-    let message = match problem {
-        UnusableWorkspace::Unreadable { user, workspace } => format!(
-            "user {user} cannot read the workspace {}; make it readable by others, or set container.user",
-            workspace.display()
-        ),
-        UnusableWorkspace::Unwritable { user, workspace } => format!(
-            "user {user} cannot write the workspace {}; set container.user to its owner, or mount it read-only (container.workspace = \"readOnly\")",
-            workspace.display()
-        ),
-    };
-    anyhow::anyhow!(message)
+    use super::*;
+
+    #[test]
+    fn a_path_is_outside_only_when_no_part_of_it_is_looked_up_in_the_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let cwd = root.join("work");
+        std::fs::create_dir_all(cwd.join("nested")).unwrap();
+        std::fs::create_dir(root.join("home")).unwrap();
+        // 工作目录里指向外面的链接，与外面指向工作目录的链接。
+        symlink(root.join("home"), cwd.join("out")).unwrap();
+        symlink(&cwd, root.join("in")).unwrap();
+        let check = |path: &str| check_outside("the file", Some(&root.join(path)), &cwd);
+
+        for inside in [
+            "work",
+            "work/missing/file",
+            "work/out/file",
+            "work/nested/../../home/file",
+            "in",
+            "in/file",
+        ] {
+            let error = check(inside).unwrap_err().to_string();
+            assert!(
+                error.contains("needs the file outside the working directory"),
+                "{inside}: {error}"
+            );
+        }
+        for outside in ["home/file", "home/missing/file", "work/../home/file", "workshop"] {
+            assert!(check(outside).is_ok(), "{outside}");
+        }
+        check_outside("the file", None, &cwd).unwrap();
+    }
 }

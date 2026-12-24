@@ -16,14 +16,14 @@ use std::time::Duration;
 
 use serde_json::json;
 use zx_core::tools::{ToolContext, ToolOutput};
+use zx_util::text::{prefix_noted, prefix_within};
 
 pub use self::find::FindTool;
 pub use self::grep::GrepTool;
 pub use self::ls::LsTool;
 use super::path_text;
-use super::truncate::{MAX_BYTES, MAX_LINES, truncate_head, truncate_head_noted};
+use super::truncate::{MAX_BYTES, MAX_LINES, head_within, truncate_head_noted};
 use crate::builtin::executor::{CAPTURE_MAX_BYTES, CommandEnd, Executor, ShellCommand};
-use crate::builtin::text::{prefix_noted, prefix_within};
 
 /// 一次搜索最长的等待时间：耗时更长的搜索与其等待，不如缩小范围，错误信息也会这样说。
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -88,8 +88,6 @@ struct Searched {
     stderr: String,
     /// 脚本选中的程序名，取自它的标记：[`RIPGREP`] 或系统程序。
     engine: Option<String>,
-    /// 执行环境因为输出过多而丢弃的字节数。
-    dropped_bytes: usize,
 }
 
 impl Searched {
@@ -154,7 +152,6 @@ async fn search(executor: &dyn Executor, script: &str, ctx: &ToolContext) -> Res
         stdout: String::from_utf8_lossy(&output.stdout.bytes).into_owned(),
         stderr: stderr.join("\n"),
         engine,
-        dropped_bytes: output.stdout.dropped_bytes,
     })
 }
 
@@ -173,8 +170,8 @@ fn bound(text: &str) -> (String, bool) {
         }
         lines.push('\n');
     }
-    let kept = truncate_head(&lines, MAX_LINES, MAX_BYTES);
-    (kept.text, cut || kept.truncated)
+    let kept = head_within(&lines, MAX_LINES, MAX_BYTES);
+    (kept.to_string(), cut || kept.len() < lines.len())
 }
 
 /// 搜索对其结果的说明：什么也没找到时、找到的行没有全部显示时，以及有行被截短时。
@@ -204,7 +201,7 @@ fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOut
         };
     }
     let mut all: Vec<&str> = searched.stdout.lines().collect();
-    let more = all.len() > shown || searched.dropped_bytes > 0;
+    let more = all.len() > shown;
     all.truncate(shown);
     let (text, cut) = bound(&all.join("\n"));
     let kept = text.lines().count();

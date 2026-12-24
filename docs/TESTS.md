@@ -42,7 +42,7 @@
 | `crates/zx-app/tests/search_tools.rs` | grep、find、ls |
 | `crates/zx-app/tests/file_mutations.rs` | 共用队列协调同一文件的修改；调用被丢弃后文件锁到写完 |
 | `crates/zx-app/tests/file_tools.rs` | edit_file 与 write_file；调用被丢弃时文件仍写完整 |
-| `crates/zx-app/tests/output_store.rs` | 长结果先脱敏再落盘与分页；符号链接；过期结果的删除 |
+| `crates/zx-app/tests/output_store.rs` | 长结果先脱敏再落盘与分页；过期结果的删除 |
 | `crates/zx-app/tests/hooks.rs` | 钩子、审批、策略事件与脱敏；`Agent::new` 拒绝的工具 |
 | `crates/zx-app/tests/mcp.rs` | MCP 客户端对假服务器：两代协议、工具的选择与命名、结果、错误与超时、放弃调用、停机与重新握手、请求头、只读标注 |
 | `crates/zx-app/tests/real_api.rs` | 付费的真实模型 API，默认跳过（红线 9） |
@@ -87,4 +87,4 @@ ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgre
 
 ---
 
-TESTS.md · v0.57 · 2026年12月
+TESTS.md · v0.58 · 2026年12月

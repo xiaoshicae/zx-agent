@@ -7,12 +7,12 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use zx_ai::ToolCall;
 use zx_core::hooks::{Hook, HookContext, HookResult, HookStage};
 use zx_core::tools::ToolOutput;
+use zx_util::sync::lock;
 
-use crate::builtin::ai::ToolCall;
-use crate::builtin::files::{Links, Unreadable, read_regular_blocking};
-use crate::builtin::sync::lock;
+use crate::builtin::files::{Unreadable, read_regular_blocking};
 
 /// 读取的密钥文件（例如 token）的最大大小：更大的就不是单个密钥了，
 /// 而且在内置工具有上限的输出中也永远无法完整匹配。
@@ -94,7 +94,7 @@ fn current_values(paths: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut current = Vec::new();
     for path in paths {
         for file in secret_files_at(path)? {
-            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES, Links::Follow) {
+            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES) {
                 // 内置工具以同样的方式解码输出，所以不是 UTF-8 的值在它们的输出里正是这个样子。
                 Ok(bytes) => current.push(String::from_utf8_lossy(&bytes).trim().to_string()),
                 Err(unreadable) if is_missing_or_forbidden(&unreadable) => {}
@@ -115,8 +115,7 @@ fn current_values(paths: &[PathBuf]) -> Result<Vec<String>, String> {
 /// 这样会跳过 Kubernetes 在 Secret 卷里保留的 `..data` 链接；子目录也会被跳过。
 /// 不存在或这个进程无权列出的目录不产生任何文件，与读不了的文件一样。
 ///
-/// `current_values`、`check_secret_files` 与 `short_secret_files` 都遍历并读取这些文件；
-/// 它们对失败的处理不同，所以各自保留自己的循环。
+/// `current_values` 与 `check_secret_files` 都遍历并读取这些文件；它们对失败的处理不同，所以各自保留自己的循环。
 fn secret_files_at(path: &Path) -> Result<Vec<PathBuf>, String> {
     if !path.is_dir() {
         // 一个文件，或者什么也没有：由读取它的结果决定，规则与文件相同。
@@ -199,52 +198,34 @@ fn redact_json(value: &mut Value, secrets: &[&str]) {
 /// 每个都必须是不超过 [`MAX_SECRET_FILE_BYTES`] 的普通文件。
 /// 更大的文件在内置工具的输出中永远无法完整匹配，而且通常存放结构化数据，应该改为注册其中的单个值。
 /// 不是 UTF-8 的内容没有问题。不存在或这个进程无权读取的文件在这里不算错误：脱敏时会跳过它们。
-/// 返回一条列出所有不能使用的文件的消息；之后才变得不能用的文件则会让脱敏失败。
-pub fn check_secret_files(paths: &[PathBuf]) -> Result<(), String> {
-    let mut problems = Vec::new();
+/// 错误是一条列出所有不能使用的文件的消息；之后才变得不能用的文件则会让脱敏失败。
+///
+/// 返回值短于 [`MIN_SECRET_CHARS`] 个字符的文件，用于在启动时提示：这样的值仍会脱敏，工具输出中同样文本的
+/// 其他每一处也会。空白的值不脱敏任何东西，不列入。
+pub fn check_secret_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let (mut short, mut problems) = (Vec::new(), Vec::new());
     for path in paths {
         for file in secret_files_at(path)? {
-            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES, Links::Follow) {
-                Ok(_) => {}
+            match read_regular_blocking(&file, MAX_SECRET_FILE_BYTES) {
+                Ok(bytes) => {
+                    let chars = String::from_utf8_lossy(&bytes).trim().chars().count();
+                    if (1..MIN_SECRET_CHARS).contains(&chars) {
+                        short.push(file);
+                    }
+                }
                 Err(unreadable) if is_missing_or_forbidden(&unreadable) => {}
                 Err(unreadable) => problems.push(unreadable.describe(&file, MAX_SECRET_FILE_BYTES)),
             }
         }
     }
     if problems.is_empty() {
-        Ok(())
+        Ok(short)
     } else {
         Err(format!(
             "cannot redact these secret files from tool output: {}; register files that each hold a single value of at most {MAX_SECRET_FILE_BYTES} bytes",
             problems.join("; ")
         ))
     }
-}
-
-/// 在 `paths`（给法与 [`RedactSecrets::with_secret_files`] 相同）中，值短于 [`MIN_SECRET_CHARS`]
-/// 个字符的文件，用于在启动时提示。
-///
-/// 这样的值仍会脱敏，工具输出中同样文本的其他每一处也会。空白的值不脱敏任何东西，不列入；
-/// 读不了的文件也不列入：它们由 [`check_secret_files`] 报告。
-pub fn short_secret_files(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut short = Vec::new();
-    for path in paths {
-        // 无法列出的目录没有可报告的值；check_secret_files 会报告这个失败。
-        let Ok(files) = secret_files_at(path) else {
-            continue;
-        };
-        for file in files {
-            // 读不了的文件也一样。
-            let Ok(bytes) = read_regular_blocking(&file, MAX_SECRET_FILE_BYTES, Links::Follow) else {
-                continue;
-            };
-            let chars = String::from_utf8_lossy(&bytes).trim().chars().count();
-            if chars > 0 && chars < MIN_SECRET_CHARS {
-                short.push(file);
-            }
-        }
-    }
-    short
 }
 
 /// 密钥文件是否不存在或这个进程无权读取。

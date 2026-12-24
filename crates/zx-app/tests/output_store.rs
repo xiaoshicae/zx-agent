@@ -9,9 +9,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, ToolDef};
-use zx_app::builtin::output_store::{
-    InvalidOutputStoreConfig, OutputStore, OutputStoreConfig, ReadOutputTool, SpillOutputs,
-};
+use zx_app::builtin::output_store::{OutputStore, OutputStoreConfig, ReadOutputTool, SpillOutputs};
 use zx_app::builtin::redact::RedactSecrets;
 use zx_app::builtin::tools::{READ_OUTPUT, ReadFileTool};
 use zx_core::events::RunOutcome;
@@ -20,14 +18,13 @@ use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::{Session, SessionOptions};
 use zx_testing::{RunnerSetup, Start, config, header_in, tool_call, tool_context};
 
-/// 这些测试的存储保存结果的位置，像程序可能放置的那样位于工作目录之下，以及它的上一级目录。
+/// 这些测试的存储在给定目录下保存结果的位置。
 const OUTPUTS: &str = "store/outputs";
-const ABOVE_OUTPUTS: &str = "store";
 
-fn settings() -> OutputStoreConfig {
+fn settings(dir: &Path) -> OutputStoreConfig {
     OutputStoreConfig {
         threshold_bytes: Some(256),
-        ..OutputStoreConfig::new(OUTPUTS)
+        ..OutputStoreConfig::new(dir.join(OUTPUTS))
     }
 }
 
@@ -35,7 +32,7 @@ fn settings() -> OutputStoreConfig {
 const PAGING_TOOLS: [&str; 3] = [READ_OUTPUT, "read_skill", "read_file"];
 
 fn parts(dir: &Path) -> (SpillOutputs, ReadOutputTool) {
-    let store = OutputStore::new(dir, settings()).unwrap();
+    let store = OutputStore::new(settings(dir)).unwrap();
     SpillOutputs::with_reader(store, PAGING_TOOLS.map(String::from).to_vec())
 }
 
@@ -215,168 +212,14 @@ async fn output_ids_cannot_address_arbitrary_paths_and_schema_is_strict() {
     );
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_link_named_like_an_output_is_not_followed() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, reader) = parts(dir.path());
-    // 能写输出目录的命令可能放进去的东西：一个命名得像输出的链接，指向别处的文件。
-    let outside = tempfile::tempdir().unwrap();
-    let target = outside.path().join("secret.txt");
-    std::fs::write(&target, "kept outside the output directory").unwrap();
-    let outputs = dir.path().join(OUTPUTS);
-    std::fs::create_dir_all(&outputs).unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    std::os::unix::fs::symlink(&target, outputs.join(format!("{id}.txt"))).unwrap();
-
-    let error = reader
-        .execute(json!({"id": id}), &tool_context(dir.path()))
-        .await
-        .unwrap_err();
-
-    assert!(error.contains("cannot read tool output"), "{error}");
-    assert!(!error.contains("kept outside"), "{error}");
-}
-
-/// 用 `hook` 保存一个结果（它会创建 `dir` 的输出目录），然后在原处放一个指向另一个目录的链接，
-/// 就像能写工作目录的命令可能做的那样。返回那个目录，以及其中唯一一份输出的 ID。
-#[cfg(unix)]
-async fn swap_outputs_for_a_link(hook: &SpillOutputs, dir: &Path) -> (tempfile::TempDir, String) {
-    hook.after_tool(
-        &tool_call("bash"),
-        ToolOutput::ok("x".repeat(500)),
-        &zx_testing::hook_context(),
-    )
-    .await
-    .unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    std::fs::write(elsewhere.path().join(format!("{id}.txt")), "from another directory").unwrap();
-    let outputs = dir.join(OUTPUTS);
-    std::fs::rename(&outputs, dir.join(ABOVE_OUTPUTS).join("moved")).unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), &outputs).unwrap();
-    (elsewhere, id)
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_output_directory_swapped_for_a_link_is_not_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hook, reader) = parts(dir.path());
-    let (_elsewhere, id) = swap_outputs_for_a_link(&hook, dir.path()).await;
-
-    let error = reader
-        .execute(json!({"id": id}), &tool_context(dir.path()))
-        .await
-        .unwrap_err();
-
-    assert!(error.contains("output directory"), "{error}");
-    assert!(!error.contains("from another directory"), "{error}");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn nothing_is_stored_through_an_output_directory_swapped_for_a_link() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hook, _) = parts(dir.path());
-    let (elsewhere, _) = swap_outputs_for_a_link(&hook, dir.path()).await;
-
-    let kept = hook
-        .after_tool(
-            &tool_call("bash"),
-            ToolOutput::ok("y".repeat(500)),
-            &zx_testing::hook_context(),
-        )
-        .await
-        .unwrap();
-
-    assert!(kept.content.starts_with(&"y".repeat(500)), "{}", kept.content);
-    assert!(kept.content.contains("[not stored: "), "{}", kept.content);
-    // 只有测试放在那里的文件。
-    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn nothing_is_stored_through_a_link_planted_before_the_first_result() {
-    // 链接分别放在输出目录的位置与它上一级目录的位置。
-    for linked in [OUTPUTS, ABOVE_OUTPUTS] {
-        let dir = tempfile::tempdir().unwrap();
-        let (hook, _) = parts(dir.path());
-        let elsewhere = tempfile::tempdir().unwrap();
-        let link = dir.path().join(linked);
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
-
-        let kept = hook
-            .after_tool(
-                &tool_call("bash"),
-                ToolOutput::ok("y".repeat(500)),
-                &zx_testing::hook_context(),
-            )
-            .await
-            .unwrap();
-
-        assert!(kept.content.contains("[not stored: "), "{linked}: {}", kept.content);
-        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0, "{linked}");
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_output_is_not_read_through_a_link_planted_before_the_first_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, reader) = parts(dir.path());
-    let elsewhere = tempfile::tempdir().unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    std::fs::write(elsewhere.path().join(format!("{id}.txt")), "from another directory").unwrap();
-    std::fs::create_dir_all(dir.path().join(ABOVE_OUTPUTS)).unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), dir.path().join(OUTPUTS)).unwrap();
-
-    let error = reader
-        .execute(json!({"id": id}), &tool_context(dir.path()))
-        .await
-        .unwrap_err();
-
-    assert!(error.contains("symbolic link"), "{error}");
-    assert!(!error.contains("from another directory"), "{error}");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn an_output_directory_outside_the_working_directory_may_be_reached_through_a_link() {
-    let dir = tempfile::tempdir().unwrap();
-    // 用户自己的安排：写工作目录的命令无法改变它。
-    let elsewhere = tempfile::tempdir().unwrap();
-    let real = elsewhere.path().join("real");
-    std::fs::create_dir(&real).unwrap();
-    let link = elsewhere.path().join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    let config = OutputStoreConfig {
-        directory: link.join("outputs"),
-        ..settings()
-    };
-    let store = OutputStore::new(dir.path(), config).unwrap();
-    let (hook, reader) = SpillOutputs::with_reader(store, Vec::new());
-
-    let (left, id) = spill(&hook, &"z".repeat(500)).await;
-
-    assert!(real.join("outputs").join(format!("{id}.txt")).is_file());
-    let page = reader
-        .execute(json!({"id": id}), &tool_context(dir.path()))
-        .await
-        .unwrap();
-    assert_eq!(page.content, left);
-}
-
 #[tokio::test]
 async fn file_caps_bound_both_writes_and_reads_and_invalid_utf8_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let config = OutputStoreConfig {
         max_file_bytes: 512,
-        ..settings()
+        ..settings(dir.path())
     };
-    let store = OutputStore::new(dir.path(), config).unwrap();
+    let store = OutputStore::new(config).unwrap();
     let (hook, reader) = SpillOutputs::with_reader(store, vec![]);
     // 超过上限时什么都不写入；截短后的结果连同原因留在原处。
     let kept = hook
@@ -389,7 +232,7 @@ async fn file_caps_bound_both_writes_and_reads_and_invalid_utf8_is_refused() {
         .unwrap();
     assert!(kept.content.starts_with(&"x".repeat(513)));
     assert!(kept.content.contains("over the 512 byte limit"), "{}", kept.content);
-    assert!(!dir.path().join(ABOVE_OUTPUTS).exists());
+    assert!(!dir.path().join(OUTPUTS).exists());
     let (_, id) = spill(&hook, &"x".repeat(512)).await;
     let args = json!({"id": id});
     assert!(reader.execute(args.clone(), &tool_context(dir.path())).await.is_ok());
@@ -428,9 +271,9 @@ fn a_result_not_stored_in_time_stays_inline() {
         let dir = tempfile::tempdir().unwrap();
         let config = OutputStoreConfig {
             write_timeout: std::time::Duration::ZERO,
-            ..settings()
+            ..settings(dir.path())
         };
-        let store = OutputStore::new(dir.path(), config).unwrap();
+        let store = OutputStore::new(config).unwrap();
         let (hook, _) = SpillOutputs::with_reader(store, Vec::new());
 
         let output = tokio::time::timeout(
@@ -470,13 +313,10 @@ async fn paging_tools_are_exempt_and_disabled_spilling_is_a_noop() {
         );
     }
     let (disabled, _) = SpillOutputs::with_reader(
-        OutputStore::new(
-            dir.path(),
-            OutputStoreConfig {
-                threshold_bytes: None,
-                ..settings()
-            },
-        )
+        OutputStore::new(OutputStoreConfig {
+            threshold_bytes: None,
+            ..settings(dir.path())
+        })
         .unwrap(),
         vec![],
     );
@@ -487,7 +327,7 @@ async fn paging_tools_are_exempt_and_disabled_spilling_is_a_noop() {
             .unwrap(),
         large
     );
-    assert!(!dir.path().join(ABOVE_OUTPUTS).exists());
+    assert!(!dir.path().join(OUTPUTS).exists());
 }
 
 /// 一条 bash 命令，其长输出在运行被取消时才到来：测试把会话交给它后，它取消自己所在的会话，
@@ -547,7 +387,7 @@ async fn cancellation_skips_writes_and_reads() {
         result.is_error && result.content.starts_with("Withheld: "),
         "{result:?}"
     );
-    assert!(!dir.path().join(ABOVE_OUTPUTS).exists());
+    assert!(!dir.path().join(OUTPUTS).exists());
     assert_eq!(provider.requests().len(), 1);
     let cancel = CancellationToken::new();
     cancel.cancel();
@@ -589,7 +429,7 @@ async fn redaction_precedes_both_output_file_and_session_persistence() {
     let dir = tempfile::tempdir().unwrap();
     let secret = "synthetic-private-key";
     std::fs::write(dir.path().join("source.txt"), format!("value={secret}\n").repeat(100)).unwrap();
-    let store = OutputStore::new(dir.path(), settings()).unwrap();
+    let store = OutputStore::new(settings(dir.path())).unwrap();
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c", "read_file", json!({"path":"source.txt"})),
         FauxStep::text("done"),
@@ -624,15 +464,6 @@ async fn redaction_precedes_both_output_file_and_session_persistence() {
     assert!(!result.content.contains(secret), "{}", result.content);
     assert!(!std::fs::read_to_string(&audit).unwrap().contains(secret));
     assert!(result.content.len() < stored.len());
-}
-
-#[tokio::test]
-async fn a_created_output_directory_keeps_its_files_out_of_git() {
-    let dir = tempfile::tempdir().unwrap();
-    let (hook, _) = parts(dir.path());
-    spill(&hook, &"z".repeat(1000)).await;
-    let ignore = std::fs::read_to_string(dir.path().join(OUTPUTS).join(".gitignore")).unwrap();
-    assert!(ignore.lines().any(|line| line == "*"), "{ignore}");
 }
 
 /// `dir` 的输出目录里一个命名得像已保存结果的文件，最后修改于 `age` 之前。
@@ -681,13 +512,10 @@ async fn results_older_than_their_age_are_removed_before_a_session_first_stores_
 async fn results_are_kept_without_an_age() {
     let dir = tempfile::tempdir().unwrap();
     let old = stored_result_of_age(dir.path(), 400 * DAY);
-    let store = OutputStore::new(
-        dir.path(),
-        OutputStoreConfig {
-            max_age: None,
-            ..settings()
-        },
-    )
+    let store = OutputStore::new(OutputStoreConfig {
+        max_age: None,
+        ..settings(dir.path())
+    })
     .unwrap();
     let (hook, _) = SpillOutputs::with_reader(store, Vec::new());
 
@@ -701,13 +529,10 @@ async fn a_storage_error_keeps_the_redacted_result_inline_and_the_run_continues(
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("source.txt"), "x".repeat(1000)).unwrap();
     std::fs::write(dir.path().join("blocked"), "not a directory").unwrap();
-    let store = OutputStore::new(
-        dir.path(),
-        OutputStoreConfig {
-            directory: PathBuf::from("blocked/outputs"),
-            ..settings()
-        },
-    )
+    let store = OutputStore::new(OutputStoreConfig {
+        directory: dir.path().join("blocked/outputs"),
+        ..settings(dir.path())
+    })
     .unwrap();
     let provider = Arc::new(FauxProvider::new([
         FauxStep::tool_call("c", "read_file", json!({"path":"source.txt"})),
@@ -742,56 +567,45 @@ async fn a_storage_error_keeps_the_redacted_result_inline_and_the_run_continues(
 
 #[test]
 fn invalid_storage_budgets_are_rejected_at_startup() {
-    for (config, expected) in [
+    let valid = settings(Path::new("/work"));
+    for (config, key) in [
         (
             OutputStoreConfig {
                 threshold_bytes: Some(1),
-                ..settings()
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::ThresholdBytes {
-                threshold: 1,
-                max_file_bytes: 1024 * 1024,
-            },
+            "toolOutput.thresholdBytes",
         ),
         (
             OutputStoreConfig {
                 max_file_bytes: 0,
-                ..settings()
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::MaxFileBytes(0),
+            "toolOutput.maxFileBytes",
         ),
         (
             OutputStoreConfig {
                 max_file_bytes: 1024 * 1024 + 1,
-                ..settings()
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::MaxFileBytes(1024 * 1024 + 1),
+            "toolOutput.maxFileBytes",
         ),
         (
             OutputStoreConfig {
                 directory: PathBuf::new(),
-                ..settings()
+                ..valid.clone()
             },
-            InvalidOutputStoreConfig::EmptyDirectory,
+            "toolOutput.directory",
         ),
         (
             OutputStoreConfig {
                 max_age: Some(Duration::from_secs(3600)),
-                ..settings()
+                ..valid
             },
-            InvalidOutputStoreConfig::MaxAge(Duration::from_secs(3600)),
+            "toolOutput.maxAgeDays",
         ),
     ] {
-        assert_eq!(config.validate(), Err(expected.clone()));
-        assert_eq!(OutputStore::new(Path::new("/work"), config).err(), Some(expected));
+        let error = OutputStore::new(config).err().unwrap().to_string();
+        assert!(error.starts_with(key), "{error}");
     }
-    // 报错按设置里的写法称呼字段，并说明每个字段接受什么。
-    assert_eq!(
-        InvalidOutputStoreConfig::ThresholdBytes {
-            threshold: 1,
-            max_file_bytes: 512
-        }
-        .to_string(),
-        "threshold_bytes is 1; it must be 256..=512 (max_file_bytes), or None to store nothing"
-    );
 }

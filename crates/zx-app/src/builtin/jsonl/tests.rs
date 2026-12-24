@@ -1,13 +1,11 @@
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::Path;
 
+use zx_ai::Message;
 use zx_core::transcript::{Entry, EntryKind, MessageEntry, TRANSCRIPT_VERSION};
 
-use super::test_support::{create_file, header, open_file, texts};
+use super::test_support::{header, texts};
 use super::*;
-use crate::builtin::ai::Message;
 
 /// 在 `cwd` 中于 `timestamp` 开始、ID 为 `id` 的会话的头部。
 fn header_of(id: &str, cwd: &str, timestamp: u64) -> TranscriptHeader {
@@ -108,18 +106,10 @@ async fn headers_read_no_records_and_leave_out_what_cannot_be_opened() {
 }
 
 #[test]
-fn a_time_is_written_as_utc_without_colons() {
-    for (ms, expected) in [
-        (0, "1970-01-01T00-00-00-000Z"),
-        (946_684_799_999, "1999-12-31T23-59-59-999Z"),
-        (951_782_400_000, "2000-02-29T00-00-00-000Z"),
-        (1_709_251_199_000, "2024-02-29T23-59-59-000Z"),
-        (1_709_251_200_000, "2024-03-01T00-00-00-000Z"),
-        (1_762_300_000_123, "2025-11-04T23-46-40-123Z"),
-        (4_102_444_800_000, "2100-01-01T00-00-00-000Z"),
-    ] {
-        assert_eq!(utc_time(ms), expected, "{ms}");
-    }
+fn a_file_name_gives_the_start_as_utc_without_colons() {
+    let named = |ms| file_name(&header_of("0b7c", "/w", ms));
+    assert_eq!(named(1_762_300_000_123).unwrap(), "2025-11-04T23-46-40-123Z_0b7c.jsonl");
+    assert!(named(u64::MAX).is_err());
 }
 
 #[cfg(unix)]
@@ -388,107 +378,6 @@ async fn a_damaged_file_is_an_error_when_it_is_the_only_candidate() {
     assert!(listed.transcripts.is_empty());
     assert_eq!(listed.unreadable.len(), 1);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json\n");
-}
-
-#[tokio::test]
-async fn a_file_write_that_blocks_times_out_without_stalling_the_runtime() {
-    /// 每次写入都很晚才应答，就像不再响应的会话卷；但有上限，这样等待它的会话记录最终仍会结束。
-    struct Stuck;
-    impl Write for Stuck {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut file = JsonlFile::with_writer(Path::new("s.jsonl"), Box::new(Stuck));
-    let started = std::time::Instant::now();
-
-    let error = tokio::time::timeout(
-        std::time::Duration::from_millis(50),
-        file.append(1, &prompt_record(1, "q")),
-    )
-    .await;
-
-    assert!(error.is_err(), "the append waited for the stuck write");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
-    );
-}
-
-#[tokio::test]
-async fn a_failed_write_names_the_session_file() {
-    /// 拒绝每次写入，就像磁盘满了。
-    struct Full;
-    impl Write for Full {
-        fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("disk full"))
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut file = JsonlFile::with_writer(Path::new("s.jsonl"), Box::new(Full));
-
-    let error = file.append(1, &prompt_record(1, "q")).await.unwrap_err();
-
-    assert_eq!(format!("{error:#}"), "cannot write session file s.jsonl: disk full");
-}
-
-/// 第一次写入只保留 `keep` 字节，然后失败一次，就像磁盘在写一条记录的中途满了、之后又腾出了空间。
-struct PartialWriteOnce {
-    file: std::fs::File,
-    keep: usize,
-    calls: usize,
-}
-
-impl Write for PartialWriteOnce {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.calls += 1;
-        match self.calls {
-            1 => {
-                let part = &bytes[..self.keep.min(bytes.len())];
-                self.file.write_all(part)?;
-                Ok(part.len())
-            }
-            2 => Err(std::io::Error::other("disk full")),
-            _ => self.file.write(bytes),
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.file.flush()
-    }
-}
-
-#[tokio::test]
-async fn a_partial_write_stops_later_writes_and_leaves_a_repairable_tail() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.jsonl");
-    let mut transcript = create_file(&path).await.unwrap();
-    transcript.append_message(Message::user("kept")).await.unwrap();
-    drop(transcript);
-    let file = OpenOptions::new().append(true).open(&path).unwrap();
-    let writer = PartialWriteOnce {
-        file,
-        keep: 10,
-        calls: 0,
-    };
-    let mut file = JsonlFile::with_writer(&path, Box::new(writer));
-
-    assert!(file.append(1, &prompt_record(2, "cut short")).await.is_err());
-    // 如果在磁盘重新有空间后重试，这条记录会粘在已写入的那部分后面。
-    let retried = file.append(1, &prompt_record(2, "cut short")).await;
-    assert!(retried.is_err(), "a record was written after a failed write");
-    drop(file);
-
-    let reopened = open_file(&path).await.unwrap();
-    assert_eq!(reopened.incomplete_tail_bytes(), 10);
-    assert_eq!(texts(&reopened), ["kept"]);
 }
 
 #[tokio::test]

@@ -11,7 +11,6 @@ mod test_support;
 mod tests;
 
 use std::collections::HashMap;
-use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -21,10 +20,9 @@ use zx_core::transcript::{
     ListedTranscript, LoadedTranscript, Transcript, TranscriptHeader, TranscriptList, TranscriptQuery, TranscriptStore,
     Unreadable,
 };
+use zx_util::sync::lock;
 
 use self::file::JsonlFile;
-use crate::builtin::calendar::civil_from_days;
-use crate::builtin::sync::lock;
 
 /// 会话文件的扩展名。
 const EXTENSION: &str = "jsonl";
@@ -42,12 +40,9 @@ const EXTENSION: &str = "jsonl";
 pub struct JsonlStore {
     /// 与做文件操作的阻塞线程共享。
     layout: Arc<Layout>,
-    /// 本存储正在写入的会话文件，按 ID 索引，每个文件都锁定到 `close` 释放它为止。
-    ///
-    /// 追加要等待文件的写入线程，而文件在此期间留在这里，仍然锁定，`close` 也能在这里找到它。
-    /// 表的锁不能跨这次等待持有（它是 std 的 mutex），而把文件按值借出去，
-    /// 在追加被丢弃时就会连同它的锁一起丢失；所以每个文件都放在自己的锁下与它的追加共享。
-    writing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<JsonlFile>>>>,
+    /// 本存储正在写入的会话文件，按 ID 索引，每个都锁定到 `close` 丢弃它为止。追加把文件拿去写，
+    /// 写完放回来：`None` 表示有一次追加还没结束，或者被丢弃或失败了，文件不再接受记录。
+    writing: Mutex<HashMap<String, Option<JsonlFile>>>,
 }
 
 /// 会话文件在哪里。
@@ -110,8 +105,22 @@ impl JsonlStore {
             !writing.contains_key(&id),
             "session {id} is in use: this store has it open for writing"
         );
-        writing.insert(id, Arc::new(tokio::sync::Mutex::new(file)));
+        writing.insert(id, Some(file));
         Ok(())
+    }
+
+    /// 取出会话 `id` 的文件去写记录 `seq`。会话不在写入中、`seq` 不是下一条记录的编号，或者先前的追加
+    /// 还没有交还文件时失败。
+    fn take(&self, id: &str, seq: u64) -> Result<JsonlFile> {
+        let mut writing = lock(&self.writing);
+        let held = writing
+            .get_mut(id)
+            .ok_or_else(|| anyhow!("session {id} is not open for writing in this store"))?;
+        if let Some(file) = held {
+            file.check_seq(seq)?;
+        }
+        held.take()
+            .ok_or_else(|| anyhow!("an earlier append to session {id} failed or has not finished"))
     }
 }
 
@@ -132,20 +141,16 @@ impl TranscriptStore for JsonlStore {
     }
 
     async fn append(&self, id: &str, seq: u64, json: &str) -> Result<()> {
-        let file = lock(&self.writing)
-            .get(id)
-            .cloned()
-            .ok_or_else(|| anyhow!("session {id} is not open for writing in this store"))?;
-        // 它唯一的写入者一次追加一条记录。
-        let mut file = file
-            .try_lock()
-            .map_err(|_| anyhow!("an earlier append to session {id} has not finished"))?;
-        file.append(seq, json).await
+        let file = self.take(id, seq)?.append(json).await?;
+        if let Some(held) = lock(&self.writing).get_mut(id) {
+            *held = Some(file);
+        }
+        Ok(())
     }
 
     fn close(&self, id: &str) {
         let file = lock(&self.writing).remove(id);
-        // 不持有表的锁：丢弃文件要等待它空闲的写入线程。
+        // 不持有表的锁：关闭文件可能要等待它的卷。
         drop(file);
     }
 
@@ -279,26 +284,17 @@ fn holds(path: &Path, header: &TranscriptHeader, id: &str) -> Result<()> {
 
 /// `root` 下直接包含的目录；`root` 不存在时没有。
 fn directories_in(root: &Path) -> Result<Vec<PathBuf>> {
-    Ok(entries_in(root)?
-        .into_iter()
-        .filter(|entry| is_a(entry, Kind::Directory))
-        .map(|entry| entry.path())
-        .collect())
+    let mut directories = entries_in(root)?;
+    directories.retain(|path| path.is_dir());
+    Ok(directories)
 }
 
 /// `directory` 下直接包含的会话文件；目录不存在时没有。按会话命名的目录不是会话文件；
 /// 指向不存在之处的链接也不是。
 fn session_files_in(directory: &Path) -> Result<Vec<PathBuf>> {
-    Ok(entries_in(directory)?
-        .into_iter()
-        .filter(|entry| {
-            Path::new(&entry.file_name())
-                .extension()
-                .is_some_and(|extension| extension == EXTENSION)
-        })
-        .filter(|entry| is_a(entry, Kind::File))
-        .map(|entry| entry.path())
-        .collect())
+    let mut files = entries_in(directory)?;
+    files.retain(|path| path.extension().is_some_and(|extension| extension == EXTENSION) && path.is_file());
+    Ok(files)
 }
 
 /// 列出时对 `path` 中的会话显示的内容，如果 `query` 要求它的话。只有被要求的会话才会整份读取。
@@ -327,33 +323,16 @@ fn session_files_in_each(directories: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Unread
 }
 
 /// `directory` 里有什么；目录不存在时为空。
-fn entries_in(directory: &Path) -> Result<Vec<DirEntry>> {
+fn entries_in(directory: &Path) -> Result<Vec<PathBuf>> {
     let cannot_list = || format!("cannot list sessions in {}", directory.display());
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).with_context(cannot_list),
     };
-    entries.map(|entry| entry.with_context(cannot_list)).collect()
-}
-
-/// 要求目录项是哪一类。
-#[derive(Clone, Copy)]
-enum Kind {
-    File,
-    Directory,
-}
-
-/// `entry` 是否属于 `kind`，或者是指向这一类的链接。目录会说明它的各项是什么，所以只需查找链接；
-/// 无法查询的目录项两者都不算。
-fn is_a(entry: &DirEntry, kind: Kind) -> bool {
-    match (entry.file_type(), kind) {
-        (Ok(found), Kind::File) if found.is_symlink() => entry.path().is_file(),
-        (Ok(found), Kind::Directory) if found.is_symlink() => entry.path().is_dir(),
-        (Ok(found), Kind::File) => found.is_file(),
-        (Ok(found), Kind::Directory) => found.is_dir(),
-        (Err(_), _) => false,
-    }
+    entries
+        .map(|entry| Ok(entry.with_context(cannot_list)?.path()))
+        .collect()
 }
 
 /// `root` 下仅凭名字判断、以会话 `id` 命名的会话文件。无法读取的目录被跳过，与查找会话时一样。
@@ -398,16 +377,13 @@ fn file_name(header: &TranscriptHeader) -> Result<String> {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
         "session ID {id:?} cannot name a session file: use ASCII letters, digits, `-` and `_`"
     );
-    Ok(format!("{}_{id}.{EXTENSION}", utc_time(header.timestamp)))
-}
-
-/// 把自 Unix 纪元以来的 `ms` 毫秒写成 `2025-11-04T23-46-40-123Z`：UTC，文件名不能含 `:` 的地方用
-/// `-`。
-fn utc_time(ms: u64) -> String {
-    const MS_PER_DAY: u64 = 24 * 60 * 60 * 1000;
-    let (days, ms_of_day) = (ms / MS_PER_DAY, ms % MS_PER_DAY);
-    let (hour, minute) = (ms_of_day / 3_600_000, ms_of_day / 60_000 % 60);
-    let (second, milli) = (ms_of_day / 1000 % 60, ms_of_day % 1000);
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}-{minute:02}-{second:02}-{milli:03}Z")
+    let started = i64::try_from(header.timestamp)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .with_context(|| format!("session {id} starts at an impossible time"))?;
+    // 文件名不能含 `:` 的地方用 `-`。
+    Ok(format!(
+        "{}_{id}.{EXTENSION}",
+        started.strftime("%Y-%m-%dT%H-%M-%S-%3fZ")
+    ))
 }

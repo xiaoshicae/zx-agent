@@ -18,16 +18,15 @@ use tokio_util::sync::CancellationToken;
 use zx_ai::Message;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_app::builtin::executor::{
-    Access, CommandEnd, CommandOutput, ContainerConfig, ContainerExecutor, Executor, Network, ShellCommand,
-    UnusableWorkspace,
+    Access, CommandEnd, CommandOutput, ContainerConfig, ContainerExecutor, Executor, ShellCommand,
 };
-use zx_app::builtin::tools::{BashTool, ReadFileTool};
+use zx_app::builtin::tools::{BashTool, ReadFileTool, WriteFileTool};
 use zx_core::events::RunOutcome;
 use zx_core::tools::{ExecutionMode, Tool};
 use zx_testing::fake_mcp::{Era, FakeMcp, tool};
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{AgentHome, Home, ended, ended_output};
-use zx_testing::{RunnerSetup, config, read_session_file, stderr};
+use zx_testing::{RunnerSetup, config, read_session_file, stderr, tool_context};
 
 use self::common::zx_agent_in;
 
@@ -76,6 +75,7 @@ case "$1" in
         if [ -f "$dir/write.err" ]; then cat "$dir/write.err" >&2; fi
         exit "$(cat "$dir/write.code" 2>/dev/null || echo 0)" ;;
       zx-agent-sweep)
+        if [ -f "$dir/sweep.slow" ]; then sleep 1; fi
         exit 0 ;;
     esac
     echo "fake docker: unexpected exec $label" >&2
@@ -138,7 +138,7 @@ impl FakeDocker {
 
     /// 以 `config` 启动一个挂载工作区的容器。
     async fn start(&self, config: ContainerConfig) -> anyhow::Result<ContainerExecutor> {
-        ContainerExecutor::start(config, &self.workspace()).await
+        ContainerExecutor::start(config, &self.workspace(), "zx-agent-test").await
     }
 
     fn answer(&self, file: &str, text: &str) {
@@ -235,7 +235,7 @@ async fn a_strict_container_is_started_read_only_and_offline() {
     let config = ContainerConfig {
         workspace_access: Access::ReadOnly,
         rootfs_access: Access::ReadOnly,
-        network: Network::None,
+        network: "none".into(),
         ..fake.config()
     };
 
@@ -309,18 +309,10 @@ async fn start_explains_a_workspace_the_container_user_cannot_read() {
 
     let error = fake.start(fake.config()).await.err().unwrap();
 
-    // 宿主按类型识别问题，以便用自己的说法表述。
-    assert_eq!(
-        error.downcast_ref::<UnusableWorkspace>(),
-        Some(&UnusableWorkspace::Unreadable {
-            user: user.clone(),
-            workspace: fake.workspace()
-        })
-    );
     assert_eq!(
         error.to_string(),
         format!(
-            "user {user} cannot read the workspace {}; make it readable by others, or set `user` to one who can read it",
+            "user {user} cannot read the workspace {}; make it readable by others, or set container.user",
             fake.workspace().display()
         )
     );
@@ -336,23 +328,16 @@ async fn start_explains_a_writable_workspace_the_container_user_cannot_write() {
     let error = fake.start(fake.config()).await.err().unwrap();
 
     assert_eq!(
-        error.downcast_ref::<UnusableWorkspace>(),
-        Some(&UnusableWorkspace::Unwritable {
-            user: user.clone(),
-            workspace: fake.workspace()
-        })
-    );
-    assert_eq!(
         error.to_string(),
         format!(
-            "user {user} cannot write the workspace {}; set `user` to its owner, or mount it read-only (`workspace_access: Access::ReadOnly`)",
+            "user {user} cannot write the workspace {}; set container.user to its owner, or mount it read-only (container.workspace = \"readOnly\")",
             fake.workspace().display()
         )
     );
 }
 
 #[tokio::test]
-async fn commands_run_as_their_user_in_the_workspace_between_two_sweeps() {
+async fn commands_run_as_their_user_in_the_workspace_and_end_with_a_sweep() {
     let fake = FakeDocker::new();
     fake.answer("cmd.out", "hi\n");
     fake.answer("cmd.err", "warn\n");
@@ -377,10 +362,10 @@ async fn commands_run_as_their_user_in_the_workspace_between_two_sweeps() {
     );
     assert_eq!(after(call, "zx-agent-run"), ["bash".to_string(), "echo hi".to_string()]);
     assert!(!call.iter().any(|arg| arg == "-e" || arg == "--env"), "{call:?}");
-    // 一次清扫清理之前的调用可能留下的东西，另一次停掉本次调用留下的。
+    // 清扫停掉命令留下的进程。
     let sweeps = fake.execs("zx-agent-sweep");
-    assert_eq!(sweeps.len(), 2, "{sweeps:?}");
-    assert!(sweeps.iter().all(|sweep| sweep[1..3] == ["--user", user.as_str()]));
+    assert_eq!(sweeps.len(), 1, "{sweeps:?}");
+    assert_eq!(sweeps[0][1..3], ["--user", user.as_str()]);
 }
 
 #[tokio::test]
@@ -392,7 +377,7 @@ async fn a_timed_out_command_is_stopped_inside_the_container() {
     let output = run(&executor, &fake.workspace(), "sleep 30", Duration::from_millis(100)).await;
 
     assert!(matches!(output.end, CommandEnd::TimedOut), "{:?}", output.end);
-    assert_eq!(fake.execs("zx-agent-sweep").len(), 2);
+    assert_eq!(fake.execs("zx-agent-sweep").len(), 1);
 }
 
 #[tokio::test]
@@ -416,7 +401,7 @@ async fn a_cancelled_command_is_stopped_inside_the_container() {
     let (output, ()) = tokio::join!(running, cancelling);
 
     assert!(matches!(output.unwrap().end, CommandEnd::Cancelled));
-    assert_eq!(fake.execs("zx-agent-sweep").len(), 2);
+    assert_eq!(fake.execs("zx-agent-sweep").len(), 1);
 }
 
 #[tokio::test]
@@ -438,6 +423,40 @@ async fn a_run_cancelled_before_it_starts_runs_nothing() {
     assert!(fake.execs("zx-agent-run").is_empty());
 }
 
+/// 前一条命令的清扫还在进行时取消：后一条命令还没有开始，就不再启动它。
+#[tokio::test]
+async fn a_run_cancelled_while_an_earlier_one_is_cleaned_up_runs_nothing() {
+    const LIMIT: Duration = Duration::from_secs(10);
+    let fake = FakeDocker::new();
+    let executor = fake.start(fake.config()).await.unwrap();
+    let workspace = fake.workspace();
+    fake.answer("cmd.hang", "");
+    tokio::select! {
+        _ = run(&executor, &workspace, "sleep 30", Duration::from_secs(60)) => panic!("the command hangs"),
+        started = eventually(LIMIT, || fake.execs("zx-agent-run").len() == 1) => assert!(started),
+    }
+    // 从这里起每次清扫要一秒，足够在它进行时取消。
+    fake.answer("sweep.slow", "");
+    let swept = fake.execs("zx-agent-sweep").len();
+    let cancel = CancellationToken::new();
+    let request = ShellCommand {
+        command: "echo never",
+        cwd: &workspace,
+        timeout: Duration::from_secs(60),
+    };
+    let cancelling = async {
+        assert!(eventually(LIMIT, || fake.execs("zx-agent-sweep").len() > swept).await);
+        cancel.cancel();
+    };
+
+    let (output, ()) = tokio::join!(executor.run(&request, &cancel), cancelling);
+
+    assert!(matches!(output.unwrap().end, CommandEnd::Cancelled));
+    assert_eq!(fake.execs("zx-agent-run").len(), 1, "a cancelled command was started");
+    // 启动后立即被停止的命令可能来不及留下记录，但它结束后必有一次清扫；这里只有前一条命令的。
+    assert_eq!(fake.execs("zx-agent-sweep").len(), swept + 1);
+}
+
 #[tokio::test]
 async fn a_dropped_run_still_stops_its_command() {
     let fake = FakeDocker::new();
@@ -451,9 +470,8 @@ async fn a_dropped_run_still_stops_its_command() {
     .await;
 
     assert!(dropped.is_err(), "the command should still have been running");
-    // 命令之前的清扫，以及运行被丢弃时排上的那次清扫。
     assert!(
-        eventually(Duration::from_secs(5), || fake.execs("zx-agent-sweep").len() == 2).await,
+        eventually(Duration::from_secs(5), || fake.execs("zx-agent-sweep").len() == 1).await,
         "no cleanup after the run future was dropped"
     );
 }
@@ -626,14 +644,21 @@ async fn file_writes_map_each_refusal_to_an_actionable_error() {
 #[tokio::test]
 async fn a_file_write_dropped_half_way_still_writes_the_whole_file() {
     let fake = FakeDocker::new();
-    let executor = fake.start(fake.config()).await.unwrap();
-    // 比管道能容纳的更多，这样写入不可能在第一次轮询时就结束。
-    let contents = vec![b'x'; 4 * 1024 * 1024];
+    let tool = WriteFileTool {
+        executor: Arc::new(fake.start(fake.config()).await.unwrap()),
+        ..WriteFileTool::default()
+    };
+    // 比管道能容纳的更多，这样脚本启动时写入不可能已经结束。
+    let contents = "x".repeat(4 * 1024 * 1024);
     let received = fake.dir.path().join("write.in");
+    let ctx = tool_context(&fake.workspace());
 
-    // 轮询一次后丢弃，就像循环丢弃被取消运行的调用一样。
-    let write = executor.write_file(Path::new("/srv/app.conf"), contents.clone());
-    assert!(tokio::time::timeout(Duration::ZERO, write).await.is_err());
+    // 脚本一启动就丢弃，就像循环丢弃被取消运行的调用一样。
+    let write = tool.execute(json!({"path": "/srv/app.conf", "content": contents}), &ctx);
+    tokio::select! {
+        started = eventually(Duration::from_secs(5), || fake.execs("zx-agent-write").len() == 1) => assert!(started),
+        _ = write => panic!("the write ended before it was dropped"),
+    }
 
     let complete = eventually(Duration::from_secs(10), || {
         std::fs::metadata(&received).is_ok_and(|meta| usize::try_from(meta.len()).ok() == Some(contents.len()))
@@ -691,11 +716,9 @@ fn real_workspace() -> (tempfile::TempDir, PathBuf) {
 }
 
 async fn start_real(image: &str, workspace: &Path) -> ContainerExecutor {
-    let config = ContainerConfig {
-        label: "zx-agent-test".into(),
-        ..ContainerConfig::new(image)
-    };
-    ContainerExecutor::start(config, workspace).await.unwrap()
+    ContainerExecutor::start(ContainerConfig::new(image), workspace, "zx-agent-test")
+        .await
+        .unwrap()
 }
 
 /// 容器中运行 `sleep 30` 的进程数。
@@ -743,14 +766,15 @@ async fn real_a_strict_container_has_a_read_only_workspace_and_root_and_no_netwo
     let Some(image) = docker_image() else { return };
     let (_dir, workspace) = real_workspace();
     let config = ContainerConfig {
-        label: "zx-agent-test".into(),
         user: "65534:65534".into(),
         workspace_access: Access::ReadOnly,
         rootfs_access: Access::ReadOnly,
-        network: Network::None,
+        network: "none".into(),
         ..ContainerConfig::new(&image)
     };
-    let executor = ContainerExecutor::start(config, &workspace).await.unwrap();
+    let executor = ContainerExecutor::start(config, &workspace, "zx-agent-test")
+        .await
+        .unwrap();
 
     let output = run(
         &executor,
@@ -895,7 +919,7 @@ async fn real_an_unreadable_workspace_is_refused_at_start() {
         user: "65534:65534".into(),
         ..ContainerConfig::new(&image)
     };
-    let error = ContainerExecutor::start(config, &workspace)
+    let error = ContainerExecutor::start(config, &workspace, "zx-agent-test")
         .await
         .err()
         .unwrap()
@@ -975,11 +999,12 @@ async fn real_a_read_only_workspace_refuses_writes() {
     let Some(image) = docker_image() else { return };
     let (_dir, workspace) = real_workspace();
     let config = ContainerConfig {
-        label: "zx-agent-test".into(),
         workspace_access: Access::ReadOnly,
         ..ContainerConfig::new(&image)
     };
-    let executor = ContainerExecutor::start(config, &workspace).await.unwrap();
+    let executor = ContainerExecutor::start(config, &workspace, "zx-agent-test")
+        .await
+        .unwrap();
 
     let error = executor
         .write_file(&workspace.join("new.txt"), b"x".to_vec())
@@ -1225,6 +1250,36 @@ async fn container_execution_refuses_a_session_file_the_container_could_read() {
         );
         assert!(!workspace.join(session).exists(), "{session}");
     }
+    assert!(server.requests().is_empty());
+    assert!(fake.calls().is_empty(), "no container was started");
+}
+
+#[tokio::test]
+async fn container_execution_refuses_to_store_results_where_the_container_could_replace_them() {
+    let fake = FakeDocker::new();
+    let workspace = fake.workspace();
+    let server = MockServer::start(vec![]).await;
+    let directory = workspace.join("results");
+    let home = container_config(
+        "fake:1",
+        &format!("[toolOutput]\ndirectory = \"{}\"\n", directory.display()),
+    );
+
+    let output = zx_run(
+        &server,
+        &workspace,
+        Some(fake.dir.path()),
+        &home,
+        &["--tools", "bash,read_output", "go"],
+    )
+    .await;
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("needs toolOutput.directory outside the working directory"),
+        "{}",
+        stderr(&output)
+    );
     assert!(server.requests().is_empty());
     assert!(fake.calls().is_empty(), "no container was started");
 }
