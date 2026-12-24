@@ -41,7 +41,8 @@ impl Opened {
 
     /// 运行结束后队列里剩下的、人们提的问题，它们会开始下一次运行：循环在每个步骤结束时查看输入，
     /// 所以在最后一次查看之后发进的插话留在队列里。会话已关闭时也一样，它的队列比它存续得久。
-    /// 扩展排进队列的消息回到队列，那次运行会在第一次请求前取走它。
+    /// 扩展排进队列的消息回到队列，那次运行会在第一次请求前取走它；会话已关闭时，
+    /// 那次运行在重新打开的会话里，这些消息随旧的队列丢弃。
     pub(super) fn leftover(&self) -> Vec<Asked> {
         let queues = self.session.queues();
         let mut asked = Vec::new();
@@ -142,7 +143,8 @@ impl Outlet {
     /// 无法创建会话时在对话中报告，对话仍留在 `open` 中；服务端停止结束等待时也是如此。
     pub(super) async fn start_over(&self, open: Option<Opened>) -> Option<Opened> {
         let created = tokio::select! {
-            // 命令留在 backlog 中，等下次启动。
+            // 空闲或等待中收到的 `/new` 留在 backlog 里等下次启动；先停下运行的那个已经处理过，
+            // 不再生效。
             () = self.shared.stop.cancelled() => return open,
             created = self.create() => created,
         };
