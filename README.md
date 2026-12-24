@@ -140,7 +140,6 @@ zx-testing  集成测试共用的测试设施，只作测试依赖
 | [docs/SECURITY.md](docs/SECURITY.md) | 安全模型与容器执行 |
 | [docs/LIBRARY.md](docs/LIBRARY.md) | 作为库使用：扩展点与用法 |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | 已定决策与理由、验收状态、已知缺口 |
-| [docs/TESTS.md](docs/TESTS.md) | 每个测试文件覆盖什么（开发用） |
 | [deploy/kubernetes/README.md](deploy/kubernetes/README.md) | 在 Kubernetes 中部署（只在仓库中，不在发布包里） |
 
 ## 开发
@@ -155,7 +154,7 @@ cargo fmt --check -- --config group_imports=StdExternalCrate   # 导入按规则
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
 
-在仓库根目录运行时覆盖全部 crate；加 `-p <crate>` 只处理一个。每个测试文件在哪、覆盖什么见 [docs/TESTS.md](docs/TESTS.md)。`crates/zx-app/tests/real_api.rs` 会产生费用：每个测试都标为 `#[ignore]`，没有设置 `ZX_E2E_AUTHORIZED=1` 时在发出请求前失败，运行方式见该文件开头的注释。
+在仓库根目录运行时覆盖全部 crate；加 `-p <crate>` 只处理一个。每个测试文件覆盖什么写在它开头的注释里。`crates/zx-app/tests/real_api.rs` 会产生费用：每个测试都标为 `#[ignore]`，没有设置 `ZX_E2E_AUTHORIZED=1` 时在发出请求前失败，运行方式见该文件开头的注释。
 
 代码注释（含 rustdoc）用中文写，代码、标识符与字符串保持英文；细则见 `.claude/rules/01-code-style.md` 的“注释用中文”。
 

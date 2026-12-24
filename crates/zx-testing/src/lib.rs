@@ -36,8 +36,8 @@
 //!   在开发者环境之外启动它的命令、测试给它的 zx-agent 主目录、它如何结束，以及它留下了什么；它的
 //!   [`stdout`]、[`stderr`] 与 [`signal`] 在这里再导出
 //!
-//! 其他位置：编排好的模型 `FauxProvider`（`crates/zx-ai/src/faux.rs`；测试如何启用它见
-//! `docs/TESTS.md`）；不用文件的会话存储 `MemoryStore`；
+//! 其他位置：编排好的模型 `FauxProvider`（`crates/zx-ai/src/faux.rs`；用它的 crate 在自己的
+//! `[dev-dependencies]` 里打开 `zx-ai` 的 feature `testing`）；不用文件的会话存储 `MemoryStore`；
 //! 只有程序的测试才能有的东西（`crates/zx-cli/tests/common/`：编译出的 `zx-agent`，以及 `pty.rs`
 //! 中的伪终端）；运行聊天通道（`crates/zx-im/tests/common/im.rs`）；以及单元测试自己的
 //! 辅助，在所属模块的 `test_support.rs` 里。

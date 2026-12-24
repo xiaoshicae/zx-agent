@@ -1,5 +1,5 @@
 //! 存储的会话中的摘要记录：打开会话时拒绝它无法加载的记录，运行能接着摘要后的会话继续，包括钩子在内。
-//! 记录与投影本身在 `zx-core` 中测试（`transcript/compaction/tests.rs`）。
+//! 记录与投影本身由单元测试覆盖（`transcript/compaction/tests.rs`）。
 
 use std::sync::Arc;
 

@@ -37,7 +37,7 @@
 
 - 格式：`cargo fmt -- --config group_imports=StdExternalCrate`（按规则 01 给导入分组）
 - lint：`cargo clippy --all-targets -- -D warnings`，零警告。改到以下部分时另跑 `cargo clippy -p <crate> --no-default-features --all-targets -- -D warnings`，检查关掉默认 feature 的构建：`zx-core` 的工具校验（feature `json-schema`，工作区不默认打开，由 `zx-app` 打开）、`zx-ai` 的 provider 与 HTTP 部分（`openai`、`anthropic`、`http`）、`zx-im`（`feishu` 与 `postgres`）
-- 测试：`cargo test`，不需要网络和 API key。只跑一个文件：`cargo test --test step_loop`；按名字过滤：`cargo test retries_transient`。zx-im 的 Postgres 存储测试没有 `ZX_TEST_POSTGRES_URL` 时跳过，起库的命令见 `docs/TESTS.md`
+- 测试：`cargo test`，不需要网络和 API key。只跑一个文件：`cargo test --test step_loop`；按名字过滤：`cargo test retries_transient`。zx-im 的 Postgres 存储测试没有 `ZX_TEST_POSTGRES_URL` 时跳过，起库的命令见 `crates/zx-im/src/postgres/test_support.rs`
 - 文档：`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`（引号不能省），零警告，断掉的文档链接也算
 - MSRV：`cargo +1.88.0 check --all-targets`，用到新语法或新标准库 API 时运行
 - 自查：提交前运行 `.claude/scripts/self-check.sh`，它列出的每一处都要能说出理由

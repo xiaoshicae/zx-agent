@@ -1,5 +1,5 @@
-//! Anthropic Messages API provider 经真实 HTTP 对接本地假服务器：它发出的请求、带签名回传的
-//! thinking、工具结果、API 要求的去掉 thinking 后重试，以及失败如何归类。不需要网络或 API key。
+//! Anthropic Messages API provider 经真实 HTTP 对接本地假服务器：请求头与认证、带签名回传的思考、
+//! 工具结果、含缓存的用量，以及失败如何归类。不需要网络或 API key。
 
 use std::sync::Arc;
 
