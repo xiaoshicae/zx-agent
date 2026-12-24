@@ -27,7 +27,8 @@ mod skills;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
+use serde::de::DeserializeOwned;
 
 pub(crate) use self::agent_file::{ModelRequestLimit, RawLimits, cost_budget};
 pub(crate) use self::config_file::BASE_URL_ENV;
@@ -80,6 +81,23 @@ pub fn home() -> Result<Option<PathBuf>> {
 /// 时失败；错误中写明路径。
 pub fn read_text(path: &Path) -> Result<String> {
     read_text_blocking(path, MAX_CONFIG_FILE_BYTES)
+}
+
+/// 解析配置文件的 TOML 内容。错误写明行、列、原因与键，不引用那一行：它可能写着凭据，
+/// 而错误会进日志。
+pub fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
+    toml::from_str(text).map_err(|mut error: toml::de::Error| {
+        // 没有原文可引用时，错误写出的是键的路径。
+        error.set_input(None);
+        let reason = error.to_string().trim_end().replace('\n', " ");
+        let start = error.span().map_or(0, |span| span.start);
+        let before = text.char_indices().take_while(|(index, _)| *index < start);
+        let (line, column) = before.fold((1, 1), |(line, column), (_, character)| match character {
+            '\n' => (line + 1, 1),
+            _ => (line, column + 1),
+        });
+        anyhow!("line {line}, column {column}: {reason}")
+    })
 }
 
 #[cfg(test)]

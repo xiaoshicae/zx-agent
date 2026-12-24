@@ -12,7 +12,7 @@ use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
 use super::provider::ProviderSettings;
-use super::{CONFIG_FILE, env_value, read_text};
+use super::{CONFIG_FILE, env_value, parse_toml, read_text};
 use crate::builtin::executor::{Access, ContainerConfig};
 use crate::builtin::mcp::ServerConfig;
 use crate::builtin::output_store::OutputStoreConfig;
@@ -283,8 +283,8 @@ impl Config {
         let (raw, credentials) = match text {
             Some(text) => {
                 // 先按原样读取，这样错误能指出所在行。
-                toml::from_str::<RawConfig>(text)?;
-                let mut table: toml::Table = toml::from_str(text)?;
+                parse_toml::<RawConfig>(text)?;
+                let mut table: toml::Table = parse_toml(text)?;
                 let credentials = expand_table(&mut table, &holds)?;
                 (toml::Value::Table(table).try_into()?, credentials)
             }
