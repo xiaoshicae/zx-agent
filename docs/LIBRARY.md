@@ -1,8 +1,25 @@
 # 作为库使用
 
-库分三层：内核 `zx-core`（按域分模块：`agent`、`tools`、`policy`、`hooks`、`transcript` 等）、模型层 `zx-ai`（含 provider `zx_ai::openai` 与 `zx_ai::anthropic`），以及应用层 `zx-app`：附带的实现 `zx_app::builtin`，以及 `config.toml`、agent 文件、追踪导出与进程的收尾（见[与命令行共用配置](#与命令行共用配置)）。命令行与 IM 服务是建在库上的程序。各 crate 都不发布到 crates.io。
+库分三层：模型层 `zx-ai`、内核 `zx-core`、应用层 `zx-app`；命令行与 IM 服务是建在库上的程序。
 
-只要内核时可以只依赖 `zx-core` 与 `zx-ai`；`zx-ai` 的 provider 各在一个默认开启的 feature 后（`openai`、`anthropic`），以 `default-features = false` 依赖它时不编译 HTTP 客户端，按需再打开其中一个。`zx-core` 默认开启的 feature `json-schema`（按 JSON Schema 校验工具参数）可以关掉，关掉时只检查参数是 JSON 对象。用到内置工具、执行环境、策略或 JSONL 会话文件时依赖 `zx-app`。测试用的脚本化 provider `zx_ai::faux::FauxProvider` 在默认关闭的 feature `testing` 后，宿主的测试在 `[dev-dependencies]` 里打开它。
+| 要用什么 | 依赖 | 说明 |
+|---|---|---|
+| 内核 | `zx-core` 与 `zx-ai` | `zx-ai` 写 `default-features = false` 时不编译 HTTP 客户端 |
+| 自带的 provider | `zx-ai` 的 feature `openai`、`anthropic` | 默认都开启 |
+| 按 JSON Schema 校验工具参数 | `zx-core` 的 feature `json-schema` | 默认开启；关掉时只检查参数是 JSON 对象 |
+| 内置工具、执行环境、策略、钩子、JSONL 会话文件、MCP | `zx-app` 的 `builtin` 模块 | |
+| `config.toml`、agent 文件、追踪导出、进程的收尾 | `zx-app` | 见[与命令行共用配置](#与命令行共用配置) |
+| 测试用的脚本化 provider `zx_ai::faux::FauxProvider` | `zx-ai` 的 feature `testing` | 默认关闭，在 `[dev-dependencies]` 里打开 |
+
+各 crate 都不发布到 crates.io，从仓库依赖，几个 crate 写同一个提交：
+
+```toml
+[dependencies]
+zx-core = { git = "https://github.com/xiaoshicae/zx-agent", rev = "<提交>" }
+zx-ai = { git = "https://github.com/xiaoshicae/zx-agent", rev = "<提交>", default-features = false, features = ["openai"] }
+```
+
+用法如下，其中的 `provider`、`tools` 与 `policy` 由宿主建好，能运行的完整例子是 `crates/zx-app/examples/library.rs`（`cargo build --example library`）：
 
 ```rust
 let mut config = AgentConfig { system_prompt, tools, ..AgentConfig::new(provider, model) };
@@ -16,7 +33,7 @@ while let Some(event) = run.next().await {
 let report = run.wait().await;                // 只要结果时直接 session.send(..)?.wait().await
 ```
 
-库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。完整的组装见 `crates/zx-app/examples/library.rs`（`cargo build --example library`），这些它都做了。
+库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。上面的例子设了无人值守至少要有的：请求数与时间的上限、截断后续写一次、两条策略，以及对命令隐藏并在输出里脱敏 API key；其余仍是默认值。
 
 ## 扩展点
 
@@ -79,4 +96,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.61 · 2026年12月
+LIBRARY.md · v0.62 · 2026年12月

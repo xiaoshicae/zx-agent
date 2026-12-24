@@ -22,6 +22,8 @@ export OPENAI_API_KEY=...
 ./target/release/zx-agent run --model <模型 ID> "检查本机磁盘与内存使用情况，找出资源占用最高的进程"
 ```
 
+`run` 没有人审批：模型给出的 bash 命令以当前用户的权限直接在本机执行，只有[拒绝规则](docs/SECURITY.md#命令策略)拦着。想自己批准时用 `chat`（`grep`、`head` 等少数只读命令仍直接执行）。下文的 `zx-agent`、`zx-im` 指 `target/release/` 下的两个程序。
+
 本地或私有部署的 OpenAI 兼容服务（vLLM、Ollama、llama.cpp server 等）用 `ZX_BASE_URL` 指定地址；找不到 API key 时请求不带认证头。Anthropic 的 API 见[配置说明](docs/CONFIGURATION.md#provider-示例anthropic)。
 
 ```bash
@@ -85,7 +87,7 @@ zx-agent run \
 echo "exit code: $?"
 ```
 
-`allow` 之外的命令要审批，`run` 没有人审批，因此拒绝（规则见[安全模型](docs/SECURITY.md#自动放行)）。退出码表达结果：0 完成，1 失败，2 参数或配置错误，其余见[参考手册](docs/REFERENCE.md#run-退出码)。在 Kubernetes 中常驻部署见 [deploy/kubernetes/README.md](deploy/kubernetes/README.md)。
+`ask` 使 `allow` 之外的命令都要审批，而 `run` 没有人审批，因此拒绝（规则见[安全模型](docs/SECURITY.md#自动放行)）。退出码表达结果：0 完成，1 失败，2 参数或配置错误，其余见[参考手册](docs/REFERENCE.md#run-退出码)。在 Kubernetes 中常驻部署见 [deploy/kubernetes/README.md](deploy/kubernetes/README.md)。
 
 ### IM 服务
 

@@ -260,7 +260,7 @@ shortFlags = ["A"]
 | `ask` | 要审批的工具名，不能写 `bash(...)`。run 没有人审批而拒绝，chat 在终端询问，zx-im 发审批卡片，acp 交给客户端。有人审批时（后三者），bash 不写在这里也要审批 |
 | `allow` | `bash(<前缀>)`：以该前缀开头的命令不经审批直接执行，只在 bash 需要审批时起作用，匹配规则见 [SECURITY.md](SECURITY.md#自动放行)。MCP 工具名：该工具直接执行（MCP 工具默认都要审批）。写内置工具名，或同一工具同时在 `ask` 与 `allow` 中，报错 |
 | `allowExcept` | 命令中出现其中的字词（不分大小写）时，`allow` 放行的命令仍要审批 |
-| `allowOptions.<程序>` | 该程序的命令不经审批时可以带的选项：`long`（不带 `--` 的长选项名）、`shortWithValue`（带值的单字母选项，如 `-oyaml`）、`shortFlags`（不带值、须单独出现，如 `-A`）。其他选项一律审批，没有列出的程序不限选项。程序须是 `allow` 中某条 `bash(...)` 的第一个词，否则以 2 报错 |
+| `allowOptions.<程序>` | 该程序的命令不经审批时可以带的选项：`long`（不带 `--` 的长选项名）、`shortWithValue`（带值的单字母选项，如 `-oyaml`）、`shortFlags`（不带值、须单独出现，如 `-A`）。其他选项一律审批，没有列出的程序不限选项。程序写成一个小写的词，须是 `allow` 中某条 `bash(...)` 的第一个词，否则以 2 报错 |
 | `deny` | 工具名：拒绝该工具，批准也不能覆盖。`bash(<文本>)`：拒绝任何位置含该文本的命令，不分大小写。内置的拒绝规则始终保留 |
 | `approveAll` | `true` 时不询问任何审批，拒绝规则仍然生效。只能与隔离命令的执行环境一起使用（内置的只有 `execution = "container"`），`ask` 须为空（扩展 `assistant` 时写 `ask = []`） |
 
@@ -305,7 +305,7 @@ skills 只来自 agent 的 `[[skills]]`，不扫描全局目录，不解析 SKIL
 
 ## 上下文管理
 
-自动摘要由 `compaction.triggerTokens` 开启；手动 `/compact` 不需要它。每次请求前估算上下文的 token 数，超过触发点就先摘要。触发点是 `triggerTokens` 与模型窗口的 70% 中较小的一个：窗口是 `[[models]]` 给会话当时所用模型的 `contextWindow`，没写按 128000 算。一次提问之内的工具调用超过触发点时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前。
+自动摘要由 `compaction.triggerTokens` 开启；手动 `/compact` 不需要它。每次请求前估算上下文的 token 数，超过触发点就先摘要。触发点是 `triggerTokens` 与模型窗口的 70% 中较小的一个：窗口是 `[[models]]` 给会话当时所用模型的 `contextWindow`，没写按 128000 算。窗口小到触发点不高于 `keepRecentBytes / 4` 时不提前摘要，只在模型以上下文过长拒绝请求之后摘要。一次提问之内的工具调用超过触发点时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前。
 
 | 键 | 语义 |
 |---|---|
@@ -411,4 +411,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.67 · 2026年12月
+CONFIGURATION.md · v0.68 · 2026年12月

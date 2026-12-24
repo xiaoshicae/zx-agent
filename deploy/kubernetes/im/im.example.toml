@@ -11,13 +11,6 @@
 chats = ["slack:C0123456789"]
 approvers = ["slack:U0123456789"]
 
-[limits]
-maxRunning = 4
-maxConversations = 128
-maxPendingMessages = 32
-maxPendingBytes = 262144
-idleSecs = 1800
-
 [sessions]
 dir = "/data/sessions"
 

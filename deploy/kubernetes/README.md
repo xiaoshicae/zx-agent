@@ -93,7 +93,7 @@ kubeconfig 用 `tokenFile` 引用 Secret 中各集群的 token，本身不含密
 
 - 修改配置或凭据后执行 `kubectl -n zx-agent rollout restart deploy/zx-agent`。
 - 只改了 `im.toml` 的 `[access]` 时可以不重启：等挂载的 ConfigMap 更新（约 1 分钟），再执行 `kubectl -n zx-agent exec deploy/zx-agent -c zx-agent -- sh -c 'kill -HUP "$(pidof zx-im)"'`，日志里出现 `reloaded` 行即已生效；日志里有 `deferred` 行的聊天要 `rollout restart` 才生效（规则见 [REFERENCE.md](../../docs/REFERENCE.md#名单与重读)）。
-- 对话在 `/data/sessions`，收到而还没处理完的消息在 `/data/sessions/.backlog`，重启后接着处理；日志格式见 [REFERENCE.md](../../docs/REFERENCE.md#网络日志与退出)。
+- 对话在 `/data/sessions`，收到而还没处理完的消息在 `/data/sessions/.backlog`，重启后接着处理；日志格式见 [REFERENCE.md](../../docs/REFERENCE.md#日志)。
 - 出网：Slack 需要 `slack.com` 及其 WebSocket 主机，飞书需要 `open.feishu.cn`、`accounts.feishu.cn` 及长连接主机；WebSocket 主机由平台运行时下发，没有实测。按域名限制出网要用出口代理。
 
 ### IM 服务的多副本
@@ -110,7 +110,7 @@ kubeconfig 用 `tokenFile` 引用 Secret 中各集群的 token，本身不含密
 - 尽量把两个 Pod 分到不同节点；
 - 去掉只能在一个节点上挂载的卷 `zx-agent-data`：会话在库里，命令在工作目录里写的文件随 Pod 而去。
 
-主的日志有一行 `[im] leading, term <n>`，备的有一行 `[im] another replica leads; this one waits to take over`。主的进程结束时（滚动更新或崩溃）备在 2 秒内接手；主所在的节点或网络出了问题时，库约半分钟后放出锁，原来的主约 10 秒内发现自己已不再是主，以退出码 1 结束，由 Kubernetes 重启为备。
+哪个是主看日志：主有一行 `[im] leading, term <n>`，备有一行 `[im] another replica leads; this one waits to take over`。失去主的身份的那个以退出码 1 结束，由 Kubernetes 重启为备。
 
 只改了 `[access]` 时，向每个 Pod 发 SIGHUP，待命的那个也会重读，接手时用新的名单。也可以 `rollout restart`；同时改了 `[[chats]]` 时只能这样（见上文）。列出这两个 Pod：`kubectl -n zx-agent get pods -l app.kubernetes.io/name=zx-agent -o name`。
 
@@ -150,4 +150,4 @@ kubectl delete namespace zx-agent
 
 ---
 
-deploy/kubernetes/README.md · v0.16 · 2026年12月
+deploy/kubernetes/README.md · v0.17 · 2026年12月

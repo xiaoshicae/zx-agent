@@ -47,7 +47,7 @@ jobs:
           if os.environ["GITHUB_REF_TYPE"] != "tag":
               raise SystemExit("Select a version tag: gh workflow run release.yml --ref vX.Y.Z")
           tag = os.environ["GITHUB_REF_NAME"]
-          # Every crate, zx-agent included, takes its version from [workspace.package].
+          # Every crate takes its version from [workspace.package].
           with open("Cargo.toml", "rb") as manifest:
               version = tomllib.load(manifest)["workspace"]["package"]["version"]
           if tag != f"v{version}":

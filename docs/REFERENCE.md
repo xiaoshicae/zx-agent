@@ -19,7 +19,7 @@
 | `--fail-on-denied` | 关闭 | 仅 `run`：有工具调用被拒时以 9 代替 0 |
 | `--dangerously-skip-approvals` | 关闭 | 仅 `run`、`chat`、`acp`：这次运行不询问任何审批，拒绝规则照旧，也不要求隔离执行环境。启动时在 stderr 打印 `[danger]`；以 root 运行且执行环境不隔离时以 2 结束。只在沙箱中使用，见 [SECURITY.md](SECURITY.md#跳过审批) |
 | `--session` | `run`：只在内存；`chat`：会话目录中的新文件 | 仅 `run` 与 `chat`：会话文件，不存在则创建，存在则继续 |
-| `--no-session` | 关闭 | 仅 `chat` 与 `acp`：不写会话文件 |
+| `--no-session` | 关闭 | 仅 `chat` 与 `acp`：不写会话文件；`chat` 中不能与 `--session`、`--resume` 同用 |
 | `--resume [ID 前缀]` | 关闭 | 仅 `chat`，不能与 `--session` 同用 |
 | `--continue` | 关闭 | 仅 `run`，须给出已存在的 `--session`，不能再给提示词：不加新输入，让模型接着回答（如崩溃之后）。会话以失败或被取消的回答结尾时先省略它；以完成的回答结尾且没有排队的消息时以 1 结束、不发请求 |
 | `--output` | `text` | 仅 `run` 与 `chat`。`text`：进度与诊断在 stderr，最终回答在 stdout，`run` 没有得到回答时 stdout 为空；`jsonl`：每个事件一行 JSON，输出到 stdout；`jsonl-deltas`：同 `jsonl`，另有流式的 `message_update` |
@@ -130,7 +130,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 
 ### 容量与用量
 
-- 达到 `[limits]` 的上限时，消息不被接纳，记一条 `failed` 写明碰到的是哪一项；要机器人回答的消息另回复 `replies.overloaded`。一条消息从被接纳到处理完都计入它所在会话的数量与字节配额；`/cancel`、`/new`、`/compact` 与审批点击不占文本配额，但每个会话的收件箱另有 32 条的上限。打开会话都要先取得 `maxRunning` 的名额。
+- 达到 `[limits]` 的上限时，消息不被接纳，记一条 `failed` 写明碰到的是哪一项；要机器人回答的消息另回复 `replies.overloaded`。一条消息从被接纳到处理完都计入它所在会话的数量与字节配额；`/cancel`、`/new`、`/compact` 与审批点击不占文本配额，但每个会话的收件箱另有上限：32 条，`maxPendingMessages` 更大时与它相同。打开会话都要先取得 `maxRunning` 的名额。
 - 每天的用量：`dailyTokens`、`dailyCost` 在 `[limits]` 中限整个服务，在 `[[chats]]` 中限一个聊天，按 UTC 的一天计。每次运行与 `/compact` 结束时按它报告的用量计入，失败的尝试与摘要请求都算。用完后，要开始新工作的提问与 `/compact` 只回复 `replies.dailyLimit`，触发只记 `failed`；插进进行中运行的消息照常处理，进行中的运行照常结束，所以一天的用量可能超出上限，要硬上限时给 agent 设单次预算。会话存在目录时只在内存中计数，重启后当天从零计；存在 Postgres 时记在库里，重启后接着计。
 
 ### 主动发起
@@ -151,13 +151,28 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 - `[sessions]` 写 `postgresUrl` 时，会话、backlog、“处理中”的记录与每天的用量存进 Postgres 中 `zx_im_` 开头的表，行为同上，写入以库的提交为准。启动时建好缺的表，表的版本与程序的不同时拒绝启动；一条语句（含连接）30 秒内没完成即算失败，下一条语句重新连接；同一会话有两个写入者时，后写入同一条记录的那个追加失败，会话不会分叉。
 - 存在 Postgres 时，几个 `zx-im` 可以用同一个 `im.toml` 同时运行，一个进程也先当选再服务。拿到库里那把锁的当选为主，在 stderr 写 `[im] leading, term <n>`，再连平台；其余写 `[im] another replica leads; this one waits to take over`，每 2 秒再试，期间不连平台，照样响应 SIGHUP。主的进程结束时锁随即放出，主所在的节点或网络出问题时库约半分钟后放出。接手的主把任期号加一，此后上一任的写入都被拒绝；接手按启动的流程读会话头部、替换遗留的“处理中”、处理 backlog，对话在原会话里接着。主每 5 秒核对一次任期，连接断开、5 秒没有回应或任期变了就停止服务，在 stderr 写 `zx-im: lost the lead: <原因>`，以 1 结束。
 
-### 网络、日志与退出
+### 网络与退出
 
 - 只需出网。平台要求限流等待时按它说的秒数等待后重试：一次调用至多重试 3 次、合计至多等 20 秒，要求更久时这次调用立即失败。经 HTTP 代理出网写 `config.toml` 的 [`[proxy]`](CONFIGURATION.md#代理)。WebSocket 长连接只信任编译进程序的根证书：在解开 TLS 的出口代理（私有 CA）后面，REST 调用能通而长连接的握手可能失败。
 - 平台凭据与 `postgresUrl` 的保护见 [SECURITY.md](SECURITY.md#密钥)。
 - 会话头部带标签 `im.platform`、`im.chat` 与 `im.thread`（私聊为空）。启动时读会话头部，记下每个对话最近的会话，续接时打开它；存储里已没有这个会话时记一条 `failed`，像首次一样新建。
-- stdout 每行一个 JSON 日志：`approval`（谁批准或拒绝了哪个调用）、`released`（空闲的对话释放了会话）、`worktree_removed`（删掉了过期的 worktree：对话与 `path`）、`unauthorized`（名单外的聊天：平台、聊天、线程与发送人）、`triggered`（触发开出了线程）、`reloaded`、`deferred`、`run`（一次运行结束：对话、`work`、`outcome`、模型请求数、token 用量、`cost` 与耗时）与 `failed`。平台的连接重试、中途断开、静默后重连与读不了的帧，也是带 `platform` 的 `failed`。对话内容在会话文件中。
 - 退出：SIGINT 或 SIGTERM 时取消进行中的任务，状态改为 `stopped` 的文案；还没写入会话的消息不回复，留在 backlog 里等下次启动。收尾期间再收到信号时进程立即被它结束。退出码：正常为 0，配置错误与被拒的凭据为 2，其他使服务停下的失败为 1，如失去主的身份、等待当选时与数据库断开；错误写到 stderr，以 `zx-im:` 开头。
+
+### 日志
+
+stdout 每行一个 JSON 对象，都有 `type` 与 `timeMs`（Unix 毫秒）；关于一个对话的另有 `platform`、`chat` 与 `thread`（私聊为 `null`）。对话内容不在日志里，在会话中。
+
+| `type` | 何时 | 其他字段 |
+|---|---|---|
+| `run` | 一次运行结束 | `work`（`prompt`，`/compact` 为 `compaction`）、`outcome`，预算用尽时另有 `budget` 与 `truncated`；`modelRequests`、`inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens`、`cost`（没有单价时为 `null`）、`durationMs` |
+| `approval` | 一次审批结束 | `toolCallId`、`tool`、`approvalId`（没发出卡片时为 `null`）、`user`（谁点的，没有人点时为 `null`）、`result` |
+| `unauthorized` | 名单外的聊天有消息要机器人回答 | `user`（发送人） |
+| `triggered` | 触发开出了线程 | `source` |
+| `released` | 空闲的对话释放了会话 | |
+| `worktree_removed` | 删掉了过期的 worktree | `path` |
+| `reloaded` | 重读之后名单生效 | `chats` 与 `approvers`：两份名单各有几项 |
+| `deferred` | 重读把一个聊天的改动留到重启 | `platform`、`chat`、`change` |
+| `failed` | 出了错而服务继续运行 | `error`；平台的连接重试、中途断开、静默后重连与读不了的帧带 `platform` |
 
 ## 语义
 
@@ -184,7 +199,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 | 会话文件 | 启动时立即创建；chat 默认存入会话目录，`--resume` 续接；复制会话与切换分支只在 SDK |
 | 会话名称 | 不能清除；chat 没有起名命令；`session/set_title` 在协议中仍不稳定，未实现 |
 | 队列取法 | 两个队列共用一种取法（`QueueMode`），默认 `All`；pi 两个队列各设一种，默认 `one-at-a-time` |
-| 扩展的消息与状态 | 运行中排队，下一回合开始或运行结束时写入；消息只有文本；请求只声明当前活跃的工具 |
+| 扩展的消息与状态 | 运行中排队，下一步开始时或运行结束时写入；消息只有文本；请求只声明当前活跃的工具 |
 | 扩展的打包与命令 | 没有打包的接口与扩展注册的命令：工具、策略与钩子由宿主直接注册，不重新编译的扩展走 MCP |
 | 环境信息 | 会话打开时写入系统提示词 |
 | 项目上下文文件 | 每层目录只认 `AGENTS.md`（pi 还认 `CLAUDE.md` 等），其他文件由 agent 的 `context.files` 列出 |
@@ -222,7 +237,7 @@ provider 判断每次失败的种类，记在失败回答的 `providerError` 里
 | `transport` | 连接失败或中途断开，包括流结束时没有结束原因（如网关截断了流） | 重试 |
 | `timeout` | 连接、等待响应头或流中下一段数据超时（后两者为 `provider.idleTimeoutSecs`），或 HTTP 408 | 重试 |
 | `context_overflow` | 上下文过长：HTTP 413、相应的错误码、通用措辞，或指明上下文过长的结束原因 | 开启自动摘要时摘要一次再试，否则失败 |
-| `access_denied` | 凭据、权限或配额被拒：HTTP 401、403 或相应的错误码；Anthropic 的月度花费上限（429，`enforced_spend_limit_reached`）也算 | 失败 |
+| `access_denied` | 凭据、权限或配额被拒：HTTP 401、403 或相应的错误码；Anthropic 的 402 与月度花费上限（429，`enforced_spend_limit_reached`）也算 | 失败 |
 | `api_key` | 取不到 API key，或 key 不能作为请求头的值，请求没有发出 | 失败 |
 | `refused` | 服务端以正常结束、截断与调用工具以外的原因结束回答（如 `content_filter`、`refusal`），`code` 为该取值 | 失败 |
 | `protocol` | 响应不合协议，如无法解析的数据 | 失败 |
@@ -257,7 +272,7 @@ HTTP 错误按状态归类，错误码表明上下文过长或凭据、配额问
 
 预算用完时 `outcome` 为 `budget_exhausted`，另带 `budget`（`model_request_limit`、`token_budget` 或 `cost_budget`）与 `truncated`（最后的回答是否在输出 token 上限处被截断）；文本模式的最后一行写作 `outcome=budget_exhausted budget=token_budget truncated=true`。`report.modelRequests` 含摘要请求；`report.usage` 只含模型的用量，失败的尝试也计入，被取消的请求记为 0，配置了单价时有 `totalCost`；工具报告的花费在 `toolUsage`，被拒的调用数在 `deniedCalls`。
 
-其余事件：`attempt_start` / `attempt_end`（每次尝试，含重试与上下文溢出恢复）、`step_start` / `step_end`、`request_start`、`message_start` / `message_update`（需 `--output jsonl-deltas`）/ `message_end`、`tool_execution_start` / `tool_execution_update` / `tool_execution_end`、`tool_decision`（策略的结论）、`approval_requested` / `approval_resolved`、`retry_scheduled`、`context_edited`、`context_overflow`、`compaction_start` / `compaction_end` / `compaction_failed`、`custom_entry`、`hook_failed`、`tool_call_recovered`。chat 中手动 `/compact` 另输出一行不带信封字段的 `compaction_report`。事件包含用户输入、工具参数、脱敏后的工具输出与模型输出。
+其余事件：`attempt_start` / `attempt_end`（每次尝试，含重试与上下文溢出恢复）、`step_start` / `step_end`、`request_start`、`message_start` / `message_update`（需 `--output jsonl-deltas`）/ `message_end`、`tool_execution_start` / `tool_execution_update` / `tool_execution_end`、`tool_decision`（策略的结论）、`approval_requested` / `approval_resolved`、`retry_scheduled`、`context_edited`、`context_overflow`、`compaction_start` / `compaction_end` / `compaction_failed`、`custom_entry`、`hook_failed`、`tool_call_recovered`。chat 中手动 `/compact` 另输出一行不带信封字段的 `compaction_report`。事件包含用户输入、工具参数、脱敏后的工具输出与模型输出；各事件的字段见 `zx_core::events::EventKind` 的 rustdoc，JSON 中写成 camelCase。
 
 ### OpenTelemetry 追踪
 
@@ -288,4 +303,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.65 · 2026年12月
+REFERENCE.md · v0.66 · 2026年12月

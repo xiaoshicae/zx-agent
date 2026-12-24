@@ -15,7 +15,7 @@ check() {
 # 生产代码中匹配 awk 正则 $1 的行。从紧跟在 #[cfg(test)] 或 #[cfg(all(test, ...))] 后面的内联 mod（`mod tests {`）
 # 开始，到文件结尾都跳过；整个 `tests.rs` 与 `test_support.rs` 也跳过，它们只以 `#[cfg(test)] mod tests;` 或
 # `mod test_support;` 引入（规则 08）。这样的声明本身不跳过任何内容：它可以写在文件开头，后面还是生产代码（如
-# crates/zx-core/src/transcript.rs）。单独带 #[cfg(test)] 的函数（如 crates/zx-core/src/transcript.rs 的 with_writer）
+# crates/zx-core/src/transcript.rs）。单独带 #[cfg(test)] 的函数（如 crates/zx-core/src/transcript.rs 的 with_sink）
 # 不跳过。测试设施 crates/zx-testing 是测试代码，整个跳过。正则经 awk -v 传入，反斜杠会被当作转义，所以用 [.] 这样的写法。
 production() {
     find crates/*/src -name '*.rs' -not -path 'crates/zx-testing/*' -print0 | xargs -0 awk -v pattern="$1" '
