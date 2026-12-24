@@ -8,14 +8,14 @@ use crate::provider::{
     recorded_options, with_note,
 };
 use crate::{
-    AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, SystemPrompt, SystemUpdates, ToolDef,
-    ToolResultMessage, UserMessage,
+    AssistantMessage, ContentBlock, Image, Message, Reasoning, Request, StopReason, SystemPrompt, SystemUpdates,
+    ToolDef, ToolResultMessage, UserMessage,
 };
 
 /// 本转换在记录的选项中的名字。
 const FORMAT: &str = "anthropic-messages";
 /// 本转换在记录的选项中的版本，只重放这一个版本。
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// 请求没有设置输出上限时使用的上限，API 要求必须有：足以容纳当前模型的长回答，
 /// 这些模型的响应以流式发送。
@@ -293,7 +293,7 @@ fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -
 
 /// 以 API 接受发回的形式表示的回答中的块，以及回答发出的工具调用的 id；
 /// 空的失败或中止尝试对模型没有任何内容，返回空。thinking 连同其签名原样发回给生成它的 `provider`
-/// 与 `model`；签名到达前就被截断的块不能发回。
+/// 与 `model`；签名到达前就被截断的块不能发回，失败或中止的回答末尾的 thinking 也不发回。
 fn answer_blocks(answer: &AssistantMessage, provider: &str, model: &str) -> (Vec<Value>, Vec<String>) {
     let thinking_goes_back = answer.provider == provider && answer.model == model;
     let mut blocks = Vec::new();
@@ -327,7 +327,18 @@ fn answer_blocks(answer: &AssistantMessage, provider: &str, model: &str) -> (Vec
             }
         }
     }
+    // 断在 thinking 与后文之间的回答：有的服务端以 400 拒绝以 thinking 结尾的 assistant 消息，
+    // 而它一直在对话里，此后的每个请求都会失败。
+    let broke_off = matches!(answer.stop_reason, StopReason::Error | StopReason::Aborted);
+    while broke_off && blocks.last().is_some_and(is_thinking) {
+        blocks.pop();
+    }
     (blocks, calls)
+}
+
+/// `block` 是不是 thinking，包括脱敏过的。
+fn is_thinking(block: &Value) -> bool {
+    matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking"))
 }
 
 fn text_block(text: &str) -> Value {
