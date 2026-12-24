@@ -160,22 +160,29 @@ pub fn session_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// 测试等待自己启动的程序结束的时长：足够慢速机器与容器启动，这样只有挂住的程序才会让测试失败。
-pub const EXIT_WAIT: Duration = Duration::from_secs(60);
+const EXIT_WAIT: Duration = Duration::from_secs(60);
 
-/// `child` 是如何结束的。在 [`EXIT_WAIT`] 内没有结束时 panic。
-pub async fn ended(child: &mut tokio::process::Child) -> std::process::ExitStatus {
-    tokio::time::timeout(EXIT_WAIT, child.wait())
+/// `ending` 等到的程序的结局。程序在 [`EXIT_WAIT`] 内没有结束时 panic。
+async fn in_time<T>(ending: impl Future<Output = std::io::Result<T>>) -> T {
+    tokio::time::timeout(EXIT_WAIT, ending)
         .await
         .expect("the program did not end in time")
         .unwrap()
 }
 
-/// `child` 结束后，它写出的内容。在 [`EXIT_WAIT`] 内没有结束时 panic。
+/// `child` 是如何结束的。一分钟内没有结束时 panic。
+pub async fn ended(child: &mut tokio::process::Child) -> std::process::ExitStatus {
+    in_time(child.wait()).await
+}
+
+/// `child` 结束后，它写出的内容。一分钟内没有结束时 panic。
 pub async fn ended_output(child: tokio::process::Child) -> std::process::Output {
-    tokio::time::timeout(EXIT_WAIT, child.wait_with_output())
-        .await
-        .expect("the program did not end in time")
-        .unwrap()
+    in_time(child.wait_with_output()).await
+}
+
+/// `command` 运行到结束时写出的内容。一分钟内没有结束时 panic。
+pub async fn output(mut command: tokio::process::Command) -> std::process::Output {
+    in_time(command.output()).await
 }
 
 /// 已结束的程序写到 stdout 的内容，有损解码。

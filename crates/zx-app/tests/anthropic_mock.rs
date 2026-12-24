@@ -2,15 +2,15 @@
 //! thinking、工具结果、API 要求的去掉 thinking 后重试，以及失败如何归类。不需要网络或 API key。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use zx_ai::anthropic::{AnthropicConfig, AnthropicMessages, ApiKeyHeader, DEFAULT_API_VERSION};
 use zx_ai::{PREAMBLE, ProviderError, ProviderErrorKind, Proxy, SystemPrompt};
 use zx_app::builtin::tools::BashTool;
+use zx_core::AgentConfig;
 use zx_core::events::RunOutcome;
 use zx_testing::mock_server::{MockServer, Reply};
-use zx_testing::{RunnerSetup, config, fast_retry};
+use zx_testing::{WAIT, config, driven, fast_retry};
 
 /// 用 key `test-key` 与 `server` 通信的 provider 的设置。
 fn settings(server: &MockServer) -> AnthropicConfig {
@@ -19,23 +19,23 @@ fn settings(server: &MockServer) -> AnthropicConfig {
     settings.http.base_url = server.base_url.trim_end_matches("/v1").to_string();
     settings.http.api_key = "test-key".into();
     settings.http.proxy = Proxy::Direct;
-    settings.http.idle_timeout = Duration::from_secs(10);
+    settings.http.idle_timeout = WAIT;
     settings
 }
 
 /// 一个 runner，其 Anthropic provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
-fn setup(server: &MockServer) -> RunnerSetup {
+fn setup(server: &MockServer) -> AgentConfig {
     setup_with(settings(server))
 }
 
 /// 使用 provider 设置 `settings` 的 [`setup`]。
-fn setup_with(settings: AnthropicConfig) -> RunnerSetup {
+fn setup_with(settings: AnthropicConfig) -> AgentConfig {
     let provider = AnthropicMessages::new(settings).unwrap();
     let mut config = config(Arc::new(provider), vec![Arc::new(BashTool::default())]);
     config.model = "claude-test".into();
     config.system_prompt = SystemPrompt::default().with_section(PREAMBLE, "You are a test.");
     config.max_tokens = Some(256);
-    RunnerSetup::new(config)
+    config
 }
 
 fn started() -> Vec<Value> {
@@ -83,7 +83,7 @@ fn answer(parts: Vec<Vec<Value>>) -> Reply {
     Reply::Sse(parts.into_iter().flatten().collect())
 }
 
-fn error_reply(status: u16, headers: &str, kind: &str, message: &str) -> Reply {
+fn error_reply(status: u16, headers: &[(&str, &str)], kind: &str, message: &str) -> Reply {
     let body = json!({"type": "error", "error": {"type": kind, "message": message}}).to_string();
     Reply::error(status, headers, &body)
 }
@@ -91,11 +91,10 @@ fn error_reply(status: u16, headers: &str, kind: &str, message: &str) -> Reply {
 #[tokio::test]
 async fn the_key_goes_as_a_bearer_token_when_the_settings_say_so() {
     let server = MockServer::start(vec![answer(vec![started(), text(0, "ok"), ended("end_turn")])]).await;
-    let (runner, _) = setup_with(AnthropicConfig {
+    let runner = driven(setup_with(AnthropicConfig {
         api_key_header: ApiKeyHeader::Authorization,
         ..settings(&server)
-    })
-    .build()
+    }))
     .await;
 
     let report = runner.run("check").await;
@@ -119,7 +118,7 @@ async fn a_tool_round_trip_sends_thinking_back_with_its_signature() {
         answer(vec![started(), text(0, "done"), ended("end_turn")]),
     ])
     .await;
-    let (runner, _) = setup(&server).build().await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -162,7 +161,7 @@ async fn a_tool_round_trip_sends_thinking_back_with_its_signature() {
 async fn thinking_bound_to_another_conversation_fails_the_request_as_the_api_answered() {
     let refused = error_reply(
         400,
-        "",
+        &[],
         "invalid_request_error",
         "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.",
     );
@@ -176,7 +175,7 @@ async fn thinking_bound_to_another_conversation_fails_the_request_as_the_api_ans
         refused,
     ])
     .await;
-    let (runner, _) = setup(&server).build().await;
+    let runner = driven(setup(&server)).await;
     runner.run("one").await;
 
     let report = runner.run("two").await;
@@ -198,12 +197,11 @@ async fn a_spend_cap_denies_access_and_is_not_retried() {
         "message": "You have reached your monthly spend limit.",
         "details": {"error_code": "enforced_spend_limit_reached"},
     }});
-    let server = MockServer::start(vec![Reply::error(429, "", &body.to_string())]).await;
-    let (runner, _) = RunnerSetup {
+    let server = MockServer::start(vec![Reply::error(429, &[], &body.to_string())]).await;
+    let runner = driven(AgentConfig {
         retry: fast_retry(2),
         ..setup(&server)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -217,16 +215,15 @@ async fn a_spend_cap_denies_access_and_is_not_retried() {
 async fn an_overloaded_api_is_unavailable_with_its_wait() {
     let server = MockServer::start(vec![error_reply(
         529,
-        "retry-after: 2\r\n",
+        &[("retry-after", "2")],
         "overloaded_error",
         "Overloaded",
     )])
     .await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(0),
         ..setup(&server)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -251,11 +248,10 @@ async fn a_stream_that_ends_without_a_stop_reason_broke_off_and_is_tried_again()
         answer(vec![started(), text(0, "whole"), ended("end_turn")]),
     ])
     .await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         ..setup(&server)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -273,7 +269,7 @@ async fn a_stream_that_ends_without_a_stop_reason_broke_off_and_is_tried_again()
 async fn an_error_event_fails_the_request_as_its_type() {
     let error = json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}});
     let server = MockServer::start(vec![answer(vec![started(), text(0, "partial"), vec![error]])]).await;
-    let (runner, _) = setup(&server).build().await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -296,7 +292,7 @@ async fn a_refusal_fails_the_run_as_refused() {
         json!({"type": "message_stop"}),
     ])])
     .await;
-    let (runner, _) = setup(&server).build().await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 

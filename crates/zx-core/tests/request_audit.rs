@@ -7,11 +7,12 @@ use std::time::Duration;
 use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, PREAMBLE, ProviderErrorKind, Request, SystemPrompt};
+use zx_core::AgentConfig;
 use zx_core::compaction::{Config, Outcome};
 use zx_core::events::RunOutcome;
 use zx_core::tools::Tool;
 use zx_core::transcript::{EntryKind, RequestSource, Transcript};
-use zx_testing::{EchoTool, RunnerSetup, Seed, StoredSession, config, header, replayed_requests, request_ids};
+use zx_testing::{EchoTool, Seed, StoredSession, config, driven_in, header, replayed_requests, request_ids};
 
 /// 重建出的 `transcript` 中每个已记录的请求：与 provider 无关的请求，以及它在两种 system
 /// 更新模式下的 OpenAI 兼容请求体。
@@ -79,12 +80,7 @@ async fn every_dispatched_request_is_rebuilt_exactly_from_the_stored_session() {
     config.max_tokens = Some(256);
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, seed).await;
 
     let report = runner.run("inspect").await;
 
@@ -102,12 +98,7 @@ async fn request_config_is_appended_only_when_the_configuration_changes() {
     let second = Arc::new(FauxProvider::new([FauxStep::text("three")]));
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
-    let (session, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config(first.clone(), vec![]))
-    }
-    .build()
-    .await;
+    let session = driven_in(config(first.clone(), vec![]), seed).await;
 
     session.prompt("a").await.unwrap();
     session.prompt("b").await.unwrap();
@@ -133,16 +124,17 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_its_com
     let summary =
         json!({"facts":[{"text":"Old observation","sourceEntryIds":[old]}],"inferences":[],"plans":[]}).to_string();
     let provider = Arc::new(FauxProvider::new([FauxStep::text(summary)]));
-    let (session, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            keep_recent_bytes: 1,
-            timeout: Duration::from_secs(1),
-            ..Config::default()
+    let session = driven_in(
+        AgentConfig {
+            compaction: Config {
+                keep_recent_bytes: 1,
+                timeout: Duration::from_secs(1),
+                ..Config::default()
+            },
+            ..config(provider.clone(), vec![])
         },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+        seed,
+    )
     .await;
 
     let report = session.compact().await.unwrap();
@@ -205,12 +197,13 @@ async fn requests_around_a_recovery_from_context_overflow_are_rebuilt_from_the_s
         keep_recent_bytes: 1,
         ..Config::default()
     };
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        compaction,
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            compaction,
+            ..config(provider.clone(), vec![])
+        },
+        session,
+    )
     .await;
 
     let report = runner.run("continue").await;

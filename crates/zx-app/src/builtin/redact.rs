@@ -235,7 +235,157 @@ fn is_missing_or_forbidden(unreadable: &Unreadable) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use tokio_util::sync::CancellationToken;
+    use zx_core::RunContext;
+
     use super::*;
+
+    /// `hook` 对工具输出 `output` 所做的。
+    async fn redacted(hook: &RedactSecrets, output: ToolOutput) -> HookResult<ToolOutput> {
+        let call = ToolCall {
+            id: "c".into(),
+            name: "echo".into(),
+            arguments: Value::Null,
+            arguments_error: None,
+        };
+        let run = RunContext::new("session".into(), PathBuf::from("."), CancellationToken::new());
+        hook.after_tool(&call, output, &HookContext::new(run)).await
+    }
+
+    /// 比单个密钥文件的上限多一个字节的内容。
+    fn over_the_limit() -> Vec<u8> {
+        vec![b'x'; usize::try_from(MAX_SECRET_FILE_BYTES).unwrap() + 1]
+    }
+
+    #[tokio::test]
+    async fn redaction_handles_overlapping_secrets_unicode_and_error_outputs() {
+        let hook = RedactSecrets::new(["", "token", "token-long", "令牌"].into_iter().map(str::to_string));
+        let output = redacted(&hook, ToolOutput::error("token-long，令牌 token"))
+            .await
+            .unwrap();
+        assert_eq!(output.content, "[REDACTED]，[REDACTED] [REDACTED]");
+        assert!(output.is_error);
+    }
+
+    #[tokio::test]
+    async fn secret_files_are_read_again_and_earlier_values_stay_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("token");
+        std::fs::write(&token, "first-token\n").unwrap();
+        let hook = RedactSecrets::new(Vec::new()).with_secret_files([token.clone()]);
+        let output = redacted(&hook, ToolOutput::ok("a first-token b")).await.unwrap();
+        assert_eq!(output.content, "a [REDACTED] b");
+        // 轮换过的 token：读取新值，仍然有效的旧值也保持隐藏。
+        std::fs::write(&token, "second-token").unwrap();
+        let output = redacted(&hook, ToolOutput::ok("first-token second-token"))
+            .await
+            .unwrap();
+        assert_eq!(output.content, "[REDACTED] [REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn missing_or_empty_secret_files_redact_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, " \n").unwrap();
+        let hook = RedactSecrets::new(["key".to_string()]).with_secret_files([dir.path().join("absent"), empty]);
+        let output = redacted(&hook, ToolOutput::ok("key stays out, the rest stays"))
+            .await
+            .unwrap();
+        assert_eq!(output.content, "[REDACTED] stays out, the rest stays");
+    }
+
+    #[tokio::test]
+    async fn a_secret_file_over_the_limit_fails_the_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let large = dir.path().join("large");
+        std::fs::write(&large, over_the_limit()).unwrap();
+        let hook = RedactSecrets::new(Vec::new()).with_secret_files([large]);
+        let error = redacted(&hook, ToolOutput::ok("output")).await.unwrap_err();
+        assert!(error.contains("cannot read a secret file"), "{error}");
+        assert!(error.contains("exceeds 65536 bytes"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_secret_directory_covers_its_visible_files_including_later_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cluster-a"), "token-a\n").unwrap();
+        std::fs::write(dir.path().join(".hidden"), "token-hidden").unwrap();
+        std::fs::create_dir(dir.path().join("nested")).unwrap();
+        std::fs::write(dir.path().join("nested").join("cluster-x"), "token-x").unwrap();
+        let hook = RedactSecrets::new(Vec::new()).with_secret_files([dir.path().to_path_buf()]);
+        let output = redacted(&hook, ToolOutput::ok("token-a token-hidden token-x"))
+            .await
+            .unwrap();
+        assert_eq!(output.content, "[REDACTED] token-hidden token-x");
+        // 之后加进 Secret 卷的 key 会作为同一目录下的新文件出现。
+        std::fs::write(dir.path().join("cluster-b"), "token-b").unwrap();
+        let output = redacted(&hook, ToolOutput::ok("token-b")).await.unwrap();
+        assert_eq!(output.content, "[REDACTED]");
+    }
+
+    #[tokio::test]
+    async fn every_current_secret_is_redacted_however_many_files_there_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = 40;
+        for index in 0..count {
+            std::fs::write(
+                dir.path().join(format!("cluster-{index:02}")),
+                format!("token-{index:02}"),
+            )
+            .unwrap();
+        }
+        let hook = RedactSecrets::new(Vec::new()).with_secret_files([dir.path().to_path_buf()]);
+        let all: Vec<String> = (0..count).map(|index| format!("token-{index:02}")).collect();
+        let output = redacted(&hook, ToolOutput::ok(all.join(" "))).await.unwrap();
+        assert_eq!(output.content, vec!["[REDACTED]"; count].join(" "));
+    }
+
+    #[test]
+    fn secret_files_that_cannot_be_matched_are_found_before_use() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("token"), "token-a").unwrap();
+        std::fs::write(dir.path().join("latin1"), b"p\xe4ssword").unwrap();
+        std::fs::write(dir.path().join("bundle"), over_the_limit()).unwrap();
+        #[cfg(unix)]
+        crate::builtin::test_support::make_fifo(&dir.path().join("pipe"));
+        let usable = tempfile::tempdir().unwrap();
+        std::fs::write(usable.path().join("token"), "token-b").unwrap();
+
+        let error = check_secret_files(&[dir.path().to_path_buf(), dir.path().join("absent")]).unwrap_err();
+
+        assert!(
+            error.contains(&dir.path().join("bundle").display().to_string()),
+            "{error}"
+        );
+        #[cfg(unix)]
+        assert!(
+            error.contains(&dir.path().join("pipe").display().to_string()),
+            "{error}"
+        );
+        // 文本文件与非 UTF-8 文件都能匹配；缺失的文件跳过，与脱敏时一样。
+        assert!(
+            !error.contains("token") && !error.contains("latin1") && !error.contains("absent"),
+            "{error}"
+        );
+        assert!(check_secret_files(&[usable.path().to_path_buf()]).is_ok());
+    }
+
+    #[test]
+    fn secret_files_with_short_values_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("username"), "admin\n").unwrap();
+        std::fs::write(dir.path().join("port"), "5432").unwrap();
+        std::fs::write(dir.path().join("token"), "token-value").unwrap();
+        // 空白的值不会脱敏任何内容，所以不算过短的值。
+        std::fs::write(dir.path().join("empty"), " \n").unwrap();
+        // 八个字符，按字符而不是字节计数。
+        std::fs::write(dir.path().join("eight"), "界界界界界界界界").unwrap();
+
+        let short = check_secret_files(&[dir.path().to_path_buf(), dir.path().join("absent")]).unwrap();
+
+        assert_eq!(short, [dir.path().join("port"), dir.path().join("username")]);
+    }
 
     #[tokio::test]
     async fn a_value_that_stops_being_current_outlasts_older_earlier_values() {

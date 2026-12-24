@@ -176,11 +176,11 @@ async fn secret_files_of_config_toml_add_to_those_in_the_environment() {
     let dir = tempfile::tempdir().unwrap();
     let from_env = dir.path().join("env-token");
     std::fs::write(&from_env, "token-from-env").unwrap();
-    let from_flag = dir.path().join("flag-token");
-    std::fs::write(&from_flag, "token-from-flag").unwrap();
-    let server = MockServer::start(vec![Reply::bash("c", "cat env-token flag-token"), Reply::text("done")]).await;
+    let from_toml = dir.path().join("toml-token");
+    std::fs::write(&from_toml, "token-from-toml").unwrap();
+    let server = MockServer::start(vec![Reply::bash("c", "cat env-token toml-token"), Reply::text("done")]).await;
 
-    let output = run_bash_redacting(&server, dir.path(), &[&from_flag])
+    let output = run_bash_redacting(&server, dir.path(), &[&from_toml])
         .env("ZX_SECRET_FILES", &from_env)
         .output()
         .await
@@ -189,7 +189,7 @@ async fn secret_files_of_config_toml_add_to_those_in_the_environment() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let messages = server.requests()[1].body["messages"].to_string();
     assert!(!messages.contains("token-from-env"), "{messages}");
-    assert!(!messages.contains("token-from-flag"), "{messages}");
+    assert!(!messages.contains("token-from-toml"), "{messages}");
 }
 
 #[tokio::test]

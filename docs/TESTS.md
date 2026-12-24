@@ -6,11 +6,15 @@
 
 ## 内核：`crates/zx-core/tests/`
 
-经 `zx-core` 与 `zx-ai` 的公开接口测循环、运行、会话、摘要、钩子契约与请求的还原。
+经 `zx-core` 与 `zx-ai` 的公开接口测循环、运行、审批、钩子、会话、摘要与请求的还原。
 
 | 文件 | 内容 |
 |---|---|
 | `crates/zx-core/tests/step_loop.rs` | 循环语义：工具往返与顺序、失败、截断、上限、取消、队列；系统提示词的记录、参数预处理，工具的进度、详情与用量 |
+| `crates/zx-core/tests/runner.rs` | 运行层：默认的上限、预算、重试、时限、取消与丢弃；事件的编号与信封 |
+| `crates/zx-core/tests/approvals.rs` | 策略与审批：取最严的结论、人的回答与它的有效范围、没有人回答时的处理、事件与报告 |
+| `crates/zx-core/tests/hooks.rs` | 钩子在运行中的作用：改动输入、上下文、工具输出与下一步，失败与取消，观察事件，运行的次序 |
+| `crates/zx-core/tests/interrupted_calls.rs` | 没有结果的调用：执行前记录开始；崩溃、丢弃或取消打断的运行，每个调用怎样得到结果且不重放 |
 | `crates/zx-core/tests/session.rs` | 共享会话：Busy、取消、`Run` 的读取与丢弃、hold 的释放、插话与后续消息、`take_queued`、经会话回答审批、切换模型与推理强度、起名、记录写不进去时自行关闭 |
 | `crates/zx-core/tests/images.rs` | 提问与工具结果的图片到达模型并记入会话 |
 | `crates/zx-core/tests/prepare_request.rs` | `Hook::prepare_request` 对单次请求的替换 |
@@ -35,15 +39,17 @@
 
 | 文件 | 内容 |
 |---|---|
-| `crates/zx-app/tests/runner.rs` | 运行层：重试、上限与预算、续写、持久化、恢复会话；事件的编号与信封 |
+| `crates/zx-app/tests/session_file.rs` | 会话文件里的运行：写下什么、何时写下，重新打开后接着什么 |
+| `crates/zx-app/tests/continuation.rs` | 截断的回答的续写：怎么问、怎么接上、占用的预算 |
 | `crates/zx-app/tests/openai_mock.rs` | 真实 HTTP 下的 OpenAI 兼容 provider：SSE、失败的归类与重试、超时、取消、请求头、API key 的来源、缓存键与输出上限的字段 |
 | `crates/zx-app/tests/anthropic_mock.rs` | 真实 HTTP 下的 Anthropic provider：带思考与签名的工具往返、请求头与请求体、含缓存的用量、思考块属于另一段对话时的失败、过载与拒绝的归类 |
 | `crates/zx-app/tests/executor.rs` | 工具只经执行器运行命令与读写文件；隐藏的变量；执行器描述自己 |
+| `crates/zx-app/tests/container.rs` | 容器执行环境：启动与它的检查、命令、超时与取消、读写文件；`real_*` 在设置 `ZX_DOCKER_TEST_IMAGE` 时用真实 Docker |
 | `crates/zx-app/tests/search_tools.rs` | grep、find、ls |
 | `crates/zx-app/tests/file_mutations.rs` | 共用队列协调同一文件的修改；调用被丢弃后文件锁到写完 |
 | `crates/zx-app/tests/file_tools.rs` | edit_file 与 write_file；调用被丢弃时文件仍写完整 |
 | `crates/zx-app/tests/output_store.rs` | 长结果先脱敏再落盘与分页；过期结果的删除 |
-| `crates/zx-app/tests/hooks.rs` | 钩子、审批、策略事件与脱敏；`Agent::new` 拒绝的工具 |
+| `crates/zx-app/tests/redaction.rs` | 运行中的脱敏：次序、进度与详情；匹配规则在 `builtin::redact` 的单元测试 |
 | `crates/zx-app/tests/mcp.rs` | MCP 客户端对假服务器：两代协议、工具的选择与命名、结果、错误与超时、放弃调用、停机与重新握手、请求头、只读标注 |
 | `crates/zx-app/tests/real_api.rs` | 付费的真实模型 API，默认跳过（红线 9） |
 | `crates/zx-app/tests/application.rs` | 宿主的显式配置装配与检查、会话的创建与续接、启动提示、凭据的隐藏与脱敏、宿主部件与自带的同等对待、`register_*` 的选用与名字冲突、`approveAll` 要求隔离、`Overrides::asking`、`add_session_tools` |
@@ -51,7 +57,7 @@
 
 ## 驱动程序：`crates/zx-cli/tests/`
 
-运行编译出的 `zx-agent`。`container.rs` 与 `crash_recovery.rs` 里还有只用库的测试，待拆分（[ROADMAP.md](ROADMAP.md#5-待办与已知缺口)）。
+运行编译出的 `zx-agent`。
 
 | 文件 | 内容 |
 |---|---|
@@ -63,8 +69,8 @@
 | `crates/zx-cli/tests/config_cli.rs` | `config.toml` 的位置与优先级 |
 | `crates/zx-cli/tests/hooks_cli.rs` | 程序中的密钥脱敏与钩子失败输出 |
 | `crates/zx-cli/tests/mcp_cli.rs` | `[[mcp]]` 接入 run 与 chat：放行与收紧、跳过审批、工具的顺序、请求头、`[proxy]`、凭据的隐藏与脱敏、启动失败 |
-| `crates/zx-cli/tests/container.rs` | 容器执行；`real_` 测试在设置 `ZX_DOCKER_TEST_IMAGE` 时用真实 Docker |
-| `crates/zx-cli/tests/crash_recovery.rs` | 崩溃后补写中断调用的结果且不重放；被取消的运行为整批调用写下结果 |
+| `crates/zx-cli/tests/container.rs` | 容器模式下的 run 与 chat：审批、启动前的检查、失败时的说明、退出后不留容器；`real_*` 同上 |
+| `crates/zx-cli/tests/crash_recovery.rs` | 被杀死的 `run` 由下一次运行接着：命令不重新执行 |
 
 ## IM 服务：`crates/zx-im/tests/`
 
@@ -75,7 +81,7 @@ Postgres 存储的单元测试（`crates/zx-im/src/postgres/` 各模块，含主
 ```bash
 docker run --detach --name zx-im-postgres --publish 127.0.0.1:5432:5432 \
   --env POSTGRES_USER=zx --env POSTGRES_DB=zx --env POSTGRES_HOST_AUTH_METHOD=trust postgres:16
-ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgres
+ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im
 ```
 
 | 文件 | 内容 |
@@ -87,4 +93,4 @@ ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgre
 
 ---
 
-TESTS.md · v0.59 · 2026年12月
+TESTS.md · v0.60 · 2026年12月

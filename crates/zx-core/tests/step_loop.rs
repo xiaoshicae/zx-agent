@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -22,8 +21,7 @@ use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, Tool, ToolContext, ToolOutput};
 use zx_core::{AgentConfig, RunContext};
 use zx_testing::{
-    Collect, Driven, EchoTool, RunnerSetup, config, run_prompt, run_prompt_with, summarize, take_queued_inputs,
-    tool_call_block,
+    Driven, EchoTool, WAIT, config, driven, run_prompt, run_prompt_with, summarize, take_queued_inputs, tool_call_block,
 };
 
 fn provider(steps: impl IntoIterator<Item = FauxStep>) -> Arc<FauxProvider> {
@@ -41,20 +39,19 @@ fn with_policy(mut config: AgentConfig, policy: Arc<dyn ToolPolicy>) -> AgentCon
 
 /// 使用 `provider`、最多发 `max_model_requests` 个请求的会话；调用要求时，它的 `echo`
 /// 工具会往会话自己的队列里放入消息。
-async fn fed(provider: Arc<FauxProvider>, max_model_requests: u32) -> (Driven, Arc<Collect>) {
+async fn fed(provider: Arc<FauxProvider>, max_model_requests: u32) -> Driven {
     let echo = echo();
     let limits = RunLimits {
         max_model_requests: Some(max_model_requests),
         ..RunLimits::default()
     };
-    let (runner, events) = RunnerSetup {
+    let runner = driven(AgentConfig {
         limits,
-        ..RunnerSetup::new(config(provider, vec![echo.clone()]))
-    }
-    .build()
+        ..config(provider, vec![echo.clone()])
+    })
     .await;
     echo.feeds(runner.queues());
-    (runner, events)
+    runner
 }
 
 /// 统计它被问到如何运行、改变什么的次数。
@@ -93,7 +90,7 @@ impl Tool for Described {
 async fn a_run_goes_by_what_its_tools_declared_when_the_session_was_made() {
     let provider = provider([FauxStep::tool_call("c1", "inspect", json!({})), FauxStep::text("done")]);
     let tool = Arc::new(Described(std::sync::atomic::AtomicUsize::new(0)));
-    let (runner, _) = RunnerSetup::new(config(provider, vec![tool.clone()])).build().await;
+    let runner = driven(config(provider, vec![tool.clone()])).await;
     let declared = tool.0.load(Ordering::SeqCst);
 
     let report = runner.run("go").await;
@@ -260,7 +257,7 @@ async fn parallel_calls_run_at_the_same_time_and_their_results_keep_call_order()
     let mut context = Vec::new();
 
     // 如果依次运行，第一个调用会永远等待第二个。
-    let (result, _) = tokio::time::timeout(Duration::from_secs(10), run_prompt(config, &mut context, "go"))
+    let (result, _) = tokio::time::timeout(WAIT, run_prompt(config, &mut context, "go"))
         .await
         .expect("the calls run at the same time");
 
@@ -350,7 +347,7 @@ async fn cancellation_interrupts_a_waiting_policy() {
         config(provider, vec![tool.clone()]),
         Arc::new(WaitingPolicy(entered.clone())),
     );
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     let mut running = Box::pin(runner.run("go"));
     tokio::select! {
         () = entered.notified() => {}
@@ -358,7 +355,7 @@ async fn cancellation_interrupts_a_waiting_policy() {
     }
     runner.cancel();
 
-    let result = tokio::time::timeout(Duration::from_secs(1), running)
+    let result = tokio::time::timeout(WAIT, running)
         .await
         .expect("cancellation must interrupt the policy");
     assert_eq!(result.outcome, RunOutcome::Cancelled);
@@ -482,7 +479,7 @@ async fn steering_enters_after_the_step_and_follow_ups_after_the_answer() {
         FauxStep::text("disk fine"),
         FauxStep::text("summary"),
     ]);
-    let (runner, _) = fed(provider, 10).await;
+    let runner = fed(provider, 10).await;
 
     let result = runner.run("go").await;
 
@@ -508,7 +505,7 @@ async fn a_withdrawn_follow_up_is_never_taken() {
         FauxStep::text("done"),
         FauxStep::text("stopped"),
     ]);
-    let (runner, _) = fed(provider, 10).await;
+    let runner = fed(provider, 10).await;
     runner.queues().follow_up("then summarize");
     runner.queues().follow_up("and then stop");
 
@@ -536,12 +533,12 @@ async fn a_spent_budget_starts_no_new_step_and_leaves_queued_input_queued() {
         "echo",
         json!({"text": "ok", "steer": "also check disk"}),
     )]);
-    let (runner, events) = fed(provider, 1).await;
+    let runner = fed(provider, 1).await;
 
     let result = runner.run("go").await;
 
     assert_eq!(
-        (result.outcome, events.steps(), result.model_requests),
+        (result.outcome, runner.steps(), result.model_requests),
         (
             RunOutcome::BudgetExhausted {
                 budget: Budget::ModelRequests,
@@ -556,7 +553,7 @@ async fn a_spent_budget_starts_no_new_step_and_leaves_queued_input_queued() {
         ["user:go", "assistant:calls[c1]", "tool:c1=ok"]
     );
     assert_eq!(take_queued_inputs(&runner).unwrap(), [Input::from("also check disk")]);
-    let steps: Vec<_> = events
+    let steps: Vec<_> = runner
         .kinds()
         .into_iter()
         .filter(|kind| kind.starts_with("step_"))
@@ -598,8 +595,9 @@ impl Provider for SilentProvider {
 }
 
 #[tokio::test]
-async fn a_stream_without_a_final_event_is_an_error() {
-    let config = config(Arc::new(SilentProvider), vec![]);
+async fn a_stream_without_a_final_event_is_an_error_of_the_model_it_asked() {
+    let mut config = config(Arc::new(SilentProvider), vec![]);
+    config.hooks.push("use_model", Arc::new(UseModel("other-model")));
     let mut context = Vec::new();
 
     let (result, _) = run_prompt(config, &mut context, "go").await;
@@ -612,6 +610,7 @@ async fn a_stream_without_a_final_event_is_an_error() {
         answer.error_message.as_deref(),
         Some("provider stream ended without a final event")
     );
+    assert_eq!(answer.model, "other-model");
 }
 
 /// 把每个任务请求发给 `0`，而不是配置的模型。
@@ -629,20 +628,6 @@ impl Hook for UseModel {
             reasoning: None,
         }))
     }
-}
-
-#[tokio::test]
-async fn a_stream_without_a_final_event_fails_for_the_model_it_asked() {
-    let mut config = config(Arc::new(SilentProvider), vec![]);
-    config.hooks.push("use_model", Arc::new(UseModel("other-model")));
-    let mut context = Vec::new();
-
-    run_prompt(config, &mut context, "go").await;
-
-    let Some(Message::Assistant(answer)) = context.last() else {
-        panic!("the failure is recorded as an assistant message: {context:?}");
-    };
-    assert_eq!(answer.model, "other-model");
 }
 
 fn prompt(started: &str) -> SystemPrompt {
@@ -879,8 +864,48 @@ async fn the_tool_gets_the_call_id_and_progress_after_the_call_is_dropped() {
     assert!(!sink.kinds().contains(&"tool_execution_update"));
 }
 
-fn end_details(sink: &Collect) -> Vec<Option<Value>> {
-    sink.events()
+/// 取消交给它的 token，就像工具为了停止自己的工作可能做的那样。
+struct CancelsItself;
+
+#[async_trait]
+impl Tool for CancelsItself {
+    fn name(&self) -> &str {
+        "stop"
+    }
+
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: "stop".into(),
+            description: "Test tool".into(),
+            parameters: json!({"type": "object"}),
+        }
+    }
+
+    async fn execute(&self, _args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
+        ctx.cancel.cancel();
+        Ok(ToolOutput::ok("stopped its own work"))
+    }
+}
+
+#[tokio::test]
+async fn a_tool_cancelling_its_token_stops_only_itself() {
+    let provider = provider([FauxStep::tool_call("c1", "stop", json!({})), FauxStep::text("done")]);
+    let config = config(provider, vec![Arc::new(CancelsItself)]);
+    let mut context = Vec::new();
+
+    let (result, _) = run_prompt(config, &mut context, "go").await;
+
+    assert_eq!(result.outcome, RunOutcome::Completed);
+    assert!(
+        summarize(&context).contains(&"tool:c1=stopped its own work".to_string()),
+        "{:?}",
+        summarize(&context)
+    );
+}
+
+fn end_details(session: &Driven) -> Vec<Option<Value>> {
+    session
+        .events()
         .into_iter()
         .filter_map(|event| match event {
             EventKind::ToolExecutionEnd { details, .. } => Some(details),
@@ -911,8 +936,9 @@ async fn details_reach_the_end_event_and_the_result_message() {
 
 /// 每个 `ToolExecutionEnd` 事件报告的用量，读法与 [`end_details`] 读取详情相同；
 /// 两者合成一个函数就得把字段作为回调传入。
-fn end_usages(sink: &Collect) -> Vec<Option<Usage>> {
-    sink.events()
+fn end_usages(session: &Driven) -> Vec<Option<Usage>> {
+    session
+        .events()
         .into_iter()
         .filter_map(|event| match event {
             EventKind::ToolExecutionEnd { usage, .. } => Some(usage),

@@ -5,14 +5,13 @@ mod common;
 
 use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use zx_ai::Message;
 use zx_testing::mock_server::{MockServer, Reply};
-use zx_testing::program::{Home, agent_text, ended_output, fake_model_config, write_agent_file, write_config};
+use zx_testing::program::{Home, agent_text, ended_output, fake_model_config, output, write_agent_file, write_config};
 use zx_testing::{json_lines, stderr, stdout};
 
 use self::common::zx_agent_in;
@@ -36,10 +35,7 @@ fn command(server: &MockServer, dir: &Path, subcommand: &str, args: &[&str]) -> 
 }
 
 async fn run(server: &MockServer, dir: &Path, args: &[&str]) -> Output {
-    tokio::time::timeout(Duration::from_secs(10), command(server, dir, "run", args).output())
-        .await
-        .unwrap()
-        .unwrap()
+    output(command(server, dir, "run", args)).await
 }
 
 fn system(server: &MockServer, index: usize) -> String {
@@ -188,7 +184,7 @@ async fn unattended_runs_keep_large_tool_results_inline_by_default() {
 }
 
 #[tokio::test]
-async fn unattended_runs_offer_the_tool_set_they_had_before_output_spilling() {
+async fn unattended_runs_offer_bash_and_read_file_by_default() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("done")]).await;
     let output = run(&server, dir.path(), &["go"]).await;

@@ -1,12 +1,11 @@
 //! 对话的共享所有权、取消、提示词返回的运行，以及切换模型。
 
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::FutureExt;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -21,18 +20,19 @@ use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::transcript::{EntryKind, TranscriptName};
 use zx_core::{Run, RunContext, Session};
 use zx_testing::{
-    Collect, Driven, NotifyingProvider, RunnerSetup, Seed, Start, config, header, summarize, take_queued_inputs,
+    Driven, NotifyingProvider, Seed, Start, WAIT, config, driven, driven_by, driven_in, header, note, summarize,
+    take_queued_inputs,
 };
 
-async fn setup(steps: impl IntoIterator<Item = FauxStep>) -> (Driven, Arc<NotifyingProvider>, Arc<Collect>) {
+async fn setup(steps: impl IntoIterator<Item = FauxStep>) -> (Driven, Arc<NotifyingProvider>) {
     let provider = NotifyingProvider::new(FauxProvider::new(steps));
-    let (runner, events) = RunnerSetup::new(config(provider.clone(), vec![])).build().await;
-    (runner, provider, events)
+    let runner = driven(config(provider.clone(), vec![])).await;
+    (runner, provider)
 }
 
 #[tokio::test]
 async fn sequential_prompts_keep_history_and_each_reports_its_own_answer() {
-    let (session, provider, _) = setup([FauxStep::text("one"), FauxStep::text("two")]).await;
+    let (session, provider) = setup([FauxStep::text("one"), FauxStep::text("two")]).await;
     let first = session.prompt("first").await.unwrap();
     let second = session.prompt("second").await.unwrap();
     assert_eq!((first.final_text.as_str(), second.final_text.as_str()), ("one", "two"));
@@ -45,7 +45,7 @@ async fn sequential_prompts_keep_history_and_each_reports_its_own_answer() {
 
 #[tokio::test]
 async fn sdk_prompts_preserve_empty_and_unicode_input() {
-    let (session, provider, _) = setup([FauxStep::text("空"), FauxStep::text("你好")]).await;
+    let (session, provider) = setup([FauxStep::text("空"), FauxStep::text("你好")]).await;
     session.prompt("").await.unwrap();
     let report = session.prompt("多字节输入 🦀").await.unwrap();
     assert_eq!(report.final_text, "你好");
@@ -59,7 +59,7 @@ async fn sdk_prompts_preserve_empty_and_unicode_input() {
 
 #[tokio::test]
 async fn take_queued_returns_input_no_run_consumed_steering_first() {
-    let (session, provider, _) = setup([FauxStep::text("one"), FauxStep::text("two")]).await;
+    let (session, provider) = setup([FauxStep::text("one"), FauxStep::text("two")]).await;
     session.prompt("first").await.unwrap();
     session.queues().follow_up("later");
     session.queues().steer("now");
@@ -78,7 +78,7 @@ async fn take_queued_returns_input_no_run_consumed_steering_first() {
 
 #[tokio::test]
 async fn take_queued_during_a_run_is_busy_and_leaves_the_input_queued() {
-    let (session, provider, _) = setup([FauxStep::Hang]).await;
+    let (session, provider) = setup([FauxStep::Hang]).await;
     let mut running = Box::pin(session.prompt("first"));
     provider.wait_for_start(&mut running).await;
     session.queues().steer("queued");
@@ -89,28 +89,8 @@ async fn take_queued_during_a_run_is_busy_and_leaves_the_input_queued() {
 }
 
 #[tokio::test]
-async fn a_running_prompt_rejects_another_prompt_without_queueing_it() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("resumed")]).await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    let rejected = tokio::time::timeout(Duration::from_secs(1), session.prompt("must not enter history"))
-        .await
-        .unwrap();
-    assert!(matches!(rejected, Err(SessionError::Busy)));
-    assert_eq!(provider.requests().len(), 1);
-    assert!(session.cancel());
-    assert_eq!(running.await.unwrap().outcome, RunOutcome::Cancelled);
-    assert_eq!(session.prompt("next").await.unwrap().outcome, RunOutcome::Completed);
-    assert!(
-        !summarize(&provider.requests()[1].messages)
-            .iter()
-            .any(|text| text.contains("must not enter history"))
-    );
-}
-
-#[tokio::test]
 async fn cancelling_a_run_ends_only_that_run() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("next answer")]).await;
+    let (session, provider) = setup([FauxStep::Hang, FauxStep::text("next answer")]).await;
     let mut running = Box::pin(session.prompt("first"));
     provider.wait_for_start(&mut running).await;
     assert!(session.cancel());
@@ -125,14 +105,14 @@ async fn cancelling_a_run_ends_only_that_run() {
 
 #[tokio::test]
 async fn cancelling_an_idle_session_has_no_effect_on_the_next_prompt() {
-    let (session, _, _) = setup([FauxStep::text("done")]).await;
+    let (session, _) = setup([FauxStep::text("done")]).await;
     assert!(!session.cancel());
     assert_eq!(session.prompt("go").await.unwrap().outcome, RunOutcome::Completed);
 }
 
 #[tokio::test]
 async fn reading_the_session_leaves_nothing_to_cancel() {
-    let (session, _, _) = setup([]).await;
+    let (session, _) = setup([]).await;
 
     let cancelled = session.with_transcript(|_| session.cancel()).unwrap();
 
@@ -140,39 +120,23 @@ async fn reading_the_session_leaves_nothing_to_cancel() {
 }
 
 #[tokio::test]
-async fn dropping_a_prompt_cancels_the_provider_and_returns_ownership() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("done")]).await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    drop(running);
-    assert!(provider.token.lock().unwrap().as_ref().unwrap().is_cancelled());
-    assert!(
-        !session.cancel(),
-        "the dropped future must release the conversation immediately"
-    );
-    assert_eq!(session.prompt("next").await.unwrap().outcome, RunOutcome::Completed);
-}
-
-#[tokio::test]
-async fn panic_during_prompt_conversion_returns_ownership() {
+async fn a_panic_while_the_input_is_converted_leaves_the_session_free() {
     struct PanicPrompt;
 
-    impl From<PanicPrompt> for Input {
+    impl From<PanicPrompt> for PendingInput {
         fn from(_: PanicPrompt) -> Self {
             panic!("host prompt bug")
         }
     }
-    let (session, provider, _) = setup([FauxStep::text("done")]).await;
-    let panicked = AssertUnwindSafe(session.prompt(PanicPrompt)).catch_unwind().await;
-    assert!(panicked.is_err());
-    assert!(!session.cancel());
+    let (session, provider) = setup([FauxStep::text("done")]).await;
+    assert!(catch_unwind(AssertUnwindSafe(|| session.send(PanicPrompt))).is_err());
     assert!(provider.requests().is_empty());
     assert_eq!(session.prompt("next").await.unwrap().outcome, RunOutcome::Completed);
 }
 
 #[tokio::test]
 async fn provider_failures_remain_reports_and_do_not_make_the_session_busy() {
-    let (session, _, _) = setup([
+    let (session, _) = setup([
         FauxStep::fail(ProviderErrorKind::Other, "bad request"),
         FauxStep::text("done"),
     ])
@@ -184,7 +148,7 @@ async fn provider_failures_remain_reports_and_do_not_make_the_session_busy() {
 
 #[tokio::test]
 async fn a_run_gives_its_events_in_order_and_then_its_report() {
-    let (session, _, _) = setup([FauxStep::text("done")]).await;
+    let (session, _) = setup([FauxStep::text("done")]).await;
 
     let mut run = session.send("go").unwrap();
     let id = run.id().to_string();
@@ -212,7 +176,7 @@ async fn a_run_gives_its_events_in_order_and_then_its_report() {
 
 #[tokio::test]
 async fn a_run_makes_no_request_until_it_is_read_and_holds_the_session_meanwhile() {
-    let (session, provider, _) = setup([FauxStep::text("done")]).await;
+    let (session, provider) = setup([FauxStep::text("done")]).await;
 
     let run = session.send("go").unwrap();
     tokio::task::yield_now().await;
@@ -241,7 +205,7 @@ impl Drop for Hold {
 
 #[tokio::test]
 async fn a_prompt_s_hold_ends_once_the_session_has_recorded_the_prompt() {
-    let (session, provider, _) = setup([FauxStep::Hang]).await;
+    let (session, provider) = setup([FauxStep::Hang]).await;
     let ended = Arc::new(AtomicBool::new(false));
     let mut run = session
         .send(PendingInput::held("go", Hold(Arc::clone(&ended))))
@@ -257,7 +221,7 @@ async fn a_prompt_s_hold_ends_once_the_session_has_recorded_the_prompt() {
 
 #[tokio::test]
 async fn a_prompt_s_hold_ends_with_a_run_that_never_recorded_it() {
-    let (session, provider, _) = setup([FauxStep::text("done")]).await;
+    let (session, provider) = setup([FauxStep::text("done")]).await;
     let ended = Arc::new(AtomicBool::new(false));
     let run = session
         .send(PendingInput::held("go", Hold(Arc::clone(&ended))))
@@ -271,7 +235,7 @@ async fn a_prompt_s_hold_ends_with_a_run_that_never_recorded_it() {
 
 #[tokio::test]
 async fn dropping_a_run_cancels_it_and_frees_the_session() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("done")]).await;
+    let (session, provider) = setup([FauxStep::Hang, FauxStep::text("done")]).await;
     let mut run = session.send("first").unwrap();
     provider.wait_for_start(read_all(&mut run)).await;
 
@@ -287,7 +251,7 @@ async fn dropping_a_run_cancels_it_and_frees_the_session() {
 
 #[tokio::test]
 async fn one_handle_cancels_the_run_that_another_reads() {
-    let (session, provider, _) = setup([FauxStep::Hang]).await;
+    let (session, provider) = setup([FauxStep::Hang]).await;
     let other = Session::clone(&session);
     let mut run = session.send("first").unwrap();
     provider.wait_for_start(read_all(&mut run)).await;
@@ -301,7 +265,7 @@ async fn one_handle_cancels_the_run_that_another_reads() {
 
 #[tokio::test]
 async fn a_run_goes_on_without_the_handle_that_started_it() {
-    let (session, provider, _) = setup([FauxStep::text("done")]).await;
+    let (session, provider) = setup([FauxStep::text("done")]).await;
     let run = session.send("go").unwrap();
 
     drop(session);
@@ -312,7 +276,7 @@ async fn a_run_goes_on_without_the_handle_that_started_it() {
 
 #[tokio::test]
 async fn switching_models_preserves_history_and_uses_the_new_provider() {
-    let (session, first, _) = setup([FauxStep::text("one")]).await;
+    let (session, first) = setup([FauxStep::text("one")]).await;
     session.prompt("first").await.unwrap();
     let next = Arc::new(FauxProvider::new([FauxStep::text("two")]));
     session.set_model(next.clone(), "next-model").unwrap();
@@ -339,12 +303,7 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
     agent_config.reasoning = Some(Reasoning::Low);
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
-    let (session, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(agent_config)
-    }
-    .build()
-    .await;
+    let session = driven_in(agent_config, seed).await;
 
     assert_eq!(session.reasoning().unwrap(), Some(Reasoning::Low));
     session.prompt("first").await.unwrap();
@@ -378,53 +337,56 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
 }
 
 #[tokio::test]
-async fn a_running_session_rejects_a_reasoning_change() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("after")]).await;
+async fn a_running_session_refuses_every_other_use_and_none_of_them_changes_it() {
+    let (session, provider) = setup([FauxStep::Hang, FauxStep::text("after")]).await;
     let mut running = Box::pin(session.prompt("first"));
     provider.wait_for_start(&mut running).await;
-    assert_eq!(session.set_reasoning(Some(Reasoning::High)), Err(SessionError::Busy));
+    let next = Arc::new(FauxProvider::new([]));
+    let refused = [
+        ("send", session.send("not recorded").err()),
+        ("continue_run", session.continue_run().await.err()),
+        ("compact", session.compact().await.err()),
+        ("set_model", session.set_model(next, "next").err()),
+        ("model", session.model().err()),
+        ("set_reasoning", session.set_reasoning(Some(Reasoning::High)).err()),
+        ("reasoning", session.reasoning().err()),
+        (
+            "set_name",
+            session.set_name(TranscriptName::new("renamed").unwrap()).await.err(),
+        ),
+        (
+            "append_custom_message",
+            session.append_custom_message(note("later")).await.err(),
+        ),
+        ("branch", session.branch(None).err()),
+        ("with_transcript", session.with_transcript(|_| ()).err()),
+    ];
+    for (operation, error) in refused {
+        assert_eq!(error, Some(SessionError::Busy), "{operation}");
+    }
     session.cancel();
     running.await.unwrap();
-    session.prompt("second").await.unwrap();
-    assert_eq!(provider.requests()[1].reasoning, None);
-}
 
-#[tokio::test]
-async fn a_session_is_named_while_idle_and_never_during_a_run() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("after")]).await;
-    let name = |text| TranscriptName::new(text).unwrap();
-    session.set_name(name("triage")).await.unwrap();
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    assert_eq!(session.set_name(name("renamed")).await, Err(SessionError::Busy));
-    session.cancel();
-    running.await.unwrap();
-    let named = session
-        .with_transcript(|transcript| transcript.name().map(|name| name.as_str().to_string()))
-        .unwrap();
-    assert_eq!(named.as_deref(), Some("triage"));
-    // 名字属于会话，不属于对话：模型从来看不到它。
     session.prompt("second").await.unwrap();
-    assert!(
-        !summarize(&provider.requests()[1].messages)
-            .iter()
-            .any(|text| text.contains("triage"))
+    let request = &provider.requests()[1];
+    assert_eq!((request.model.as_str(), request.reasoning), ("test-model", None));
+    // 中间的空回答是被取消的那次。
+    assert_eq!(
+        summarize(&request.messages),
+        ["user:first", "assistant:", "user:second"]
     );
 }
 
 #[tokio::test]
-async fn a_running_session_rejects_model_changes_without_changing_the_provider() {
-    let (session, provider, _) = setup([FauxStep::Hang, FauxStep::text("old provider")]).await;
-    let mut running = Box::pin(session.prompt("first"));
-    provider.wait_for_start(&mut running).await;
-    let next = Arc::new(FauxProvider::new([FauxStep::text("must not run")]));
-    assert_eq!(session.set_model(next.clone(), "next"), Err(SessionError::Busy));
-    assert_eq!(session.model(), Err(SessionError::Busy));
-    assert_eq!(session.reasoning(), Err(SessionError::Busy));
-    session.cancel();
-    running.await.unwrap();
-    assert_eq!(session.prompt("second").await.unwrap().final_text, "old provider");
-    assert!(next.requests().is_empty());
+async fn the_model_never_sees_the_name_of_its_session() {
+    let (session, provider) = setup([FauxStep::text("done")]).await;
+    session.set_name(TranscriptName::new("triage").unwrap()).await.unwrap();
+    let named = session
+        .with_transcript(|transcript| transcript.name().map(|name| name.as_str().to_string()))
+        .unwrap();
+    assert_eq!(named.as_deref(), Some("triage"));
+    session.prompt("go").await.unwrap();
+    assert_eq!(summarize(&provider.requests()[0].messages), ["user:go"]);
 }
 
 /// 一个没有名字的 provider，它的流立即结束。
@@ -443,7 +405,7 @@ impl Provider for Unnamed {
 
 #[tokio::test]
 async fn an_invalid_model_or_provider_does_not_replace_the_current_configuration() {
-    let (session, provider, _) = setup([FauxStep::text("done")]).await;
+    let (session, provider) = setup([FauxStep::text("done")]).await;
     let next = Arc::new(FauxProvider::new([]));
     for invalid in ["", " \t　"] {
         assert_eq!(
@@ -499,9 +461,7 @@ async fn steering_and_follow_ups_reach_the_model_at_their_defined_boundaries() {
         started: Notify::new(),
         release: Notify::new(),
     });
-    let (session, _) = RunnerSetup::new(config(provider.clone(), vec![gate.clone()]))
-        .build()
-        .await;
+    let session = driven(config(provider.clone(), vec![gate.clone()])).await;
     let mut running = Box::pin(session.prompt("go"));
     tokio::select! { () = gate.started.notified() => {}, _ = &mut running => panic!("must be running") }
     session.queues().steer("steering");
@@ -523,7 +483,7 @@ async fn steering_and_follow_ups_reach_the_model_at_their_defined_boundaries() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_callers_share_one_running_prompt() {
     const CALLERS: usize = 6;
-    let (session, provider, _) = setup([FauxStep::Hang]).await;
+    let (session, provider) = setup([FauxStep::Hang]).await;
     let session = Arc::new(session);
     let barrier = Arc::new(tokio::sync::Barrier::new(CALLERS + 1));
     let rejected = Arc::new(AtomicUsize::new(0));
@@ -546,13 +506,9 @@ async fn concurrent_callers_share_one_running_prompt() {
         }));
     }
     barrier.wait().await;
-    tokio::time::timeout(Duration::from_secs(2), all_rejected.notified())
-        .await
-        .unwrap();
+    tokio::time::timeout(WAIT, all_rejected.notified()).await.unwrap();
     // 在胜出的调用方发出 provider 请求之前，就能观察到忙碌状态。
-    tokio::time::timeout(Duration::from_secs(2), provider.started.notified())
-        .await
-        .unwrap();
+    tokio::time::timeout(WAIT, provider.started.notified()).await.unwrap();
     assert!(session.cancel());
     let mut completed = 0;
     for task in tasks {
@@ -600,12 +556,7 @@ async fn model_switching_retains_approval_grants() {
     let host = Arc::new(CountingApprover(AtomicUsize::new(0)));
     let mut config = config(first, vec![Arc::new(zx_testing::EchoTool::new("echo"))]);
     config.policies.push("ask", Arc::new(Ask));
-    let (session, _) = RunnerSetup {
-        approver: Some(host.clone()),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let session = driven_by(config, host.clone()).await;
     session.prompt("one").await.unwrap();
     session.set_model(next, "next").unwrap();
     session.prompt("two").await.unwrap();
@@ -618,7 +569,7 @@ async fn asking_session(provider: Arc<FauxProvider>, timeout: Duration) -> (Driv
     let mut config = config(provider, vec![tool.clone()]);
     config.policies.push("ask", Arc::new(Ask));
     config.approval_mode = ApprovalMode::Wait(timeout);
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     (runner, tool)
 }
 
@@ -714,7 +665,7 @@ async fn without_a_person_to_ask_a_request_takes_no_answer() {
     config.policies.push("ask", Arc::new(Ask));
     config.approval_mode = ApprovalMode::Deny;
     config.hooks.push("hold", hold.clone());
-    let (session, _) = RunnerSetup::new(config).build().await;
+    let session = driven(config).await;
 
     let mut run = session.send("go").unwrap();
     let mut answers = Vec::new();
@@ -738,12 +689,7 @@ async fn switching_models_keeps_the_session_header_and_append_only_history() {
     let started = header();
     let seed = Seed::in_memory(started.clone()).await;
     let stored = seed.stored();
-    let (session, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
-    .await;
+    let session = driven_in(config(provider, vec![]), seed).await;
     session.prompt("first").await.unwrap();
     let before = stored.records().await;
     let next = Arc::new(FauxProvider::new([FauxStep::text("two")]));
@@ -777,12 +723,7 @@ async fn the_reader_gets_a_message_only_once_it_is_recorded() {
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
-    let (session, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config(provider, vec![]))
-    }
-    .build()
-    .await;
+    let session = driven_in(config(provider, vec![]), seed).await;
 
     let mut run = session.send("go").unwrap();
     let mut observed = 0;
@@ -801,11 +742,10 @@ async fn the_reader_gets_a_message_only_once_it_is_recorded() {
 #[tokio::test]
 async fn a_session_whose_record_cannot_be_written_says_why_and_closes() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("never sent")]));
-    let (session, _) = RunnerSetup {
-        session: Start::with_records(zx_testing::refuse_every_record),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+    let session = driven_in(
+        config(provider.clone(), vec![]),
+        Start::with_records(zx_testing::refuse_every_record),
+    )
     .await;
     assert!(
         !session.is_closed(),

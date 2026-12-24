@@ -3,18 +3,15 @@
 //! 协议（`initialize` 与 `Mcp-Session-Id`）。它每页列出一个工具，所以客户端必须跟随 `nextCursor`。
 //! 它可以重启（丢失会话），也可以停机一段时间。
 
-use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
 
-use crate::WAIT;
-use crate::http::{read_request, response};
+use crate::http::{Log, Script, read_request, response};
 
 /// 2025-11-25 服务器最先分配的会话；每次重启后分配下一个，即 `session-2`，依此类推。
 pub const SESSION: &str = "session-1";
@@ -81,15 +78,14 @@ pub fn tool(name: &str, description: &str) -> Value {
 struct State {
     era: Era,
     tools: Vec<Value>,
-    received: Mutex<Vec<Received>>,
-    replies: Mutex<HashMap<String, VecDeque<Reply>>>,
+    received: Log<Received>,
+    replies: Script<Reply>,
     /// 没有得到回答、被客户端以关闭连接的方式放弃的调用。
-    abandoned: Mutex<usize>,
+    abandoned: Log<()>,
     /// 服务器重启的次数：它的会话是 `session-<restarts + 1>`。
     restarts: AtomicUsize,
     /// 是否不作回答就关闭连接。
     down: AtomicBool,
-    changed: Notify,
 }
 
 impl State {
@@ -114,12 +110,11 @@ impl FakeMcp {
         let state = Arc::new(State {
             era,
             tools,
-            received: Mutex::new(Vec::new()),
-            replies: Mutex::new(HashMap::new()),
-            abandoned: Mutex::new(0),
+            received: Log::default(),
+            replies: Script::default(),
+            abandoned: Log::default(),
             restarts: AtomicUsize::new(0),
             down: AtomicBool::new(false),
-            changed: Notify::new(),
         });
         let serving = state.clone();
         tokio::spawn(async move {
@@ -132,13 +127,7 @@ impl FakeMcp {
 
     /// 对 `tool` 接下来的调用依次这样回答，之后再正常回答。
     pub fn reply(&self, tool: &str, replies: Vec<Reply>) {
-        self.state
-            .replies
-            .lock()
-            .unwrap()
-            .entry(tool.to_string())
-            .or_default()
-            .extend(replies);
+        self.state.replies.add(tool, replies);
     }
 
     /// 丢失会话，就像把会话存在内存里的服务器重启时那样：带着旧会话的请求得到 404 Not Found，下一次
@@ -160,43 +149,25 @@ impl FakeMcp {
 
     /// 到目前为止收到的每个请求，按顺序排列。
     pub fn received(&self) -> Vec<Received> {
-        self.state.received.lock().unwrap().clone()
+        self.state.received.matching(|_| true)
     }
 
     /// JSON-RPC 方法为 `method` 的请求。
     pub fn requests(&self, method: &str) -> Vec<Received> {
-        self.received().into_iter().filter(|r| r.method == method).collect()
+        self.state.received.matching(|request| request.method == method)
     }
 
     /// 等到 `method` 被请求至少 `count` 次。
     pub async fn wait_for(&self, method: &str, count: usize) -> Vec<Received> {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                let changed = self.state.changed.notified();
-                let requests = self.requests(method);
-                if requests.len() >= count {
-                    return requests;
-                }
-                changed.await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{method} was not requested {count} times in time"))
+        let received = &self.state.received;
+        received
+            .wait_for(method, count, |request| request.method == method)
+            .await
     }
 
     /// 等到客户端关闭了 `count` 个没有回答的调用。
     pub async fn wait_abandoned(&self, count: usize) {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                let changed = self.state.changed.notified();
-                if *self.state.abandoned.lock().unwrap() >= count {
-                    return;
-                }
-                changed.await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("the client did not give up {count} calls in time"));
+        self.state.abandoned.wait_for("abandoned calls", count, |()| true).await;
     }
 }
 
@@ -210,7 +181,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
     }
     let body = request.json();
     let session = request.header("mcp-session-id").map(String::from);
-    state.received.lock().unwrap().push(Received {
+    state.received.push(Received {
         http_method: request.method.clone(),
         method: body["method"].as_str().unwrap_or_default().to_string(),
         params: body["params"].clone(),
@@ -223,7 +194,6 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
             .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
             .collect(),
     });
-    state.changed.notify_waiters();
     // 服务器已经没有的会话："the server MUST respond to requests containing that session ID with
     // HTTP 404 Not Found"（Streamable HTTP，会话管理）。
     let lost = session.is_some_and(|session| session != state.session());
@@ -235,8 +205,8 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
         _ => answer(&state, &body),
     };
     match answer {
-        Some(Answer::Whole(text)) => {
-            stream.write_all(text.as_bytes()).await.ok();
+        Some(Answer::Whole(response)) => {
+            stream.write_all(&response).await.ok();
             stream.shutdown().await.ok();
         }
         Some(Answer::Events { events, every }) => {
@@ -246,8 +216,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                 tokio::time::sleep(every).await;
                 if stream.write_all(event.as_bytes()).await.is_err() {
                     // 客户端放弃了这次调用。
-                    *state.abandoned.lock().unwrap() += 1;
-                    state.changed.notify_waiters();
+                    state.abandoned.push(());
                     return;
                 }
                 stream.flush().await.ok();
@@ -262,8 +231,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
                     break;
                 }
             }
-            *state.abandoned.lock().unwrap() += 1;
-            state.changed.notify_waiters();
+            state.abandoned.push(());
         }
     }
 }
@@ -271,7 +239,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
 /// 服务器如何处理一个请求。
 enum Answer {
     /// 一个 HTTP 响应。
-    Whole(String),
+    Whole(Vec<u8>),
     /// `text/event-stream` 响应：每隔 `every` 发一个事件，然后关闭连接。
     Events { events: Vec<String>, every: Duration },
 }
@@ -282,75 +250,57 @@ fn event(message: &Value) -> String {
 }
 
 /// 对一条 JSON-RPC 消息的 HTTP 响应；`None` 表示不回答这个请求。
-fn answer(state: &State, body: &Value) -> Option<Answer> {
-    let method = body["method"].as_str().unwrap_or_default();
-    if method == "tools/call" {
-        let name = body["params"]["name"].as_str().unwrap_or_default().to_string();
-        let streamed = {
-            let mut replies = state.replies.lock().unwrap();
-            match replies.get_mut(&name).and_then(|queue| queue.front().cloned()) {
-                Some(Reply::Progress { steps, every, result }) => {
-                    replies.get_mut(&name).and_then(VecDeque::pop_front);
-                    Some((steps, every, result))
-                }
-                _ => None,
-            }
-        };
-        if let Some((steps, every, mut result)) = streamed {
-            let token = body["params"]["_meta"]["progressToken"].clone();
-            let mut events: Vec<String> = steps
-                .iter()
-                .map(|step| {
-                    let mut params = step.clone();
-                    params["progressToken"] = token.clone();
-                    event(&json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": params}))
-                })
-                .collect();
-            if state.era == Era::Modern {
-                result["resultType"] = json!("complete");
-            }
-            events.push(event(&json!({"jsonrpc": "2.0", "id": body["id"], "result": result})));
-            return Some(Answer::Events { events, every });
-        }
-    }
-    answer_whole(state, body).map(Answer::Whole)
-}
-
-/// 对一条 JSON-RPC 消息一次性给出完整内容的 HTTP 响应；`None` 表示不回答这个请求。
 #[expect(
     clippy::too_many_lines,
     reason = "the fake server's whole protocol, one arm per method"
 )]
-fn answer_whole(state: &State, body: &Value) -> Option<String> {
+fn answer(state: &State, body: &Value) -> Option<Answer> {
     let method = body["method"].as_str().unwrap_or_default();
-    let id = body["id"].clone();
+    let id = &body["id"];
     if id.is_null() {
         // 通知，例如 `notifications/initialized` 与 `notifications/cancelled`。
-        return Some(response("202 Accepted", &[], ""));
+        return Some(Answer::Whole(response("202 Accepted", &[], "")));
     }
     let modern = state.era == Era::Modern;
-    let result = match (method, modern) {
+    let whole = |member: &str, value: Value| {
+        let mut message = json!({"jsonrpc": "2.0", "id": id});
+        message[member] = value;
+        let session = state.session();
+        let headers = [("mcp-session-id", session.as_str())];
+        let headers: &[_] = if method == "initialize" { &headers } else { &[] };
+        Some(Answer::Whole(response("200 OK", headers, message.to_string())))
+    };
+    // 现代协议的每个结果都带这个字段。
+    let complete = |mut result: Value| {
+        if modern {
+            result["resultType"] = json!("complete");
+        }
+        result
+    };
+    match (method, modern) {
         // 2025-11-25 服务器没有这个方法，而且要求先建立会话。
         ("server/discover", false) => {
-            return Some(response("400 Bad Request", &[], "Bad Request: no valid session ID"));
+            let refused = "Bad Request: no valid session ID";
+            Some(Answer::Whole(response("400 Bad Request", &[], refused)))
         }
-        ("server/discover", true) => json!({
-            "resultType": "complete",
-            "supportedVersions": ["2026-07-28"],
-            "capabilities": {"tools": {}},
-            "ttlMs": 0,
-            "cacheScope": "private",
-            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "fake", "version": "1"}},
-        }),
-        ("initialize", false) => {
-            let result = json!({
+        ("server/discover", true) => whole(
+            "result",
+            complete(json!({
+                "supportedVersions": ["2026-07-28"],
+                "capabilities": {"tools": {}},
+                "ttlMs": 0,
+                "cacheScope": "private",
+                "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "fake", "version": "1"}},
+            })),
+        ),
+        ("initialize", false) => whole(
+            "result",
+            json!({
                 "protocolVersion": "2025-11-25",
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "fake", "version": "1"},
-            });
-            let text = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-            return Some(response("200 OK", &[("mcp-session-id", state.session())], &text));
-        }
+            }),
+        ),
         ("tools/list", _) => {
             let index: usize = body["params"]["cursor"]
                 .as_str()
@@ -360,54 +310,36 @@ fn answer_whole(state: &State, body: &Value) -> Option<String> {
                 result["nextCursor"] = json!((index + 1).to_string());
             }
             if modern {
-                result["resultType"] = json!("complete");
                 result["ttlMs"] = json!(0);
                 result["cacheScope"] = json!("private");
             }
-            result
+            whole("result", complete(result))
         }
         ("tools/call", _) => {
-            let name = body["params"]["name"].as_str().unwrap_or_default().to_string();
-            let reply = state
-                .replies
-                .lock()
-                .unwrap()
-                .get_mut(&name)
-                .and_then(VecDeque::pop_front);
-            let mut result = match reply {
-                Some(Reply::Hang) => return None,
-                // 已经在前面由流式路径取走了。
-                Some(Reply::Progress { .. }) => unreachable!("progress replies stream"),
-                Some(Reply::Error(code, message)) => {
-                    let error = json!({"code": code, "message": message});
-                    return Some(response(
-                        "200 OK",
-                        &[],
-                        &json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string(),
-                    ));
+            let name = body["params"]["name"].as_str().unwrap_or_default();
+            match state.replies.next(name) {
+                Some(Reply::Hang) => None,
+                Some(Reply::Error(code, message)) => whole("error", json!({"code": code, "message": message})),
+                Some(Reply::Result(fields)) => whole("result", complete(fields)),
+                Some(Reply::Progress { steps, every, result }) => {
+                    let token = &body["params"]["_meta"]["progressToken"];
+                    let notice = |mut params: Value| {
+                        params["progressToken"] = token.clone();
+                        event(&json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": params}))
+                    };
+                    let mut events: Vec<String> = steps.into_iter().map(notice).collect();
+                    events.push(event(&json!({"jsonrpc": "2.0", "id": id, "result": complete(result)})));
+                    Some(Answer::Events { events, every })
                 }
-                Some(Reply::Result(fields)) => fields,
                 None => {
-                    json!({"content": [{"type": "text", "text": format!("{name}: {}", body["params"]["arguments"])}]})
+                    let text = format!("{name}: {}", body["params"]["arguments"]);
+                    whole("result", complete(json!({"content": [{"type": "text", "text": text}]})))
                 }
-            };
-            if modern {
-                result["resultType"] = json!("complete");
             }
-            result
         }
-        _ => {
-            let error = json!({"code": -32601, "message": format!("method not found: {method}")});
-            return Some(response(
-                "200 OK",
-                &[],
-                &json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string(),
-            ));
-        }
-    };
-    Some(response(
-        "200 OK",
-        &[],
-        &json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
-    ))
+        _ => whole(
+            "error",
+            json!({"code": -32601, "message": format!("method not found: {method}")}),
+        ),
+    }
 }

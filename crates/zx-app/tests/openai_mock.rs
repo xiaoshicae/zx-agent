@@ -5,33 +5,34 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use zx_ai::openai::{BodyOptions, MaxTokensField, OpenAiCompatible, OpenAiConfig};
+use zx_ai::openai::{BodyOptions, OpenAiCompatible, OpenAiConfig};
 use zx_ai::retry::RetryPolicy;
 use zx_ai::{
     ApiKey, ApiKeySource, HttpSettings, Message, PREAMBLE, ProviderError, ProviderErrorKind, Proxy, StopReason,
     SystemPrompt,
 };
 use zx_app::builtin::tools::BashTool;
-use zx_core::Session;
+use zx_core::AgentConfig;
 use zx_core::compaction::Config;
-use zx_core::events::{Event, EventKind, RunOutcome};
+use zx_core::events::{EventKind, RunOutcome};
 use zx_core::transcript::TranscriptHeader;
+use zx_testing::http::response;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
-use zx_testing::{RunnerSetup, Seed, Start, config, fast_retry, request_ids};
+use zx_testing::{Seed, Start, WAIT, config, driven, driven_in, fast_retry, request_ids};
 
 /// 一个 runner，其 provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
-fn setup(server: &MockServer, idle_timeout: Duration) -> RunnerSetup {
-    setup_with_http(server, |http| http.idle_timeout = idle_timeout)
+fn setup(server: &MockServer) -> AgentConfig {
+    setup_with_http(server, |http| http.idle_timeout = WAIT)
 }
 
 /// 连接设置经 `change` 改过的 [`setup_with_provider`]。
-fn setup_with_http(server: &MockServer, change: impl FnOnce(&mut HttpSettings)) -> RunnerSetup {
+fn setup_with_http(server: &MockServer, change: impl FnOnce(&mut HttpSettings)) -> AgentConfig {
     let mut settings = OpenAiConfig::default();
     change(&mut settings.http);
     setup_with_provider(server, settings)
 }
 
-fn setup_with_provider(server: &MockServer, mut settings: OpenAiConfig) -> RunnerSetup {
+fn setup_with_provider(server: &MockServer, mut settings: OpenAiConfig) -> AgentConfig {
     settings.http.base_url = server.base_url.clone();
     if matches!(settings.http.api_key, ApiKey::None) {
         settings.http.api_key = "test-key".into();
@@ -42,17 +43,16 @@ fn setup_with_provider(server: &MockServer, mut settings: OpenAiConfig) -> Runne
     config.model = "mock-model".into();
     config.system_prompt = SystemPrompt::default().with_section(PREAMBLE, "You are a test.");
     config.max_tokens = Some(256);
-    RunnerSetup::new(config)
+    config
 }
 
 #[tokio::test]
 async fn response_budget_failure_is_not_retried() {
     let server = MockServer::start(vec![Reply::text(&"x".repeat(256))]).await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         ..setup_with_http(&server, |http| http.max_response_bytes = 64)
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -69,9 +69,7 @@ async fn response_budget_failure_is_not_retried() {
 #[tokio::test]
 async fn sse_event_budget_is_enforced() {
     let server = MockServer::start(vec![Reply::text("small text in an oversized event")]).await;
-    let (runner, _) = setup_with_http(&server, |http| http.max_sse_event_bytes = 32)
-        .build()
-        .await;
+    let runner = driven(setup_with_http(&server, |http| http.max_sse_event_bytes = 32)).await;
 
     let report = runner.run("check").await;
 
@@ -86,9 +84,9 @@ async fn sse_event_budget_is_enforced() {
 #[tokio::test]
 async fn a_redirect_to_another_origin_is_not_followed() {
     let elsewhere = MockServer::start(vec![Reply::text("followed")]).await;
-    let location = format!("location: {}/chat/completions\r\n", elsewhere.base_url);
-    let server = MockServer::start(vec![Reply::error(307, &location, "")]).await;
-    let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
+    let location = format!("{}/chat/completions", elsewhere.base_url);
+    let server = MockServer::start(vec![Reply::error(307, &[("location", &location)], "")]).await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -102,12 +100,16 @@ async fn a_redirect_to_another_origin_is_not_followed() {
 
 #[tokio::test]
 async fn http_status_prevents_retries_from_diagnostic_words() {
-    let server = MockServer::start(vec![Reply::Status(400, r#"{"error":{"message":"connection id 503"}}"#)]).await;
-    let (runner, _) = RunnerSetup {
+    let server = MockServer::start(vec![Reply::error(
+        400,
+        &[],
+        r#"{"error":{"message":"connection id 503"}}"#,
+    )])
+    .await;
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -126,16 +128,16 @@ async fn http_status_prevents_retries_from_diagnostic_words() {
 
 #[tokio::test]
 async fn quota_errors_are_not_retried() {
-    let server = MockServer::start(vec![Reply::Status(
+    let server = MockServer::start(vec![Reply::error(
         429,
+        &[],
         r#"{"error":{"message":"rate limit","code":"insufficient_quota"}}"#,
     )])
     .await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -156,31 +158,27 @@ async fn quota_errors_are_not_retried() {
 async fn numeric_retry_after_is_used_by_the_runner() {
     let server = MockServer::start(vec![Reply::error(
         429,
-        "retry-after: 7\r\n",
+        &[("retry-after", "7")],
         r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
     )])
     .await;
-    let (runner, observed) = RunnerSetup {
+    let agent = AgentConfig {
         retry: RetryPolicy::default(),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build_with(|event: &Event, session: &Session| {
-        if matches!(event.event, EventKind::RetryScheduled { .. }) {
-            session.cancel();
-        }
-    })
-    .await;
+        ..setup(&server)
+    };
+    let runner = driven(agent).await;
+    let runner = runner.cancelling_at(|event| matches!(event, EventKind::RetryScheduled { .. }));
 
     let report = runner.run("check").await;
 
     assert_eq!(report.outcome, RunOutcome::Cancelled);
     assert!(
-        observed
+        runner
             .events()
             .iter()
             .any(|event| matches!(event, EventKind::RetryScheduled { delay_ms: 7000, .. }))
     );
-    assert!(observed.events().iter().any(|event| matches!(
+    assert!(runner.events().iter().any(|event| matches!(
         event, EventKind::MessageEnd { message: Message::Assistant(message), .. }
             if message.provider_error == Some(ProviderError {
                 kind: ProviderErrorKind::RateLimited, status: Some(429),
@@ -194,15 +192,14 @@ async fn numeric_retry_after_is_used_by_the_runner() {
 async fn a_retry_after_longer_than_a_retry_waits_ends_the_run_without_retrying() {
     let server = MockServer::start(vec![Reply::error(
         429,
-        "retry-after: 120\r\n",
+        &[("retry-after", "120")],
         r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
     )])
     .await;
-    let (runner, observed) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: RetryPolicy::default(),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -214,7 +211,7 @@ async fn a_retry_after_longer_than_a_retry_waits_ends_the_run_without_retrying()
         "{error}"
     );
     assert!(
-        !observed
+        !runner
             .events()
             .iter()
             .any(|event| matches!(event, EventKind::RetryScheduled { .. }))
@@ -225,12 +222,11 @@ async fn a_retry_after_longer_than_a_retry_waits_ends_the_run_without_retrying()
 #[tokio::test]
 async fn an_http_error_shows_the_servers_message() {
     let body = json!({"error": {"message": "Rate limit reached, slow down", "type": "requests"}});
-    let server = MockServer::start(vec![Reply::error(429, "", &body.to_string())]).await;
-    let (runner, _) = RunnerSetup {
+    let server = MockServer::start(vec![Reply::error(429, &[], &body.to_string())]).await;
+    let runner = driven(AgentConfig {
         retry: fast_retry(0),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -242,8 +238,8 @@ async fn an_http_error_shows_the_servers_message() {
 
 #[tokio::test]
 async fn large_http_errors_keep_bounded_diagnostics() {
-    let server = MockServer::start(vec![Reply::error(400, "", &"x".repeat(128 * 1024))]).await;
-    let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
+    let server = MockServer::start(vec![Reply::error(400, &[], &"x".repeat(128 * 1024))]).await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -257,11 +253,10 @@ async fn invalid_stream_json_is_a_non_retryable_protocol_error() {
     let response = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
         data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {broken}\n\n";
     let server = MockServer::start(vec![Reply::Raw(response.into())]).await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -280,11 +275,10 @@ async fn a_stream_that_ends_without_a_finish_reason_broke_off_and_is_tried_again
         json!({"choices": [{"index": 0, "delta": {"content": "partial"}}]}),
     ]);
     let server = MockServer::start(vec![cut_off, Reply::text("whole")]).await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -305,11 +299,10 @@ async fn a_stream_cut_off_inside_a_line_broke_off_and_is_tried_again() {
         data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"part\"}}]}\n\n\
         data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ial";
     let server = MockServer::start(vec![Reply::Raw(cut_off.into()), Reply::text("whole")]).await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -328,11 +321,10 @@ async fn an_unknown_finish_reason_is_a_provider_error_not_a_completed_answer() {
         "index": 0, "delta": {"content": "partial"}, "finish_reason": "server_interrupted"
     }]})])])
     .await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -356,7 +348,7 @@ async fn an_error_inside_the_stream_fails_the_request_and_keeps_the_text_receive
         json!({"error": {"message": "overloaded", "code": "server_overloaded"}}),
     ])])
     .await;
-    let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -375,11 +367,7 @@ async fn an_error_inside_the_stream_fails_the_request_and_keeps_the_text_receive
 
 /// 带 JSON 正文的完整 `200 OK` 响应，像网关或不支持流式的服务器发送的那样。
 fn json_ok(body: &serde_json::Value) -> Reply {
-    let body = body.to_string();
-    Reply::Raw(format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    ))
+    Reply::Raw(response("200 OK", &[], body.to_string()))
 }
 
 #[tokio::test]
@@ -388,11 +376,10 @@ async fn an_error_object_under_a_success_status_is_reported() {
         "error": {"message": "The model `m` does not exist", "code": "model_not_found"}
     }))])
     .await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -410,11 +397,10 @@ async fn a_whole_answer_instead_of_a_stream_is_named_in_the_error() {
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}]
     }))])
     .await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -442,7 +428,7 @@ async fn tool_call_round_trip_over_http() {
         ]),
     ])
     .await;
-    let (runner, _) = setup(&server, Duration::from_secs(10)).build().await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -479,15 +465,14 @@ async fn tool_call_round_trip_over_http() {
 #[tokio::test]
 async fn http_errors_are_retried_then_reported() {
     let server = MockServer::start(vec![
-        Reply::Status(503, "{\"error\":{\"message\":\"overloaded\"}}"),
-        Reply::Status(500, "{\"error\":{\"message\":\"internal\"}}"),
+        Reply::error(503, &[], "{\"error\":{\"message\":\"overloaded\"}}"),
+        Reply::error(500, &[], "{\"error\":{\"message\":\"internal\"}}"),
     ])
     .await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(1),
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+        ..setup(&server)
+    })
     .await;
 
     let report = runner.run("check").await;
@@ -502,7 +487,10 @@ async fn http_errors_are_retried_then_reported() {
 async fn a_stalled_stream_fails_after_the_idle_timeout() {
     let first_chunk = json!({"choices":[{"index":0,"delta":{"content":"Start"}}]});
     let server = MockServer::start(vec![Reply::Stall(vec![first_chunk])]).await;
-    let (runner, _) = setup(&server, Duration::from_secs(1)).build().await;
+    let runner = driven(setup_with_http(&server, |http| {
+        http.idle_timeout = Duration::from_secs(1);
+    }))
+    .await;
 
     let report = runner.run("check").await;
 
@@ -515,13 +503,8 @@ async fn a_stalled_stream_fails_after_the_idle_timeout() {
 async fn cancelling_mid_stream_keeps_the_text_received_so_far() {
     let server = MockServer::start(vec![Reply::Stall(vec![text_chunk("partial")])]).await;
     // 在第一个流式增量时取消，这样不依赖时序就能在流中途取消响应。
-    let (runner, _) = setup(&server, Duration::from_secs(10))
-        .build_with(|event: &Event, session: &Session| {
-            if matches!(event.event, EventKind::MessageUpdate { .. }) {
-                session.cancel();
-            }
-        })
-        .await;
+    let runner = driven(setup(&server)).await;
+    let runner = runner.cancelling_at(|event| matches!(event, EventKind::MessageUpdate { .. }));
 
     let report = runner.run("check").await;
 
@@ -555,8 +538,9 @@ async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
     // 经由真实 provider 的带错误码的 HTTP 400。provider 归类的每种状态、错误码与措辞由 zx-ai 的
     // `openai/failure.rs` 中的单元测试覆盖。
     let server = MockServer::start(vec![
-        Reply::Status(
+        Reply::error(
             400,
+            &[],
             r#"{"error":{"message":"Request too large for this model","code":"context_length_exceeded"}}"#,
         ),
         Reply::Dynamic(summary_of_the_first_record),
@@ -569,12 +553,13 @@ async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
         keep_recent_bytes: 1,
         ..Config::default()
     };
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        compaction,
-        ..setup(&server, Duration::from_secs(10))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            compaction,
+            ..setup(&server)
+        },
+        session,
+    )
     .await;
 
     let report = runner.run("check").await;
@@ -604,14 +589,13 @@ impl ApiKeySource for RotatingKeys {
 #[tokio::test]
 async fn custom_headers_and_a_dynamic_api_key_reach_every_request() {
     let server = MockServer::start(vec![Reply::text("one"), Reply::text("two")]).await;
-    let (runner, _) = setup_with_http(&server, |http| {
+    let runner = driven(setup_with_http(&server, |http| {
         http.headers = vec![("X-Route".into(), "blue".into())];
         http.api_key = ApiKey::Dynamic(Arc::new(RotatingKeys {
             issued: Default::default(),
             until: 9,
         }));
-    })
-    .build()
+    }))
     .await;
 
     runner.run("first").await;
@@ -642,14 +626,13 @@ impl ApiKeySource for SilentKeys {
 #[tokio::test]
 async fn a_key_source_that_does_not_answer_fails_the_request_within_the_idle_timeout() {
     let server = MockServer::start(vec![Reply::text("never")]).await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         ..setup_with_http(&server, |http| {
             http.api_key = ApiKey::Dynamic(Arc::new(SilentKeys));
             http.idle_timeout = Duration::from_millis(50);
         })
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -672,7 +655,7 @@ async fn a_key_source_that_does_not_answer_fails_the_request_within_the_idle_tim
 #[tokio::test]
 async fn a_failing_api_key_source_fails_the_request_without_sending_or_retrying() {
     let server = MockServer::start(vec![Reply::text("never")]).await;
-    let (runner, _) = RunnerSetup {
+    let runner = driven(AgentConfig {
         retry: fast_retry(3),
         ..setup_with_http(&server, |http| {
             http.api_key = ApiKey::Dynamic(Arc::new(RotatingKeys {
@@ -680,8 +663,7 @@ async fn a_failing_api_key_source_fails_the_request_without_sending_or_retrying(
                 until: 0,
             }));
         })
-    }
-    .build()
+    })
     .await;
 
     let report = runner.run("go").await;
@@ -706,7 +688,7 @@ async fn a_failing_api_key_source_fails_the_request_without_sending_or_retrying(
 #[tokio::test]
 async fn the_cache_key_is_sent_as_prompt_cache_key_only_when_the_provider_is_told_to() {
     let server = MockServer::start(vec![Reply::text("one"), Reply::text("two")]).await;
-    let mut setup = setup_with_provider(
+    let keyed = setup_with_provider(
         &server,
         OpenAiConfig {
             body: BodyOptions {
@@ -716,8 +698,7 @@ async fn the_cache_key_is_sent_as_prompt_cache_key_only_when_the_provider_is_tol
             ..OpenAiConfig::default()
         },
     );
-    setup.session = session_42().await;
-    let (runner, _) = setup.build().await;
+    let runner = driven_in(keyed, session_42().await).await;
     runner.run("go").await;
     assert_eq!(server.requests()[0].body["prompt_cache_key"], "session-42");
     // 审计重放出的请求带着它的缓存键。
@@ -726,34 +707,10 @@ async fn the_cache_key_is_sent_as_prompt_cache_key_only_when_the_provider_is_tol
     assert_eq!(replayed.0.cache_key.as_deref(), Some("session-42"));
     assert_eq!(replayed.1.cache_key.as_deref(), Some("session-42"));
 
-    let mut plain = setup_with_provider(&server, OpenAiConfig::default());
-    plain.session = session_42().await;
-    let (runner, _) = plain.build().await;
+    let plain = setup_with_provider(&server, OpenAiConfig::default());
+    let runner = driven_in(plain, session_42().await).await;
     runner.run("go").await;
     assert!(server.requests()[1].body.get("prompt_cache_key").is_none());
-}
-
-#[tokio::test]
-async fn the_output_limit_is_sent_in_the_field_the_provider_is_told_to_use() {
-    let server = MockServer::start(vec![Reply::text("ok")]).await;
-    let setup = setup_with_provider(
-        &server,
-        OpenAiConfig {
-            body: BodyOptions {
-                max_tokens_field: MaxTokensField::MaxCompletionTokens,
-                ..BodyOptions::default()
-            },
-            ..OpenAiConfig::default()
-        },
-    );
-    let (runner, _) = setup.build().await;
-
-    let report = runner.run("go").await;
-
-    assert_eq!(report.outcome, RunOutcome::Completed, "{:?}", report.error);
-    let body = &server.requests()[0].body;
-    assert_eq!(body["max_completion_tokens"], 256);
-    assert!(body.get("max_tokens").is_none(), "{body}");
 }
 
 /// 内存中一个 ID 为 `session-42` 的新会话。

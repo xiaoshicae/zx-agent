@@ -13,7 +13,7 @@ use zx_core::transcript::{
     CompactionEntry, CompactionStartedEntry, CompactionSummary, EntryKind, MemoryStore, SummarizedBy, SummaryFact,
     TRANSCRIPT_VERSION, Transcript, TranscriptStore,
 };
-use zx_testing::{RunnerSetup, Seed, config, header, summarize};
+use zx_testing::{Seed, config, driven_in, header, summarize};
 
 fn summary(id: &str) -> CompactionSummary {
     CompactionSummary {
@@ -157,12 +157,7 @@ async fn a_context_plan_that_ends_a_summary_still_edits_the_messages_it_named() 
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("revise", Arc::new(ReviseTheTaskAndTrimC2));
-    let (runner, _) = RunnerSetup {
-        session: transcript.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, transcript).await;
 
     let report = runner.continue_run().await.unwrap();
 

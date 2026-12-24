@@ -9,7 +9,7 @@ use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{Message, ToolResultMessage};
 use zx_core::events::RunOutcome;
 use zx_core::transcript::{Entry, StartRecord, TRANSCRIPT_VERSION, Transcript, TranscriptHeader};
-use zx_testing::{RunnerSetup, Seed, config, header, replayed_requests, tool_call_answer};
+use zx_testing::{Seed, config, driven, header, replayed_requests, tool_call_answer};
 
 fn ids(entries: &[&Entry]) -> Vec<String> {
     entries.iter().map(|entry| entry.id.clone()).collect()
@@ -70,7 +70,7 @@ async fn a_fork_copies_one_branch_unchanged_and_names_its_parent() {
 #[tokio::test]
 async fn requests_of_the_copied_branch_replay_from_the_fork() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
-    let (runner, _) = RunnerSetup::new(config(provider.clone(), vec![])).build().await;
+    let runner = driven(config(provider.clone(), vec![])).await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Completed);
     let source = &runner.transcript();

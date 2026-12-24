@@ -126,6 +126,7 @@ async fn a_directory_that_cannot_be_read_is_reported_and_keeps_no_other_session_
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read_dir(&locked).is_ok() {
         // root 能读取所有目录，所以没有什么可演示的。
+        eprintln!("skipped: this user reads every directory");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         return;
     }

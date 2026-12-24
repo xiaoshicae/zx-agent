@@ -21,14 +21,10 @@ fn hourly() -> Trigger {
 
 #[tokio::test]
 async fn a_trigger_opens_a_thread_with_its_title_and_answers_its_prompt_there() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::text("all is well")],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![FauxStep::text("all is well")]));
     assert!(h.triggers.start(hourly()).await);
     let root = h.posted(&the_chat(), text("Hourly check")).await;
-    let status = h.posted(&thread(&root.id.0), text(&h.replies.working)).await;
-    h.updated(&status, text("all is well")).await;
+    h.answered(&thread(&root.id.0), "all is well").await;
     assert_eq!(
         h.event().await,
         ServerEvent::Triggered {
@@ -43,17 +39,15 @@ async fn a_trigger_opens_a_thread_with_its_title_and_answers_its_prompt_there() 
 
 #[tokio::test]
 async fn a_mention_in_a_triggered_thread_goes_on_in_its_session() {
-    let mut h = start(Setup {
-        steps: vec![FauxStep::text("all is well"), FauxStep::text("nothing new")],
-        ..Setup::default()
-    });
+    let mut h = start(answering(vec![
+        FauxStep::text("all is well"),
+        FauxStep::text("nothing new"),
+    ]));
     h.triggers.start(hourly()).await;
     let root = h.posted(&the_chat(), text("Hourly check")).await;
-    let status = h.posted(&thread(&root.id.0), text(&h.replies.working)).await;
-    h.updated(&status, text("all is well")).await;
+    h.answered(&thread(&root.id.0), "all is well").await;
     h.say("m2", Some(&root.id.0), "anything else?").await;
-    let status = h.posted(&thread(&root.id.0), text(&h.replies.working)).await;
-    h.updated(&status, text("nothing new")).await;
+    h.answered(&thread(&root.id.0), "nothing new").await;
     assert_eq!(
         h.requests()[1],
         [
@@ -99,15 +93,11 @@ async fn a_trigger_for_a_platform_no_channel_serves_posts_nothing_and_is_reporte
 
 #[tokio::test]
 async fn a_trigger_once_the_day_s_usage_is_used_up_opens_no_thread_and_is_reported() {
-    let mut setup = Setup {
-        steps: vec![FauxStep::text("first")],
-        ..Setup::default()
-    };
+    let mut setup = answering(vec![FauxStep::text("first")]);
     setup.config.daily = DailyLimit::new(Some(NonZeroU64::MIN), None).unwrap();
     let mut h = start(setup);
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("first")).await;
+    h.answered(&thread("m1"), "first").await;
     h.triggers.start(hourly()).await;
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("the day's usage limit"), "{error}"),
@@ -120,12 +110,11 @@ async fn a_trigger_once_the_day_s_usage_is_used_up_opens_no_thread_and_is_report
 #[tokio::test]
 async fn a_trigger_beyond_the_conversation_limit_opens_no_thread_and_is_reported() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::Hang],
         config: ServerConfig {
             max_conversations: NonZeroUsize::new(1).unwrap(),
             ..Setup::default().config
         },
-        ..Setup::default()
+        ..answering(vec![FauxStep::Hang])
     });
     h.say("m1", None, "run").await;
     h.posted(&thread("m1"), text(&h.replies.working)).await;

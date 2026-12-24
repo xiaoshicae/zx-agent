@@ -43,17 +43,15 @@ fn asked(h: &Harness, index: usize) -> (String, Vec<Image>) {
 #[tokio::test]
 async fn the_images_of_a_message_the_bot_answers_reach_the_model() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("a black square")],
         images: HashMap::from([("k1".to_string(), Ok(png(2, 2)))]),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("a black square")])
     });
     let said = message(CHAT, "m1", None, "what is this?");
     h.inject
         .send(with_images(said, vec![attached("k1", "shot.png")]))
         .await
         .unwrap();
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("a black square")).await;
+    h.answered(&thread("m1"), "a black square").await;
 
     let (content, images) = asked(&h, 0);
     assert_eq!(content, "U-asker: what is this?");
@@ -65,18 +63,16 @@ async fn the_images_of_a_message_the_bot_answers_reach_the_model() {
 #[tokio::test]
 async fn an_image_that_cannot_be_used_is_named_in_the_text_and_reported() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("no picture")],
         images: HashMap::from([
             ("k1".to_string(), Err("HTTP 403".to_string())),
             ("k2".to_string(), Ok(b"not an image".to_vec())),
         ]),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("no picture")])
     });
     let said = message(CHAT, "m1", None, "look");
     let images = vec![attached("k1", "shot.png"), attached("k2", "notes.png")];
     h.inject.send(with_images(said, images)).await.unwrap();
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("no picture")).await;
+    h.answered(&thread("m1"), "no picture").await;
 
     let (content, images) = asked(&h, 0);
     assert_eq!(
@@ -97,9 +93,8 @@ async fn an_image_that_cannot_be_used_is_named_in_the_text_and_reported() {
 #[tokio::test]
 async fn a_message_gives_the_model_at_most_four_images() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("five")],
         images: (1..=5).map(|n| (format!("k{n}"), Ok(png(1, 1)))).collect(),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("five")])
     });
     let images = (1..=5)
         .map(|n| attached(&format!("k{n}"), &format!("{n}.png")))
@@ -108,8 +103,7 @@ async fn a_message_gives_the_model_at_most_four_images() {
         .send(with_images(message(CHAT, "m1", None, "all of them"), images))
         .await
         .unwrap();
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("five")).await;
+    h.answered(&thread("m1"), "five").await;
 
     let (content, images) = asked(&h, 0);
     assert_eq!(images.len(), 4);
@@ -123,9 +117,8 @@ async fn a_message_gives_the_model_at_most_four_images() {
 #[tokio::test]
 async fn an_image_larger_than_the_bot_fetches_is_refused() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("too large")],
         images: HashMap::from([("k1".to_string(), Ok(vec![0; 20 * 1024 * 1024 + 1]))]),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("too large")])
     });
     h.inject
         .send(with_images(
@@ -134,8 +127,7 @@ async fn an_image_larger_than_the_bot_fetches_is_refused() {
         ))
         .await
         .unwrap();
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("too large")).await;
+    h.answered(&thread("m1"), "too large").await;
 
     let (content, images) = asked(&h, 0);
     assert!(images.is_empty());
@@ -149,14 +141,11 @@ async fn an_image_larger_than_the_bot_fetches_is_refused() {
 #[tokio::test]
 async fn the_images_of_a_message_the_bot_does_not_answer_are_only_named() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("one"), FauxStep::text("two")],
         images: HashMap::from([("k1".to_string(), Ok(png(1, 1)))]),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("one"), FauxStep::text("two")])
     });
-    let working: Post = text(&h.replies.working);
     h.say("m1", None, "first").await;
-    let status = h.posted(&thread("m1"), working.clone()).await;
-    h.updated(&status, text("one")).await;
+    h.answered(&thread("m1"), "one").await;
     // 别人在线程里发了一张图，给其他人看。
     let heard = group_message(CHAT, "m2", Some("m1"), OTHER, Addressee::Others, "mine");
     h.inject
@@ -164,8 +153,7 @@ async fn the_images_of_a_message_the_bot_does_not_answer_are_only_named() {
         .await
         .unwrap();
     h.say("m3", Some("m1"), "and now?").await;
-    let status = h.posted(&thread("m1"), working).await;
-    h.updated(&status, text("two")).await;
+    h.answered(&thread("m1"), "two").await;
 
     assert!(
         h.requests()[1].contains(&"user:U-other: mine\n[image theirs.png not shown]".to_string()),
@@ -203,7 +191,7 @@ async fn a_message_whose_images_are_fetched_when_the_server_stops_waits_for_the_
         .send(with_images(said, vec![attached("k1", "shot.png")]))
         .await
         .unwrap();
-    gate.entered.notified().await;
+    gate.reached().await;
     h.cancel.cancel();
     gate.release.cancel();
     let backlog = h.backlog.clone();

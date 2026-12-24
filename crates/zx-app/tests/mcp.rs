@@ -13,7 +13,7 @@ use zx_app::builtin::tools::truncate::MAX_BYTES;
 use zx_core::events::RunOutcome;
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_testing::fake_mcp::{Era, FakeMcp, Reply, SESSION, tool};
-use zx_testing::{RunnerSetup, config, run_prompt, summarize, tool_context};
+use zx_testing::{ONE_PIXEL_PNG, config, driven, run_prompt, summarize, tool_context};
 
 const TOKEN: &str = "mcp-token-1234";
 
@@ -138,10 +138,6 @@ async fn a_call_sends_the_arguments_to_the_tool_and_returns_its_text() {
     assert_eq!(sent[0].params["arguments"], json!({"q": "up"}));
     assert_eq!(sent[0].protocol_version.as_deref(), Some("2026-07-28"));
 }
-
-/// 一个透明像素的 PNG，base64 编码。
-const ONE_PIXEL_PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 #[tokio::test]
 async fn results_are_rendered_as_text_for_the_model() {
@@ -304,7 +300,7 @@ async fn cancelling_a_run_gives_up_the_call_it_was_waiting_for() {
             json!({"q": "up"}),
         )]));
         let config = config(provider, server.tools());
-        let (runner, _) = RunnerSetup::new(config).build().await;
+        let runner = driven(config).await;
 
         let report = {
             let run = runner.run("is it up?");
@@ -387,14 +383,8 @@ async fn an_unreachable_or_silent_server_fails_the_connection() {
     .unwrap();
     assert!(refused.starts_with("MCP server prom:"), "{refused}");
     // 接受连接，但从不应答。
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", silent.local_addr().unwrap());
-    tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = silent.accept().await {
-            held.push(stream);
-        }
-    });
+    let (address, _) = zx_testing::http::silent_listener().await;
+    let url = format!("http://{address}/mcp");
     let error = Server::connect(ServerConfig {
         connect_timeout: Duration::from_millis(300),
         ..ServerConfig::new("prom", url, vec!["query".to_string()])

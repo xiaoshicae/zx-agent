@@ -482,6 +482,7 @@ mod tests {
             };
             if set != 0 {
                 // 不支持 ACL 的文件系统：新文件不会丢失任何 ACL。
+                eprintln!("skipped: the file system has no ACLs");
                 return;
             }
             let before = inode(&path);

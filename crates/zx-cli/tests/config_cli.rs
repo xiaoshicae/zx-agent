@@ -5,11 +5,10 @@ mod common;
 
 use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::Duration;
 
 use tokio::process::Command;
 use zx_testing::mock_server::{MockServer, Reply};
-use zx_testing::program::{AgentHome, Home, write_config};
+use zx_testing::program::{AgentHome, Home, output, write_config};
 use zx_testing::stderr;
 
 use self::common::zx_agent_in;
@@ -23,13 +22,6 @@ fn run(cwd: &Path, home: Home<'_>, args: &[&str]) -> Command {
         .arg("go")
         .stdin(Stdio::null());
     command
-}
-
-async fn output(mut command: Command) -> Output {
-    tokio::time::timeout(Duration::from_secs(10), command.output())
-        .await
-        .unwrap()
-        .unwrap()
 }
 
 /// 发给 `server` 的唯一请求所指定的模型。

@@ -18,15 +18,12 @@ use zx_testing::fake_mcp::{Era, FakeMcp, tool};
 use zx_testing::fake_slack::{Answer, ApiCall, FakeSlack, Socket};
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{self, Home, fake_model_config, write_agent};
-use zx_testing::{json_lines, stderr, stdout};
+use zx_testing::{WAIT, json_lines, stderr, stdout};
 
 /// config.toml 中为假模型的 API key 指定的变量。
 const KEY_VAR: &str = "ZX_IM_CLI_TEST_KEY";
 const APP_TOKEN: &str = "xapp-1-im-test-token";
 const BOT_TOKEN: &str = "xoxb-im-test-token";
-/// 测试等程序开始服务的时长：比 [`zx_testing::WAIT`] 长，因为它要先连接 MCP 服务器。
-/// 只有程序一直不开始服务时才会等满。
-const START_WAIT: Duration = Duration::from_secs(20);
 
 /// `[feishu]` 段缺少密钥时的错误：不含该平台的构建直接拒绝这一段。
 #[cfg(feature = "feishu")]
@@ -220,7 +217,7 @@ async fn a_platform_address_that_is_not_a_url_is_reported_by_its_key_before_serv
         let mut command = im(dir.path(), &path, "http://127.0.0.1:9/v1");
         command.kill_on_drop(true);
         // 只有程序开始服务时等待才结束，期间反复尝试连接该地址。
-        let output = tokio::time::timeout(START_WAIT, command.output())
+        let output = tokio::time::timeout(WAIT, command.output())
             .await
             .unwrap_or_else(|_| panic!("{config}: zx-im went on to serve"))
             .unwrap();
@@ -571,7 +568,7 @@ async fn two_agents_hand_work_over_and_back_in_a_thread() {
 /// 操作日志 `log` 中下一行 `type` 为 `kind` 的记录。
 #[cfg(unix)]
 async fn next_log_line(log: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>, kind: &str) -> Value {
-    let found = tokio::time::timeout(START_WAIT, async {
+    let found = tokio::time::timeout(WAIT, async {
         while let Some(line) = log.next_line().await.unwrap() {
             let line: Value = serde_json::from_str(&line).unwrap();
             if line["type"] == kind {
@@ -1060,7 +1057,7 @@ async fn im_connects_the_mcp_servers_before_it_serves() {
         .unwrap();
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
     let mut seen = Vec::new();
-    tokio::time::timeout(START_WAIT, async {
+    tokio::time::timeout(WAIT, async {
         while let Some(line) = lines.next_line().await.unwrap() {
             let serving = line.starts_with("[im] platforms=");
             seen.push(line);
@@ -1170,7 +1167,7 @@ fn said_by(replica: &mut tokio::process::Child) -> tokio::io::Lines<BufReader<to
 /// `said`（程序的 stderr）中下一行以 `start` 开头的内容。
 #[cfg(all(unix, feature = "postgres"))]
 async fn next_said(said: &mut tokio::io::Lines<BufReader<tokio::process::ChildStderr>>, start: &str) -> String {
-    let found = tokio::time::timeout(START_WAIT, async {
+    let found = tokio::time::timeout(WAIT, async {
         while let Some(line) = said.next_line().await.unwrap() {
             if line.starts_with(start) {
                 return Some(line);
@@ -1222,7 +1219,7 @@ async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goe
         "{request}"
     );
     zx_testing::signal(&standby, "-TERM").await;
-    let ended = tokio::time::timeout(START_WAIT, standby.wait()).await.unwrap().unwrap();
+    let ended = program::ended(&mut standby).await;
     assert_eq!(ended.code(), Some(0));
 }
 
@@ -1242,7 +1239,7 @@ async fn a_standby_that_loses_postgres_while_it_waits_ends_with_the_exit_code_of
     deployment.disconnect("standby").await;
 
     next_said(&mut said, "zx-im: cannot take the lead").await;
-    let ended = tokio::time::timeout(START_WAIT, standby.wait()).await.unwrap().unwrap();
+    let ended = program::ended(&mut standby).await;
     assert_eq!(ended.code(), Some(1));
     leader.kill().await.unwrap();
 }
@@ -1260,7 +1257,7 @@ async fn a_standby_told_to_stop_while_it_waits_ends_without_an_error() {
 
     zx_testing::signal(&standby, "-TERM").await;
 
-    let ended = tokio::time::timeout(START_WAIT, standby.wait()).await.unwrap().unwrap();
+    let ended = program::ended(&mut standby).await;
     assert_eq!(ended.code(), Some(0));
     leader.kill().await.unwrap();
 }
@@ -1279,7 +1276,7 @@ async fn a_leader_that_loses_the_lead_says_why_and_ends_with_the_exit_code_of_a_
     let mut said = said_by(&mut leader);
     let why = next_said(&mut said, "zx-im: lost the lead").await;
     assert!(why.contains("the connection that holds the lead"), "{why}");
-    let ended = tokio::time::timeout(START_WAIT, leader.wait()).await.unwrap().unwrap();
+    let ended = program::ended(&mut leader).await;
     assert_eq!(ended.code(), Some(1));
 }
 

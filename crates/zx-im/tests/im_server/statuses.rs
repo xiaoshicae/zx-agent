@@ -20,9 +20,8 @@ fn store_failed(root: &str, doing: &str) -> ServerEvent {
 #[tokio::test]
 async fn a_running_status_is_kept_and_forgotten_before_the_answer_replaces_it() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("answer")],
         statuses: Some(Vec::new()),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -38,15 +37,14 @@ async fn a_running_status_is_kept_and_forgotten_before_the_answer_replaces_it() 
 async fn the_status_posted_as_a_run_goes_on_after_an_answer_is_kept_in_its_turn() {
     let gate = Gate::new();
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("first answer"), FauxStep::text("second answer")],
         answer_gate: Some(gate.clone()),
         statuses: Some(Vec::new()),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("first answer"), FauxStep::text("second answer")])
     });
     h.say("m1", None, "write it").await;
     let first = h.posted(&thread("m1"), text(&h.replies.working)).await;
     assert_eq!(h.next().await, Sent::Kept(first.clone()));
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     h.say("m2", Some("m1"), "and one more thing").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
@@ -135,10 +133,9 @@ async fn the_stop_gives_up_replacing_left_statuses_and_keeps_them() {
 #[tokio::test]
 async fn a_status_that_cannot_be_kept_is_reported_and_the_run_goes_on() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("answer")],
         statuses: Some(Vec::new()),
         broken: Some(Broken::Insert),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -155,10 +152,9 @@ async fn a_status_that_cannot_be_kept_is_reported_and_the_run_goes_on() {
 #[tokio::test]
 async fn a_status_that_cannot_be_forgotten_is_reported_and_still_replaced() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("answer")],
         statuses: Some(Vec::new()),
         broken: Some(Broken::Remove),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -175,10 +171,9 @@ async fn a_status_that_cannot_be_forgotten_is_reported_and_still_replaced() {
 #[tokio::test]
 async fn an_answer_that_cannot_replace_its_status_is_posted_instead() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("answer")],
         statuses: Some(Vec::new()),
         updates: Updates::Refused,
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
@@ -199,10 +194,9 @@ async fn an_answer_that_cannot_replace_its_status_is_posted_instead() {
 #[tokio::test]
 async fn statuses_that_cannot_be_read_are_reported_and_the_server_serves() {
     let mut h = start(Setup {
-        steps: vec![FauxStep::text("answer")],
         statuses: Some(Vec::new()),
         broken: Some(Broken::List),
-        ..Setup::default()
+        ..answering(vec![FauxStep::text("answer")])
     });
     assert_eq!(
         h.event().await,

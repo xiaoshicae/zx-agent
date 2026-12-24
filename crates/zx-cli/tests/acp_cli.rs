@@ -13,8 +13,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use zx_testing::fake_mcp::{Era, FakeMcp, Reply as McpReply, tool};
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
-use zx_testing::program::{Home, fake_model_config, session_dir, write_agent, write_config, write_session_file};
-use zx_testing::{stderr, summary_json};
+use zx_testing::program::{
+    Home, ended, ended_output, fake_model_config, session_dir, write_agent, write_config, write_session_file,
+};
+use zx_testing::{ONE_PIXEL_PNG, WAIT, stderr, summary_json};
 
 use self::common::zx_agent_in;
 
@@ -99,9 +101,9 @@ impl Acp {
 
     /// stdout 上的每一行都必须是协议消息。
     async fn read(&mut self) -> Value {
-        let line = tokio::time::timeout(Duration::from_secs(8), self.lines.next_line())
+        let line = tokio::time::timeout(WAIT, self.lines.next_line())
             .await
-            .expect("no message within 8 seconds")
+            .expect("no message in time")
             .unwrap()
             .expect("the agent closed stdout");
         serde_json::from_str(&line).unwrap_or_else(|error| panic!("not a JSON-RPC message ({error}): {line}"))
@@ -282,10 +284,7 @@ impl Acp {
 
     async fn finish(mut self) -> ExitStatus {
         drop(self.stdin);
-        tokio::time::timeout(Duration::from_secs(5), self.child.wait())
-            .await
-            .expect("the agent did not exit after stdin closed")
-            .unwrap()
+        ended(&mut self.child).await
     }
 }
 
@@ -467,10 +466,7 @@ async fn a_cancel_right_behind_its_prompt_ends_the_turn_as_cancelled() {
 #[cfg(unix)]
 async fn terminated(acp: &mut Acp) -> ExitStatus {
     zx_testing::signal(&acp.child, "-TERM").await;
-    tokio::time::timeout(Duration::from_secs(5), acp.child.wait())
-        .await
-        .expect("the agent did not exit after SIGTERM")
-        .unwrap()
+    ended(&mut acp.child).await
 }
 
 #[cfg(unix)]
@@ -1059,9 +1055,9 @@ async fn a_listing_names_the_session_files_it_cannot_read_on_stderr() {
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         stdin.write_all(format!("{request}\n").as_bytes()).await.unwrap();
         loop {
-            let line = tokio::time::timeout(Duration::from_secs(8), lines.next_line())
+            let line = tokio::time::timeout(WAIT, lines.next_line())
                 .await
-                .expect("no message within 8 seconds")
+                .expect("no message in time")
                 .unwrap()
                 .expect("the agent closed stdout");
             let message: Value = serde_json::from_str(&line).unwrap();
@@ -1073,10 +1069,7 @@ async fn a_listing_names_the_session_files_it_cannot_read_on_stderr() {
     ask(1, "initialize", json!({"protocolVersion": 1, "clientCapabilities": {}})).await;
     let listed = ask(2, "session/list", json!({"cwd": cwd})).await;
     drop(stdin);
-    let output = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
-        .await
-        .expect("the agent did not exit after stdin closed")
-        .unwrap();
+    let output = ended_output(child).await;
 
     let sessions = listed["result"]["sessions"]
         .as_array()
@@ -1385,10 +1378,6 @@ async fn closing_a_session_the_agent_does_not_hold_succeeds() {
     assert!(acp.inbox.is_empty(), "{:?}", acp.inbox);
     assert!(acp.finish().await.success());
 }
-
-/// 一个透明像素的 PNG，base64 编码。
-const ONE_PIXEL_PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /// 测试设施的 provider 键，以及一个接受图片的模型。
 const SEEING: &str = "idleTimeoutSecs = 10\n[[models]]\nid = \"mock-model\"\ninput = [\"text\", \"image\"]";

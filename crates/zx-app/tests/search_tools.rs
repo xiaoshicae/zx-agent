@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zx_app::builtin::tools::{FindTool, GrepTool, LsTool};
-use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_testing::tool_context;
 
 /// 一个小项目：两层深度的源文件、一个点文件，以及一个版本控制目录。
@@ -40,13 +40,6 @@ async fn ls(dir: &Path, args: Value) -> Result<ToolOutput, String> {
 /// 去掉方括号里的说明后的结果行。
 fn lines(output: &ToolOutput) -> Vec<&str> {
     output.content.lines().filter(|line| !line.starts_with('[')).collect()
-}
-
-#[test]
-fn the_search_tools_are_read_only() {
-    assert_eq!(GrepTool::default().effects(), Effects::ReadOnly);
-    assert_eq!(FindTool::default().effects(), Effects::ReadOnly);
-    assert_eq!(LsTool::default().effects(), Effects::ReadOnly);
 }
 
 #[tokio::test]

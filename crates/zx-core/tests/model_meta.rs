@@ -7,13 +7,16 @@ use async_trait::async_trait;
 use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{AssistantMessage, Message, ModelCost, ModelMeta, ProviderErrorKind, StopReason, Usage, UserMessage};
+use zx_core::AgentConfig;
+use zx_core::agent::RunLimits;
 use zx_core::compaction;
 use zx_core::compaction::Config;
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{ContextEdit, Hook, HookContext, HookResult};
 use zx_core::transcript::{EntryKind, Transcript, TranscriptHeader};
 use zx_testing::{
-    EchoTool, EditingProvider, RunnerSetup, Seed, answer_reporting, config, header, seeded_session, summary_json,
+    EchoTool, EditingProvider, Seed, answer_reporting, config, driven, driven_in, header, seeded_session, summary_json,
+    test_limits,
 };
 
 /// 每个输入 token 计 1、每个输出 token 计 2，不限币种：假 provider 报告输入 10、输出 5。
@@ -40,12 +43,7 @@ async fn responses_are_priced_by_the_configured_model_and_summed_in_the_report()
     config.models.insert("test-model".into(), priced());
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, seed).await;
 
     let report = runner.run("go").await;
 
@@ -77,7 +75,7 @@ async fn a_model_without_prices_has_no_cost() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider, vec![]);
     config.models.insert("another-model".into(), priced());
-    let (runner, _) = RunnerSetup::new(config).build().await;
+    let runner = driven(config).await;
     let report = runner.run("go").await;
     assert_eq!(report.usage.total_cost, None);
     assert!(
@@ -99,15 +97,16 @@ async fn costs_follow_the_requested_model_when_the_server_names_another() {
     });
     let mut config = config(provider, vec![]);
     config.models.insert("test-model".into(), priced());
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            keep_recent_bytes: 1,
-            ..Config::default()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: Config {
+                keep_recent_bytes: 1,
+                ..Config::default()
+            },
+            ..config
         },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        seed,
+    )
     .await;
 
     let compacted = runner.compact().await.unwrap();
@@ -141,15 +140,16 @@ async fn run_with_token_trigger(trigger_tokens: u64) -> (RunOutcome, Vec<&'stati
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let (runner, events) = RunnerSetup {
-        session: seed.into(),
-        compaction: trigger_above(trigger_tokens),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: trigger_above(trigger_tokens),
+            ..config(provider.clone(), vec![])
+        },
+        seed,
+    )
     .await;
     let report = runner.run("continue").await;
-    (report.outcome, events.kinds(), provider.requests().len())
+    (report.outcome, runner.kinds(), provider.requests().len())
 }
 
 #[tokio::test]
@@ -172,12 +172,13 @@ async fn no_summary_is_paid_for_when_the_latest_input_alone_passes_the_token_tri
     // 足够旧、可以摘要的内容，尽管任何摘要都不够。
     seed.append_old_observation().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: trigger_above(100),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: trigger_above(100),
+            ..config(provider.clone(), vec![])
+        },
+        seed,
+    )
     .await;
 
     // 约 1.4 KiB，估算约 350 个 token：摘要会完整保留最新的输入，
@@ -199,12 +200,13 @@ async fn a_summary_that_leaves_the_context_above_the_token_trigger_is_not_kept()
         FauxStep::text(long_summary.to_string()),
         FauxStep::text("answer"),
     ]));
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        compaction: trigger_above(100),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: trigger_above(100),
+            ..config(provider.clone(), vec![])
+        },
+        seed,
+    )
     .await;
 
     let report = runner.run("continue").await;
@@ -255,19 +257,20 @@ async fn a_summary_is_not_repeated_for_the_usage_an_answer_reported_before_it() 
         FauxStep::text(summary_json(&old)),
         FauxStep::text("answer"),
     ]));
-    let (runner, events) = RunnerSetup {
-        session: seed.into(),
-        compaction: token_trigger(),
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: token_trigger(),
+            ..config(provider.clone(), vec![])
+        },
+        seed,
+    )
     .await;
 
     let report = runner.run("continue").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    let compactions = events.kinds().iter().filter(|kind| **kind == "compaction_end").count();
-    assert_eq!(compactions, 1, "{:?}", events.kinds());
+    let compactions = runner.kinds().iter().filter(|kind| **kind == "compaction_end").count();
+    assert_eq!(compactions, 1, "{:?}", runner.kinds());
     assert_eq!(
         provider.requests().len(),
         2,
@@ -304,18 +307,19 @@ async fn the_token_trigger_follows_an_edit_made_after_the_last_reported_usage() 
     let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
     let mut config = config(provider.clone(), vec![]);
     config.hooks.push("trim_long_input", Arc::new(TrimLongInput));
-    let (runner, events) = RunnerSetup {
-        session: seed.into(),
-        compaction: token_trigger(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: token_trigger(),
+            ..config
+        },
+        seed,
+    )
     .await;
 
     let report = runner.run("continue").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    assert!(!events.kinds().contains(&"compaction_start"), "{:?}", events.kinds());
+    assert!(!runner.kinds().contains(&"compaction_start"), "{:?}", runner.kinds());
     assert_eq!(provider.requests().len(), 1);
 }
 
@@ -382,17 +386,18 @@ async fn run_after_switching_to(model: Option<&str>) -> (Vec<&'static str>, usiz
     // 上下文远小于阈值与 agent 的模型窗口，又大于 small-model 的窗口的 70%。
     config.models.insert("test-model".into(), window(1_000_000));
     config.models.insert("small-model".into(), window(1_500));
-    let (runner, events) = RunnerSetup {
-        session: seed.into(),
-        compaction: Config {
-            trigger_tokens: Some(100_000),
-            keep_recent_bytes: 1,
-            timeout: Duration::from_secs(1),
-            ..Config::default()
+    let runner = driven_in(
+        AgentConfig {
+            compaction: Config {
+                trigger_tokens: Some(100_000),
+                keep_recent_bytes: 1,
+                timeout: Duration::from_secs(1),
+                ..Config::default()
+            },
+            ..config
         },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        seed,
+    )
     .await;
     if let Some(model) = model {
         runner.set_model(provider.clone(), model).unwrap();
@@ -401,7 +406,7 @@ async fn run_after_switching_to(model: Option<&str>) -> (Vec<&'static str>, usiz
     let report = runner.run("continue").await;
 
     assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
-    (events.kinds(), provider.requests().len())
+    (runner.kinds(), provider.requests().len())
 }
 
 #[tokio::test]
@@ -425,12 +430,7 @@ async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
     };
     let seed = Seed::in_memory(header).await;
     let stored = seed.stored();
-    let (runner, _) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
+    let runner = driven_in(config, seed).await;
     runner.run("go").await;
     assert_eq!(provider.requests()[0].cache_key.as_deref(), Some("session-7"));
     let replayed = runner
@@ -453,19 +453,23 @@ async fn the_cache_key_goes_to_the_provider_and_into_the_request_audit() {
     assert_eq!(config_line["config"]["cacheKey"], "session-7");
 }
 
+/// 费用预算为 1 的上限。
+fn one_dollar() -> RunLimits {
+    RunLimits {
+        cost_budget: Some(1.0),
+        ..test_limits()
+    }
+}
+
 #[tokio::test]
 async fn a_cost_budget_refuses_an_unpriced_model_after_switching() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("must not request")]));
     let mut config = config(provider.clone(), vec![]);
     config.models.insert("test-model".into(), priced());
-    let (runner, _) = RunnerSetup {
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+    let runner = driven(AgentConfig {
+        limits: one_dollar(),
+        ..config
+    })
     .await;
     runner.set_model(provider.clone(), "unpriced").unwrap();
     let report = runner.run("go").await;
@@ -499,14 +503,10 @@ async fn a_cost_budget_checks_the_model_selected_by_a_request_hook() {
     let mut config = config(provider.clone(), vec![]);
     config.models.insert("test-model".into(), priced());
     config.hooks.push("select_unpriced", Arc::new(SelectModel("unpriced")));
-    let (runner, _) = RunnerSetup {
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+    let runner = driven(AgentConfig {
+        limits: one_dollar(),
+        ..config
+    })
     .await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Failed);
@@ -518,20 +518,18 @@ async fn a_cost_budget_checks_the_model_selected_by_a_request_hook() {
 async fn a_cost_budget_refuses_an_unpriced_automatic_summary() {
     let (session, _) = seeded_session().await;
     let provider = Arc::new(FauxProvider::new([FauxStep::text("must not request")]));
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
+    let runner = driven_in(
+        AgentConfig {
+            limits: one_dollar(),
+            compaction: Config {
+                trigger_tokens: Some(256),
+                keep_recent_bytes: 1,
+                ..Config::default()
+            },
+            ..config(provider.clone(), vec![])
         },
-        compaction: Config {
-            trigger_tokens: Some(256),
-            keep_recent_bytes: 1,
-            ..Config::default()
-        },
-        ..RunnerSetup::new(config(provider.clone(), vec![]))
-    }
-    .build()
+        session,
+    )
     .await;
     let report = runner.run("go").await;
     assert_eq!(report.outcome, RunOutcome::Failed);
@@ -549,20 +547,18 @@ async fn overflow_recovery_checks_the_summary_models_prices() {
     let mut config = config(provider.clone(), vec![]);
     config.models.insert("priced".into(), priced());
     config.hooks.push("priced_task", Arc::new(SelectModel("priced")));
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
+    let runner = driven_in(
+        AgentConfig {
+            limits: one_dollar(),
+            compaction: Config {
+                trigger_tokens: Some(1_000_000),
+                keep_recent_bytes: 1,
+                ..Config::default()
+            },
+            ..config
         },
-        compaction: Config {
-            trigger_tokens: Some(1_000_000),
-            keep_recent_bytes: 1,
-            ..Config::default()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        session,
+    )
     .await;
     let report = runner.run("go").await;
     assert_eq!(
@@ -580,19 +576,17 @@ async fn a_cost_budget_refuses_an_unpriced_manual_summary_after_switching() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("must not request")]));
     let mut config = config(provider.clone(), vec![]);
     config.models.insert("test-model".into(), priced());
-    let (runner, _) = RunnerSetup {
-        session: session.into(),
-        limits: zx_core::agent::RunLimits {
-            cost_budget: Some(1.0),
-            ..zx_testing::test_limits()
+    let runner = driven_in(
+        AgentConfig {
+            limits: one_dollar(),
+            compaction: Config {
+                keep_recent_bytes: 1,
+                ..Config::default()
+            },
+            ..config
         },
-        compaction: Config {
-            keep_recent_bytes: 1,
-            ..Config::default()
-        },
-        ..RunnerSetup::new(config)
-    }
-    .build()
+        session,
+    )
     .await;
     runner.set_model(provider.clone(), "unpriced").unwrap();
     let report = runner.compact().await.unwrap();

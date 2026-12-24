@@ -15,21 +15,16 @@ use zx_core::input::{Input, QueueMode};
 use zx_core::session::SessionError;
 use zx_core::tools::ToolOutput;
 use zx_testing::{
-    Collect, Driven, EchoTool, NotifyingProvider, RunnerSetup, Seed, StoredSession, config, custom_type, header, note,
+    Driven, EchoTool, NotifyingProvider, Seed, StoredSession, config, custom_type, driven, driven_in, header, note,
     replayed_requests, summarize,
 };
 
-/// 以 `config` 运行的会话，连同它的事件与它在存储中的位置。
-async fn stored_session(config: AgentConfig) -> (Driven, Arc<Collect>, StoredSession) {
+/// 以 `config` 运行的会话，连同它在存储中的位置。
+async fn stored_session(config: AgentConfig) -> (Driven, StoredSession) {
     let seed = Seed::in_memory(header()).await;
     let stored = seed.stored();
-    let (session, events) = RunnerSetup {
-        session: seed.into(),
-        ..RunnerSetup::new(config)
-    }
-    .build()
-    .await;
-    (session, events, stored)
+    let session = driven_in(config, seed).await;
+    (session, stored)
 }
 
 async fn kinds(stored: &StoredSession) -> Vec<&'static str> {
@@ -71,7 +66,7 @@ async fn a_hook_sends_the_model_a_message_and_records_state_during_the_run() {
     ]));
     let mut config = config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]);
     config.hooks.push("reminder", Arc::new(Reminder));
-    let (session, events, stored) = stored_session(config).await;
+    let (session, stored) = stored_session(config).await;
 
     let report = session.prompt("go").await.unwrap();
 
@@ -96,7 +91,7 @@ async fn a_hook_sends_the_model_a_message_and_records_state_during_the_run() {
             "assistant:done"
         ]
     );
-    let events = events.events();
+    let events = session.events();
     assert!(
         events.iter().any(|event| matches!(
             event,
@@ -132,13 +127,13 @@ async fn state_recorded_during_the_last_events_is_kept_before_the_run_is_reporte
     let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
     let mut config = config(provider, vec![]);
     config.hooks.push("at_end", Arc::new(AtEnd));
-    let (session, events, stored) = stored_session(config).await;
+    let (session, stored) = stored_session(config).await;
 
     session.prompt("go").await.unwrap();
 
     let kinds = kinds(&stored).await;
     assert_eq!(kinds[kinds.len() - 1], "custom", "{kinds:?}");
-    let kinds: Vec<&str> = events.kinds();
+    let kinds: Vec<&str> = session.kinds();
     let recorded = kinds.iter().position(|kind| *kind == "custom_entry").unwrap();
     assert!(kinds[recorded..].contains(&"run_end"), "{kinds:?}");
 }
@@ -155,7 +150,7 @@ async fn the_host_limits_the_tools_the_model_is_offered_and_the_audit_records_ea
         provider.clone(),
         vec![Arc::new(EchoTool::new("echo")), note_tool.clone()],
     );
-    let (session, _, stored) = stored_session(config).await;
+    let (session, stored) = stored_session(config).await;
 
     session.active_tools().set(["echo"]);
     session.prompt("go").await.unwrap();
@@ -203,7 +198,7 @@ async fn a_hook_changes_the_tools_of_the_next_request() {
         vec![Arc::new(EchoTool::new("echo")), Arc::new(EchoTool::new("note"))],
     );
     config.hooks.push("only_echo", Arc::new(OnlyEcho));
-    let (session, _) = RunnerSetup::new(config).build().await;
+    let session = driven(config).await;
 
     session.prompt("go").await.unwrap();
 
@@ -214,7 +209,7 @@ async fn a_hook_changes_the_tools_of_the_next_request() {
 #[tokio::test]
 async fn state_queued_while_idle_is_recorded_before_the_input_of_the_next_run() {
     let provider = Arc::new(FauxProvider::new([FauxStep::text("looking")]));
-    let (session, _, stored) = stored_session(config(provider.clone(), vec![])).await;
+    let (session, stored) = stored_session(config(provider.clone(), vec![])).await;
 
     // 宿主为自己的命令所做的事：记录要求了什么，然后给模型发一条消息，由此开始运行。
     session
@@ -237,7 +232,7 @@ async fn state_queued_while_idle_is_recorded_before_the_input_of_the_next_run() 
 #[tokio::test]
 async fn an_idle_session_records_entries_and_messages_at_once_and_a_running_one_is_busy() {
     let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::Hang, FauxStep::text("ok")]));
-    let (session, _, stored) = stored_session(config(provider.clone(), vec![])).await;
+    let (session, stored) = stored_session(config(provider.clone(), vec![])).await;
 
     let state = custom_type("state");
     session
@@ -296,7 +291,7 @@ async fn run_with_mode(mode: QueueMode) -> Vec<Vec<String>> {
     ]));
     let mut config = config(provider.clone(), vec![Arc::new(EchoTool::new("echo"))]);
     config.hooks.push("two_steers", Arc::new(TwoSteers));
-    let (session, _) = RunnerSetup::new(config).build().await;
+    let session = driven(config).await;
     session.queues().set_mode(mode);
     session.prompt("go").await.unwrap();
     provider

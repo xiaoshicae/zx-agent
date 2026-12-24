@@ -165,6 +165,8 @@ pub async fn unless_cancelled<T>(ctx: &ToolContext, operation: impl Future<Outpu
 
 #[cfg(test)]
 mod tests {
+    use zx_core::tools::Effects;
+
     use super::*;
     use crate::builtin::executor::LocalExecutor;
 
@@ -188,6 +190,10 @@ mod tests {
         let requested: Vec<String> = EXECUTOR_TOOL_NAMES.iter().map(ToString::to_string).collect();
         let tools = executor_tools(&requested, Duration::from_secs(5), &local(), &Arc::default()).unwrap();
         assert_eq!(names(&tools), EXECUTOR_TOOL_NAMES);
+        // 其余的不改状态：执行前不记录开始，崩溃后也不报告为可能已执行。
+        let changing = tools.iter().filter(|tool| tool.effects() == Effects::SideEffects);
+        let changing: Vec<&str> = changing.map(|tool| tool.name()).collect();
+        assert_eq!(changing, [BASH, EDIT_FILE, WRITE_FILE]);
     }
 
     #[test]

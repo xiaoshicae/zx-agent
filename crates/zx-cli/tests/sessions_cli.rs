@@ -5,14 +5,15 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::time::Duration;
 
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use zx_ai::{Message, UserMessage};
 use zx_testing::mock_server::{MockServer, Reply};
-use zx_testing::program::{Home, ended_output, fake_model_config, session_files, write_config, write_session_file};
+use zx_testing::program::{
+    Home, ended_output, fake_model_config, output, session_files, write_config, write_session_file,
+};
 use zx_testing::{stderr, stdout};
 
 use self::common::zx_agent_in;
@@ -68,10 +69,7 @@ impl Dirs {
     async fn sessions(&self, args: &[&str]) -> Output {
         let mut command = self.command(&["sessions"]);
         command.args(args);
-        tokio::time::timeout(Duration::from_secs(10), command.output())
-            .await
-            .unwrap()
-            .unwrap()
+        output(command).await
     }
 }
 
@@ -134,8 +132,8 @@ async fn the_default_session_directory_follows_zx_agent_home() {
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(b"hello\n/quit\n").await.unwrap();
     drop(stdin);
-    let output = ended_output(child).await;
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let chatted = ended_output(child).await;
+    assert_eq!(chatted.status.code(), Some(0), "{}", stderr(&chatted));
     let encoded = dirs
         .cwd()
         .display()
@@ -150,10 +148,7 @@ async fn the_default_session_directory_follows_zx_agent_home() {
 
     let mut listing = dirs.command(&["sessions"]);
     listing.env("ZX_AGENT_HOME", &agent_home);
-    let listing = tokio::time::timeout(Duration::from_secs(10), listing.output())
-        .await
-        .unwrap()
-        .unwrap();
+    let listing = output(listing).await;
     assert!(stdout(&listing).contains("hello"), "{}", stdout(&listing));
 }
 

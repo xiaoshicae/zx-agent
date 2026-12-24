@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use zx_ai::{AssistantMessage, ContentBlock, Message, Request, StopReason, ToolCall, Usage, UserMessage};
 use zx_core::transcript::{CustomMessage, CustomType, EntryKind, Transcript};
 
+/// 一个透明像素的 PNG，base64 编码：测试附在消息里的图片。
+pub const ONE_PIXEL_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
 /// 以 `arguments` 调用 `tool` 的调用 `id`，与回答中的写法一样。
 pub fn tool_call_block(id: &str, tool: &str, arguments: Value) -> ContentBlock {
     ContentBlock::ToolCall(ToolCall {

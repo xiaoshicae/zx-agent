@@ -28,9 +28,8 @@ fn own_settings(chat: &str, agent: Option<Agent>, approver: Option<&str>) -> Cha
 /// 基于 `store` 的服务器，其模型以 `steps` 回答，私聊有自己的 agent `own`。
 fn start_with_own_agent(store: &Arc<MemoryStore>, steps: Vec<FauxStep>, own: Agent) -> Harness {
     let mut setup = Setup {
-        steps,
         store: Some(Arc::clone(store)),
-        ..Setup::default()
+        ..answering(steps)
     };
     setup.config.chats = vec![own_settings(DIRECT, Some(own), None)];
     start(setup)
@@ -42,12 +41,10 @@ async fn a_chat_with_an_agent_of_its_own_is_answered_by_it() {
     let (own, provider) = own_agent(&store, vec![FauxStep::text("from the chat's agent")]);
     let mut h = start_with_own_agent(&store, vec![FauxStep::text("from the server's agent")], own);
     h.say_directly("d1", "hello").await;
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text("from the chat's agent")).await;
+    h.answered(&direct(), "from the chat's agent").await;
     // 另一个聊天仍用服务器的 agent。
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("from the server's agent")).await;
+    h.answered(&thread("m1"), "from the server's agent").await;
     assert_eq!(provider.requests().len(), 1);
     assert_eq!(h.requests(), [["user:U-asker: hello"]]);
     h.stop().await.unwrap();
@@ -59,8 +56,7 @@ async fn a_conversation_with_a_chat_s_own_agent_goes_on_in_its_session_after_a_r
     let (own, _) = own_agent(&store, vec![FauxStep::text("one")]);
     let mut h = start_with_own_agent(&store, Vec::new(), own);
     h.say_directly("d1", "first").await;
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text("one")).await;
+    h.answered(&direct(), "one").await;
     h.stop().await.unwrap();
 
     // 基于同一存储的新服务器，如同重启之后：聊天的 agent 建的会话，在服务器的 agent
@@ -68,8 +64,7 @@ async fn a_conversation_with_a_chat_s_own_agent_goes_on_in_its_session_after_a_r
     let (own, provider) = own_agent(&store, vec![FauxStep::text("two")]);
     let mut h = start_with_own_agent(&store, Vec::new(), own);
     h.say_directly("d2", "second").await;
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text("two")).await;
+    h.answered(&direct(), "two").await;
     assert_eq!(
         summarize(&provider.requests()[0].messages),
         ["user:first", "assistant:one", "user:second"]
@@ -79,10 +74,7 @@ async fn a_conversation_with_a_chat_s_own_agent_goes_on_in_its_session_after_a_r
 
 #[tokio::test]
 async fn in_a_chat_with_approvers_of_its_own_only_they_decide() {
-    let mut setup = Setup {
-        steps: vec![echo_call(), FauxStep::text("finished")],
-        ..Setup::default()
-    };
+    let mut setup = answering(vec![echo_call(), FauxStep::text("finished")]);
     setup.config.chats = vec![own_settings(CHAT, None, Some(OTHER))];
     let mut h = start(setup);
     h.say("m1", None, "run echo").await;
@@ -92,16 +84,7 @@ async fn in_a_chat_with_approvers_of_its_own_only_they_decide() {
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
     h.posted(&thread("m1"), text(&h.replies.not_approver)).await;
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
-    h.updated(
-        &card,
-        Replacement::ApprovalResolved {
-            card: echo_card(),
-            id,
-            user: Some(UserId(OTHER.into())),
-            result: ApprovalResult::AllowOnce,
-        },
-    )
-    .await;
+    h.closed(&card, id, Some(OTHER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("m1"), text("finished")).await;
     h.updated(&status, text(&h.replies.answer_below)).await;
     h.stop().await.unwrap();
@@ -109,10 +92,7 @@ async fn in_a_chat_with_approvers_of_its_own_only_they_decide() {
 
 #[tokio::test]
 async fn a_server_runs_after_a_chat_with_settings_of_its_own_left_its_lists() {
-    let mut setup = Setup {
-        steps: vec![FauxStep::text("still serving")],
-        ..Setup::default()
-    };
+    let mut setup = answering(vec![FauxStep::text("still serving")]);
     setup.config.chats = vec![own_settings(DIRECT, None, Some(OTHER))];
     // 在服务器运行前替换，就像等待轮到自己服务的副本收到重载时那样：
     // 名单不再含服务器构建时带有设置的那个聊天。
@@ -123,8 +103,7 @@ async fn a_server_runs_after_a_chat_with_settings_of_its_own_left_its_lists() {
         );
     });
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    h.updated(&status, text("still serving")).await;
+    h.answered(&thread("m1"), "still serving").await;
     h.stop().await.unwrap();
 }
 

@@ -11,21 +11,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
 use tokio::process::Command;
 use zx_ai::Message;
 use zx_core::transcript::TranscriptHeader;
 use zx_testing::fake_proxy::FakeProxy;
-use zx_testing::http::{Request, read_request, silent_listener};
+use zx_testing::http::{Request, response, serve, silent_listener};
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::program::{
     AgentHome, Home, agent_text, ended, ended_output, fake_model_config, write_agent_file, write_config,
 };
-use zx_testing::{json_lines, stderr, stdout};
+use zx_testing::{ONE_PIXEL_PNG, WAIT, json_lines, stderr, stdout};
 
 use self::common::zx_agent_in;
 
@@ -187,7 +185,7 @@ async fn the_model_and_the_trace_export_are_reached_through_the_proxy_of_config_
 
 #[tokio::test]
 async fn a_provider_error_exits_1() {
-    let server = MockServer::start(vec![Reply::Status(401, "{\"error\":{\"message\":\"bad key\"}}")]).await;
+    let server = MockServer::start(vec![Reply::error(401, &[], "{\"error\":{\"message\":\"bad key\"}}")]).await;
 
     let output = run_once(&server, &["--tools", "", "check"]).await;
 
@@ -536,10 +534,7 @@ async fn an_answer_written_to_a_terminal_cannot_drive_it() {
     });
     let status = ended(&mut child).await;
     assert_eq!(status.code(), Some(0));
-    let seen = tokio::time::timeout(Duration::from_secs(10), reader)
-        .await
-        .unwrap()
-        .unwrap();
+    let seen = tokio::time::timeout(WAIT, reader).await.unwrap().unwrap();
     let text = String::from_utf8_lossy(&seen);
     assert!(!text.contains('\u{1b}'), "{text:?}");
     assert!(text.contains("before\\u{1b}]0;CANARY\\u{7}after"), "{text:?}");
@@ -551,7 +546,7 @@ async fn progress_and_report_lines_escape_terminal_control_characters() {
     // 模型调用一个不存在的工具，然后服务器以一个试图清屏的响应体失败。两段文本都到达 stderr。
     let server = MockServer::start(vec![
         Reply::tool_call("c1", "x\u{1b}[2J", &json!({})),
-        Reply::Status(400, "bad\u{1b}[2J"),
+        Reply::error(400, &[], "bad\u{1b}[2J"),
     ])
     .await;
     let output = run(&server, dir.path(), &["go"]).output().await.unwrap();
@@ -628,104 +623,49 @@ async fn commands_cannot_see_the_headers_for_a_trace_collector() {
 }
 
 #[tokio::test]
-async fn extra_fields_reach_the_model_and_the_audit() {
+async fn the_provider_settings_of_config_toml_reach_the_model_and_the_audit() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("ok")]).await;
-    let fields = r#"extraFields = { thinking = { type = "disabled" }, reasoning_effort = "low" }"#;
-    let output = run_with_home(&server, dir.path(), &home(dir.path(), "", fields), &GO)
+    let home = home(
+        dir.path(),
+        "reasoning = 'low'\nmaxTokens = 77",
+        "reasoningFormat = 'thinking'\nmaxTokensField = 'max_completion_tokens'\nfillMissingReasoning = true\n\
+         promptCacheKey = true\nextraFields = { seed = 7 }\nheaders = { X-Route = 'blue' }",
+    );
+    let output = run_with_home(&server, dir.path(), &home, &GO)
         .args(["--session", "audit.jsonl"])
         .output()
         .await
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let body = &server.requests()[0].body;
-    assert_eq!(body["thinking"], json!({"type": "disabled"}));
-    assert_eq!(body["reasoning_effort"], json!("low"));
-    let audit = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
-    let config = json_lines(&audit)
-        .into_iter()
-        .find(|record| record["type"] == "request_config")
-        .unwrap();
-    // 按映射比较：TOML 表中键的顺序由 toml crate 决定。
+
+    let audit = json_lines(&std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap());
+    let request = &server.requests()[0];
+    assert!(request.head.contains("x-route: blue"), "{}", request.head);
+    let sent = [
+        "thinking",
+        "reasoning_effort",
+        "max_completion_tokens",
+        "seed",
+        "prompt_cache_key",
+    ];
     assert_eq!(
-        config["config"]["providerOptions"]["extraFields"],
-        json!({"thinking": {"type": "disabled"}, "reasoning_effort": "low"}),
-        "{audit}"
+        sent.map(|field| request.body[field].clone()),
+        [
+            json!({"type": "enabled"}),
+            json!("low"),
+            json!(77),
+            json!(7),
+            audit[0]["id"].clone()
+        ]
     );
-}
-
-#[tokio::test]
-async fn the_reasoning_level_reaches_the_model_in_the_chosen_format_and_the_audit() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("ok"), Reply::text("ok"), Reply::text("ok")]).await;
-    let cases: [(&str, &str, &str, Value); 3] = [
-        (
-            "reasoning = 'high'",
-            "",
-            "effort.jsonl",
-            json!({"reasoning_effort": "high"}),
-        ),
-        (
-            "reasoning = 'off'",
-            "reasoningFormat = 'thinking'",
-            "thinking.jsonl",
-            json!({"thinking": {"type": "disabled"}}),
-        ),
-        ("", "", "unset.jsonl", json!({})),
-    ];
-    for (index, (top, provider, session, expected)) in cases.into_iter().enumerate() {
-        let output = run_with_home(&server, dir.path(), &home(dir.path(), top, provider), &GO)
-            .args(["--session", session])
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        let body = &server.requests()[index].body;
-        let mut sent = serde_json::Map::new();
-        for field in ["reasoning_effort", "thinking", "reasoning"] {
-            if let Some(value) = body.get(field) {
-                sent.insert(field.into(), value.clone());
-            }
-        }
-        assert_eq!(Value::Object(sent), expected, "{top} {provider}");
-    }
-    let effort = std::fs::read_to_string(dir.path().join("effort.jsonl")).unwrap();
-    assert!(effort.contains(r#""reasoning":"high""#), "{effort}");
-    let thinking = std::fs::read_to_string(dir.path().join("thinking.jsonl")).unwrap();
-    assert!(thinking.contains(r#""reasoning":"off""#), "{thinking}");
-    assert!(thinking.contains(r#""reasoningFormat":"thinking""#), "{thinking}");
-    let unset = std::fs::read_to_string(dir.path().join("unset.jsonl")).unwrap();
-    assert!(!unset.contains("reasoning"), "{unset}");
-}
-
-#[tokio::test]
-async fn the_output_limit_reaches_the_model_in_the_chosen_field_and_the_audit() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("ok"), Reply::text("ok")]).await;
-    let cases = [
-        ("", "default.jsonl", "max_tokens", "max_completion_tokens"),
-        (
-            "maxTokensField = 'max_completion_tokens'",
-            "newer.jsonl",
-            "max_completion_tokens",
-            "max_tokens",
-        ),
-    ];
-    for (index, (provider, session, sent, unsent)) in cases.into_iter().enumerate() {
-        let output = run_with_home(&server, dir.path(), &home(dir.path(), "maxTokens = 77", provider), &GO)
-            .args(["--session", session])
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        let body = &server.requests()[index].body;
-        assert_eq!(body[sent], 77, "{provider}: {body}");
-        assert!(body.get(unsent).is_none(), "{provider}: {body}");
-    }
-    let default = std::fs::read_to_string(dir.path().join("default.jsonl")).unwrap();
-    assert!(!default.contains("maxTokensField"), "{default}");
-    let newer = std::fs::read_to_string(dir.path().join("newer.jsonl")).unwrap();
-    assert!(newer.contains(r#""maxTokensField":"max_completion_tokens""#), "{newer}");
+    let config = audit.iter().find(|record| record["type"] == "request_config").unwrap();
+    assert_eq!(
+        config["config"]["providerOptions"],
+        json!({"format": "openai-chat-completions", "version": 3,
+            "reasoningFormat": "thinking", "maxTokensField": "max_completion_tokens", "fillMissingReasoning": true,
+            "promptCacheKey": true, "extraFields": {"seed": 7}})
+    );
 }
 
 /// 对 `server` 执行 `zx-agent run --continue`，不带提示词。
@@ -737,7 +677,7 @@ fn run_continue(server: &MockServer, dir: &Path) -> Command {
 async fn continue_answers_again_after_a_failed_run_without_repeating_the_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![
-        Reply::Status(400, r#"{"error":{"message":"bad request"}}"#),
+        Reply::error(400, &[], r#"{"error":{"message":"bad request"}}"#),
         Reply::text("second try"),
         Reply::text("must not be requested"),
     ])
@@ -794,27 +734,6 @@ async fn continue_needs_an_existing_session_and_no_prompt() {
     }
     assert!(server.requests().is_empty());
     assert!(!dir.path().join("missing.jsonl").exists());
-}
-
-#[tokio::test]
-async fn filling_missing_reasoning_is_off_unless_asked_and_the_audit_records_the_choice() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = MockServer::start(vec![Reply::text("ok"), Reply::text("ok")]).await;
-    for (provider, session, filled) in [
-        ("", "off.jsonl", false),
-        ("fillMissingReasoning = true", "on.jsonl", true),
-    ] {
-        let output = run_with_home(&server, dir.path(), &home(dir.path(), "", provider), &GO)
-            .args(["--session", session])
-            .output()
-            .await
-            .unwrap();
-        let stderr = stderr(&output);
-        assert_eq!(output.status.code(), Some(0), "{session}: {stderr}");
-        let audit = std::fs::read_to_string(dir.path().join(session)).unwrap();
-        assert!(audit.contains(r#""version":3"#), "{audit}");
-        assert_eq!(audit.contains(r#""fillMissingReasoning":true"#), filled, "{audit}");
-    }
 }
 
 #[tokio::test]
@@ -1051,21 +970,14 @@ async fn fail_on_denied_keeps_exit_code_0_when_nothing_was_denied() {
 
 /// 一个追踪收集器：记录每个 OTLP/HTTP 请求，并回应为已接受。
 async fn collector() -> (String, Arc<Mutex<Vec<Request>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&received);
-    tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            if let Some(request) = read_request(&mut stream).await {
-                log.lock().unwrap().push(request);
-            }
-            let accepted = "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
-            stream.write_all(accepted.as_bytes()).await.ok();
-        }
-    });
-    (endpoint, received)
+    let address = serve(move |request| {
+        log.lock().unwrap().push(request);
+        response("200 OK", &[("content-type", "application/x-protobuf")], "")
+    })
+    .await;
+    (format!("http://{address}"), received)
 }
 
 fn contains(body: &[u8], text: &str) -> bool {
@@ -1313,10 +1225,6 @@ async fn a_closed_stderr_leaves_the_exit_code_to_the_outcome() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "the answer\n");
 }
-
-/// 一个透明像素的 PNG，base64 编码。
-const ONE_PIXEL_PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /// `dir/dot.png`，一个只有一个像素的 PNG。
 fn write_dot(dir: &Path) {

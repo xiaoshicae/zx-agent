@@ -2,6 +2,7 @@
 //!
 //! - `send_file`：把文件发到对话中
 //! - `mention_agent`：在线程里 @ 一个同伴，把工作交给它或问它
+//! - `test_support`（只在测试时编译）：各工具的测试共用的通道、对话与同伴
 
 mod mention_agent;
 mod send_file;
