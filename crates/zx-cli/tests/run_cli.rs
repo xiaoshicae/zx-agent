@@ -23,7 +23,7 @@ use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::program::{
     AgentHome, Home, agent_text, ended, ended_output, fake_model_config, write_agent_file, write_config,
 };
-use zx_testing::{WAIT, json_lines, stderr, stdout};
+use zx_testing::{ONE_PIXEL_PNG, WAIT, json_lines, stderr, stdout};
 
 use self::common::zx_agent_in;
 
@@ -1225,10 +1225,6 @@ async fn a_closed_stderr_leaves_the_exit_code_to_the_outcome() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(stdout(&output), "the answer\n");
 }
-
-/// 一个透明像素的 PNG，base64 编码。
-const ONE_PIXEL_PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /// `dir/dot.png`，一个只有一个像素的 PNG。
 fn write_dot(dir: &Path) {

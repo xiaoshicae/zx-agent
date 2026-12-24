@@ -91,4 +91,4 @@ ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im
 
 ---
 
-TESTS.md · v0.59 · 2026年12月
+TESTS.md · v0.60 · 2026年12月

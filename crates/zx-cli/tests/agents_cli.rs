@@ -184,7 +184,7 @@ async fn unattended_runs_keep_large_tool_results_inline_by_default() {
 }
 
 #[tokio::test]
-async fn unattended_runs_offer_the_tool_set_they_had_before_output_spilling() {
+async fn unattended_runs_offer_bash_and_read_file_by_default() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("done")]).await;
     let output = run(&server, dir.path(), &["go"]).await;

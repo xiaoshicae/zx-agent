@@ -652,7 +652,6 @@ fn run_command(server: &MockServer, dir: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// mock 服务器的请求 `index` 中携带的工具消息。
 #[tokio::test]
 async fn run_reports_a_recovered_call_and_does_not_run_the_command_again() {
     let dir = tempfile::tempdir().unwrap();

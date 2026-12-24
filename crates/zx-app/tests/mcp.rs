@@ -13,7 +13,7 @@ use zx_app::builtin::tools::truncate::MAX_BYTES;
 use zx_core::events::RunOutcome;
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_testing::fake_mcp::{Era, FakeMcp, Reply, SESSION, tool};
-use zx_testing::{config, driven, run_prompt, summarize, tool_context};
+use zx_testing::{ONE_PIXEL_PNG, config, driven, run_prompt, summarize, tool_context};
 
 const TOKEN: &str = "mcp-token-1234";
 
@@ -138,10 +138,6 @@ async fn a_call_sends_the_arguments_to_the_tool_and_returns_its_text() {
     assert_eq!(sent[0].params["arguments"], json!({"q": "up"}));
     assert_eq!(sent[0].protocol_version.as_deref(), Some("2026-07-28"));
 }
-
-/// 一个透明像素的 PNG，base64 编码。
-const ONE_PIXEL_PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 #[tokio::test]
 async fn results_are_rendered_as_text_for_the_model() {

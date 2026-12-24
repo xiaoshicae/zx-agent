@@ -4,9 +4,9 @@
 //!
 //! 以下模块的辅助在这里以测试使用的名字再导出。每个模块只使用列在它前面的模块，用到时在括号里写明：
 //! - `records`：测试写入的消息（[`tool_call_block`]、[`tool_call`]、[`tool_call_answer`]、
-//!   [`answer_reporting`]、[`note`]、[`custom_type`]、[`summary_json`]、[`summary_of_the_source`]）
-//!   以及读回的内容：[`summarize`]、[`request_ids`]、[`replayed_requests`]、[`json_lines`]、
-//!   [`read_lines`]
+//!   [`answer_reporting`]、[`note`]、[`custom_type`]、[`summary_json`]、[`summary_of_the_source`]），
+//!   附在消息里的图片（[`ONE_PIXEL_PNG`]），以及读回的内容：[`summarize`]、[`request_ids`]、
+//!   [`replayed_requests`]、[`json_lines`]、[`read_lines`]
 //! - `stand_ins`：真实部件的替身：[`EchoTool`]；[`NotifyingProvider`]，请求开始时发出通知；
 //!   [`EditingProvider`]，改写回答；以及 [`hook_context`] 与 [`tool_context`]，用于直接调用钩子或工具
 //! - `sessions`：测试的会话从哪里来（[`Start`]、[`Seed`]、[`seeded_session`]），
@@ -39,8 +39,7 @@
 //! `docs/TESTS.md`）；不用文件的会话存储 `MemoryStore`；
 //! 只有程序的测试才能有的东西（`crates/zx-cli/tests/common/`：编译出的 `zx-agent`，以及 `pty.rs`
 //! 中的伪终端）；运行聊天通道（`crates/zx-im/tests/common/im.rs`）；以及单元测试自己的
-//! `test_support` 模块：`zx-core` 的在 `transcript` 里，`zx-app` 的在 `builtin` 模块（FIFO）以及
-//! `builtin::jsonl` 与 `builtin::policy` 里。
+//! 辅助，在所属模块的 `test_support.rs` 里。
 
 use std::time::Duration;
 
@@ -75,8 +74,8 @@ pub async fn eventually(mut ready: impl FnMut() -> bool) -> bool {
 pub use self::program::signal;
 pub use self::program::{stderr, stdout};
 pub use self::records::{
-    answer_reporting, custom_type, json_lines, note, read_lines, replayed_requests, request_ids, summarize,
-    summary_json, summary_of_the_source, tool_call, tool_call_answer, tool_call_block,
+    ONE_PIXEL_PNG, answer_reporting, custom_type, json_lines, note, read_lines, replayed_requests, request_ids,
+    summarize, summary_json, summary_of_the_source, tool_call, tool_call_answer, tool_call_block,
 };
 pub use self::runner::{
     Approver, Driven, config, driven, driven_by, driven_in, fast_retry, run_approved, run_prompt, run_prompt_with,

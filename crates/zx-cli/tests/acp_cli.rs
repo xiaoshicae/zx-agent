@@ -16,7 +16,7 @@ use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::program::{
     Home, ended, ended_output, fake_model_config, session_dir, write_agent, write_config, write_session_file,
 };
-use zx_testing::{WAIT, stderr, summary_json};
+use zx_testing::{ONE_PIXEL_PNG, WAIT, stderr, summary_json};
 
 use self::common::zx_agent_in;
 
@@ -1378,10 +1378,6 @@ async fn closing_a_session_the_agent_does_not_hold_succeeds() {
     assert!(acp.inbox.is_empty(), "{:?}", acp.inbox);
     assert!(acp.finish().await.success());
 }
-
-/// 一个透明像素的 PNG，base64 编码。
-const ONE_PIXEL_PNG: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /// 测试设施的 provider 键，以及一个接受图片的模型。
 const SEEING: &str = "idleTimeoutSecs = 10\n[[models]]\nid = \"mock-model\"\ninput = [\"text\", \"image\"]";
