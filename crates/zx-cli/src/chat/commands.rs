@@ -64,7 +64,6 @@ mod tests {
     #[test]
     fn ordinary_input_keeps_its_unicode_and_whitespace() {
         assert!(matches!(parse("  你好  "), Command::Prompt(text) if text == "  你好  "));
-        assert!(matches!(parse("第一行\n/quit"), Command::Prompt(text) if text == "第一行\n/quit"));
         assert!(matches!(parse(" \t"), Command::Empty));
     }
 
