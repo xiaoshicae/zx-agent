@@ -5,14 +5,13 @@ mod common;
 
 use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use zx_ai::Message;
 use zx_testing::mock_server::{MockServer, Reply};
-use zx_testing::program::{Home, agent_text, ended_output, fake_model_config, write_agent_file, write_config};
+use zx_testing::program::{Home, agent_text, ended_output, fake_model_config, output, write_agent_file, write_config};
 use zx_testing::{json_lines, stderr, stdout};
 
 use self::common::zx_agent_in;
@@ -36,10 +35,7 @@ fn command(server: &MockServer, dir: &Path, subcommand: &str, args: &[&str]) -> 
 }
 
 async fn run(server: &MockServer, dir: &Path, args: &[&str]) -> Output {
-    tokio::time::timeout(Duration::from_secs(10), command(server, dir, "run", args).output())
-        .await
-        .unwrap()
-        .unwrap()
+    output(command(server, dir, "run", args)).await
 }
 
 fn system(server: &MockServer, index: usize) -> String {

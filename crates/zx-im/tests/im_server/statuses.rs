@@ -44,7 +44,7 @@ async fn the_status_posted_as_a_run_goes_on_after_an_answer_is_kept_in_its_turn(
     h.say("m1", None, "write it").await;
     let first = h.posted(&thread("m1"), text(&h.replies.working)).await;
     assert_eq!(h.next().await, Sent::Kept(first.clone()));
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     h.say("m2", Some("m1"), "and one more thing").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();

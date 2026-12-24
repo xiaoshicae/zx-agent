@@ -11,7 +11,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -24,7 +23,7 @@ use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::program::{
     AgentHome, Home, agent_text, ended, ended_output, fake_model_config, write_agent_file, write_config,
 };
-use zx_testing::{json_lines, stderr, stdout};
+use zx_testing::{WAIT, json_lines, stderr, stdout};
 
 use self::common::zx_agent_in;
 
@@ -535,10 +534,7 @@ async fn an_answer_written_to_a_terminal_cannot_drive_it() {
     });
     let status = ended(&mut child).await;
     assert_eq!(status.code(), Some(0));
-    let seen = tokio::time::timeout(Duration::from_secs(10), reader)
-        .await
-        .unwrap()
-        .unwrap();
+    let seen = tokio::time::timeout(WAIT, reader).await.unwrap().unwrap();
     let text = String::from_utf8_lossy(&seen);
     assert!(!text.contains('\u{1b}'), "{text:?}");
     assert!(text.contains("before\\u{1b}]0;CANARY\\u{7}after"), "{text:?}");

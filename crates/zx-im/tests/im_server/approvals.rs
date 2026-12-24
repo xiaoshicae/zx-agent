@@ -37,7 +37,7 @@ async fn an_answer_after_a_card_that_the_run_goes_on_from_is_posted_below_the_ca
     let (id, card) = h.card(&thread("m1")).await;
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
     h.closed(&card, id, Some(APPROVER), ApprovalResult::AllowOnce).await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     h.say("m2", Some("m1"), "and one more thing").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();

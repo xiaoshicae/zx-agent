@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -22,7 +21,7 @@ use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, Tool, ToolContext, ToolOutput};
 use zx_core::{AgentConfig, RunContext};
 use zx_testing::{
-    Driven, EchoTool, config, driven, run_prompt, run_prompt_with, summarize, take_queued_inputs, tool_call_block,
+    Driven, EchoTool, WAIT, config, driven, run_prompt, run_prompt_with, summarize, take_queued_inputs, tool_call_block,
 };
 
 fn provider(steps: impl IntoIterator<Item = FauxStep>) -> Arc<FauxProvider> {
@@ -258,7 +257,7 @@ async fn parallel_calls_run_at_the_same_time_and_their_results_keep_call_order()
     let mut context = Vec::new();
 
     // 如果依次运行，第一个调用会永远等待第二个。
-    let (result, _) = tokio::time::timeout(Duration::from_secs(10), run_prompt(config, &mut context, "go"))
+    let (result, _) = tokio::time::timeout(WAIT, run_prompt(config, &mut context, "go"))
         .await
         .expect("the calls run at the same time");
 
@@ -356,7 +355,7 @@ async fn cancellation_interrupts_a_waiting_policy() {
     }
     runner.cancel();
 
-    let result = tokio::time::timeout(Duration::from_secs(1), running)
+    let result = tokio::time::timeout(WAIT, running)
         .await
         .expect("cancellation must interrupt the policy");
     assert_eq!(result.outcome, RunOutcome::Cancelled);

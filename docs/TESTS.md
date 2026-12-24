@@ -79,7 +79,7 @@ Postgres 存储的单元测试（`crates/zx-im/src/postgres/` 各模块，含主
 ```bash
 docker run --detach --name zx-im-postgres --publish 127.0.0.1:5432:5432 \
   --env POSTGRES_USER=zx --env POSTGRES_DB=zx --env POSTGRES_HOST_AUTH_METHOD=trust postgres:16
-ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im postgres
+ZX_TEST_POSTGRES_URL=postgres://zx@127.0.0.1:5432/zx cargo test -p zx-im
 ```
 
 | 文件 | 内容 |

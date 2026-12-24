@@ -191,7 +191,7 @@ async fn a_message_whose_images_are_fetched_when_the_server_stops_waits_for_the_
         .send(with_images(said, vec![attached("k1", "shot.png")]))
         .await
         .unwrap();
-    gate.entered.notified().await;
+    gate.reached().await;
     h.cancel.cancel();
     gate.release.cancel();
     let backlog = h.backlog.clone();

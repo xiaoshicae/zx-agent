@@ -84,7 +84,7 @@ async fn compacting(gate: &Arc<Gate>, more: Vec<FauxStep>) -> (Harness, MessageR
     }
     h.say_directly("d3", "/compact").await;
     let status = h.posted(&direct(), working).await;
-    gate.entered.notified().await;
+    gate.reached().await;
     (h, status)
 }
 
@@ -220,7 +220,7 @@ async fn the_stop_does_not_wait_for_the_session_new_is_making() {
     let backlog = h.backlog.clone();
     // 新会话的设置在关口处等待，关口一直不开。
     h.say_as(ASKER, "m1", "slow-thread", Addressee::Bot, "/new").await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     tokio::time::timeout(WAIT, h.stop()).await.unwrap().unwrap();
     // 什么都没建：命令等下次启动。
     assert_eq!(pending(&backlog).await, ["m1"]);
@@ -389,7 +389,7 @@ async fn a_question_after_new_waits_for_the_next_start_when_the_server_stops() {
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
     // 新会话已建好，worker 正在说明这一点：这时停机。
-    gate.entered.notified().await;
+    gate.reached().await;
     h.cancel.cancel();
     gate.release.cancel();
     let (backlog, working) = (h.backlog.clone(), h.replies.working.clone());

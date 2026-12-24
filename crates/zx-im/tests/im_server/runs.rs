@@ -81,7 +81,7 @@ async fn an_answer_the_run_goes_on_from_is_posted_before_the_next_one() {
     });
     h.say("m1", None, "write it").await;
     let first = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     // 在模型完成回答之后插入：运行会接着把这条也回答了。
     h.say("m2", Some("m1"), "and one more thing").await;
     h.acknowledged(&thread("m1"), "m2").await;
@@ -107,7 +107,7 @@ async fn a_slow_session_setup_does_not_block_another_conversations_messages() {
         ..answering(vec![FauxStep::text("hi")])
     });
     h.say_as(ASKER, "m2", "slow-thread", Addressee::Bot, "please").await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     h.say_directly("d1", "hello").await;
     // 线程的会话设置仍被挡住时，私聊得到回答。限制这次等待的只有测试框架的失败上限 WAIT；
     // 不需要对调度速度做任何假设。
@@ -187,7 +187,7 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
     // 名额空出后，设置会话并记下说过的话。
     h.say_directly("d2", "/cancel").await;
     h.updated(&running, text(&replies.cancelled)).await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     gate.release.cancel();
     while h.event().await != released {}
     let id = h.sessions.of(&key("slow-thread")).await.unwrap().remove(0);
@@ -258,7 +258,7 @@ async fn talk_refused_for_capacity_gets_no_reply_and_a_request_does() {
     let overloaded: Post = text(&h.replies.overloaded);
     h.say_as(ASKER, "m1", "slow-thread", Addressee::Bot, "first").await;
     // 设置会话期间，第一条消息仍占着它的预算份额。
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     h.say_as(OTHER, "m2", "slow-thread", Addressee::Nobody, "among people")
         .await;
     h.say_as(ASKER, "m3", "slow-thread", Addressee::Bot, "second").await;

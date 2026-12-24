@@ -18,11 +18,11 @@ use zx_core::events::{EventKind, RunOutcome};
 use zx_core::transcript::TranscriptHeader;
 use zx_testing::http::response;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
-use zx_testing::{Seed, Start, config, driven, driven_in, fast_retry, request_ids};
+use zx_testing::{Seed, Start, WAIT, config, driven, driven_in, fast_retry, request_ids};
 
 /// 一个 runner，其 provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
-fn setup(server: &MockServer, idle_timeout: Duration) -> AgentConfig {
-    setup_with_http(server, |http| http.idle_timeout = idle_timeout)
+fn setup(server: &MockServer) -> AgentConfig {
+    setup_with_http(server, |http| http.idle_timeout = WAIT)
 }
 
 /// 连接设置经 `change` 改过的 [`setup_with_provider`]。
@@ -86,7 +86,7 @@ async fn a_redirect_to_another_origin_is_not_followed() {
     let elsewhere = MockServer::start(vec![Reply::text("followed")]).await;
     let location = format!("{}/chat/completions", elsewhere.base_url);
     let server = MockServer::start(vec![Reply::error(307, &[("location", &location)], "")]).await;
-    let runner = driven(setup(&server, Duration::from_secs(10))).await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -108,7 +108,7 @@ async fn http_status_prevents_retries_from_diagnostic_words() {
     .await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -136,7 +136,7 @@ async fn quota_errors_are_not_retried() {
     .await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -164,7 +164,7 @@ async fn numeric_retry_after_is_used_by_the_runner() {
     .await;
     let agent = AgentConfig {
         retry: RetryPolicy::default(),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     };
     let runner = driven(agent).await;
     let runner = runner.cancelling_at(|event| matches!(event, EventKind::RetryScheduled { .. }));
@@ -198,7 +198,7 @@ async fn a_retry_after_longer_than_a_retry_waits_ends_the_run_without_retrying()
     .await;
     let runner = driven(AgentConfig {
         retry: RetryPolicy::default(),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -225,7 +225,7 @@ async fn an_http_error_shows_the_servers_message() {
     let server = MockServer::start(vec![Reply::error(429, &[], &body.to_string())]).await;
     let runner = driven(AgentConfig {
         retry: fast_retry(0),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -239,7 +239,7 @@ async fn an_http_error_shows_the_servers_message() {
 #[tokio::test]
 async fn large_http_errors_keep_bounded_diagnostics() {
     let server = MockServer::start(vec![Reply::error(400, &[], &"x".repeat(128 * 1024))]).await;
-    let runner = driven(setup(&server, Duration::from_secs(10))).await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -255,7 +255,7 @@ async fn invalid_stream_json_is_a_non_retryable_protocol_error() {
     let server = MockServer::start(vec![Reply::Raw(response.into())]).await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -277,7 +277,7 @@ async fn a_stream_that_ends_without_a_finish_reason_broke_off_and_is_tried_again
     let server = MockServer::start(vec![cut_off, Reply::text("whole")]).await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -301,7 +301,7 @@ async fn a_stream_cut_off_inside_a_line_broke_off_and_is_tried_again() {
     let server = MockServer::start(vec![Reply::Raw(cut_off.into()), Reply::text("whole")]).await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -323,7 +323,7 @@ async fn an_unknown_finish_reason_is_a_provider_error_not_a_completed_answer() {
     .await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -348,7 +348,7 @@ async fn an_error_inside_the_stream_fails_the_request_and_keeps_the_text_receive
         json!({"error": {"message": "overloaded", "code": "server_overloaded"}}),
     ])])
     .await;
-    let runner = driven(setup(&server, Duration::from_secs(10))).await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -378,7 +378,7 @@ async fn an_error_object_under_a_success_status_is_reported() {
     .await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -399,7 +399,7 @@ async fn a_whole_answer_instead_of_a_stream_is_named_in_the_error() {
     .await;
     let runner = driven(AgentConfig {
         retry: fast_retry(3),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -428,7 +428,7 @@ async fn tool_call_round_trip_over_http() {
         ]),
     ])
     .await;
-    let runner = driven(setup(&server, Duration::from_secs(10))).await;
+    let runner = driven(setup(&server)).await;
 
     let report = runner.run("check").await;
 
@@ -471,7 +471,7 @@ async fn http_errors_are_retried_then_reported() {
     .await;
     let runner = driven(AgentConfig {
         retry: fast_retry(1),
-        ..setup(&server, Duration::from_secs(10))
+        ..setup(&server)
     })
     .await;
 
@@ -487,7 +487,10 @@ async fn http_errors_are_retried_then_reported() {
 async fn a_stalled_stream_fails_after_the_idle_timeout() {
     let first_chunk = json!({"choices":[{"index":0,"delta":{"content":"Start"}}]});
     let server = MockServer::start(vec![Reply::Stall(vec![first_chunk])]).await;
-    let runner = driven(setup(&server, Duration::from_secs(1))).await;
+    let runner = driven(setup_with_http(&server, |http| {
+        http.idle_timeout = Duration::from_secs(1);
+    }))
+    .await;
 
     let report = runner.run("check").await;
 
@@ -500,7 +503,7 @@ async fn a_stalled_stream_fails_after_the_idle_timeout() {
 async fn cancelling_mid_stream_keeps_the_text_received_so_far() {
     let server = MockServer::start(vec![Reply::Stall(vec![text_chunk("partial")])]).await;
     // 在第一个流式增量时取消，这样不依赖时序就能在流中途取消响应。
-    let runner = driven(setup(&server, Duration::from_secs(10))).await;
+    let runner = driven(setup(&server)).await;
     let runner = runner.cancelling_at(|event| matches!(event, EventKind::MessageUpdate { .. }));
 
     let report = runner.run("check").await;
@@ -553,7 +556,7 @@ async fn an_overflow_error_code_makes_the_runner_compact_and_continue() {
     let runner = driven_in(
         AgentConfig {
             compaction,
-            ..setup(&server, Duration::from_secs(10))
+            ..setup(&server)
         },
         session,
     )

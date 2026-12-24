@@ -7,16 +7,15 @@ mod pty;
 
 use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdout, Command};
 use zx_ai::{Message, UserMessage};
 use zx_core::compaction::DEFAULT_MAX_SUMMARY_TOKENS;
 use zx_testing::mock_server::{MockServer, Reply, text_chunk};
 use zx_testing::program::{self, Home, ended, ended_output, retrying_fake_model_config, write_agent, write_config};
-use zx_testing::{json_lines, signal, stderr, stdout, summary_json, tool_call_answer};
+use zx_testing::{WAIT, json_lines, signal, stderr, stdout, summary_json, tool_call_answer};
 
 use self::common::zx_agent_in;
 
@@ -1004,7 +1003,7 @@ async fn chat_filters_the_known_api_key_before_tool_results_reach_audit_and_mode
 }
 
 async fn read_event_until(lines: &mut Lines<BufReader<ChildStdout>>, predicate: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             let line = lines.next_line().await.unwrap().expect("event stream ended early");
             let event: Value = serde_json::from_str(&line).unwrap();
@@ -1018,7 +1017,7 @@ async fn read_event_until(lines: &mut Lines<BufReader<ChildStdout>>, predicate: 
 }
 
 async fn read_error_until(lines: &mut Lines<BufReader<tokio::process::ChildStderr>>, needle: &str) {
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             let line = lines.next_line().await.unwrap().expect("stderr ended early");
             if line.contains(needle) {
@@ -1030,13 +1029,13 @@ async fn read_error_until(lines: &mut Lines<BufReader<tokio::process::ChildStder
     .unwrap();
 }
 
-/// 读终端直到看到 `needle`，读到的内容都保存在 `seen` 中。
-async fn read_terminal_until(terminal: &mut tokio::fs::File, seen: &mut Vec<u8>, needle: &str) {
-    tokio::time::timeout(Duration::from_secs(8), async {
+/// 读终端或程序的输出直到看到 `needle`，读到的内容都保存在 `seen` 中。
+async fn read_until(from: &mut (impl AsyncRead + Unpin), seen: &mut Vec<u8>, needle: &str) {
+    tokio::time::timeout(WAIT, async {
         let mut chunk = [0; 4096];
         while !String::from_utf8_lossy(seen).contains(needle) {
-            let n = terminal.read(&mut chunk).await.unwrap();
-            assert!(n > 0, "terminal closed before {needle:?}");
+            let n = from.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "closed before {needle:?}");
             seen.extend_from_slice(&chunk[..n]);
         }
     })
@@ -1081,16 +1080,7 @@ async fn a_cancelled_task_is_reported_once_without_a_model_error_line() {
     let mut stdout = child.stdout.take().unwrap();
     stdin.write_all(b"first\n").await.unwrap();
     let mut seen = Vec::new();
-    tokio::time::timeout(Duration::from_secs(8), async {
-        let mut chunk = [0; 256];
-        while !String::from_utf8_lossy(&seen).contains("partial") {
-            let n = stdout.read(&mut chunk).await.unwrap();
-            assert!(n > 0, "stdout ended early");
-            seen.extend_from_slice(&chunk[..n]);
-        }
-    })
-    .await
-    .unwrap();
+    read_until(&mut stdout, &mut seen, "partial").await;
     signal(&child, "-INT").await;
     stdin.write_all(b"/quit\n").await.unwrap();
     drop(stdin);
@@ -1119,10 +1109,10 @@ async fn a_terminal_separates_answers_with_blank_lines() {
     drop(command);
     let mut seen = Vec::new();
     // 像人一样在提示符之后输入，这样回显出现在它下方。
-    read_terminal_until(&mut terminal, &mut seen, "zx> ").await;
+    read_until(&mut terminal, &mut seen, "zx> ").await;
     terminal.write_all(b"go\n").await.unwrap();
     terminal.flush().await.unwrap();
-    read_terminal_until(&mut terminal, &mut seen, "[turn]").await;
+    read_until(&mut terminal, &mut seen, "[turn]").await;
     let output = String::from_utf8_lossy(&seen).replace('\r', "");
     assert!(output.contains("zx> go\n\nanswer\n\n[turn] 1 request"), "{output:?}");
     assert!(!output.contains("\x1b["), "{output:?}");

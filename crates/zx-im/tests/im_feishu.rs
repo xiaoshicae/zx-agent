@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, FeishuChannel, FeishuConfig,
@@ -16,7 +15,7 @@ use zx_im::{
 use zx_testing::WAIT;
 use zx_testing::fake_feishu::{Answer, FakeFeishu, TestFrame};
 
-use self::common::im::{FullBacklog, at, earlier, printed, run_channel, run_channel_with};
+use self::common::im::{FullBacklog, Reports, at, earlier, printed, run_channel, run_channel_with};
 
 fn config(fake: &FakeFeishu) -> FeishuConfig {
     let mut config = FeishuConfig::new("cli_test".into(), "secret-test".into(), printed());
@@ -30,13 +29,11 @@ fn channel(fake: &FakeFeishu) -> Arc<FeishuChannel> {
     Arc::new(FeishuChannel::new(config(fake)).unwrap())
 }
 
-/// 把报告的每个错误都作为文本转交的通道。
-fn reporting_channel(fake: &FakeFeishu) -> (Arc<FeishuChannel>, mpsc::UnboundedReceiver<String>) {
-    let (reported, reports) = mpsc::unbounded_channel();
+/// 通道，以及它报告的错误。
+fn reporting_channel(fake: &FakeFeishu) -> (Arc<FeishuChannel>, Reports) {
+    let (on_error, reports) = Reports::new();
     let mut config = config(fake);
-    config.on_error = Arc::new(move |error: &ImError| {
-        reported.send(error.to_string()).ok();
-    });
+    config.on_error = on_error;
     (Arc::new(FeishuChannel::new(config).unwrap()), reports)
 }
 
@@ -95,7 +92,7 @@ fn content(call_body: &Value) -> Value {
 #[tokio::test]
 async fn the_channel_connects_with_the_app_credentials_and_pings_at_once() {
     let mut fake = FakeFeishu::start(120).await;
-    let _running = run_channel(channel(&fake), WAIT);
+    let _running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let ping = socket.receive().await;
     assert_eq!((ping.method, ping.service, ping.header("type")), (0, 33, Some("ping")));
@@ -110,7 +107,7 @@ async fn the_channel_connects_with_the_app_credentials_and_pings_at_once() {
 #[tokio::test]
 async fn a_group_mention_is_acknowledged_and_passed_on_without_the_bot() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let event = TestFrame::event(
         "f1",
@@ -143,7 +140,7 @@ async fn a_group_mention_is_acknowledged_and_passed_on_without_the_bot() {
 #[tokio::test]
 async fn a_reply_names_the_root_of_its_thread() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let event = text_message(
         "om_2",
@@ -163,7 +160,7 @@ async fn a_reply_names_the_root_of_its_thread() {
 #[tokio::test]
 async fn only_what_people_address_to_the_bot_is_passed_on() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let unmentioned = text_message("om_1", "oc_1", "group", None, "chatter", &json!([]));
     let mut from_bot = text_message("om_2", "oc_d", "p2p", None, "echo", &json!([]));
@@ -183,7 +180,7 @@ async fn only_what_people_address_to_the_bot_is_passed_on() {
 #[tokio::test]
 async fn replies_in_a_topic_are_passed_on_with_whom_they_mention() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let person = json!([{"key": "@_user_1", "mentioned_type": "user", "name": "Li", "id": {"open_id": "ou_li"}}]);
     let root = Some("om_root");
@@ -212,7 +209,7 @@ async fn replies_in_a_topic_are_passed_on_with_whom_they_mention() {
 #[tokio::test]
 async fn a_redelivered_message_is_passed_on_once() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let once = text_message("om_1", "oc_d", "p2p", None, "once", &json!([]));
     let next = text_message("om_2", "oc_d", "p2p", None, "next", &json!([]));
@@ -228,7 +225,7 @@ async fn a_redelivered_message_is_passed_on_once() {
 async fn a_message_that_cannot_be_kept_is_reported_and_left_unacknowledged() {
     let mut fake = FakeFeishu::start(120).await;
     let (channel, mut reports) = reporting_channel(&fake);
-    let mut running = run_channel_with(channel, Arc::new(FullBacklog), WAIT);
+    let mut running = run_channel_with(channel, Arc::new(FullBacklog));
     let mut socket = fake.socket().await;
     let kept = text_message("om_1", "oc_d", "p2p", None, "keep me", &json!([]));
     socket.send(&TestFrame::event("f1", 1, 0, &received(&kept))).await;
@@ -236,7 +233,7 @@ async fn a_message_that_cannot_be_kept_is_reported_and_left_unacknowledged() {
     let other = payload("im.chat.updated_v1", &json!({}));
     socket.send(&TestFrame::event("f2", 1, 0, &other)).await;
     assert_eq!(socket.receive_data().await.header("message_id"), Some("f2"));
-    let report = reports.recv().await.unwrap();
+    let report = reports.next().await;
     assert!(
         report.contains("cannot keep message om_1: no space left on device"),
         "{report}"
@@ -247,7 +244,7 @@ async fn a_message_that_cannot_be_kept_is_reported_and_left_unacknowledged() {
 #[tokio::test]
 async fn a_fragmented_event_is_joined_and_acknowledged_once() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let whole = received(&text_message("om_1", "oc_d", "p2p", None, "joined", &json!([])));
     let (first, second) = whole.split_at(whole.len() / 2);
@@ -265,7 +262,7 @@ async fn a_fragmented_event_is_joined_and_acknowledged_once() {
 #[tokio::test]
 async fn a_card_click_becomes_a_decision_in_its_thread() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let click = json!({
         "operator": {"open_id": "ou_u2"},
@@ -290,7 +287,7 @@ async fn a_card_click_becomes_a_decision_in_its_thread() {
 #[tokio::test]
 async fn a_pong_can_shorten_the_ping_interval() {
     let mut fake = FakeFeishu::start(120).await;
-    let _running = run_channel(channel(&fake), WAIT);
+    let _running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     assert_eq!(socket.receive().await.header("type"), Some("ping"));
     let pong = TestFrame {
@@ -308,7 +305,7 @@ async fn a_pong_can_shorten_the_ping_interval() {
 async fn a_refused_endpoint_stops_the_channel_with_a_configuration_error() {
     let fake = FakeFeishu::start(120).await;
     fake.script("endpoint", vec![Answer::Code(19001)]);
-    let running = run_channel(channel(&fake), WAIT);
+    let running = run_channel(channel(&fake));
     match running.ended().await {
         ImError::Config(error) => assert!(error.contains("19001"), "{error}"),
         other @ ImError::Transport(_) => panic!("expected a configuration error, got {other:?}"),
@@ -348,7 +345,7 @@ fn a_channel_is_not_made_with_an_address_that_calls_cannot_go_to() {
 #[tokio::test]
 async fn a_dropped_connection_is_opened_again() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     fake.socket().await.close().await;
     let mut second = fake.socket().await;
     let event = text_message("om_1", "oc_d", "p2p", None, "back", &json!([]));
@@ -362,10 +359,10 @@ async fn a_silent_connection_is_reported_and_opened_again() {
     // 每秒 ping 一次：静默三秒即结束连接。
     let mut fake = FakeFeishu::start(1).await;
     let (channel, mut reports) = reporting_channel(&fake);
-    let _running = run_channel(channel, WAIT);
+    let _running = run_channel(channel);
     // 什么都不回，连 ping 也不回。
     let first = fake.socket().await;
-    let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
+    let report = reports.next().await;
     assert!(report.contains("silent"), "{report}");
     let second = fake.socket().await;
     assert_eq!(fake.calls("endpoint").len(), 2);
@@ -376,10 +373,10 @@ async fn a_silent_connection_is_reported_and_opened_again() {
 async fn a_lost_connection_is_reported_and_opened_again() {
     let mut fake = FakeFeishu::start(120).await;
     let (channel, mut reports) = reporting_channel(&fake);
-    let _running = run_channel(channel, WAIT);
+    let _running = run_channel(channel);
     // 没有发关闭帧就断开了。
     drop(fake.socket().await);
-    let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
+    let report = reports.next().await;
     assert!(report.contains("lost"), "{report}");
     let second = fake.socket().await;
     assert_eq!(fake.calls("endpoint").len(), 2);
@@ -434,7 +431,7 @@ async fn text_without_a_thread_starts_a_message_and_the_token_is_reused() {
 async fn replies_in_a_direct_chat_stay_out_of_topics() {
     let mut fake = FakeFeishu::start(120).await;
     let channel = channel(&fake);
-    let mut running = run_channel(Arc::clone(&channel), WAIT);
+    let mut running = run_channel(Arc::clone(&channel));
     let mut socket = fake.socket().await;
     let event = text_message("om_d1", "oc_d", "p2p", None, "hi", &json!([]));
     socket.send(&TestFrame::event("f1", 1, 0, &received(&event))).await;
@@ -608,8 +605,8 @@ async fn a_busy_endpoint_is_reported_and_retried() {
     let mut fake = FakeFeishu::start(120).await;
     fake.script("endpoint", vec![Answer::Code(1)]);
     let (channel, mut reports) = reporting_channel(&fake);
-    let _running = run_channel(channel, WAIT);
-    let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
+    let _running = run_channel(channel);
+    let report = reports.next().await;
     assert!(report.contains("code 1"), "{report}");
     // 下一次尝试连上了。
     fake.socket().await;
@@ -619,11 +616,11 @@ async fn a_busy_endpoint_is_reported_and_retried() {
 async fn a_frame_that_cannot_be_decoded_is_reported_and_the_connection_goes_on() {
     let mut fake = FakeFeishu::start(120).await;
     let (channel, mut reports) = reporting_channel(&fake);
-    let mut running = run_channel(channel, WAIT);
+    let mut running = run_channel(channel);
     let mut socket = fake.socket().await;
     // wire type 3，帧编解码器不读这种类型。
     socket.send_bytes(vec![0x0b]).await;
-    let report = tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap();
+    let report = reports.next().await;
     assert!(report.contains("malformed frame"), "{report}");
     let event = text_message("om_1", "oc_d", "p2p", None, "still here", &json!([]));
     socket.send(&TestFrame::event("f1", 1, 0, &received(&event))).await;
@@ -633,7 +630,7 @@ async fn a_frame_that_cannot_be_decoded_is_reported_and_the_connection_goes_on()
 #[tokio::test]
 async fn stopping_closes_the_connection() {
     let mut fake = FakeFeishu::start(120).await;
-    let running = run_channel(channel(&fake), WAIT);
+    let running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     running.stop().await;
     assert!(socket.closed_by_client().await);
@@ -658,7 +655,7 @@ fn image(key: &str) -> ImageRef {
 #[tokio::test]
 async fn an_image_and_rich_text_are_passed_on_with_their_images() {
     let mut fake = FakeFeishu::start(120).await;
-    let mut running = run_channel(channel(&fake), WAIT);
+    let mut running = run_channel(channel(&fake));
     let mut socket = fake.socket().await;
     let picture = direct_of_kind("om_1", "image", &json!({"image_key": "img_1"}));
     let rich = direct_of_kind(
@@ -943,7 +940,7 @@ async fn without_the_bots_open_id_no_message_read_is_taken_as_meant_for_it() {
     let (channel, mut reports) = reporting_channel(&fake);
     let read = channel.history(&group_mention("om_0"), 50).await.unwrap();
     assert_eq!(read, [earlier("om_1", "ou_u1", "@zx done?", Addressee::Others)]);
-    let report = reports.try_recv().unwrap();
+    let report = reports.next().await;
     assert!(
         report.contains("/open-apis/bot/v3/info") && report.contains("99991663"),
         "{report}"

@@ -118,7 +118,7 @@ async fn a_message_received_as_the_server_stops_stays_in_the_backlog() {
     });
     h.say("m1", None, "hello").await;
     // 平台再也收不到确认：停机不等它。
-    gate.entered.notified().await;
+    gate.reached().await;
     let sessions = Arc::clone(&h.sessions);
     let backlog = h.backlog.clone();
     let (sent, events) = h.stop_and_take().await;
@@ -404,7 +404,7 @@ async fn a_stop_while_the_status_is_posted_cancels_the_run_and_leaves_nothing_pe
         ..Setup::default()
     });
     h.say("m1", None, "which branch?").await;
-    gate.entered.notified().await;
+    gate.reached().await;
     h.cancel.cancel();
     gate.release.cancel();
     let (backlog, stopped) = (h.backlog.clone(), h.replies.stopped.clone());

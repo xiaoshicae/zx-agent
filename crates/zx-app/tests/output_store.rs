@@ -16,7 +16,7 @@ use zx_core::events::RunOutcome;
 use zx_core::hooks::Hook;
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::{Session, SessionOptions};
-use zx_testing::{Start, config, driven_in, header_in, tool_call, tool_context};
+use zx_testing::{Start, WAIT, config, driven_in, header_in, tool_call, tool_context};
 
 /// 这些测试的存储在给定目录下保存结果的位置。
 const OUTPUTS: &str = "store/outputs";
@@ -277,7 +277,7 @@ fn a_result_not_stored_in_time_stays_inline() {
         let (hook, _) = SpillOutputs::with_reader(store, Vec::new());
 
         let output = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
+            WAIT,
             hook.after_tool(
                 &tool_call("bash"),
                 ToolOutput::ok("x".repeat(500)),

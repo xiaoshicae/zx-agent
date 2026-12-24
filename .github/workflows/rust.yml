@@ -121,7 +121,7 @@ jobs:
       # Without ZX_TEST_POSTGRES_URL, the steps above skip the tests of zx-im's Postgres
       # stores. The database lives as long as the runner and listens on loopback only, so it
       # asks for no password.
-      - name: Run the Postgres tests of zx-im
+      - name: Test zx-im against Postgres
         if: runner.os == 'Linux'
         env:
           ZX_TEST_POSTGRES_URL: postgres://zx@127.0.0.1:5432/zx
@@ -133,7 +133,7 @@ jobs:
             docker exec postgres pg_isready --username zx --dbname zx && break
             sleep 1
           done
-          cargo +stable test --locked -p zx-im postgres
+          cargo +stable test --locked -p zx-im
 
   msrv:
     name: Rust 1.88

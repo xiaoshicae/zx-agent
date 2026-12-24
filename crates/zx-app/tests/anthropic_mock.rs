@@ -2,7 +2,6 @@
 //! thinking、工具结果、API 要求的去掉 thinking 后重试，以及失败如何归类。不需要网络或 API key。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use zx_ai::anthropic::{AnthropicConfig, AnthropicMessages, ApiKeyHeader, DEFAULT_API_VERSION};
@@ -11,7 +10,7 @@ use zx_app::builtin::tools::BashTool;
 use zx_core::AgentConfig;
 use zx_core::events::RunOutcome;
 use zx_testing::mock_server::{MockServer, Reply};
-use zx_testing::{config, driven, fast_retry};
+use zx_testing::{WAIT, config, driven, fast_retry};
 
 /// 用 key `test-key` 与 `server` 通信的 provider 的设置。
 fn settings(server: &MockServer) -> AnthropicConfig {
@@ -20,7 +19,7 @@ fn settings(server: &MockServer) -> AnthropicConfig {
     settings.http.base_url = server.base_url.trim_end_matches("/v1").to_string();
     settings.http.api_key = "test-key".into();
     settings.http.proxy = Proxy::Direct;
-    settings.http.idle_timeout = Duration::from_secs(10);
+    settings.http.idle_timeout = WAIT;
     settings
 }
 

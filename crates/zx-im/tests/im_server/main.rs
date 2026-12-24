@@ -381,6 +381,13 @@ impl Gate {
         self.armed.store(true, Ordering::SeqCst);
     }
 
+    /// 等到有什么被挡在这里；没有按时到来时测试失败。
+    async fn reached(&self) {
+        tokio::time::timeout(WAIT, self.entered.notified())
+            .await
+            .expect("nothing came to the gate in time");
+    }
+
     /// 已启用时在这里等，直到放行。
     async fn pass(&self) {
         if self.armed.load(Ordering::SeqCst) {

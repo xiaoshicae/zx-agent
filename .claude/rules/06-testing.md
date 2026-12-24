@@ -13,7 +13,7 @@ paths:
 - **一个测试只验证一种行为**，测试名说清楚是什么行为（`retries_transient_errors_without_repeating_the_prompt`）。
 - **修 bug 先写回归测试**，并确认它在修复前失败。
 - **新功能至少覆盖**：成功路径、每一类失败、取消与超时、边界（空输入、刚好截断、多字节字符被切开）。
-- **确定、隔离、快速。** 不访问网络（付费 e2e 除外）；不依赖执行顺序和全局状态；不用 `std::env::set_var`；文件只写到 `tempfile::tempdir()`；不用 `sleep` 等结果，而是等待对应的事件或请求。
+- **确定、隔离、快速。** 不访问网络（付费 e2e 除外）；不依赖执行顺序和全局状态；不用 `std::env::set_var`；文件只写到 `tempfile::tempdir()`；不用 `sleep` 等结果，而是等待对应的事件或请求，最多等 `zx_testing::WAIT`；没有事件可等时（文件、子进程、容器）用 `zx_testing::eventually`；要靠“过了一会儿还没发生”判断时暂停时钟（`#[tokio::test(start_paused = true)]`）。
 - **放在哪里**：单元测试在被测的模块里（规则 08）。集成测试放在被测的 crate 里：只用库的放在那个库的 crate，用到几个库时放在最上层的那个（如 `crates/zx-app/tests/otel.rs`）；运行程序的放在那个程序的 crate（`zx-agent` 在 `crates/zx-cli/tests/`，`zx-im` 在 `crates/zx-im/tests/`）。付费测试只在 `crates/zx-app/tests/real_api.rs`。几个 crate 共用的设施放进 `zx-testing`，只有一个 crate 用的留在它的 `tests/common`，不复制粘贴。`zx-testing` 只能经 feature（如 `jsonl`）依赖上层的库，下层 crate 的测试不打开它；内核的测试用内存存储（`Seed::in_memory`、`StoredSession`），会话文件的行为在 `zx-app` 里测。新文件在 `docs/TESTS.md` 登记一行。
 
 ## 约定

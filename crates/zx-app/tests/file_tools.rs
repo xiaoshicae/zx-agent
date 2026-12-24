@@ -5,7 +5,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use zx_app::builtin::tools::{EditFileTool, FileMutationQueue, WriteFileTool, exe
 use zx_core::SessionOptions;
 use zx_core::events::{RunOutcome, RunReport};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
-use zx_testing::{Start, config, driven_in, tool_context};
+use zx_testing::{Start, WAIT, config, driven_in, eventually, tool_context};
 
 async fn write(dir: &Path, args: Value) -> Result<ToolOutput, String> {
     WriteFileTool::default().execute(args, &tool_context(dir)).await
@@ -293,19 +293,12 @@ fn file_len(file: &Path) -> Option<usize> {
     usize::try_from(meta.len()).ok()
 }
 
-/// `file` 是否在十秒内变为包含 `expected`。调用被丢弃后，写入结束时没有任何通知，
-/// 所以要反复查看文件，直到它写完。
+/// `file` 是否变为包含 `expected`。调用被丢弃后，写入结束时没有任何通知，所以要反复查看文件。
 async fn comes_to_hold(file: &Path, expected: &str) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if file_len(file) == Some(expected.len()) && std::fs::read_to_string(file).is_ok_and(|text| text == expected) {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        tokio::task::yield_now().await;
-    }
+    eventually(|| {
+        file_len(file) == Some(expected.len()) && std::fs::read_to_string(file).is_ok_and(|text| text == expected)
+    })
+    .await
 }
 
 #[tokio::test]
@@ -352,7 +345,8 @@ async fn an_edit_whose_call_is_dropped_half_way_still_writes_the_whole_file() {
     );
 }
 
-/// 本机的文件系统，每次读取都被放慢：两个调用如果都在对方写入之前读取，就会丢掉其中一处修改。
+/// 本机的文件系统，每次读取之后都等上一会儿：两个调用如果都在对方写入之前读取，就会丢掉其中一处修改。
+/// 用它的测试暂停时钟，这样只有别的都停下了，这一会儿才会过去。
 struct SlowReads;
 
 #[async_trait]
@@ -380,7 +374,7 @@ async fn edit_in(cwd: &Path, provider: Arc<FauxProvider>, executor: &Arc<dyn Exe
     runner.run("edit").await
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_edits_of_one_file_in_one_batch_both_take_effect() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("f.txt"), "one\ntwo\n").unwrap();
@@ -421,7 +415,7 @@ async fn edits_of_different_files_in_one_batch_do_not_wait_for_each_other() {
         ..EditFileTool::default()
     };
     let other = tokio::time::timeout(
-        Duration::from_secs(5),
+        WAIT,
         tool.execute(
             json!({"path": "b.txt", "edits": [{"oldText": "x", "newText": "y"}]}),
             &tool_context(dir.path()),

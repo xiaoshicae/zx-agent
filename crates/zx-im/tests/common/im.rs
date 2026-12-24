@@ -1,8 +1,7 @@
-//! 被测的通道（运行到测试停止它为止）、什么都存不下的 backlog、消息所在的位置，
+//! 被测的通道（运行到测试停止它为止）与它报告的错误、什么都存不下的 backlog、消息所在的位置，
 //! 以及从线程或聊天里读到的消息。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
@@ -11,35 +10,31 @@ use zx_im::{
     Addressee, Backlog, ChatId, Destination, ErrorReport, ImChannel, ImError, Inbound, Inlet, Kept, MemoryBacklog,
     MessageId, MessageKey, Said, ThreadId, UserId,
 };
+use zx_testing::WAIT;
 
 /// 运行中的通道：它转交的内容，以及如何停止它。
 pub(crate) struct Running {
     inbound: mpsc::Receiver<(String, Inbound)>,
-    wait: Duration,
     task: JoinHandle<ImError>,
 }
 
-/// 在单独的任务里运行 `channel`，把它的消息存进它自己的 backlog；`next` 等每个事件最多 `wait`。
-pub(crate) fn run_channel<C: ImChannel + ?Sized + 'static>(channel: Arc<C>, wait: Duration) -> Running {
-    run_channel_with(channel, Arc::new(MemoryBacklog::default()), wait)
+/// 在单独的任务里运行 `channel`，把它的消息存进它自己的 backlog。
+pub(crate) fn run_channel<C: ImChannel + ?Sized + 'static>(channel: Arc<C>) -> Running {
+    run_channel_with(channel, Arc::new(MemoryBacklog::default()))
 }
 
 /// 像 [`run_channel`] 一样运行 `channel`，把它的消息存进 `backlog`。
-pub(crate) fn run_channel_with<C: ImChannel + ?Sized + 'static>(
-    channel: Arc<C>,
-    backlog: Arc<dyn Backlog>,
-    wait: Duration,
-) -> Running {
+pub(crate) fn run_channel_with<C: ImChannel + ?Sized + 'static>(channel: Arc<C>, backlog: Arc<dyn Backlog>) -> Running {
     let (sender, inbound) = mpsc::channel(16);
     let inlet = Inlet::new(channel.platform(), sender, backlog);
     let task = tokio::spawn(async move { channel.run(inlet).await });
-    Running { inbound, wait, task }
+    Running { inbound, task }
 }
 
 impl Running {
     /// 通道转交的下一个事件；没有按时到达时测试失败。
     pub(crate) async fn next(&mut self) -> Inbound {
-        tokio::time::timeout(self.wait, self.inbound.recv())
+        tokio::time::timeout(WAIT, self.inbound.recv())
             .await
             .expect("nothing was passed on in time")
             .expect("the channel is running")
@@ -58,9 +53,34 @@ impl Running {
         assert!(ended.is_err_and(|error| error.is_cancelled()), "the channel had ended");
     }
 
-    /// 对自行停止的通道，返回它停止的原因。
+    /// 对自行停止的通道，返回它停止的原因；没有按时停止时测试失败。
     pub(crate) async fn ended(self) -> ImError {
-        self.task.await.unwrap()
+        tokio::time::timeout(WAIT, self.task)
+            .await
+            .expect("the channel did not stop in time")
+            .unwrap()
+    }
+}
+
+/// 通道报告的错误，各为一段文本。
+pub(crate) struct Reports(mpsc::UnboundedReceiver<String>);
+
+impl Reports {
+    /// 通道的 `on_error`，以及它收到的错误。
+    pub(crate) fn new() -> (ErrorReport, Self) {
+        let (reported, reports) = mpsc::unbounded_channel();
+        let on_error = move |error: &ImError| {
+            reported.send(error.to_string()).ok();
+        };
+        (Arc::new(on_error), Self(reports))
+    }
+
+    /// 下一个报告的错误；没有按时报告时测试失败。
+    pub(crate) async fn next(&mut self) -> String {
+        tokio::time::timeout(WAIT, self.0.recv())
+            .await
+            .expect("nothing was reported in time")
+            .expect("the channel is alive")
     }
 }
 

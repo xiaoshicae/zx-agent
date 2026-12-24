@@ -229,7 +229,7 @@ async fn what_a_peer_writes_during_a_run_is_answered_after_it() {
     });
     h.say("m1", None, "fix the login").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     h.reviewer_says("m2", "which branch?").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
@@ -251,7 +251,7 @@ async fn a_peer_gets_the_last_answer_of_a_run_that_a_person_joined() {
     });
     h.reviewer_says("m2", "which branch?").await;
     let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     h.say("m3", Some("m1"), "say whether the tests pass, too").await;
     h.acknowledged(&thread("m1"), "m3").await;
     gate.release.cancel();
@@ -485,7 +485,7 @@ async fn a_stop_while_a_run_is_being_ended_starts_no_other_run() {
     h.acknowledged(&thread("m1"), "m2").await;
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
     // 运行已结束，worker 正在记它的用量：这时停机。
-    gate.entered.notified().await;
+    gate.reached().await;
     h.cancel.cancel();
     gate.release.cancel();
     let (backlog, working) = (h.backlog.clone(), h.replies.working.clone());

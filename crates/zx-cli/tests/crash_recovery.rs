@@ -27,7 +27,8 @@ use zx_core::transcript::EntryKind;
 use zx_testing::mock_server::{MockServer, Reply};
 use zx_testing::program::{Home, fake_model_config, write_config};
 use zx_testing::{
-    Driven, EchoTool, Seed, config, driven, driven_in, header, read_lines, stderr, tool_call_answer, tool_call_block,
+    Driven, EchoTool, Seed, config, driven, driven_in, eventually, header, read_lines, stderr, tool_call_answer,
+    tool_call_block,
 };
 
 use self::common::zx_agent_in;
@@ -701,19 +702,15 @@ async fn a_killed_run_is_recovered_by_the_next_run_without_repeating_the_command
         .spawn()
         .unwrap();
     // 命令执行时，它的开始记录已经写好了。
-    let pid_file = dir.path().join("command.pid");
-    let pid = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Ok(text) = tokio::fs::read_to_string(&pid_file).await
-                && let Ok(pid) = text.trim().parse::<u32>()
-            {
-                break pid;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the command never started");
+    let recorded_pid = || -> Option<u32> {
+        let text = std::fs::read_to_string(dir.path().join("command.pid")).ok()?;
+        text.trim().parse().ok()
+    };
+    assert!(
+        eventually(|| recorded_pid().is_some()).await,
+        "the command never started"
+    );
+    let pid = recorded_pid().unwrap();
     // SIGKILL：agent 没有机会记录结果或做清理。
     first.kill().await.unwrap();
     // 命令随 agent 一起成了孤儿进程；停止它，以免它活得比测试还久。

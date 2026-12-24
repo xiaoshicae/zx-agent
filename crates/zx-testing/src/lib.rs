@@ -20,6 +20,8 @@
 //!   并由 [`Approver`] 回答运行的审批请求；简写 [`run_prompt`]、[`run_prompt_with`]、
 //!   [`run_approved`]；以及 [`take_queued_inputs`]
 //!
+//! 等待最多 [`WAIT`]；没有事件可等时用 [`eventually`]。
+//!
 //! 以下模块由测试按路径引用，因为它们之间有重名：
 //! - [`http`]：几个假服务器共用的骨架：每条连接回答一个请求的 HTTP 服务器、它们收到的调用与预先编排的
 //!   回答、WebSocket 连接，以及一个从不应答的监听器
@@ -40,6 +42,8 @@
 //! `test_support` 模块：`zx-core` 的在 `transcript` 里，`zx-app` 的在 `builtin` 模块（FIFO）以及
 //! `builtin::jsonl` 与 `builtin::policy` 里。
 
+use std::time::Duration;
+
 pub mod fake_feishu;
 pub mod fake_mcp;
 pub mod fake_proxy;
@@ -52,9 +56,20 @@ mod runner;
 mod sessions;
 mod stand_ins;
 
-/// 测试等待那些只有出了故障才不会到来的东西（请求、事件、消息、假服务器的客户端）的时长。
-/// 等到这个时长即判测试失败。
-pub const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// 测试等待那些只有出了故障才不会到来的东西（请求、事件、消息、假服务器的客户端）的时长，
+/// 足够慢速机器上的程序开始服务、容器被删除。等到这个时长即判测试失败。
+pub const WAIT: Duration = Duration::from_secs(20);
+
+/// `ready` 是否在 [`WAIT`] 内成立。给没有事件可等的东西用，例如文件、子进程与容器：两次检查之间停 10
+/// 毫秒，不占满一个线程。
+pub async fn eventually(mut ready: impl FnMut() -> bool) -> bool {
+    let checking = async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, checking).await.is_ok()
+}
 
 #[cfg(unix)]
 pub use self::program::signal;

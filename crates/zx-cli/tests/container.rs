@@ -25,15 +25,15 @@ use zx_core::events::RunOutcome;
 use zx_core::tools::{ExecutionMode, Tool};
 use zx_testing::fake_mcp::{Era, FakeMcp, tool};
 use zx_testing::mock_server::{MockServer, Reply};
-use zx_testing::program::{AgentHome, Home, ended, ended_output};
-use zx_testing::{config, driven, read_session_file, stderr, tool_context};
+use zx_testing::program::{AgentHome, Home, ended, ended_output, output};
+use zx_testing::{config, driven, eventually, read_session_file, stderr, tool_context};
 
 use self::common::zx_agent_in;
 
 /// 把每次调用的参数记录到 `calls/`，并按旁边的文件作答：`run.fail`（docker run 以这条消息失败）、
 /// `probe.code` 与 `probe.err`（启动探测失败）、`cmd.out`、`cmd.err`、`cmd.code` 与
 /// `cmd.hang`（命令的结果，或永不结束的命令）、`read.out` 与 `read.code`（读文件）、`write.code` 与
-/// `write.err`（写文件，其输入保存为 `write.in`）。
+/// `write.err`（写文件，其输入保存为 `write.in`；有 `write.held` 时先不读输入）。
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 # The readiness check of FakeDocker::new, not recorded as a call.
 if [ "$1" = "--zx-ready" ]; then exit 0; fi
@@ -71,6 +71,7 @@ case "$1" in
         if [ -f "$dir/read.out" ]; then cat "$dir/read.out"; fi
         exit "$(cat "$dir/read.code" 2>/dev/null || echo 0)" ;;
       zx-agent-write)
+        while [ -f "$dir/write.held" ]; do sleep 0.01; done
         cat > "$dir/write.in"
         if [ -f "$dir/write.err" ]; then cat "$dir/write.err" >&2; fi
         exit "$(cat "$dir/write.code" 2>/dev/null || echo 0)" ;;
@@ -186,18 +187,6 @@ async fn run(executor: &dyn Executor, workspace: &Path, command: &str, timeout: 
 
 fn captured_stdout(output: &CommandOutput) -> String {
     String::from_utf8_lossy(&output.stdout.bytes).into_owned()
-}
-
-/// 最多等待 `limit`，直到 `ready` 成立；两次检查之间不休眠。
-async fn eventually(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if ready() {
-            return true;
-        }
-        tokio::task::yield_now().await;
-    }
-    ready()
 }
 
 #[tokio::test]
@@ -395,7 +384,7 @@ async fn a_cancelled_command_is_stopped_inside_the_container() {
 
     let running = executor.run(&request, &cancel);
     let cancelling = async {
-        assert!(eventually(Duration::from_secs(5), || fake.execs("zx-agent-run").len() == 1).await);
+        assert!(eventually(|| fake.execs("zx-agent-run").len() == 1).await);
         cancel.cancel();
     };
     let (output, ()) = tokio::join!(running, cancelling);
@@ -426,14 +415,13 @@ async fn a_run_cancelled_before_it_starts_runs_nothing() {
 /// 前一条命令的清扫还在进行时取消：后一条命令还没有开始，就不再启动它。
 #[tokio::test]
 async fn a_run_cancelled_while_an_earlier_one_is_cleaned_up_runs_nothing() {
-    const LIMIT: Duration = Duration::from_secs(10);
     let fake = FakeDocker::new();
     let executor = fake.start(fake.config()).await.unwrap();
     let workspace = fake.workspace();
     fake.answer("cmd.hang", "");
     tokio::select! {
         _ = run(&executor, &workspace, "sleep 30", Duration::from_secs(60)) => panic!("the command hangs"),
-        started = eventually(LIMIT, || fake.execs("zx-agent-run").len() == 1) => assert!(started),
+        started = eventually(|| fake.execs("zx-agent-run").len() == 1) => assert!(started),
     }
     // 从这里起每次清扫要一秒，足够在它进行时取消。
     fake.answer("sweep.slow", "");
@@ -445,7 +433,7 @@ async fn a_run_cancelled_while_an_earlier_one_is_cleaned_up_runs_nothing() {
         timeout: Duration::from_secs(60),
     };
     let cancelling = async {
-        assert!(eventually(LIMIT, || fake.execs("zx-agent-sweep").len() > swept).await);
+        assert!(eventually(|| fake.execs("zx-agent-sweep").len() > swept).await);
         cancel.cancel();
     };
 
@@ -463,15 +451,14 @@ async fn a_dropped_run_still_stops_its_command() {
     fake.answer("cmd.hang", "");
     let executor = fake.start(fake.config()).await.unwrap();
 
-    let dropped = tokio::time::timeout(
-        Duration::from_millis(200),
-        run(&executor, &fake.workspace(), "sleep 30", Duration::from_secs(60)),
-    )
-    .await;
+    let workspace = fake.workspace();
+    tokio::select! {
+        _ = run(&executor, &workspace, "sleep 30", Duration::from_secs(60)) => panic!("the command hangs"),
+        started = eventually(|| fake.execs("zx-agent-run").len() == 1) => assert!(started),
+    }
 
-    assert!(dropped.is_err(), "the command should still have been running");
     assert!(
-        eventually(Duration::from_secs(5), || fake.execs("zx-agent-sweep").len() == 1).await,
+        eventually(|| fake.execs("zx-agent-sweep").len() == 1).await,
         "no cleanup after the run future was dropped"
     );
 }
@@ -512,7 +499,7 @@ async fn a_call_queued_behind_a_running_command_is_recorded_as_not_executed_when
     let runner = driven(config(provider, vec![Arc::new(bash)])).await;
 
     let cancelling = async {
-        assert!(eventually(Duration::from_secs(5), || fake.execs("zx-agent-run").len() == 1).await);
+        assert!(eventually(|| fake.execs("zx-agent-run").len() == 1).await);
         runner.cancel();
     };
     let (report, ()) = tokio::join!(runner.run("go"), cancelling);
@@ -648,19 +635,21 @@ async fn a_file_write_dropped_half_way_still_writes_the_whole_file() {
         executor: Arc::new(fake.start(fake.config()).await.unwrap()),
         ..WriteFileTool::default()
     };
-    // 比管道能容纳的更多，这样脚本启动时写入不可能已经结束。
+    // 比管道能容纳的更多，这样脚本开始读取之前，写入不可能结束。
     let contents = "x".repeat(4 * 1024 * 1024);
     let received = fake.dir.path().join("write.in");
+    fake.answer("write.held", "");
     let ctx = tool_context(&fake.workspace());
 
     // 脚本一启动就丢弃，就像循环丢弃被取消运行的调用一样。
     let write = tool.execute(json!({"path": "/srv/app.conf", "content": contents}), &ctx);
     tokio::select! {
-        started = eventually(Duration::from_secs(5), || fake.execs("zx-agent-write").len() == 1) => assert!(started),
+        started = eventually(|| fake.execs("zx-agent-write").len() == 1) => assert!(started),
         _ = write => panic!("the write ended before it was dropped"),
     }
+    std::fs::remove_file(fake.dir.path().join("write.held")).unwrap();
 
-    let complete = eventually(Duration::from_secs(10), || {
+    let complete = eventually(|| {
         std::fs::metadata(&received).is_ok_and(|meta| usize::try_from(meta.len()).ok() == Some(contents.len()))
     })
     .await;
@@ -690,7 +679,7 @@ async fn dropping_the_executor_ends_the_docker_run_client() {
     drop(executor);
 
     assert!(
-        eventually(Duration::from_secs(5), || !alive()).await,
+        eventually(|| !alive()).await,
         "the docker run client outlived the executor"
     );
 }
@@ -1027,7 +1016,7 @@ async fn real_dropping_the_executor_removes_the_container() {
     drop(executor);
 
     assert!(
-        eventually(Duration::from_secs(15), || !docker_lists(&filter)).await,
+        eventually(|| !docker_lists(&filter)).await,
         "container {name} outlived its executor"
     );
 }
@@ -1061,10 +1050,7 @@ async fn zx_run(server: &MockServer, dir: &Path, docker_dir: Option<&Path>, home
         let path = std::env::var("PATH").unwrap_or_default();
         command.env("PATH", format!("{}:{path}", docker_dir.display()));
     }
-    tokio::time::timeout(Duration::from_secs(120), command.output())
-        .await
-        .unwrap()
-        .unwrap()
+    output(command).await
 }
 
 /// 模型请求 `index` 中的第一个工具结果。
@@ -1391,7 +1377,7 @@ async fn real_run_in_container_mode_executes_bash_in_the_container() {
     );
     let label = session_containers(&session);
     assert!(
-        eventually(Duration::from_secs(15), || !docker_lists(&label)).await,
+        eventually(|| !docker_lists(&label)).await,
         "the container outlived zx-agent"
     );
 }
@@ -1485,7 +1471,7 @@ async fn real_a_killed_zx_agent_leaves_no_container_behind() {
     agent.kill().await.unwrap();
 
     assert!(
-        eventually(Duration::from_secs(20), || !docker_lists(&label)).await,
+        eventually(|| !docker_lists(&label)).await,
         "the container outlived a killed zx-agent"
     );
 }

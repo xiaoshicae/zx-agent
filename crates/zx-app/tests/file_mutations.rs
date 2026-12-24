@@ -1,4 +1,6 @@
 //! 跨越取消、在各自独立构建的会话之间协调文件修改。
+//!
+//! 时钟是暂停的：只有别的都停下、也没有文件操作在进行时，`EARLY` 才会过去，所以它过去就说明那次修改在等。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +15,9 @@ use zx_app::builtin::executor::{CommandOutput, Executor, LocalExecutor, ShellCom
 use zx_app::builtin::tools::{FileMutationQueue, WriteFileTool, executor_tools};
 use zx_core::tools::Tool;
 use zx_testing::{WAIT, tool_context};
+
+/// 给一次不该完成的修改的时间。
+const EARLY: Duration = Duration::from_millis(50);
 
 /// 第一个操作开始后把它扣住；取消无法打断它的写入。
 #[derive(Default)]
@@ -58,7 +63,7 @@ impl Executor for HeldFile {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn dropping_a_write_keeps_its_file_locked_until_the_write_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let executor = Arc::new(HeldFile::default());
@@ -80,7 +85,7 @@ async fn dropping_a_write_keeps_its_file_locked_until_the_write_finishes() {
     let ctx = tool_context(dir.path());
     let next = tool.execute(json!({"path": "f", "content": "new"}), &ctx);
     tokio::pin!(next);
-    let early = tokio::time::timeout(Duration::from_millis(50), &mut next).await;
+    let early = tokio::time::timeout(EARLY, &mut next).await;
     executor.release.cancel();
     let waited = early.is_err();
     let changed = match early {
@@ -93,7 +98,7 @@ async fn dropping_a_write_keeps_its_file_locked_until_the_write_finishes() {
     assert!(waited, "a newer write ran before the old write finished");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn independent_toolsets_coordinate_edits_of_the_same_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("f"), "a=0\nb=0\n").unwrap();
@@ -116,7 +121,7 @@ async fn independent_toolsets_coordinate_edits_of_the_same_file() {
     }
     let later = second.execute(json!({"path":"f", "edits":[{"oldText":"b=0", "newText":"b=1"}]}), &ctx);
     tokio::pin!(later);
-    let early = tokio::time::timeout(Duration::from_millis(50), &mut later).await;
+    let early = tokio::time::timeout(EARLY, &mut later).await;
     held.release.cancel();
     edit.await.unwrap();
     match early {

@@ -425,7 +425,7 @@ async fn a_first_session_is_made_only_once_its_thread_is_read() {
         ..answering(vec![FauxStep::text("hi")])
     });
     h.say_as(ASKER, "m2", "m1", Addressee::Bot, "please").await;
-    tokio::time::timeout(WAIT, gate.entered.notified()).await.unwrap();
+    gate.reached().await;
     assert_eq!(
         h.sessions.opened.load(Ordering::SeqCst),
         0,

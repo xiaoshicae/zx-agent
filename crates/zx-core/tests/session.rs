@@ -20,7 +20,7 @@ use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::transcript::{EntryKind, TranscriptName};
 use zx_core::{Run, RunContext, Session};
 use zx_testing::{
-    Driven, NotifyingProvider, Seed, Start, config, driven, driven_by, driven_in, header, note, summarize,
+    Driven, NotifyingProvider, Seed, Start, WAIT, config, driven, driven_by, driven_in, header, note, summarize,
     take_queued_inputs,
 };
 
@@ -506,13 +506,9 @@ async fn concurrent_callers_share_one_running_prompt() {
         }));
     }
     barrier.wait().await;
-    tokio::time::timeout(Duration::from_secs(2), all_rejected.notified())
-        .await
-        .unwrap();
+    tokio::time::timeout(WAIT, all_rejected.notified()).await.unwrap();
     // 在胜出的调用方发出 provider 请求之前，就能观察到忙碌状态。
-    tokio::time::timeout(Duration::from_secs(2), provider.started.notified())
-        .await
-        .unwrap();
+    tokio::time::timeout(WAIT, provider.started.notified()).await.unwrap();
     assert!(session.cancel());
     let mut completed = 0;
     for task in tasks {
