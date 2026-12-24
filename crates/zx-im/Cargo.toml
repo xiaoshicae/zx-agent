@@ -62,7 +62,7 @@ zx-testing.workspace = true
 # The images that the tests attach to messages.
 image.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
 
 # the Feishu channel's tests need its platform.
 [[test]]

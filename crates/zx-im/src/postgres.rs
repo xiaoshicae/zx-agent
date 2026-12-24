@@ -43,6 +43,9 @@ pub(crate) use self::leader::{Pace, lead};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 一条语句最多可用的时长，包括连接：回应更慢的数据库视为失败，而不是让对话一直等着。
 const STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 连接空闲多久后开始探测：短于防火墙与网关悄悄丢弃空闲连接的几分钟，它们因此一直记得它。
+/// 客户端默认两小时后才探测。
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
 
 /// 数据库，以及所有存储共用的那个连接。
 pub(crate) struct Database {
@@ -59,6 +62,8 @@ pub(crate) struct Database {
 enum Failure {
     /// 已有键相同的行：这条语句本会覆盖它。
     Duplicate,
+    /// 在 [`STATEMENT_TIMEOUT`] 内没有完成。
+    TimedOut,
     /// 其他错误，以运维人员读到的形式表示。
     Other(String),
 }
@@ -67,6 +72,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Duplicate => formatter.write_str("a row with the same key exists"),
+            Self::TimedOut => write!(formatter, "took longer than {} seconds", STATEMENT_TIMEOUT.as_secs()),
             Self::Other(error) => formatter.write_str(error),
         }
     }
@@ -97,7 +103,7 @@ impl Database {
     ///
     /// 数据库连不上或拒绝凭据，以及表的版本是本程序不认识的时失败。
     pub(crate) async fn connect(mut config: Config) -> Result<Arc<Self>, String> {
-        config.connect_timeout(CONNECT_TIMEOUT);
+        config.connect_timeout(CONNECT_TIMEOUT).keepalives_idle(KEEPALIVE_IDLE);
         let database = Arc::new(Self {
             config,
             tls: tls()?,
@@ -135,7 +141,7 @@ impl Database {
 
     /// 以 `params` 执行 `statement`：返回它改动的行数。
     async fn execute(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Failure> {
-        timed(async {
+        self.answered(async {
             let client = self.client().await?;
             Ok(client.execute(statement, params).await?)
         })
@@ -144,11 +150,21 @@ impl Database {
 
     /// 以 `params` 执行 `statement`：返回它返回的行。
     async fn query(&self, statement: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Failure> {
-        timed(async {
+        self.answered(async {
             let client = self.client().await?;
             Ok(client.query(statement, params).await?)
         })
         .await
+    }
+
+    /// 在时限内执行 `statement`，它用共用的连接。超时后不再用这个连接，下一条语句重新连接：它可能早已断开而
+    /// 没有人知道，继续用它，之后的每条语句也都等到超时。
+    async fn answered<T>(&self, statement: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+        let result = timed(statement).await;
+        if matches!(result, Err(Failure::TimedOut)) {
+            *self.client.lock().await = None;
+        }
+        result
     }
 
     /// 已打开连接的客户端：现有的那个；上一个已断开时新建一个。
@@ -181,13 +197,9 @@ fn tls() -> Result<MakeRustlsConnect, String> {
 
 /// 在 [`STATEMENT_TIMEOUT`] 内执行 `statement`。
 async fn timed<T>(statement: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
-    match tokio::time::timeout(STATEMENT_TIMEOUT, statement).await {
-        Ok(result) => result,
-        Err(_) => Err(Failure::Other(format!(
-            "took longer than {} seconds",
-            STATEMENT_TIMEOUT.as_secs()
-        ))),
-    }
+    tokio::time::timeout(STATEMENT_TIMEOUT, statement)
+        .await
+        .unwrap_or(Err(Failure::TimedOut))
 }
 
 /// 当前时间，以自 Unix 纪元以来的毫秒数表示，与表中保存的形式一致。
@@ -199,4 +211,30 @@ fn now_ms() -> i64 {
 /// 把 `value` 作为 `BIGINT` 列的值，该列最多存到 `i64`。
 fn bigint(value: u64, what: &str) -> Result<i64, Failure> {
     i64::try_from(value).map_err(|_| Failure::Other(format!("{what} {value} is beyond what the database keeps")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+
+    use super::test_support::database;
+
+    #[tokio::test]
+    async fn a_connection_that_no_longer_answers_is_replaced() {
+        let Some(database) = database().await else {
+            return;
+        };
+        let stuck = database.client().await.unwrap();
+        // 这个连接上之后的语句都排在它后面得不到回应，像发往一个已断开、却没有人知道的连接。
+        let mut sleeping = pin!(stuck.batch_execute("SELECT pg_sleep(60)"));
+        assert!(futures::poll!(&mut sleeping).is_pending());
+
+        // 暂停的时钟在没有事可做时自己推进，超时立即到来。
+        tokio::time::pause();
+        let unanswered = database.query("SELECT 1", &[]).await.unwrap_err();
+        tokio::time::resume();
+
+        assert_eq!(unanswered.to_string(), "took longer than 30 seconds");
+        assert_eq!(database.query("SELECT 1", &[]).await.unwrap().len(), 1);
+    }
 }
