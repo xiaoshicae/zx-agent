@@ -53,13 +53,13 @@ pub use self::error::{ProviderError, ProviderErrorKind};
 #[cfg(any(feature = "openai", feature = "anthropic"))]
 pub use self::http::settings::HttpSettings;
 pub use self::message::{
-    AssistantMessage, ContentBlock, Image, InputTransformation, Message, Role, StopReason, ToolCall, ToolResultMessage,
-    UserMessage, UserMessageKind,
+    AssistantMessage, ContentBlock, Image, InputTransformation, Message, Role, SectionChange, StopReason,
+    SystemMessage, ToolCall, ToolResultMessage, UserMessage, UserMessageKind,
 };
 pub use self::model::{ModelCost, ModelMeta};
 pub use self::provider::{ApiKey, ApiKeySource, EventReceiver, Provider};
 pub use self::proxy::{Proxies, Proxy};
 pub use self::request::{Reasoning, Request, ToolDef};
 pub use self::stream::{Delta, StreamEvent};
-pub use self::system_prompt::{PREAMBLE, SectionChange, SystemMessage, SystemPrompt, SystemUpdates};
+pub use self::system_prompt::{PREAMBLE, SystemPrompt, SystemUpdates};
 pub use self::usage::Usage;

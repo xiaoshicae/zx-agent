@@ -6,7 +6,6 @@ use zx_util::text::prefix_noted;
 use zx_util::time::now_ms;
 
 use crate::error::ProviderError;
-use crate::system_prompt::SystemMessage;
 use crate::usage::Usage;
 
 /// 无效参数文本在其错误里最多保留多少：足以让模型看到自己发了什么，又有上限，
@@ -255,6 +254,26 @@ pub struct ToolResultMessage {
     /// 一样随结果记录，从不发给模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+}
+
+/// 记录在对话中的一次系统提示词改动（pi: `SystemMessage`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemMessage {
+    /// 这条消息设置或删除的段落；第一条 system 消息设置全部段落。
+    pub sections: Vec<SectionChange>,
+    /// 改动被记录的时间，自 Unix 纪元以来的毫秒数。
+    pub timestamp: u64,
+}
+
+/// 对系统提示词一个段落的改动（pi: `SystemMessage.sections` 中的一项）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionChange {
+    /// 段落的名字，例如 [`PREAMBLE`](crate::PREAMBLE)。
+    pub name: String,
+    /// 新内容；`None` 表示删除该段落。
+    pub content: Option<String>,
 }
 
 /// 用户文字是开始一个新回答、接续前一个回答，还是上下文摘要。

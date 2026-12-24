@@ -139,7 +139,11 @@ fn convert_messages(request: &Request, options: &BodyOptions, provider: &str) ->
                 close_tool_results(&mut out, &mut pending, &mut attached);
                 let first = prompt.is_empty();
                 prompt.apply(&system.sections);
-                let text = if first { prompt.render() } else { system.render_update() };
+                let text = if first {
+                    prompt.render()
+                } else {
+                    SystemPrompt::render_update(&system.sections)
+                };
                 if !text.is_empty() {
                     out.push(json!({ "role": "system", "content": text }));
                 }

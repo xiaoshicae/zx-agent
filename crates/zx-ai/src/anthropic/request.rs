@@ -246,7 +246,7 @@ fn convert_messages(request: &Request, updates: SystemUpdates, provider: &str) -
                 if first {
                     system = (!prompt.is_empty()).then(|| prompt.render());
                 } else {
-                    let text = change.render_update();
+                    let text = SystemPrompt::render_update(&change.sections);
                     if !text.is_empty() {
                         held.push(text);
                     }
