@@ -76,7 +76,12 @@
 
 经 stdin 与 stdout 收发 ACP v1 的 JSON-RPC 消息，诊断在 stderr。客户端给的 `mcpServers` 被忽略，MCP 服务器只来自 `config.toml`。
 
-- 会话：`session/new` 的 `cwd` 由客户端给出，会话此后一直在这个目录工作。每个会话一个文件，放在 chat 为该工作目录使用的会话目录中（`--no-session` 时只在内存）。`session/load` 续接并回放整段对话（含摘要替换掉的部分与图片），`session/resume` 续接但不回放，两者只认在所给 `cwd` 开始的会话；`session/list` 列出说过话的会话，标题为会话名称或第一条提问。`session/close` 取消进行中的回合，把会话移出内存并释放文件，文件保留；客户端不发它时，会话留到进程退出。`session/fork` 未实现。
+- 会话：每个会话一个文件，放在 chat 为该工作目录使用的会话目录中（`--no-session` 时只在内存）。
+  - `session/new`：`cwd` 由客户端给出，会话此后一直在这个目录工作。
+  - `session/load` 续接并回放整段对话（含摘要替换掉的部分与图片），`session/resume` 续接但不回放；两者只认在所给 `cwd` 开始的会话。
+  - `session/list` 列出说过话的会话，标题为会话名称或第一条提问。
+  - `session/close` 取消进行中的回合，把会话移出内存并释放文件，文件保留；客户端不发它时，会话留到进程退出。
+  - `session/fork` 未实现。
 - 能力：`initialize` 声明 `promptCapabilities.image` 与 `sessionCapabilities.close`；保存会话文件时另声明 `loadSession` 与 `sessionCapabilities` 的 `list`、`resume`。
 - 命令：以 `available_commands_update` 声明 `/name` 与 `/compact`。`/name <名称>` 给会话起名，不发给模型，以 `session_info_update` 通知新标题；`/compact` 摘要较早的对话，自成一个回合，可以用 `session/cancel` 取消，进度以 `compaction_update` 通知（客户端声明了 `session.compaction` 时）。没给名称、`/compact` 带了输入或图片时以 `-32602` 应答。其他文本是普通提问。
 - 回合：`session/prompt` 结束时应答 `stopReason`：完成为 `end_turn`，截断与 token、成本预算用尽为 `max_tokens`，请求次数用尽为 `max_turn_requests`，取消为 `cancelled`；出错或超时以 JSON-RPC 错误应答。提问取文本与图片，`resource_link` 以一行 `[resource <URI> (<名称>)]` 交给模型，音频与内嵌资源略去；图片适配不了、提问既没有文本也没有图片时以 `-32602` 应答，不记入会话。
@@ -149,7 +154,11 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 
 - 收到的消息先写入 backlog（`<dir>/.backlog`，每条一个文件，Unix 上只有属主能读），再确认投递；写入会话、已回复或有意丢弃之后才删除，处理完的消息 24 小时内再被投递时被认出并丢弃。写不进 backlog 的消息不确认，等平台重投。启动时先按到达顺序处理上个进程留下的消息，再接收新的；上个进程遗留的“处理中”改为 `interrupted`。崩溃恰好落在写入会话与删除记录之间时，这条消息处理两次；不防断电（写入后不 fsync）。
 - `[sessions]` 写 `postgresUrl` 时，会话、backlog、“处理中”的记录与每天的用量存进 Postgres 中 `zx_im_` 开头的表，行为同上，写入以库的提交为准。启动时建好缺的表，表的版本与程序的不同时拒绝启动；一条语句（含连接）30 秒内没完成即算失败，下一条语句重新连接；同一会话有两个写入者时，后写入同一条记录的那个追加失败，会话不会分叉。
-- 存在 Postgres 时，几个 `zx-im` 可以用同一个 `im.toml` 同时运行，一个进程也先当选再服务。拿到库里那把锁的当选为主，在 stderr 写 `[im] leading, term <n>`，再连平台；其余写 `[im] another replica leads; this one waits to take over`，每 2 秒再试，期间不连平台，照样响应 SIGHUP。主的进程结束时锁随即放出，主所在的节点或网络出问题时库约半分钟后放出。接手的主把任期号加一，此后上一任的写入都被拒绝；接手按启动的流程读会话头部、替换遗留的“处理中”、处理 backlog，对话在原会话里接着。主每 5 秒核对一次任期，连接断开、5 秒没有回应或任期变了就停止服务，在 stderr 写 `zx-im: lost the lead: <原因>`，以 1 结束。
+- 存在 Postgres 时，几个 `zx-im` 可以用同一个 `im.toml` 同时运行，一个进程也先当选再服务：
+  - 当选：拿到库里那把锁的为主，在 stderr 写 `[im] leading, term <n>`，再连平台。
+  - 待命：其余的写 `[im] another replica leads; this one waits to take over`，每 2 秒再试，期间不连平台，照样响应 SIGHUP。
+  - 接手：主的进程结束时锁随即放出，主所在的节点或网络出问题时库约半分钟后放出。新的主把任期号加一，此后上一任的写入都被拒绝；再按启动的流程读会话头部、替换遗留的“处理中”、处理 backlog，对话在原会话里接着。
+  - 退位：主每 5 秒核对一次任期，连接断开、5 秒没有回应或任期变了就停止服务，在 stderr 写 `zx-im: lost the lead: <原因>`，以 1 结束。
 
 ### 网络与退出
 

@@ -33,7 +33,7 @@ while let Some(event) = run.next().await {
 let report = run.wait().await;                // 只要结果时直接 session.send(..)?.wait().await
 ```
 
-库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。上面的例子设了无人值守至少要有的：请求数与时间的上限、截断后续写一次、两条策略，以及对命令隐藏并在输出里脱敏 API key；其余仍是默认值。
+库的默认值不加限制，也不做保护：不限模型请求数、时间、token 与花费，没有钩子，不续写、不摘要、不落盘，会话只在内存里；没有策略时每个工具调用都放行，`LocalExecutor` 不对命令隐藏任何环境变量（API key 也不例外），工具输出只在注册了 `builtin::redact::RedactSecrets` 时脱敏。`library.rs` 设了请求数与时间的上限、截断后续写一次与两条策略，并对命令隐藏、在输出里脱敏 API key；其余仍是默认值。
 
 ## 扩展点
 
@@ -92,7 +92,16 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage_store`（`UsageStore`） |
 | 统计运行 | `Server::new` 的 `ServerSink`：每次运行结束收到 `ServerEvent::Ran`（`RunRecord`） |
 
-直接用库的 `Server` 时：`ServerConfig::chats` 给聊天自己的 agent 与审批人（其中的 agent 要把会话存在服务的 agent 的存储里），`Server::new` 核对它并返回 `Result`；`ServerConfig::peers` 给出可以互相 @ 的其他 agent，主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`；`ServerConfig::worktrees` 让每个对话在自己的 git worktree 里工作，用 `Worktrees::open` 构造，git 不能看到的变量取 `ConfiguredAgent::hidden_env`，怎么用 worktree 由宿主写进提示词；每天的上限用 `DailyLimit::new` 构造；运行期间换名单时，留一份 `ServerConfig::access` 的克隆，用它的 `Access::replace`；触发用 `Server::triggers`。服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
+不经 `Program`、直接用库的 `Server` 时，下面这些由宿主给出：
+
+- 聊天自己的 agent 与审批人：`ServerConfig::chats`，其中的 agent 要把会话存在服务的 agent 的存储里；`Server::new` 核对它并返回 `Result`。
+- 可以互相 @ 的其他 agent：`ServerConfig::peers`。主动 @ 它们的工具由宿主提供，结果里带上 `Peer::mention_details`。
+- 每个对话自己的 git worktree：`ServerConfig::worktrees`，用 `Worktrees::open` 构造，git 不能看到的变量取 `ConfiguredAgent::hidden_env`；怎么用 worktree 由宿主写进提示词。
+- 每天的上限：用 `DailyLimit::new` 构造。
+- 运行期间换名单：留一份 `ServerConfig::access` 的克隆，用它的 `Access::replace`。
+- 触发：`Server::triggers`。
+
+服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
 
 ---
 
