@@ -221,7 +221,7 @@ stdout 每行一个 JSON 对象，都有 `type` 与 `timeMs`（Unix 毫秒）；
 | 上下文过长 | 只按错误识别（HTTP 413、错误码、通用措辞），不按服务推断 |
 | 摘要 | 触发点是 `triggerTokens` 与窗口的 70% 中较小的（pi 取窗口减 `reserveTokens`）；读取边界之前的上下文，上一份摘要代替它替换的记录；每条事实引用边界之前的原始条目，沿用上一份摘要的事实沿用它的引用；宿主自己做摘要时实现 `Summarizer` |
 | 失败或被取消的回答 | 其后有新的用户消息时，写出的正文与调用仍发给模型，只有思考的不发；pi 整条略去 |
-| 续跑 | 以失败或被取消的回答结尾时，先省略该回答再续跑 |
+| 续跑 | 末尾失败或被取消的回答先全部省略，再续跑 |
 | `prepare_request` | 只能替换模型与推理强度，不能改上下文 |
 | 流式增量 | 只有文本、思考、工具调用的开始与参数四种；回答由 `Provider::answer` 返回，成败看它的 `stop_reason`（pi 的流以 `done` 或 `error` 事件结束） |
 | 推理写法 | OpenAI 兼容服务由 `provider.reasoningFormat` 显式选择；Anthropic 写成自适应思考加 `output_config.effort` |
