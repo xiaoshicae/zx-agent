@@ -170,7 +170,7 @@ async fn records_carry_the_serialized_type_of_every_entry_kind() {
     transcript.append_message(assistant("a")).await.unwrap();
     let kept = transcript.append_message(Message::user("recent")).await.unwrap();
     let ids: Vec<String> = transcript.projection().into_iter().map(|item| item.entry_id).collect();
-    let plan = || CompactionPlan {
+    let start = || CompactionStartedEntry {
         first_kept_entry_id: kept.clone(),
         kept_input_entry_id: None,
         source_entry_ids: ids[..2].to_vec(),
@@ -179,12 +179,12 @@ async fn records_carry_the_serialized_type_of_every_entry_kind() {
         },
         input_bytes: 1,
     };
-    let started = transcript.append_compaction_started(plan()).await.unwrap();
+    let started = transcript.append_compaction_started(start()).await.unwrap();
     transcript
         .append_compaction_failed(&started, "invalid".into(), Usage::default(), None)
         .await
         .unwrap();
-    let started = transcript.append_compaction_started(plan()).await.unwrap();
+    let started = transcript.append_compaction_started(start()).await.unwrap();
     let summary = CompactionSummary {
         facts: vec![SummaryFact {
             text: "fact".into(),

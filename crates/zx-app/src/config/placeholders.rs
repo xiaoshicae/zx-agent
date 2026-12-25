@@ -4,7 +4,7 @@
 
 use anyhow::{Result, anyhow};
 
-use super::env::{expand, expand_optional};
+use super::env::{Unexpandable, expand, expand_optional};
 
 /// 配置文件中的一个字符串存放的是什么，按其键判断。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,89 +53,77 @@ impl Credentials {
 /// 传给它的是从 `table` 到该字符串的各级键，不含数组下标；返回找到的凭据。占位符写法不合法、
 /// 变量没有值时失败；错误写明键，含数组下标。
 pub fn expand_table(table: &mut toml::Table, holds: &dyn Fn(&[&str]) -> Holds) -> Result<Credentials> {
-    let mut found = Credentials::default();
-    expand_entries(table, &mut Vec::new(), holds, &mut found)?;
-    Ok(found)
-}
-
-/// 从表到其中一个值的一步。
-enum Step {
-    Key(String),
-    Index(usize),
-}
-
-/// 替换 `path` 处 `table` 中各个值的占位符，并把其中的凭据加入 `found`。
-fn expand_entries(
-    table: &mut toml::Table,
-    path: &mut Vec<Step>,
-    holds: &dyn Fn(&[&str]) -> Holds,
-    found: &mut Credentials,
-) -> Result<()> {
-    for (key, value) in table.iter_mut() {
-        path.push(Step::Key(key.clone()));
-        expand_value(value, path, holds, found)?;
-        path.pop();
-    }
-    Ok(())
-}
-
-/// 替换 `path` 处 `value` 的占位符，并把其中的凭据加入 `found`。
-fn expand_value(
-    value: &mut toml::Value,
-    path: &mut Vec<Step>,
-    holds: &dyn Fn(&[&str]) -> Holds,
-    found: &mut Credentials,
-) -> Result<()> {
-    match value {
-        toml::Value::String(text) => expand_text(text, path, holds, found),
-        toml::Value::Array(items) => {
-            for (index, item) in items.iter_mut().enumerate() {
-                path.push(Step::Index(index));
-                expand_value(item, path, holds, found)?;
-                path.pop();
-            }
-            Ok(())
-        }
-        toml::Value::Table(table) => expand_entries(table, path, holds, found),
-        // 它们不引用变量。
-        toml::Value::Integer(_) | toml::Value::Float(_) | toml::Value::Boolean(_) | toml::Value::Datetime(_) => Ok(()),
-    }
-}
-
-/// 替换 `path` 处 `text` 的占位符，它是凭据时，把这个凭据加入 `found`。
-fn expand_text(
-    text: &mut String,
-    path: &[Step],
-    holds: &dyn Fn(&[&str]) -> Holds,
-    found: &mut Credentials,
-) -> Result<()> {
-    let keys: Vec<&str> = path
-        .iter()
-        .filter_map(|step| match step {
-            Step::Key(key) => Some(key.as_str()),
-            Step::Index(_) => None,
-        })
-        .collect();
-    let holds = holds(&keys);
-    let expanded = match holds {
-        Holds::OptionalCredential => expand_optional(text),
-        Holds::Text | Holds::Credential | Holds::Named | Holds::Address => expand(text),
-    }
-    .map_err(|error| anyhow!("{}: {error}", shown(path)))?;
-    let credential = match holds {
-        Holds::Credential | Holds::OptionalCredential => true,
-        Holds::Named => !expanded.variables.is_empty(),
-        Holds::Address => carries_user(&expanded.value),
-        Holds::Text => false,
+    let mut expansion = Expansion {
+        holds,
+        found: Credentials::default(),
     };
-    if credential {
-        found.extend(Credentials {
-            variables: expanded.variables,
-            values: vec![expanded.value.clone()],
-        });
+    expansion.expand_entries(table, &mut Vec::new(), "")?;
+    Ok(expansion.found)
+}
+
+/// 一次替换：由 `holds` 判断每个字符串存放的是什么，找到的凭据加入 `found`。
+///
+/// 各方法的 `keys` 是到所给的值为止的各级键，交给 `holds`；`place` 是错误里写的位置，含数组下标，
+/// 如 `mcp[1].headers.X-Api-Key`。
+struct Expansion<'h> {
+    holds: &'h dyn Fn(&[&str]) -> Holds,
+    found: Credentials,
+}
+
+impl Expansion<'_> {
+    /// 替换 `table` 中各个值的占位符。
+    fn expand_entries<'t>(&mut self, table: &'t mut toml::Table, keys: &mut Vec<&'t str>, place: &str) -> Result<()> {
+        let dot = if place.is_empty() { "" } else { "." };
+        for (key, value) in table.iter_mut() {
+            keys.push(key);
+            self.expand_value(value, keys, &format!("{place}{dot}{key}"))?;
+            keys.pop();
+        }
+        Ok(())
     }
-    *text = expanded.value;
-    Ok(())
+
+    /// 替换 `value` 的占位符。
+    fn expand_value<'t>(&mut self, value: &'t mut toml::Value, keys: &mut Vec<&'t str>, place: &str) -> Result<()> {
+        match value {
+            toml::Value::String(text) => self
+                .expand_text(text, keys)
+                .map_err(|error| anyhow!("{place}: {error}")),
+            toml::Value::Array(items) => {
+                for (index, item) in items.iter_mut().enumerate() {
+                    self.expand_value(item, keys, &format!("{place}[{index}]"))?;
+                }
+                Ok(())
+            }
+            toml::Value::Table(table) => self.expand_entries(table, keys, place),
+            // 它们不引用变量。
+            toml::Value::Integer(_) | toml::Value::Float(_) | toml::Value::Boolean(_) | toml::Value::Datetime(_) => {
+                Ok(())
+            }
+        }
+    }
+
+    /// 替换 `text` 的占位符；它是凭据时，把这个凭据加入 `found`。
+    fn expand_text(&mut self, text: &mut String, keys: &[&str]) -> Result<(), Unexpandable> {
+        let holds = (self.holds)(keys);
+        let expanded = match holds {
+            Holds::OptionalCredential => expand_optional(text)?,
+            Holds::Text | Holds::Credential | Holds::Named | Holds::Address => expand(text)?,
+        };
+        let credential = match holds {
+            Holds::Credential | Holds::OptionalCredential => true,
+            Holds::Named => !expanded.variables.is_empty(),
+            Holds::Address => carries_user(&expanded.value),
+            Holds::Text => false,
+        };
+        if credential {
+            self.found.extend(Credentials {
+                variables: expanded.variables,
+                values: vec![expanded.value.clone()],
+            });
+        }
+        *text = expanded.value;
+        Ok(())
+    }
 }
 
 /// `url` 是否带用户名或密码：在主机与端口结束之前有 `@`。
@@ -144,23 +132,6 @@ pub(super) fn carries_user(url: &str) -> bool {
     rest.split(['/', '?', '#'])
         .next()
         .is_some_and(|authority| authority.contains('@'))
-}
-
-/// 以文件中键的形式表示的 `path`：`mcp[1].headers.X-Api-Key`。
-fn shown(path: &[Step]) -> String {
-    let mut shown = String::new();
-    for step in path {
-        match step {
-            Step::Key(key) => {
-                if !shown.is_empty() {
-                    shown.push('.');
-                }
-                shown.push_str(key);
-            }
-            Step::Index(index) => shown.push_str(&format!("[{index}]")),
-        }
-    }
-    shown
 }
 
 #[cfg(test)]

@@ -22,8 +22,8 @@ use crate::render::{preview_text, utc_time};
 /// 保存的会话按 ID 查找：它的文件必须在 `cwd` 的会话之中，才会打开它（打开时装配会话）。
 /// 列出目录则要读取其中的每个会话。
 pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &Path) -> Result<Session> {
-    let open = configured.agent().session(&id.0);
-    let (id, place) = (&*id.0, configured.place());
+    let open = configured.agent.session(&id.0);
+    let (id, place) = (&*id.0, &configured.place);
     // 解析目录是对其元数据的一次同步读取。
     let cwd = resolve_cwd(Some(cwd))?;
     let directory = place.location(&cwd);
@@ -51,7 +51,7 @@ pub(super) async fn resume(configured: &ConfiguredAgent, id: &SessionId, cwd: &P
     if session.cwd() != cwd {
         // 在别的目录中启动：不是这个目录的会话，也不留着打开，
         // 否则下一个请求不论指明哪个目录都会找到它。
-        configured.agent().close_session(id);
+        configured.agent.close_session(id);
         return Err(unknown().into());
     }
     Ok(session)
@@ -87,10 +87,10 @@ pub(super) async fn list(configured: &ConfiguredAgent, request: &ListSessionsReq
         .into());
     }
     let cwd = configured.new_session_cwd(request.cwd.as_deref())?;
-    if !configured.place().is_persistent() {
+    if !configured.place.is_persistent() {
         return Ok(Vec::new());
     }
-    let kept = configured.place().started_in(&cwd).await?;
+    let kept = configured.place.started_in(&cwd).await?;
     // 客户端得到能读出的部分；其余的由 agent 在 stderr 上报告。
     for unreadable in &kept.unreadable {
         eprint_line(&format!("[acp] {}", unreadable.error));

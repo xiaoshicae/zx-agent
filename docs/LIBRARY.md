@@ -62,7 +62,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - 自动摘要默认关闭：`AgentConfig::compaction` 的 `trigger_tokens` 设为 `Some(阈值)` 开启。窗口写进 `AgentConfig::models`，按会话当时的模型取：上下文先超过窗口的 70% 时提前摘要。
 - 内核给每个任务请求带上会话 ID（`Request::cache_key`），发不发由 provider 的设置决定，如 `OpenAiConfig` 的 `body.prompt_cache_key`。
 - 宿主自己的会话索引用 `Agent::session_headers`：只读头部，按开始时间从新到旧。
-- 一组工具、策略与钩子没有打包的接口：由宿主的一个函数放进 `AgentConfig`；MCP 服务器的工具由 `builtin::mcp::Server::tools()` 给出。
+- 一组工具、策略与钩子没有打包的接口：由宿主的一个函数放进 `AgentConfig`；MCP 服务器的工具在 `builtin::mcp::Server` 的 `tools` 里。
 - 几个会话的 `edit_file` 与 `write_file` 要互相协调时，共用一个 `FileMutationQueue`。
 - 附带实现的设置可以在启动前检查：`ContainerConfig`、`OutputStoreConfig`、`mcp::ServerConfig` 与 `policy::ProgramOptions` 的 `validate`。
 - 连接经代理：provider 设置、`mcp::ServerConfig` 与 zx-im 平台设置的 `proxy`（`ai::Proxy`），默认读环境变量中的代理。
@@ -105,4 +105,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.63 · 2026年12月
+LIBRARY.md · v0.64 · 2026年12月

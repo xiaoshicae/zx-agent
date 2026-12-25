@@ -178,7 +178,7 @@ impl Repl {
             Command::New => Flow::New,
             Command::Model(next) => {
                 if let Some(next) = next {
-                    session.set_model(Arc::clone(self.conversation.agent.provider()), next)?;
+                    session.set_model(Arc::clone(&self.conversation.agent.provider), next)?;
                 }
                 let model = session.model()?;
                 self.say(Tone::Dim, &format!("[chat] model={model}"))

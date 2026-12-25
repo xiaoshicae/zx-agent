@@ -8,8 +8,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, NameEntry, RequestConfigEntry, RequestStartedEntry,
-    TRANSCRIPT_VERSION, ToolCallStartedEntry,
+    CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, RequestConfig, RequestStartedEntry,
+    TRANSCRIPT_VERSION, ToolCallStartedEntry, TranscriptName,
 };
 use crate::ai::{Message, UserMessage, UserMessageKind};
 use crate::time::now_ms;
@@ -130,6 +130,18 @@ pub struct CustomMessage {
     pub details: Option<serde_json::Value>,
 }
 
+impl CustomMessage {
+    /// 模型看到的这条消息，在 `timestamp` 追加。
+    fn projected(&self, timestamp: u64) -> Message {
+        Message::User(UserMessage {
+            content: self.content.clone(),
+            images: Vec::new(),
+            timestamp,
+            kind: UserMessageKind::Custom,
+        })
+    }
+}
+
 /// 扩展保存在会话记录里的状态（pi: `appendEntry`）。从不进入模型上下文。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,26 +149,6 @@ pub struct CustomEntry {
     pub custom_type: CustomType,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub data: serde_json::Value,
-}
-
-/// 树中的一条 [`CustomMessage`]：像存储的消息一样以用户消息进入模型上下文，也可以被上下文修正。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomMessageEntry {
-    #[serde(flatten)]
-    pub message: CustomMessage,
-}
-
-impl CustomMessageEntry {
-    /// 模型看到的这条消息，在 `timestamp` 追加。
-    pub(crate) fn projected(&self, timestamp: u64) -> Message {
-        Message::User(UserMessage {
-            content: self.message.content.clone(),
-            images: Vec::new(),
-            timestamp,
-            kind: UserMessageKind::Custom,
-        })
-    }
 }
 
 /// 会话记录中头部之后的一条记录：会话文件的一行。在 JSON 中，每条记录都有的字段与各自的字段在同一个对象里，
@@ -182,12 +174,19 @@ pub enum EntryKind {
     CompactionStarted(CompactionStartedEntry),
     Compaction(CompactionEntry),
     CompactionFailed(CompactionFailedEntry),
-    RequestConfig(RequestConfigEntry),
+    /// 从这里起请求使用的配置。只在任一字段与分支上最近的配置不同时才记录。
+    RequestConfig {
+        config: RequestConfig,
+    },
     RequestStarted(RequestStartedEntry),
     ToolCallStarted(ToolCallStartedEntry),
     Custom(CustomEntry),
-    CustomMessage(CustomMessageEntry),
-    Name(NameEntry),
+    /// 像存储的消息一样以用户消息进入模型上下文，也可以被上下文修正。
+    CustomMessage(CustomMessage),
+    /// 给会话记录起的名称。
+    Name {
+        name: TranscriptName,
+    },
 }
 
 impl EntryKind {
@@ -199,12 +198,12 @@ impl EntryKind {
             Self::CompactionStarted(_) => "compaction_started",
             Self::Compaction(_) => "compaction",
             Self::CompactionFailed(_) => "compaction_failed",
-            Self::RequestConfig(_) => "request_config",
+            Self::RequestConfig { .. } => "request_config",
             Self::RequestStarted(_) => "request_started",
             Self::ToolCallStarted(_) => "tool_call_started",
             Self::Custom(_) => "custom",
             Self::CustomMessage(_) => "custom_message",
-            Self::Name(_) => "name",
+            Self::Name { .. } => "name",
         }
     }
 }
@@ -215,16 +214,16 @@ impl Entry {
     pub(crate) fn projected(&self) -> Option<Cow<'_, Message>> {
         match &self.kind {
             EntryKind::Message(entry) => Some(Cow::Borrowed(&entry.message)),
-            EntryKind::CustomMessage(entry) => Some(Cow::Owned(entry.projected(self.timestamp))),
+            EntryKind::CustomMessage(message) => Some(Cow::Owned(message.projected(self.timestamp))),
             EntryKind::ContextEdit(_)
             | EntryKind::CompactionStarted(_)
             | EntryKind::Compaction(_)
             | EntryKind::CompactionFailed(_)
-            | EntryKind::RequestConfig(_)
+            | EntryKind::RequestConfig { .. }
             | EntryKind::RequestStarted(_)
             | EntryKind::ToolCallStarted(_)
             | EntryKind::Custom(_)
-            | EntryKind::Name(_) => None,
+            | EntryKind::Name { .. } => None,
         }
     }
 }

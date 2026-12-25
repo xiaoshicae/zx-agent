@@ -33,7 +33,7 @@ async fn connect(fake: &FakeMcp, tools: &[&str]) -> Server {
 }
 
 fn the_tool(server: &Server, name: &str) -> Arc<dyn Tool> {
-    server.tools().into_iter().find(|tool| tool.name() == name).unwrap()
+    Arc::clone(server.tools.iter().find(|tool| tool.name() == name).unwrap())
 }
 
 async fn call(server: &Server, name: &str, args: serde_json::Value) -> Result<ToolOutput, String> {
@@ -54,8 +54,8 @@ fn three_tools() -> Vec<serde_json::Value> {
 async fn a_current_server_is_discovered_and_only_the_configured_tools_are_offered() {
     let fake = FakeMcp::start(Era::Modern, three_tools()).await;
     let server = connect(&fake, &["query", "range"]).await;
-    assert_eq!(server.protocol_version(), "2026-07-28");
-    let definitions: Vec<_> = server.tools().iter().map(|tool| tool.definition()).collect();
+    assert_eq!(server.protocol_version, "2026-07-28");
+    let definitions: Vec<_> = server.tools.iter().map(|tool| tool.definition()).collect();
     let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["prom__query", "prom__range"]);
     assert_eq!(definitions[0].description, "Run an instant query.");
@@ -74,14 +74,14 @@ async fn the_origin_of_a_server_leaves_out_the_path_and_query_of_its_url() {
         .await
         .unwrap();
 
-    assert_eq!(Some(server.origin()), fake.url.strip_suffix("/mcp"));
+    assert_eq!(Some(server.origin.as_str()), fake.url.strip_suffix("/mcp"));
 }
 
 #[tokio::test]
 async fn an_older_server_gets_the_initialize_handshake_and_its_session() {
     let fake = FakeMcp::start(Era::Legacy, three_tools()).await;
     let server = connect(&fake, &["query"]).await;
-    assert_eq!(server.protocol_version(), "2025-11-25");
+    assert_eq!(server.protocol_version, "2025-11-25");
     call(&server, "prom__query", json!({"q": "up"})).await.unwrap();
     let methods: Vec<String> = fake
         .received()
@@ -299,7 +299,7 @@ async fn cancelling_a_run_gives_up_the_call_it_was_waiting_for() {
             "prom__query",
             json!({"q": "up"}),
         )]));
-        let config = config(provider, server.tools());
+        let config = config(provider, server.tools.clone());
         let runner = driven(config).await;
 
         let report = {
@@ -426,7 +426,7 @@ async fn the_model_calls_a_server_tool_through_the_loop() {
         FauxStep::tool_call("c1", "prom__query", json!({"q": "up"})),
         FauxStep::text("done"),
     ]));
-    let config = config(provider.clone(), server.tools());
+    let config = config(provider.clone(), server.tools.clone());
     let mut context = Vec::new();
     run_prompt(config, &mut context, "is it up?").await;
     let requests = provider.requests();
@@ -631,7 +631,7 @@ async fn a_tool_is_read_only_only_when_its_server_is_trusted_and_says_so() {
     )
     .await;
     let tools = ["query", "range", "admin"];
-    let effects = |server: &Server| server.tools().iter().map(|tool| tool.effects()).collect::<Vec<_>>();
+    let effects = |server: &Server| server.tools.iter().map(|tool| tool.effects()).collect::<Vec<_>>();
 
     let trusted = Server::connect(ServerConfig {
         trust_read_only: true,

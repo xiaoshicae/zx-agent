@@ -1,5 +1,6 @@
 //! `read_file` 工具：分页读取文本文件，或整体读取图片。
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use zx_ai::ToolDef;
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 
 use super::truncate::{MAX_BYTES, MAX_LINES, head_within};
-use super::{DEFAULT_MAX_FILE_BYTES, READ_CANCELLED, looks_binary, parse_args, path_text, resolve, unless_cancelled};
+use super::{DEFAULT_MAX_FILE_BYTES, READ_CANCELLED, ToolPath, looks_binary, parse_args, unless_cancelled};
 use crate::builtin::executor::{Executor, LocalExecutor};
 use crate::builtin::images;
 
@@ -34,27 +35,12 @@ impl Default for ReadFileTool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
-    path: String,
+    path: ToolPath,
     /// 起始行，从 1 开始。
     #[serde(default)]
-    offset: Option<usize>,
+    offset: Option<NonZeroUsize>,
     #[serde(default)]
-    limit: Option<usize>,
-}
-
-impl Args {
-    /// 检查过的调用参数。
-    fn parse(args: &Value) -> Result<Self, String> {
-        let args: Self = parse_args(args)?;
-        path_text(&args.path)?;
-        if args.offset == Some(0) {
-            return Err("offset must be at least 1: lines are numbered from 1".into());
-        }
-        if args.limit == Some(0) {
-            return Err("limit must be at least 1; omit it to read as many lines as one call shows".into());
-        }
-        Ok(args)
-    }
+    limit: Option<NonZeroUsize>,
 }
 
 #[async_trait]
@@ -95,12 +81,12 @@ impl Tool for ReadFileTool {
     }
 
     fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        Args::parse(args).map(|_| ())
+        parse_args::<Args>(args).map(|_| ())
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args = Args::parse(&args)?;
-        let path = resolve(&ctx.cwd, &args.path)?;
+        let args: Args = parse_args(&args)?;
+        let path = ctx.cwd.join(args.path.0);
         let read = unless_cancelled(ctx, self.executor.read_file(&path, self.max_file_bytes)).await;
         let bytes = read.ok_or(READ_CANCELLED)??;
         if images::is_image(&bytes) {
@@ -119,13 +105,13 @@ impl Tool for ReadFileTool {
         if total == 0 {
             return Ok(ToolOutput::ok("(empty file)"));
         }
-        let start = args.offset.unwrap_or(1);
+        let start = args.offset.map_or(1, NonZeroUsize::get);
         if start > total {
             return Err(format!("offset {start} is beyond the end of the file ({total} lines)"));
         }
         let end = args
             .limit
-            .map_or(total, |limit| (start - 1).saturating_add(limit).min(total));
+            .map_or(total, |limit| (start - 1).saturating_add(limit.get()).min(total));
         let selected = lines[start - 1..end].concat();
         let shown = head_within(&selected, MAX_LINES, MAX_BYTES);
         let shown_lines = shown.lines().count();

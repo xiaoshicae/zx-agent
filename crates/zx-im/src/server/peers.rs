@@ -164,15 +164,15 @@ fn fact(entry: &Entry) -> Option<Fact<'_>> {
             }
             Message::System(_) => None,
         },
-        EntryKind::CustomMessage(entry) => said_by_a_person(&entry.message).then_some(Fact::HeardAPerson),
+        EntryKind::CustomMessage(message) => said_by_a_person(message).then_some(Fact::HeardAPerson),
         EntryKind::ContextEdit(_)
         | EntryKind::CompactionStarted(_)
         | EntryKind::Compaction(_)
         | EntryKind::CompactionFailed(_)
-        | EntryKind::RequestConfig(_)
+        | EntryKind::RequestConfig { .. }
         | EntryKind::RequestStarted(_)
         | EntryKind::ToolCallStarted(_)
         | EntryKind::Custom(_)
-        | EntryKind::Name(_) => None,
+        | EntryKind::Name { .. } => None,
     }
 }

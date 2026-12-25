@@ -1,5 +1,6 @@
 //! `bash` 工具：带超时、输出有上限地运行 shell 命令。
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ impl Default for BashTool {
 struct Args {
     command: String,
     #[serde(default)]
-    timeout_secs: Option<u64>,
+    timeout_secs: Option<NonZeroU64>,
 }
 
 impl Args {
@@ -54,19 +55,15 @@ impl Args {
         if args.command.trim().is_empty() {
             return Err("command is empty".to_string());
         }
-        // 为零的上限会让命令还没运行就结束。
-        if args.timeout_secs == Some(0) {
-            return Err("timeoutSecs must be at least 1; omit it to use the default timeout".to_string());
-        }
         Ok(args)
     }
 }
 
 impl BashTool {
     /// 一次调用的上限：调用要求的值，否则用默认值，但绝不超过最大值。
-    fn timeout_for(&self, requested_secs: Option<u64>) -> Duration {
+    fn timeout_for(&self, requested_secs: Option<NonZeroU64>) -> Duration {
         requested_secs
-            .map_or(self.default_timeout, Duration::from_secs)
+            .map_or(self.default_timeout, |secs| Duration::from_secs(secs.get()))
             .min(self.max_timeout)
     }
 }
@@ -433,8 +430,7 @@ mod tests {
     async fn a_zero_timeout_is_rejected_before_the_command_runs() {
         let tool = BashTool::default();
         let args = json!({"command": "echo hi", "timeoutSecs": 0});
-        let error = tool.validate_arguments(&args).unwrap_err();
-        assert!(error.contains("timeoutSecs"), "{error}");
+        assert!(tool.validate_arguments(&args).is_err());
         assert!(tool.execute(args, &ctx()).await.is_err());
     }
 

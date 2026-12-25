@@ -1,5 +1,6 @@
 //! `find` 工具：用 `rg --files` 或 POSIX find 找出匹配 glob 的文件路径。
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -44,18 +45,17 @@ struct Args {
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<NonZeroUsize>,
 }
 
 impl Args {
-    /// 检查过的调用参数，以及调用最多显示的路径数。
-    fn parse(args: &Value) -> Result<(Self, usize), String> {
+    /// 检查过的调用参数。
+    fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
         if glob_of(&args.pattern).is_empty() {
             return Err("pattern is empty".into());
         }
-        let limit = limit_or(args.limit, DEFAULT_LIMIT)?;
-        Ok((args, limit))
+        Ok(args)
     }
 
     /// 在搜索目录中运行的 shell 脚本：装有 `rg` 时用它列出文件，否则用 `find`，排序，最多 `limit + 1` 个路径。
@@ -190,7 +190,8 @@ impl Tool for FindTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let (args, limit) = Args::parse(&args)?;
+        let args = Args::parse(&args)?;
+        let limit = limit_or(args.limit, DEFAULT_LIMIT);
         let searched = search(self.executor.as_ref(), &args.script(limit)?, ctx).await?;
         let empty = if searched.by_ripgrep() {
             "No files found.\n[ripgrep leaves out files that .gitignore lists]"
@@ -218,7 +219,7 @@ mod tests {
     #[test]
     fn find_matches_a_glob_with_a_slash_against_the_whole_path() {
         let script = |pattern: &str| {
-            let (args, _) = Args::parse(&json!({"pattern": pattern})).unwrap();
+            let args = Args::parse(&json!({"pattern": pattern})).unwrap();
             args.script(10).unwrap()
         };
         assert!(script("*.rs").contains(r"grep -E '^(.*/)?[^/]*\.rs$'"));
@@ -227,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_glob_that_starts_at_the_search_directory_is_matched_without_the_dot() {
-        let (args, _) = Args::parse(&json!({"pattern": "./a/*.txt"})).unwrap();
+        let args = Args::parse(&json!({"pattern": "./a/*.txt"})).unwrap();
         let script = args.script(10).unwrap();
         assert!(script.contains(r"grep -E '^a/[^/]*\.txt$'"), "{script}");
     }
@@ -330,7 +331,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        let args = Args::parse(&json!({"pattern": "*.rs", "path": "src"})).unwrap().0;
+        let args = Args::parse(&json!({"pattern": "*.rs", "path": "src"})).unwrap();
         let output = std::process::Command::new("sh")
             .args(["-c", &args.script(10).unwrap()])
             .current_dir(work.path())

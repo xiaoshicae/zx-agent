@@ -1,106 +1,77 @@
 //! 一步之后怎么做：结束钩子的决定、优先于它的排队输入，以及改为结束尝试的结果。
 
 use super::{Halt, StepLoop};
-use crate::ai::{AssistantMessage, Message, StopReason, UserMessageKind};
+use crate::ai::{AssistantMessage, Message, StopReason};
 use crate::hooks::{FinishedStep, StepDecision, StepDisposition};
 use crate::input::Queue;
-use crate::runner::{Ending, Exhausted};
+use crate::runner::Ending;
 
 impl StepLoop<'_, '_> {
     /// 步骤 `step` 的响应与工具结果都已记录：询问结束钩子，决定下一步以什么开始。没有下一步时结束尝试。
+    /// `after_tools` 是没有排队的输入时循环接着做什么。
     pub(super) async fn decide_next_step(
         &mut self,
         step: u32,
         response: &AssistantMessage,
-        after_tools: AfterTools,
+        after_tools: StepDisposition,
     ) -> Result<NextInput, Halt> {
-        let needs_more = after_tools == AfterTools::Ran;
-        let stop = response.stop_reason;
-        let disposition = self.disposition(after_tools);
-        let remaining = self.scope.accounting.remaining_model_requests();
+        // 检查队列但不取出：钩子中的停止或失败必须让已接受的用户输入留给下一次运行。
+        let disposition = match self.queued(after_tools) {
+            Some(_) => StepDisposition::Continue,
+            None => after_tools,
+        };
         let messages = self.scope.transcript.messages();
         let finished = FinishedStep {
             response,
             messages: &messages,
             step,
             answer_continuations: self.scope.accounting.answer_continuations,
-            remaining_model_requests: remaining,
+            remaining_model_requests: self.scope.accounting.remaining_model_requests(),
             disposition,
         };
-        let decision = self.finish_step(&finished).await?;
+        let hooks = &self.scope.config.hooks;
+        let decided = hooks.finish_step(&finished, self.scope.trace.hook_context()).await;
+        let decision = self.hooked(decided).await?;
         if decision == StepDecision::Stop {
-            return Err(Halt::Ended(completed(stop)));
+            return Err(Halt::Ended(completed(response.stop_reason)));
         }
-        // 再检查一次：钩子运行期间可能有输入到达。插话在每一步开头取出；
-        // 后续消息只在模型无事可做时取出。
+        // 再检查一次：钩子运行期间可能有输入到达，它优先于钩子请求的消息。
+        if let Some(queued) = self.queued(after_tools) {
+            return Ok(queued);
+        }
+        let message = match decision {
+            StepDecision::ContinueAnswer(text) if disposition == StepDisposition::Stop => {
+                let accounting = &mut self.scope.accounting;
+                accounting.answer_continuations = accounting.answer_continuations.saturating_add(1);
+                Message::continuation(text)
+            }
+            StepDecision::FollowUp(text) if disposition != StepDisposition::Continue => Message::user(text),
+            StepDecision::Stop
+            | StepDecision::Default
+            | StepDecision::ContinueAnswer(_)
+            | StepDecision::FollowUp(_) => {
+                return match after_tools {
+                    StepDisposition::Continue => Ok(NextInput::None),
+                    StepDisposition::Stop | StepDisposition::Terminated => {
+                        Err(Halt::Ended(completed(response.stop_reason)))
+                    }
+                };
+            }
+        };
+        Ok(NextInput::Requested(Box::new(message)))
+    }
+
+    /// 排队的输入让下一步以什么开始；没有轮到它时为 `None`。插话在每一步开头取出，
+    /// 后续消息只在模型无事可做时取出。
+    fn queued(&self, after_tools: StepDisposition) -> Option<NextInput> {
         let queues = &self.scope.config.queues;
         if queues.has(Queue::Steering) {
-            return Ok(NextInput::None);
-        }
-        if !needs_more && queues.has(Queue::FollowUp) {
-            return Ok(NextInput::FollowUps);
-        }
-        let requested = requested_input(decision, disposition, self.scope.accounting.exhausted())?;
-        if requested
-            .as_ref()
-            .is_some_and(|message| message.user_kind() == Some(UserMessageKind::ContinueAnswer))
-        {
-            self.scope.accounting.answer_continuations = self.scope.accounting.answer_continuations.saturating_add(1);
-        }
-        match requested {
-            Some(message) => Ok(NextInput::Requested(Box::new(message))),
-            None if needs_more => Ok(NextInput::None),
-            None => Err(Halt::Ended(completed(stop))),
-        }
-    }
-
-    /// 询问结束钩子，`finished` 所描述的这一步之后怎么做。
-    async fn finish_step(&self, finished: &FinishedStep<'_>) -> Result<StepDecision, Halt> {
-        match self
-            .scope
-            .config
-            .hooks
-            .finish_step(finished, self.scope.trace.hook_context())
-            .await
-        {
-            Ok(decision) => Ok(decision),
-            Err(error) => Err(self.hook_failed(error).await),
-        }
-    }
-
-    /// 在结束钩子决定之前，正常的循环在一次响应之后会做什么。
-    fn disposition(&self, after_tools: AfterTools) -> StepDisposition {
-        let needs_more = after_tools == AfterTools::Ran;
-        // 检查队列但不取出：钩子中的停止或失败必须让已接受的用户输入留给下一次运行。
-        let queues = &self.scope.config.queues;
-        let queued = queues.has(Queue::Steering) || (!needs_more && queues.has(Queue::FollowUp));
-        if needs_more || queued {
-            StepDisposition::Continue
-        } else if after_tools == AfterTools::Terminated {
-            StepDisposition::Terminated
+            Some(NextInput::None)
+        } else if after_tools != StepDisposition::Continue && queues.has(Queue::FollowUp) {
+            Some(NextInput::FollowUps)
         } else {
-            StepDisposition::Stop
+            None
         }
-    }
-}
-
-/// 在没有排队输入优先时，结束决定要求下一步以之开始的输入。
-/// 决定需要一个 `exhausted` 预算不再允许的请求时，结束尝试；此时运行的结果说明回答是否被截断。
-fn requested_input(
-    decision: StepDecision,
-    disposition: StepDisposition,
-    exhausted: Option<Exhausted>,
-) -> Result<Option<Message>, Halt> {
-    let message = match decision {
-        StepDecision::ContinueAnswer(text) if disposition == StepDisposition::Stop => Message::continuation(text),
-        StepDecision::FollowUp(text) if disposition != StepDisposition::Continue => Message::user(text),
-        StepDecision::Stop | StepDecision::Default | StepDecision::ContinueAnswer(_) | StepDecision::FollowUp(_) => {
-            return Ok(None);
-        }
-    };
-    match exhausted {
-        Some(exhausted) => Err(Halt::Ended(Ending::BudgetExhausted(exhausted))),
-        None => Ok(Some(message)),
     }
 }
 
@@ -122,15 +93,4 @@ pub(super) enum NextInput {
     /// 结束钩子请求的消息：回答的续写，或它自己的后续消息。装箱：这个变体很少见，
     /// 其他变体不携带数据。
     Requested(Box<Message>),
-}
-
-/// 一次响应的工具调用给循环留下什么。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum AfterTools {
-    /// 响应没有调用工具。
-    NoCalls,
-    /// 调用已经运行；模型接下来看到它们的结果。
-    Ran,
-    /// 某个工具要求循环结束尝试。
-    Terminated,
 }

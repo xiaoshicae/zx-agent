@@ -107,6 +107,23 @@ async fn the_key_goes_as_a_bearer_token_when_the_settings_say_so() {
 }
 
 #[tokio::test]
+async fn a_configured_header_names_the_api_version_instead_of_the_default() {
+    let server = MockServer::start(vec![answer(vec![started(), text(0, "ok"), ended("end_turn")])]).await;
+    let mut settings = settings(&server);
+    settings.http.headers = vec![("Anthropic-Version".into(), "2023-06-01".into())];
+    let runner = driven(setup_with(settings)).await;
+
+    runner.run("check").await;
+
+    let requests = server.requests();
+    let versions = requests[0]
+        .head
+        .lines()
+        .filter(|line| line.starts_with("anthropic-version"));
+    assert_eq!(versions.collect::<Vec<_>>(), ["anthropic-version: 2023-06-01"]);
+}
+
+#[tokio::test]
 async fn a_tool_round_trip_sends_thinking_back_with_its_signature() {
     let server = MockServer::start(vec![
         answer(vec![

@@ -49,10 +49,11 @@ use zx_app::config::{Builtin, READ_SKILL};
 use zx_app::otel::Telemetry;
 use zx_app::{Application, Approvals, ConfiguredAgent, SessionPlace};
 use zx_core::Session;
+use zx_core::input::Input;
 use zx_util::stdio::eprint_line;
 
 use self::commands::Command;
-use self::turn::{Prompt, Running, Turn};
+use self::turn::{Turn, Work, prompt_images, prompt_text};
 use self::updates::{ClientSession, ClientSupport, Updates};
 use crate::application::with_application;
 use crate::cli::AcpArgs;
@@ -81,7 +82,7 @@ impl Host {
 
     /// 客户端已打开的会话 `id`。
     fn session(&self, id: &SessionId) -> Option<Session> {
-        self.configured.agent().session(&id.0)
+        self.configured.agent.session(&id.0)
     }
 
     /// 请求涉及的会话 `id` 未被客户端打开时的错误：从未打开、被客户端关闭，
@@ -97,7 +98,7 @@ impl Host {
 
     /// 会话是否保存为文件，让之后的请求或进程能再找到：`--no-session` 时不保存。
     fn keeps_files(&self) -> bool {
-        self.configured.place().is_persistent()
+        self.configured.place.is_persistent()
     }
 
     /// `initialize`：agent 能做什么；会话保存为文件时，可以加载、列出与恢复会话。
@@ -170,62 +171,61 @@ impl Host {
     }
 
     /// `session/prompt`：回合在分派循环之外运行，这样取消与权限回答能继续到达；回合结束时发送响应。
-    /// 既无文本也无图片的提示词被拒绝，与 `run` 拒绝空提示词一样；含有无法适配模型 API
-    /// 限制的图片的提示词也被拒绝。提示词是 agent 的命令时改为运行该命令，命令不接受图片；
-    /// `/compact` 自成一个回合，与提示词的回合一样被接管和取消。
-    ///
-    /// 适配图片与为回合接管会话都在这里、在分派循环里完成：紧跟在提示词之后的 `session/cancel`
-    /// 因此能找到这个回合（尽管它还没开始运行），而循环只在适配提示词的图片时等待。
-    /// 会话忙碌或已关闭时立即回答这个提示词。
     async fn prompt(
         &self,
         request: &PromptRequest,
         responder: Responder<PromptResponse, V1>,
         cx: &ConnectionTo<Client>,
     ) -> Result<(), Error> {
-        let Some(session) = self.session(&request.session_id) else {
-            return responder.respond_with_error(self.not_open(&request.session_id));
+        let (turn, work) = match self.start_turn(request, cx).await {
+            Ok(started) => started,
+            Err(error) => return responder.respond_with_error(error),
         };
-        let prompt = match Prompt::of(&request.prompt).await {
-            Ok(prompt) => prompt,
-            Err(why) => return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, why)),
-        };
-        // 内核接受任何输入；空输入会作为一条消息发到模型。
-        if prompt.is_empty() {
-            return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, "the prompt is empty"));
-        }
-        let client = ClientSession::new(cx, &request.session_id);
-        let command = commands::parse(&prompt.text);
-        if command.is_some() && !prompt.images.is_empty() {
-            return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, "a command takes no images"));
-        }
-        let started = match command {
-            Some(Command::Name(name)) => {
-                return cx.spawn(async move {
-                    let answer = commands::name(&client, &session, name).await;
-                    responder.respond_with_result(answer.map_err(protocol_error))
-                });
-            }
-            Some(Command::Invalid(hint)) => {
-                return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, hint));
-            }
-            Some(Command::Compact) => session.compact().map(Running::Compaction),
-            None => session.send(prompt.into_input()).map(Running::Task),
-        };
-        let running = match started {
-            Ok(running) => running,
-            Err(error) => return responder.respond_with_error(protocol_error(error.into())),
-        };
-        let updates = Updates::new(client, session.cwd().to_path_buf(), self.client());
-        let turn = Turn::new(session, updates, self.stop.clone(), Arc::clone(&self.models));
         // 停止过程已等到所有回合结束时为 None：此时这个回合随进程一起结束。
         let in_progress = self.turns.upgrade();
         cx.spawn(async move {
-            let answer = turn.answer(running).await;
-            let answered = responder.respond_with_result(answer.map_err(protocol_error));
+            let answered = responder.respond_with_result(turn.answer(work).await.map_err(protocol_error));
             drop(in_progress);
             answered
         })
+    }
+
+    /// 提示词开始的回合与它的工作。既无文本也无图片的提示词被拒绝，与 `run` 拒绝空提示词一样；
+    /// 含有无法适配模型 API 限制的图片的提示词也被拒绝。提示词是 agent 的命令时改为运行该命令，
+    /// 命令不接受图片。会话未打开、忙碌或已关闭时失败。
+    ///
+    /// 适配图片与为回合接管会话都在这里、在分派循环里完成：紧跟在提示词之后的 `session/cancel`
+    /// 因此能找到这个回合（尽管它还没开始运行），而循环只在适配提示词的图片时等待。
+    async fn start_turn(&self, request: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(Turn, Work), Error> {
+        let refused = |why: &str| Error::new(ErrorCode::INVALID_PARAMS, why);
+        let session = self
+            .session(&request.session_id)
+            .ok_or_else(|| self.not_open(&request.session_id))?;
+        let images = prompt_images(&request.prompt).await.map_err(|why| refused(&why))?;
+        let text = prompt_text(&request.prompt);
+        // 内核接受任何输入；空输入会作为一条消息发到模型。
+        if text.trim().is_empty() && images.is_empty() {
+            return Err(refused("the prompt is empty"));
+        }
+        let started = match commands::parse(&text) {
+            None => {
+                let actor = None;
+                session.send(Input::User { text, images, actor }).map(Work::Task)
+            }
+            Some(_) if !images.is_empty() => return Err(refused("a command takes no images")),
+            Some(Command::Invalid(hint)) => return Err(refused(hint)),
+            Some(Command::Name(name)) => Ok(Work::Name(name)),
+            Some(Command::Compact) => session.compact().map(Work::Compaction),
+        };
+        let work = started.map_err(|error| protocol_error(error.into()))?;
+        let client = ClientSession::new(cx, &request.session_id);
+        let turn = Turn {
+            updates: Updates::new(client, session.cwd().to_path_buf(), self.client()),
+            session,
+            stop: self.stop.clone(),
+            models: Arc::clone(&self.models),
+        };
+        Ok((turn, work))
     }
 
     /// `session/set_config_option`：修改空闲会话的模型或推理级别；响应里是修改后的全部选项。
@@ -239,7 +239,7 @@ impl Host {
         let Some(session) = self.session(&request.session_id) else {
             return responder.respond_with_error(self.not_open(&request.session_id));
         };
-        match options::set(&session, self.configured.provider(), &self.models, request) {
+        match options::set(&session, &self.configured.provider, &self.models, request) {
             Ok(options) => {
                 responder.respond(SetSessionConfigOptionResponse::new(options))?;
                 let client = ClientSession::new(cx, &request.session_id);
@@ -264,7 +264,7 @@ impl Host {
         request: &CloseSessionRequest,
         responder: Responder<CloseSessionResponse, V1>,
     ) -> Result<(), Error> {
-        self.configured.agent().close_session(&request.session_id.0);
+        self.configured.agent.close_session(&request.session_id.0);
         responder.respond(CloseSessionResponse::new())
     }
 }
@@ -294,13 +294,14 @@ async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
     let stop = CancellationToken::new();
     cancel_on_signals(stop.clone());
     let (turns, mut turns_ended) = mpsc::channel::<()>(1);
-    let connection = client_connection(Arc::new(Host {
+    let host = Arc::new(Host {
         configured,
         models,
         stop: stop.clone(),
         turns: turns.downgrade(),
         client: OnceLock::new(),
-    }));
+    });
+    let connection = client_connection(&host);
     tokio::pin!(connection);
     tokio::select! {
         served = &mut connection => served.context("the ACP connection failed")?,
@@ -318,21 +319,13 @@ async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
 }
 
 /// 经 stdio 与客户端的连接，每个请求与通知都由 `host` 处理，直到客户端关闭连接。
-async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
-    let on_initialize = Arc::clone(&host);
-    let on_new = Arc::clone(&host);
-    let on_load = Arc::clone(&host);
-    let on_resume = Arc::clone(&host);
-    let on_list = Arc::clone(&host);
-    let on_prompt = Arc::clone(&host);
-    let on_set_option = Arc::clone(&host);
-    let on_cancel = Arc::clone(&host);
-    let on_close = Arc::clone(&host);
+/// 只有在分派循环之外运行的任务才各持有 `host` 的一份。
+async fn client_connection(host: &Arc<Host>) -> Result<(), Error> {
     Agent
         .v1()
         .name("zx-agent")
         .on_receive_request(
-            async move |request: InitializeRequest, responder, _cx| on_initialize.initialize(&request, responder),
+            async move |request: InitializeRequest, responder, _cx| host.initialize(&request, responder),
             agent_client_protocol::on_receive_request!(),
         )
         // 打开会话要装配它，可能耗时较长，例如启动它的容器；列出会话要读取目录里的每个会话。
@@ -340,7 +333,7 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         // 客户端拿到回答之后才使用会话。
         .on_receive_request(
             async move |request: NewSessionRequest, responder, cx| {
-                let host = Arc::clone(&on_new);
+                let host = Arc::clone(host);
                 cx.spawn({
                     let cx = cx.clone();
                     async move { host.new_session(&request, responder, &cx).await }
@@ -350,7 +343,7 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         )
         .on_receive_request(
             async move |request: LoadSessionRequest, responder, cx| {
-                let host = Arc::clone(&on_load);
+                let host = Arc::clone(host);
                 cx.spawn({
                     let cx = cx.clone();
                     async move { host.load_session(&request, responder, &cx).await }
@@ -360,7 +353,7 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         )
         .on_receive_request(
             async move |request: ResumeSessionRequest, responder, cx| {
-                let host = Arc::clone(&on_resume);
+                let host = Arc::clone(host);
                 cx.spawn({
                     let cx = cx.clone();
                     async move { host.resume_session(&request, responder, &cx).await }
@@ -370,28 +363,28 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         )
         .on_receive_request(
             async move |request: ListSessionsRequest, responder, cx| {
-                let host = Arc::clone(&on_list);
+                let host = Arc::clone(host);
                 cx.spawn(async move { host.list_sessions(&request, responder).await })
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: PromptRequest, responder, cx| on_prompt.prompt(&request, responder, &cx).await,
+            async move |request: PromptRequest, responder, cx| host.prompt(&request, responder, &cx).await,
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: SetSessionConfigOptionRequest, responder, cx| {
-                on_set_option.set_config_option(&request, responder, &cx)
+                host.set_config_option(&request, responder, &cx)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: CloseSessionRequest, responder, _cx| on_close.close_session(&request, responder),
+            async move |request: CloseSessionRequest, responder, _cx| host.close_session(&request, responder),
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_notification(
             async move |notification: CancelNotification, _cx| {
-                on_cancel.cancel(&notification);
+                host.cancel(&notification);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),

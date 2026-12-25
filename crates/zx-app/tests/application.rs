@@ -199,7 +199,7 @@ async fn an_explicit_host_builds_and_reopens_sessions_without_the_command_line()
     assert!(app.notices().is_empty());
     let place = SessionPlace::directory(&dir.path().join("sessions"));
     let configured = app.build(AGENT, app.model(), &place, Approvals::Nobody).unwrap();
-    assert_eq!(configured.name(), "unattended");
+    assert_eq!(configured.name, "unattended");
     let session = configured.create(None).await.unwrap();
     let id = session.id().to_string();
     session
@@ -207,7 +207,7 @@ async fn an_explicit_host_builds_and_reopens_sessions_without_the_command_line()
         .await
         .unwrap();
     let headers = configured
-        .agent()
+        .agent
         .session_headers(&TranscriptQuery::default())
         .await
         .unwrap();
@@ -215,7 +215,7 @@ async fn an_explicit_host_builds_and_reopens_sessions_without_the_command_line()
         headers.iter().map(|header| header.id.as_str()).collect::<Vec<_>>(),
         [id.as_str()]
     );
-    assert!(configured.agent().close_session(&id));
+    assert!(configured.agent.close_session(&id));
     assert!(session.is_closed());
     let reopened = configured.open(&id).await.unwrap();
     assert_eq!(reopened.model().unwrap(), "host-model");
@@ -541,7 +541,7 @@ async fn ask_for(app: &Application, who: &str, cwd: &Path) {
         labels: BTreeMap::from([("who".to_string(), who.to_string())]),
         ..SessionOptions::new(cwd)
     };
-    let session = configured.agent().create_session(options).await.unwrap();
+    let session = configured.agent.create_session(options).await.unwrap();
     session.send("go").unwrap().wait().await;
 }
 

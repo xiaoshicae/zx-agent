@@ -3,8 +3,6 @@
 //! 但没有其 `!command`；pi 没有默认值）。pi 的 `$NAME` 写法被拒绝而不是当作文本，这样为 shell
 //! 写的值在读取时就失败，而不是在使用时才出问题，例如 API key 被发成 `$OPENAI_API_KEY`。
 
-use std::fmt;
-
 /// 环境变量 `name` 已设置且非空时的值。
 ///
 /// 不是 UTF-8 的值里不会有可用的 key、token、地址或路径：视为未设置。
@@ -21,31 +19,20 @@ pub(crate) struct Expanded {
 }
 
 /// 值中的占位符无法替换的原因。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Unexpandable {
     /// `${` 没有对应的 `}`，或在 `}` 之前有变量名与默认值以外的内容；保存原样写法。
+    #[error(
+        "{0} is no placeholder: write ${{NAME}}, ${{NAME:-default}} or ${{NAME-default}}, NAME of letters, digits and _ and the default without $; or $$ for a $"
+    )]
     Malformed(String),
     /// `$` 后面紧跟变量名，即 shell 的 `$NAME`：这里应写 `${NAME}`，表示文本时写 `$$NAME`。
     /// 保存变量名。
+    #[error("${0} is no placeholder: write ${{{0}}} for the variable, or $${0} for the text")]
     Unbraced(String),
     /// 没有默认值、却未设置或为空的变量。
+    #[error("names ${{{0}}}, which is not set")]
     Unset(String),
-}
-
-impl fmt::Display for Unexpandable {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Malformed(written) => write!(
-                formatter,
-                "{written} is no placeholder: write ${{NAME}}, ${{NAME:-default}} or ${{NAME-default}}, NAME of letters, digits and _ and the default without $; or $$ for a $"
-            ),
-            Self::Unbraced(name) => write!(
-                formatter,
-                "${name} is no placeholder: write ${{{name}}} for the variable, or $${name} for the text"
-            ),
-            Self::Unset(name) => write!(formatter, "names ${{{name}}}, which is not set"),
-        }
-    }
 }
 
 /// 把 `text` 中的每个占位符替换掉、每个 `$$` 换成 `$` 后的结果；其他 `$` 保持原样，

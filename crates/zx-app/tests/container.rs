@@ -600,10 +600,29 @@ async fn real_commands_run_as_the_agents_user_with_a_writable_workspace_and_netw
     // 文件在宿主机上，属于 agent 的用户。
     let created = std::fs::metadata(workspace.join("new")).unwrap();
     assert_eq!(created.uid(), uid);
-    // 描述里写出容器报告的机器类型：`(<arch>), in a ...`。
+}
+
+#[tokio::test]
+async fn real_a_container_is_described_by_what_it_reports_about_itself() {
+    let Some(image) = real_image() else { return };
+    let (_dir, workspace) = real_workspace();
+    let executor = start_real(&image, &workspace).await;
+
+    let output = run(
+        &executor,
+        &workspace,
+        r#"grep '^PRETTY_NAME=' /etc/os-release | cut -d'"' -f2; uname -r; uname -m"#,
+        Duration::from_secs(30),
+    )
+    .await;
+
+    let text = captured_stdout(&output);
+    let [name, kernel, machine] = text.lines().collect::<Vec<_>>()[..] else {
+        panic!("{text}");
+    };
     let section = executor.environment_section(&workspace);
-    let (_, arch) = section.split_once(" (").unwrap();
-    assert!(!arch.starts_with(')'), "{section}");
+    let expected = format!("OS: {name}, Linux kernel {kernel} ({machine}), in a container from image {image}\n");
+    assert!(section.starts_with(&expected), "{section}");
 }
 
 #[tokio::test]

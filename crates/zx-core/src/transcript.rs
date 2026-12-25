@@ -42,18 +42,17 @@ pub use self::compaction::{
     CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, CompactionSummary, MAX_SUMMARY_BYTES,
     MAX_SUMMARY_STATEMENTS, SummarizedBy, SummaryFact,
 };
-pub(crate) use self::compaction::{CompactionPlan, summary_input, summary_messages};
+pub(crate) use self::compaction::{summary_input, summary_messages};
 pub use self::entry::{
-    ContextEditEntry, CustomEntry, CustomMessage, CustomMessageEntry, CustomType, Entry, EntryKind, MessageEntry,
-    TranscriptHeader,
+    ContextEditEntry, CustomEntry, CustomMessage, CustomType, Entry, EntryKind, MessageEntry, TranscriptHeader,
 };
 pub use self::memory::MemoryStore;
-pub use self::name::{NameEntry, TranscriptName};
+pub use self::name::TranscriptName;
 pub use self::projection::ProjectedMessage;
 use self::projection::drop_details;
 pub(crate) use self::projection::{as_text, images_of, replace_text};
 pub use self::recovery::{InterruptedToolCall, StartRecord, ToolCallStartedEntry};
-pub use self::request::{RequestConfig, RequestConfigEntry, RequestSource, RequestStartedEntry};
+pub use self::request::{RequestConfig, RequestSource, RequestStartedEntry};
 pub use self::store::{
     ListedTranscript, LoadedTranscript, TranscriptList, TranscriptQuery, TranscriptStore, Unreadable, check_seq,
 };
@@ -299,8 +298,7 @@ impl Transcript {
 
     /// 记录一条来自扩展的消息，模型从此把它当作用户消息看到（pi: `sendMessage`）。
     pub async fn append_custom_message(&mut self, message: CustomMessage) -> Result<String> {
-        self.append(EntryKind::CustomMessage(CustomMessageEntry { message }))
-            .await
+        self.append(EntryKind::CustomMessage(message)).await
     }
 
     /// 每条记录在追加时与加载会话记录时都遵守的规则。
@@ -323,12 +321,12 @@ impl Transcript {
                 "entry {id}: only a person's input names an actor"
             ),
             // 名称与自定义类型由各自的类型保证有效，无论是追加的还是加载的。
-            EntryKind::Name(_) | EntryKind::Custom(_) | EntryKind::CustomMessage(_) => {}
+            EntryKind::Name { .. } | EntryKind::Custom(_) | EntryKind::CustomMessage(_) => {}
             EntryKind::ContextEdit(edit) => self.validate_context_edit(parent, edit)?,
             EntryKind::CompactionStarted(started) => self.validate_compaction_start(id, parent, started)?,
             EntryKind::Compaction(done) => self.validate_compaction(parent, done)?,
             EntryKind::CompactionFailed(failed) => self.validate_compaction_failure(parent, failed)?,
-            EntryKind::RequestConfig(config) => Self::validate_request_config(id, config)?,
+            EntryKind::RequestConfig { config } => Self::validate_request_config(id, config)?,
             EntryKind::RequestStarted(started) => self.validate_request_start(parent, started)?,
             EntryKind::ToolCallStarted(start) => self.validate_tool_call_start(parent, start)?,
         }
@@ -352,11 +350,11 @@ impl Transcript {
                 | EntryKind::CompactionStarted(_)
                 | EntryKind::Compaction(_)
                 | EntryKind::CompactionFailed(_)
-                | EntryKind::RequestConfig(_)
+                | EntryKind::RequestConfig { .. }
                 | EntryKind::RequestStarted(_)
                 | EntryKind::ToolCallStarted(_)
                 | EntryKind::Custom(_)
-                | EntryKind::Name(_),
+                | EntryKind::Name { .. },
             ) => bail!("entry {target} is not a message"),
             None => bail!("entry {target} not found"),
         }
@@ -486,7 +484,7 @@ impl Transcript {
 
     fn insert(&mut self, entry: Entry) {
         // 请求配置从它自己的条目起生效；其他条目继承父条目的。
-        let request_config = if matches!(entry.kind, EntryKind::RequestConfig(_)) {
+        let request_config = if matches!(entry.kind, EntryKind::RequestConfig { .. }) {
             Some(self.entries.len())
         } else {
             entry

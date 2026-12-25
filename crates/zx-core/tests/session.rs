@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{EventReceiver, Provider, ProviderErrorKind, Reasoning, Request, ToolDef};
+use zx_ai::{AssistantMessage, Deltas, Provider, ProviderErrorKind, Reasoning, Request, ToolDef};
 use zx_core::events::{ApprovalRequest, Event, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, PendingInput};
@@ -332,7 +332,7 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
     let configs = transcript
         .entries()
         .iter()
-        .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig(_)))
+        .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig { .. }))
         .count();
     assert_eq!(configs, 3);
 }
@@ -390,17 +390,17 @@ async fn the_model_never_sees_the_name_of_its_session() {
     assert_eq!(summarize(&provider.requests()[0].messages), ["user:go"]);
 }
 
-/// 一个没有名字的 provider，它的流立即结束。
+/// 一个没有名字的 provider。
 struct Unnamed;
 
+#[async_trait]
 impl Provider for Unnamed {
     fn name(&self) -> &str {
         " "
     }
 
-    fn stream(&self, _request: Request, _cancel: CancellationToken) -> EventReceiver {
-        let (_sender, receiver) = zx_ai::provider::event_channel();
-        receiver
+    async fn answer(&self, _request: Request, _deltas: &mut Deltas, _cancel: CancellationToken) -> AssistantMessage {
+        unreachable!("no session asks it")
     }
 }
 
@@ -709,7 +709,7 @@ async fn switching_models_keeps_the_session_header_and_append_only_history() {
         .entries()
         .iter()
         .filter_map(|entry| match &entry.kind {
-            EntryKind::RequestConfig(entry) => Some(entry.config.model.as_str()),
+            EntryKind::RequestConfig { config } => Some(config.model.as_str()),
             _ => None,
         })
         .collect();

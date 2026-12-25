@@ -7,8 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::ai::faux::{FauxProvider, FauxStep};
-use crate::ai::provider::event_channel;
-use crate::ai::{EventReceiver, Message, ModelCost, Request, ToolDef};
+use crate::ai::{AssistantMessage, Deltas, Message, ModelCost, Request, ToolDef};
 use crate::compaction::{Summarized, SummarySource};
 use crate::events::RunOutcome;
 use crate::hooks::{Hook, HookContext, HookResult};
@@ -257,6 +256,20 @@ async fn a_run_dropped_while_a_record_is_written_closes_the_session_which_opens_
 }
 
 #[tokio::test]
+async fn creating_a_session_clears_the_places_of_no_use() {
+    let (agent, _, _) = agent([]);
+    assert!(agent.open_session("missing").await.is_err());
+    let closed = agent.create_session(SessionOptions::new(cwd())).await.unwrap();
+    // 不经过 agent，像记录无法再写入的会话那样自行关闭。
+    assert!(closed.close());
+
+    let session = agent.create_session(SessionOptions::new(cwd())).await.unwrap();
+
+    let places: Vec<String> = lock(&agent.shared.sessions).keys().cloned().collect();
+    assert_eq!(places, [session.id()]);
+}
+
+#[tokio::test]
 async fn closing_a_session_cancels_its_run_and_frees_it_once_the_run_ended() {
     let (agent, _, _) = agent([FauxStep::Hang]);
     let session = agent.create_session(SessionOptions::new(cwd())).await.unwrap();
@@ -379,17 +392,17 @@ async fn an_opening_that_fails_leaves_the_session_to_be_opened_later() {
     agent.open_session(&header.id).await.unwrap();
 }
 
-/// 名为 `name` 的 provider，它的流立即结束。
+/// 名为 `name` 的 provider。
 struct Called(&'static str);
 
+#[async_trait]
 impl Provider for Called {
     fn name(&self) -> &str {
         self.0
     }
 
-    fn stream(&self, _request: Request, _cancel: CancellationToken) -> EventReceiver {
-        let (_sender, receiver) = event_channel();
-        receiver
+    async fn answer(&self, _request: Request, _deltas: &mut Deltas, _cancel: CancellationToken) -> AssistantMessage {
+        unreachable!("no session asks it")
     }
 }
 

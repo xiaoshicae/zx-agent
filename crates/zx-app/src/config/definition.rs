@@ -66,7 +66,10 @@ pub(crate) struct HostTools {
 
 /// 解析好的 agent：它的文件叠加在所扩展的内置 agent 之上。
 /// 装配再在其上叠加宿主的设定（[`Overrides`](crate::Overrides)），并再次检查。
-#[derive(Debug)]
+///
+/// 默认值是没有 `extends` 的 agent 文件所叠加的基础：没有工具、权限、skills 与说明，
+/// 使用内核的上限与摘要设置，没有项目上下文。
+#[derive(Debug, Default)]
 pub(crate) struct AgentDefinition {
     /// 文件名（不含扩展名），或内置 agent 的名字。
     pub(crate) name: String,
@@ -128,7 +131,7 @@ impl AgentDefinition {
                     "agent {} has no instructions: write them below the front matter or extend a built-in agent",
                     path.display()
                 );
-                Self::empty()
+                Self::default()
             }
         };
         // 规范化的文件路径总有上级目录，但万一没有，这个错误也要能让人据以处理。
@@ -155,29 +158,10 @@ impl AgentDefinition {
     fn builtin(builtin: Builtin) -> Result<Self> {
         let file = AgentFile::parse(builtin.source()).context("invalid built-in agent")?;
         ensure!(file.extends().is_none(), "a built-in agent extends another");
-        let mut agent = Self::empty();
+        let mut agent = Self::default();
         file.apply(&mut agent, Path::new("."))?;
         agent.name = builtin.name().to_string();
         Ok(agent)
-    }
-
-    /// 没有 `extends` 的 agent 文件所叠加的基础：没有工具、权限、skills 与说明，
-    /// 使用内核的上限与摘要设置，没有项目上下文。
-    fn empty() -> Self {
-        Self {
-            name: String::new(),
-            instructions: String::new(),
-            tools: Vec::new(),
-            permissions: Permissions::default(),
-            limits: RunLimits::default(),
-            max_continuations: 0,
-            context: ProjectContext {
-                discover: false,
-                files: Vec::new(),
-            },
-            skills: Vec::new(),
-            compaction: compaction::Config::default(),
-        }
     }
 
     /// 检查工具名、权限与 skill 登记，不读取 skill 正文；工具可以是 `host` 自己的，

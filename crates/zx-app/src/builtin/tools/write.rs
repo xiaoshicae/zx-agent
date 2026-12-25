@@ -9,9 +9,10 @@ use serde_json::{Map, Value, json};
 use zx_ai::ToolDef;
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
-use super::edit_text::{add_patch, split_bom};
+use super::edit_text::split_bom;
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
-use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_cancelled};
+use super::patch::add_patch;
+use super::{DEFAULT_MAX_FILE_BYTES, ToolPath, looks_binary, parse_args, unless_cancelled};
 use crate::builtin::executor::{Executor, LocalExecutor};
 
 /// 创建或覆盖文件，并创建缺少的上级目录。替换文本文件时，结果详情中存放改动的补丁，与
@@ -35,17 +36,8 @@ impl Default for WriteFileTool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
-    path: String,
+    path: ToolPath,
     content: String,
-}
-
-impl Args {
-    /// 检查过的调用参数。
-    fn parse(args: &Value) -> Result<Self, String> {
-        let args: Self = parse_args(args)?;
-        path_text(&args.path)?;
-        Ok(args)
-    }
 }
 
 #[async_trait]
@@ -79,12 +71,12 @@ impl Tool for WriteFileTool {
     }
 
     fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        Args::parse(args).map(|_| ())
+        parse_args::<Args>(args).map(|_| ())
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args = Args::parse(&args)?;
-        let shown = path_text(&args.path)?;
+        let args: Args = parse_args(&args)?;
+        let shown = &args.path.0;
         let path = ctx.cwd.join(shown);
         let turn = unless_cancelled(ctx, self.queue.turn(&path))
             .await

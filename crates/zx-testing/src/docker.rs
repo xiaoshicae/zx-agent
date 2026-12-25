@@ -35,7 +35,7 @@ case "$1" in
         # 与 Docker 一样，容器运行之前 `exec` 失败。
         if [ ! -f "$dir/run.pid" ]; then echo "container is not running" >&2; exit 1; fi
         if [ -f "$dir/probe.code" ]; then cat "$dir/probe.err" >&2; exit "$(cat "$dir/probe.code")"; fi
-        printf 'arch=x86_64\nkernel=6.0.0-fake\n--- os-release\nPRETTY_NAME="Fake Linux 1"\n'
+        echo 'Fake Linux 1, Linux kernel 6.0.0-fake (x86_64)'
         exit 0 ;;
       zx-agent-run)
         echo $$ > "$dir/cmd.pid"

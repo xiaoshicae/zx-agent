@@ -2,10 +2,10 @@
 //! 被模型以过长为由拒绝的上下文改为摘要一次。不论哪种，失败的回答都留在会话中，并从上下文中移出。
 
 use super::Ending;
-use super::run_scope::{RunScope, RunStop};
+use super::compactor::End;
+use super::run_scope::RunScope;
 use crate::ai::AssistantMessage;
 use crate::ai::retry::{is_context_overflow, is_retryable};
-use crate::compaction::End;
 use crate::events::EventKind;
 use crate::time::duration_ms;
 
@@ -18,7 +18,7 @@ impl RunScope<'_> {
         failed: &AssistantMessage,
         failed_id: &str,
         attempt_steps: u32,
-    ) -> Result<(), RunStop> {
+    ) -> Result<(), Ending> {
         let config = self.config;
         let retry = &config.retry;
         let error = failed.failure_reason();
@@ -29,12 +29,12 @@ impl RunScope<'_> {
             // 自动摘要的暂停不会阻止它：只有摘要能让这样的上下文放得下，没有摘要的话，
             // 之后的每次运行都会以同样的方式失败。
             if self.overflow_recovered && attempt_steps <= 1 {
-                return Err(RunStop::Failed(format!(
+                return Err(Ending::Failed(format!(
                     "{error}; the context still overflowed after compacting it once"
                 )));
             }
             if no_further_request {
-                return Err(RunStop::Failed(error.to_string()));
+                return Err(Ending::Failed(error.to_string()));
             }
             self.recover_overflow(error, failed_id).await?;
             self.overflow_recovered = true;
@@ -42,10 +42,10 @@ impl RunScope<'_> {
         }
         // 没有预算时，provider 的错误就是运行结束的原因。
         if !is_retryable(failed) || self.accounting.retries >= retry.max_retries || no_further_request {
-            return Err(RunStop::Failed(error.to_string()));
+            return Err(Ending::Failed(error.to_string()));
         }
         if let Some(asked) = retry.wait_beyond_limit(failed) {
-            return Err(RunStop::Failed(format!(
+            return Err(Ending::Failed(format!(
                 "{error}; the service asks to wait {asked:?} before it is asked again, longer than a retry waits ({:?})",
                 retry.max_delay
             )));
@@ -80,32 +80,32 @@ impl RunScope<'_> {
 
     /// 省略失败的回答并摘要旧的前缀，这样新的尝试可以从摘要后的上下文继续。
     /// 摘要的费用不论成功与否都计入运行的花费。
-    async fn recover_overflow(&mut self, error: &str, failed_id: &str) -> Result<(), RunStop> {
+    async fn recover_overflow(&mut self, error: &str, failed_id: &str) -> Result<(), Ending> {
         self.trace
             .emit(EventKind::ContextOverflow { error: error.into() })
             .await;
-        self.omit_answer(failed_id).await.map_err(RunStop::Failed)?;
+        self.omit_answer(failed_id).await.map_err(Ending::Failed)?;
         let compacted = self.compact_for_run().await;
         let reason = match compacted.end {
             End::Completed { .. } => return Ok(()),
-            End::Cancelled(_) => return Err(RunStop::Ended(Ending::Cancelled)),
-            End::Unrecorded(error) => return Err(RunStop::Failed(format!("{error:#}"))),
+            End::Cancelled(_) => return Err(Ending::Cancelled),
+            End::Unrecorded(error) => return Err(Ending::Failed(format!("{error:#}"))),
             End::Failed(reason) => reason,
             End::Noop => "the model rejected the context as too long but cannot compact while preserving \
                           system messages and the latest input; lower keep_recent_bytes, use a model with a \
                           larger context or start a new session"
                 .into(),
         };
-        Err(RunStop::Failed(format!(
+        Err(Ending::Failed(format!(
             "{error}; compacting the context to recover failed: {reason}"
         )))
     }
 
     /// 从上下文中省略失败的回答，然后计数并发布重试、等待退避结束：与每一步一样，重试先记录再发布。
     /// 会话无法记录这次修正或等待被取消时结束运行。
-    async fn schedule_retry(&mut self, failed: &AssistantMessage, failed_id: &str) -> Result<(), RunStop> {
+    async fn schedule_retry(&mut self, failed: &AssistantMessage, failed_id: &str) -> Result<(), Ending> {
         let retry = &self.config.retry;
-        self.omit_answer(failed_id).await.map_err(RunStop::Failed)?;
+        self.omit_answer(failed_id).await.map_err(Ending::Failed)?;
         self.accounting.retries = self.accounting.retries.saturating_add(1);
         let delay = retry.delay_for(self.accounting.retries, failed);
         self.trace
@@ -118,7 +118,7 @@ impl RunScope<'_> {
             .await;
         tokio::select! {
             () = tokio::time::sleep(delay) => Ok(()),
-            () = self.cancel().cancelled() => Err(RunStop::Ended(Ending::Cancelled)),
+            () = self.cancel().cancelled() => Err(Ending::Cancelled),
         }
     }
 }
