@@ -3,23 +3,14 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
-use super::{
-    CompactionEntry, CompactionFailedEntry, CompactionPlan, CompactionStartedEntry, CompactionSummary, SummarizedBy,
-};
+use super::{CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, CompactionSummary, SummarizedBy};
 use crate::ai::{AssistantMessage, Message, Usage};
 use crate::transcript::{Entry, EntryKind, Transcript};
 
 impl Transcript {
-    /// 在请求摘要之前持久化开始记录，写明由谁做摘要。计划与分支不符时失败，什么都不写。
-    pub(crate) async fn append_compaction_started(&mut self, plan: CompactionPlan) -> Result<String> {
-        self.append(EntryKind::CompactionStarted(CompactionStartedEntry {
-            first_kept_entry_id: plan.first_kept_entry_id,
-            kept_input_entry_id: plan.kept_input_entry_id,
-            source_entry_ids: plan.source_entry_ids,
-            by: plan.by,
-            input_bytes: plan.input_bytes,
-        }))
-        .await
+    /// 在请求摘要之前持久化开始记录，写明由谁做摘要。它与分支不符时失败，什么都不写。
+    pub(crate) async fn append_compaction_started(&mut self, started: CompactionStartedEntry) -> Result<String> {
+        self.append(EntryKind::CompactionStarted(started)).await
     }
 
     /// 提交摘要的结果，校验方式与加载时相同：这次摘要在这条分支上并非进行中时，报错且什么都不写。
@@ -92,7 +83,7 @@ impl Transcript {
         Ok(found)
     }
 
-    /// 摘要的开始记录在记录时遵守的规则：做摘要的摘要器有名字，计划与分支相符。
+    /// 摘要的开始记录在记录时遵守的规则：做摘要的摘要器有名字，它读取与保留的内容与分支相符。
     pub(in crate::transcript) fn validate_compaction_start(
         &self,
         id: &str,

@@ -5,10 +5,9 @@
 use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
-use super::accounting::check_priced;
+use super::compactor::CompactionPause;
 use super::{Ending, RunAccounting, RunTimer, RunTrace, RunnerConfig, Start};
 use crate::ai::{Message, StopReason};
-use crate::compaction::{self, Compacted, Compactor, End, Initiative, SummaryReply};
 use crate::events::EventKind;
 use crate::input::{Input, PendingInput, Queue};
 use crate::policy::ApprovalGate;
@@ -46,46 +45,6 @@ enum LastMessage {
     Failed(String),
     /// 完成的回答。
     Answered,
-}
-
-/// 请求之前的自动摘要为什么暂停：一次付费的摘要请求失败了，每次提示都重复它，
-/// 就会为同样的失败一再付费。上下文再增长一段之后（[`compaction::Config::retry_tokens_for`]），
-/// 它会再试一次。一次成功的摘要（包括手动摘要）或换模型会恢复它；
-/// 从被模型以过长为由拒绝的上下文中恢复时不等它（`after_failure`）。运行器持有它，
-/// 所以暂停比一次提示活得久，也比 future 被丢弃的运行活得久。暂停期间，
-/// 它保存自动摘要改为等待的触发点（估算的 token 数），以代替原本的触发点。
-#[derive(Default)]
-pub(super) struct CompactionPause(Option<u64>);
-
-impl CompactionPause {
-    /// 暂停期间自动摘要等待的触发点。
-    pub(super) fn resume_above(&self) -> Option<u64> {
-        self.0
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.0 = None;
-    }
-
-    /// 在摘要请求得到了回答的失败之后暂停（再问一次就要再付一次费），
-    /// 直到上下文超过 `resume_above()`；成功之后恢复。其他结束方式不改变什么：
-    /// 没得到回答的请求下次可能成功。
-    fn note(&mut self, compacted: &Compacted, resume_above: impl FnOnce() -> Option<u64>) {
-        let answered = compacted.reply == SummaryReply::Answered;
-        match &compacted.end {
-            End::Completed { .. } => self.clear(),
-            End::Failed(_) | End::Unrecorded(_) if answered => self.0 = resume_above(),
-            End::Failed(_) | End::Unrecorded(_) | End::Noop | End::Cancelled(_) => {}
-        }
-    }
-}
-
-/// 暂停的自动摘要等待的触发点，按 `transcript` 现在的上下文与 `config` 所请求的模型计算。
-fn resume_above(transcript: &Transcript, config: &RunnerConfig) -> Option<u64> {
-    // 度量失败不会启动摘要：它无法度量的上下文，
-    // 会让下一次自动摘要的运行在检查触发点之前就停止（`prepare_context`）。
-    let now = compaction::context_tokens(transcript).ok()?;
-    config.compaction.retry_tokens_for(&config.models, &config.model, now)
 }
 
 /// 一次运行用到的一切：它从运行器借来的东西（会话、配置、审批的关口与暂停状态），
@@ -200,36 +159,6 @@ impl RunScope<'_> {
         }
     }
 
-    /// 以 `initiative` 发起摘要，摘要旧的前缀；暂停状态随结束方式变化。以 `Completed` 结束时，
-    /// 会话的投影就是新的上下文。由运行的模型来做、但缺少费用预算所需价格的摘要，
-    /// 会在记录或请求任何东西之前失败。
-    pub(super) async fn compact(&mut self, initiative: Initiative) -> Compacted {
-        // 只有宿主没有摘要器时，内核才请求模型。
-        if self.config.summarizer.is_none()
-            && let Err(error) = check_priced(&self.config.models, &self.config.model, self.config.limits.cost_budget)
-        {
-            return Compacted::without_request(0, End::Failed(error));
-        }
-        let compactor = Compactor {
-            transcript: &mut *self.transcript,
-            provider: self.config.provider.as_ref(),
-            model: &self.config.model,
-            models: &self.config.models,
-            summarizer: self.config.summarizer.as_deref(),
-            compaction: &self.config.compaction,
-            events: &self.trace,
-            // 用字段，不用 `cancel()`：上面的会话记录正被可变借用。
-            cancel: self.trace.cancel(),
-            initiative,
-            // 手动摘要不在任何尝试之内，算作第一次。
-            attempt: self.accounting.attempts.max(1),
-        };
-        let compacted = compactor.run().await;
-        let (transcript, config) = (&*self.transcript, self.config);
-        self.pause.note(&compacted, || resume_above(transcript, config));
-        compacted
-    }
-
     /// 用上下文修正省略对话末尾失败或被取消的回答，与重试时一样：模型重新回答。
     async fn omit_failed_answer(&mut self) -> Result<(), String> {
         match self.last_message() {
@@ -282,13 +211,5 @@ impl RunScope<'_> {
                 Message::Assistant(_) => Some(LastMessage::Answered),
             })
             .unwrap_or(LastMessage::Nothing)
-    }
-
-    /// 由运行发起摘要，在请求之前或为了从上下文溢出中恢复，把摘要的请求与用量计入运行的花费。
-    pub(super) async fn compact_for_run(&mut self) -> Compacted {
-        let compacted = self.compact(Initiative::Automatic).await;
-        self.accounting
-            .count_requests(compacted.reply.requests(), &compacted.usage);
-        compacted
     }
 }

@@ -1,11 +1,8 @@
 //! 由运行而不是 agent 循环负责的、
 //! 有界且可审计的摘要（pi: coding-agent/src/core/compaction/compaction.ts）。
 //!
-//! [`Config`] 保存预算，[`Report`] 说明一次摘要花了多少、结果如何；`compactor` 对会话执行一次摘要，
-//! `answer` 限制并解析模型的回答。自己做摘要的宿主给 agent 一个 [`Summarizer`]。
-
-mod answer;
-mod compactor;
+//! [`Config`] 保存预算，[`Report`] 说明一次摘要花了多少、结果如何；自己做摘要的宿主给 agent 一个
+//! [`Summarizer`]。执行一次摘要的是 `runner/compactor.rs`。
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -14,7 +11,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Serialize;
 
-pub(crate) use self::compactor::Compactor;
 use crate::ai::{Message, ModelMeta, Usage};
 use crate::guard::CancelSignal;
 use crate::transcript::{CompactionSummary, ProjectedMessage, Transcript, as_text, images_of};
@@ -232,108 +228,6 @@ pub struct Report {
     pub error: Option<String>,
 }
 
-impl From<Compacted> for Report {
-    fn from(compacted: Compacted) -> Self {
-        let Compacted {
-            reply,
-            usage,
-            input_bytes,
-            end,
-        } = compacted;
-        let requests = reply.requests();
-        let (outcome, output_bytes, entry_id, error) = match end {
-            End::Noop => (Outcome::Noop, input_bytes, None, None),
-            End::Completed { entry_id, output_bytes } => (Outcome::Completed, output_bytes, Some(entry_id), None),
-            End::Failed(error) => (Outcome::Failed, input_bytes, None, Some(error)),
-            End::Cancelled(error) => (Outcome::Cancelled, input_bytes, None, Some(error)),
-            End::Unrecorded(error) => (Outcome::Failed, input_bytes, None, Some(format!("{error:#}"))),
-        };
-        Self {
-            outcome,
-            requests,
-            usage,
-            input_bytes,
-            output_bytes,
-            entry_id,
-            error,
-        }
-    }
-}
-
-/// 一次摘要的花费与结束方式，供内核使用；[`Report`] 是给前端的同一内容。
-pub(crate) struct Compacted {
-    /// 摘要请求拿回了什么。
-    pub(crate) reply: SummaryReply,
-    /// 做出摘要的用量；没有做出时为零。
-    pub(crate) usage: Usage,
-    /// 摘要之前的上下文大小。
-    pub(crate) input_bytes: usize,
-    pub(crate) end: End,
-}
-
-impl Compacted {
-    /// 在发出请求之前就结束的摘要。
-    pub(crate) fn without_request(input_bytes: usize, end: End) -> Self {
-        Self {
-            reply: SummaryReply::NotRequested,
-            usage: Usage::default(),
-            input_bytes,
-            end,
-        }
-    }
-}
-
-/// 一次摘要的摘要请求拿回了什么。只有请求得到了回答时，失败后再请求才会再付一次费用：
-/// 没得到回答的请求下次可能成功。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SummaryReply {
-    /// 没有发出请求。
-    NotRequested,
-    /// 没有完整的回答：provider 失败、流断开，或超时。
-    Missing,
-    /// 模型或宿主的摘要器作出了回答。
-    Answered,
-}
-
-impl SummaryReply {
-    /// 它计入的模型请求数：0 或 1。
-    pub(crate) fn requests(self) -> u32 {
-        match self {
-            Self::NotRequested => 0,
-            Self::Missing | Self::Answered => 1,
-        }
-    }
-}
-
-/// 一次摘要怎样结束。
-pub(crate) enum End {
-    /// 在保留 system 消息与最新输入的前提下，没有足够旧的内容可以摘要。
-    Noop,
-    /// 摘要已记录：会话的投影就是新的上下文。
-    Completed {
-        /// `compaction` 记录。
-        entry_id: String,
-        /// 放入摘要后的上下文大小。
-        output_bytes: usize,
-    },
-    /// 摘要因为这个原因失败，上下文保持原样。
-    Failed(String),
-    /// 运行在摘要完成之前被取消：文本是 `compaction cancelled`，或随取消一起出现的失败。
-    Cancelled(String),
-    /// 会话无法记录摘要的某一步，所以运行必须停止：它接下来做的事同样无法记录。
-    Unrecorded(anyhow::Error),
-}
-
-/// 摘要由谁发起。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Initiative {
-    /// 有人请求了它。
-    Manual,
-    /// 由运行发起：上下文在请求之前越过了触发点，或者模型以超出上下文为由拒绝了请求。
-    /// 此时结果必须不超过触发点，这样下一次请求不会再次越过；事件中标为 `automatic`。
-    Automatic,
-}
-
 /// `messages` 按模型可能看到的样子（不带工具结果的细节）序列化后的字节数，
 /// 每张图片按 [`IMAGE_BYTES`] 计而不按其数据计；不是 tokenizer，也不保证符合模型的上下文窗口。
 pub fn context_bytes<'m>(messages: impl IntoIterator<Item = &'m Message>) -> Result<usize> {
@@ -386,7 +280,7 @@ pub(crate) fn estimated_tokens(bytes: usize) -> u64 {
 }
 
 /// 一条消息按模型可能看到的样子的字节数，图片按 [`context_bytes`] 的方式计。
-fn message_bytes(message: &Message) -> Result<usize> {
+pub(crate) fn message_bytes(message: &Message) -> Result<usize> {
     let text = serialized_bytes(&as_text(message))?;
     Ok(text.saturating_add(images_of(message).len().saturating_mul(IMAGE_BYTES)))
 }

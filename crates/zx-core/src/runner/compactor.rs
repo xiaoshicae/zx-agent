@@ -1,23 +1,30 @@
-//! 执行一次摘要：从选择要摘要的内容，到记录结果或失败。
+//! 执行一次摘要：选择要摘要的内容、记录开始、请求摘要、检查它，再记录结果或失败；以及运行怎样发起它。
+//!
+//! - `candidate`：一份摘要读取与保留什么
+//! - `answer`：限制并解析模型的回答
+//! - `pause`：付费的自动摘要失败之后的暂停
 
-use std::collections::HashMap;
+mod answer;
+mod candidate;
+mod pause;
 
-use anyhow::{Context, Error, Result, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use futures::StreamExt;
-use tokio_util::sync::CancellationToken;
 
-use super::answer::{ResponseBytes, parse_answer};
-use super::{
-    Compacted, Config, End, Initiative, MAX_SOURCE_BYTES, Summarized, Summarizer, SummaryReply, SummarySource,
-    context_bytes, estimated_tokens, message_bytes,
+use self::answer::{ResponseBytes, parse_answer};
+use self::candidate::Candidate;
+pub(super) use self::pause::CompactionPause;
+use super::accounting::check_priced;
+use super::run_scope::RunScope;
+use crate::ai::{AssistantMessage, Request, StopReason, StreamEvent, Usage};
+use crate::compaction::{
+    Outcome, Report, Summarized, Summarizer, SummarySource, context_bytes, estimated_tokens, message_bytes,
 };
-use crate::ai::{AssistantMessage, Message, ModelMeta, Provider, Request, StopReason, StreamEvent, Usage};
-use crate::events::{Emit, EventKind, RequestKind};
+use crate::events::{EventKind, RequestKind};
 use crate::guard::{CancelSignal, Priority, Stopped, bounded};
 use crate::time::now_ms;
 use crate::transcript::{
-    CompactionPlan, CompactionSummary, ProjectedMessage, RequestSource, SummarizedBy, Transcript, summary_input,
-    summary_messages,
+    CompactionStartedEntry, CompactionSummary, ProjectedMessage, RequestSource, SummarizedBy, summary_messages,
 };
 
 const SUMMARY_INSTRUCTIONS: &str = "Summarize the supplied conversation records. \
@@ -33,39 +40,141 @@ const SUMMARY_INSTRUCTIONS: &str = "Summarize the supplied conversation records.
 /// 被取消的摘要报告什么。
 const CANCELLED: &str = "compaction cancelled";
 
-/// 对会话执行一次摘要：选择要摘要的内容、记录开始、请求摘要、检查它，再记录结果或失败。
-pub(crate) struct Compactor<'a> {
-    pub(crate) transcript: &'a mut Transcript,
-    /// 没有摘要器时做摘要的模型：运行所请求的那个。
-    pub(crate) provider: &'a dyn Provider,
-    pub(crate) model: &'a str,
-    /// 已知的模型信息，用于给摘要计价。
-    pub(crate) models: &'a HashMap<String, ModelMeta>,
-    /// 宿主的摘要器，代替向模型的请求来做出摘要。
-    pub(crate) summarizer: Option<&'a dyn Summarizer>,
-    pub(crate) compaction: &'a Config,
-    /// 摘要的事件发往哪里。
-    pub(crate) events: &'a dyn Emit,
-    /// 运行的取消，也就是摘要的取消。
-    pub(crate) cancel: &'a CancellationToken,
-    pub(crate) initiative: Initiative,
-    /// 执行摘要的那次运行的尝试序号；手动摘要为 1。
-    pub(crate) attempt: u32,
+impl RunScope<'_> {
+    /// 以 `initiative` 发起摘要，摘要旧的前缀；暂停状态随结束方式变化。以 `Completed` 结束时，
+    /// 会话的投影就是新的上下文。由运行的模型来做、但缺少费用预算所需价格的摘要，
+    /// 会在记录或请求任何东西之前失败。
+    pub(super) async fn compact(&mut self, initiative: Initiative) -> Compacted {
+        // 只有宿主没有摘要器时，内核才请求模型。
+        if self.config.summarizer.is_none()
+            && let Err(error) = check_priced(&self.config.models, &self.config.model, self.config.limits.cost_budget)
+        {
+            return Compacted::without_request(0, End::Failed(error));
+        }
+        let compactor = Compactor {
+            scope: &mut *self,
+            initiative,
+        };
+        let compacted = compactor.run().await;
+        self.pause.note(&compacted, self.transcript, self.config);
+        compacted
+    }
+
+    /// 由运行发起摘要，在请求之前或为了从上下文溢出中恢复，把摘要的请求与用量计入运行的花费。
+    pub(super) async fn compact_for_run(&mut self) -> Compacted {
+        let compacted = self.compact(Initiative::Automatic).await;
+        self.accounting
+            .count_requests(compacted.reply.requests(), &compacted.usage);
+        compacted
+    }
 }
 
-/// 一份摘要会读取与保留什么，从当前投影中选出。
-struct Candidate {
-    first_kept_entry_id: String,
-    /// 边界在最新输入之后时的最新输入：它按原样保留在上下文中。
-    kept_input_entry_id: Option<String>,
-    /// 边界之前的记录：摘要代替它们，事实可以引用它们。
-    source_ids: Vec<String>,
-    /// 摘要读取的内容，给宿主的摘要器。
-    reading: Vec<ProjectedMessage>,
-    /// 同一内容写成的摘要请求的输入。
-    input: String,
-    /// 摘要之后的上下文大小，不含摘要本身：system 消息、按原样保留的输入与边界之后的消息。
-    kept_bytes: usize,
+/// 一次摘要的花费与结束方式，供内核使用；[`Report`] 是给前端的同一内容。
+pub(super) struct Compacted {
+    /// 摘要请求拿回了什么。
+    reply: SummaryReply,
+    /// 做出摘要的用量；没有做出时为零。
+    usage: Usage,
+    /// 摘要之前的上下文大小。
+    input_bytes: usize,
+    pub(super) end: End,
+}
+
+impl Compacted {
+    /// 在发出请求之前就结束的摘要。
+    fn without_request(input_bytes: usize, end: End) -> Self {
+        Self {
+            reply: SummaryReply::NotRequested,
+            usage: Usage::default(),
+            input_bytes,
+            end,
+        }
+    }
+}
+
+impl From<Compacted> for Report {
+    fn from(compacted: Compacted) -> Self {
+        let Compacted {
+            reply,
+            usage,
+            input_bytes,
+            end,
+        } = compacted;
+        let requests = reply.requests();
+        let (outcome, output_bytes, entry_id, error) = match end {
+            End::Noop => (Outcome::Noop, input_bytes, None, None),
+            End::Completed { entry_id, output_bytes } => (Outcome::Completed, output_bytes, Some(entry_id), None),
+            End::Failed(error) => (Outcome::Failed, input_bytes, None, Some(error)),
+            End::Cancelled(error) => (Outcome::Cancelled, input_bytes, None, Some(error)),
+            End::Unrecorded(error) => (Outcome::Failed, input_bytes, None, Some(format!("{error:#}"))),
+        };
+        Self {
+            outcome,
+            requests,
+            usage,
+            input_bytes,
+            output_bytes,
+            entry_id,
+            error,
+        }
+    }
+}
+
+/// 一次摘要的摘要请求拿回了什么。只有请求得到了回答时，失败后再请求才会再付一次费用：
+/// 没得到回答的请求下次可能成功。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SummaryReply {
+    /// 没有发出请求。
+    NotRequested,
+    /// 没有完整的回答：provider 失败、流断开，或超时。
+    Missing,
+    /// 模型或宿主的摘要器作出了回答。
+    Answered,
+}
+
+impl SummaryReply {
+    /// 它计入的模型请求数：0 或 1。
+    fn requests(self) -> u32 {
+        match self {
+            Self::NotRequested => 0,
+            Self::Missing | Self::Answered => 1,
+        }
+    }
+}
+
+/// 一次摘要怎样结束。
+pub(super) enum End {
+    /// 在保留 system 消息与最新输入的前提下，没有足够旧的内容可以摘要。
+    Noop,
+    /// 摘要已记录：会话的投影就是新的上下文。
+    Completed {
+        /// `compaction` 记录。
+        entry_id: String,
+        /// 放入摘要后的上下文大小。
+        output_bytes: usize,
+    },
+    /// 摘要因为这个原因失败，上下文保持原样。
+    Failed(String),
+    /// 运行在摘要完成之前被取消：文本是 `compaction cancelled`，或随取消一起出现的失败。
+    Cancelled(String),
+    /// 会话无法记录摘要的某一步，所以运行必须停止：它接下来做的事同样无法记录。
+    Unrecorded(anyhow::Error),
+}
+
+/// 摘要由谁发起。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Initiative {
+    /// 有人请求了它。
+    Manual,
+    /// 由运行发起：上下文在请求之前越过了触发点，或者模型以超出上下文为由拒绝了请求。
+    /// 此时结果必须不超过触发点，这样下一次请求不会再次越过；事件中标为 `automatic`。
+    Automatic,
+}
+
+/// 对运行的会话执行一次摘要。
+struct Compactor<'s, 'a> {
+    scope: &'s mut RunScope<'a>,
+    initiative: Initiative,
 }
 
 /// 请求一份摘要拿回了什么。
@@ -114,20 +223,21 @@ impl Made {
     }
 }
 
-impl Compactor<'_> {
+impl Compactor<'_, '_> {
     /// 执行一次摘要：选择要摘要的内容、记录开始、请求摘要、检查它，再记录结果或失败。
     /// 以 `Completed` 结束时，会话的投影就是新的上下文。
-    pub(crate) async fn run(mut self) -> Compacted {
-        let input_bytes = match context_bytes(&self.transcript.messages()) {
+    async fn run(mut self) -> Compacted {
+        let input_bytes = match context_bytes(&self.scope.transcript.messages()) {
             Ok(bytes) => bytes,
             Err(error) => return Compacted::without_request(0, End::Failed(format!("{error:#}"))),
         };
-        let candidate = match self.candidate() {
+        let keep_recent_bytes = self.scope.config.compaction.keep_recent_bytes;
+        let candidate = match Candidate::choose(self.scope.transcript, keep_recent_bytes, self.trigger()) {
             Ok(Some(candidate)) => candidate,
             Ok(None) => return Compacted::without_request(input_bytes, End::Noop),
             Err(error) => return Compacted::without_request(input_bytes, End::Failed(format!("{error:#}"))),
         };
-        if self.cancel.is_cancelled() {
+        if self.scope.is_cancelled() {
             return Compacted::without_request(input_bytes, End::Cancelled(CANCELLED.into()));
         }
         let (id, made) = match self.make(&candidate, input_bytes).await {
@@ -144,106 +254,32 @@ impl Compactor<'_> {
         }
     }
 
+    async fn emit(&self, event: EventKind) {
+        self.scope.trace.emit(event).await;
+    }
+
     /// 摘要是否由运行主动发起，与它的事件的 `automatic` 字段一致。
     fn automatic(&self) -> bool {
         self.initiative == Initiative::Automatic
     }
 
-    /// 保留的尾部从哪里开始：在近期字节预算之内的最近消息，且从不落在调用与其结果之间。
-    /// 它可以在最新输入之后：最新输入以来有很多次工具调用的工作，会被摘要到只剩最近的几次。
-    fn cut(&self, raw: &[ProjectedMessage]) -> Result<usize> {
-        let mut bytes = 0usize;
-        let mut cut = raw.len();
-        for (index, item) in raw.iter().enumerate().rev() {
-            if matches!(item.message, Message::System(_)) {
-                continue;
-            }
-            let next_bytes = bytes.saturating_add(message_bytes(&item.message)?);
-            // 过大的旧消息归入摘要的来源，而不是迫使整个前缀都进入保留的尾部。始终至少保留一条。
-            if cut < raw.len() && next_bytes > self.compaction.keep_recent_bytes {
-                break;
-            }
-            bytes = next_bytes;
-            cut = index;
-            if bytes >= self.compaction.keep_recent_bytes {
-                break;
-            }
-        }
-        while cut > 0 && matches!(raw[cut].message, Message::ToolResult(_) | Message::System(_)) {
-            cut -= 1;
-        }
-        Ok(cut)
-    }
-
-    /// 一份摘要会读取与保留什么。没有足够旧的内容可摘要，或最近的摘要已经涵盖时为 `None`；
-    /// 要读取或保留的内容超出界限时返回错误。
-    fn candidate(&self) -> Result<Option<Candidate>> {
-        let transcript = &*self.transcript;
-        let raw = transcript.raw_projection();
-        let Some(last_user) = raw.iter().rposition(|item| matches!(item.message, Message::User(_))) else {
-            return Ok(None);
-        };
-        // 有输入，所以尾部至少保留一条消息，`raw[cut]` 存在。
-        let cut = self.cut(&raw)?;
-        // 在中间被摘要的工作，其输入按发送时的样子保留。
-        let kept_input_index = (cut > last_user).then_some(last_user);
-        // 边界之前、不保留在上下文中的消息；一条都没有时没有可摘要的。
-        let summarized = |&(index, item): &(usize, &ProjectedMessage)| {
-            index < cut && !matches!(item.message, Message::System(_)) && Some(index) != kept_input_index
-        };
-        if !raw.iter().enumerate().any(|item| summarized(&item)) {
-            return Ok(None);
-        }
-        // 按记录顺序：之后的修正可能省略最近摘要边界处的消息。
-        if let Some(previous) = transcript.latest_compaction_boundary() {
-            let path = transcript.branch_path();
-            let position = |id: &str| path.iter().position(|entry| entry.id == id);
-            if position(&raw[cut].entry_id) <= position(previous) {
-                return Ok(None);
-            }
-        }
-        let first_kept = &raw[cut].entry_id;
-        let reading = transcript.summary_reading(transcript.leaf_id(), first_kept)?;
-        let input = summary_input(&reading)?;
-        // 界限针对的是请求会发送的内容，不论由谁做摘要。
-        ensure!(
-            input.len() <= MAX_SOURCE_BYTES,
-            "summary source exceeds {MAX_SOURCE_BYTES} bytes; start a new session"
-        );
-        let kept = raw.iter().enumerate().filter(|item| !summarized(item));
-        let kept_bytes = context_bytes(kept.map(|(_, item)| &item.message))?;
-        // 摘要保留的内容已经到了触发点：没有摘要能帮上忙，所以不请求摘要。
-        ensure!(
-            self.trigger()
-                .is_none_or(|trigger| estimated_tokens(kept_bytes) < trigger),
-            "kept system messages and latest input already exceed trigger_tokens; raise it or start a new session"
-        );
-        Ok(Some(Candidate {
-            first_kept_entry_id: first_kept.clone(),
-            kept_input_entry_id: kept_input_index.map(|index| raw[index].entry_id.clone()),
-            source_ids: raw[..cut].iter().map(|item| item.entry_id.clone()).collect(),
-            reading,
-            input,
-            kept_bytes,
-        }))
-    }
-
     /// 自动摘要要让上下文降到的估算 token 数：所请求模型的触发点。手动摘要没有这个要求，为 `None`；
     /// 模型没有触发点时也是。
     fn trigger(&self) -> Option<u64> {
+        let config = self.scope.config;
         self.automatic()
-            .then(|| self.compaction.trigger_tokens_for(self.models, self.model))
+            .then(|| config.compaction.trigger_tokens_for(&config.models, &config.model))
             .flatten()
     }
 
     /// 在会话中记录开始，由模型做摘要时还记录给它的请求，发出它们的事件，然后请求摘要。
     /// 返回开始记录的 ID 与拿回的内容；错误表示会话无法记录。
     async fn make(&mut self, candidate: &Candidate, input_bytes: usize) -> Result<(String, Made)> {
-        let plan = CompactionPlan {
+        let started = CompactionStartedEntry {
             first_kept_entry_id: candidate.first_kept_entry_id.clone(),
             kept_input_entry_id: candidate.kept_input_entry_id.clone(),
             source_entry_ids: candidate.source_ids.clone(),
-            by: match self.summarizer {
+            by: match &self.scope.config.summarizer {
                 Some(summarizer) => SummarizedBy::Summarizer(summarizer.name().to_string()),
                 // 只记录说明：provider、模型与输出上限在请求自己的记录里（[`Self::record_request`]）。
                 None => SummarizedBy::Request {
@@ -253,14 +289,15 @@ impl Compactor<'_> {
             input_bytes,
         };
         let id = self
+            .scope
             .transcript
-            .append_compaction_started(plan)
+            .append_compaction_started(started)
             .await
             .context("cannot persist compaction start")?;
-        let made = match self.summarizer {
+        let made = match &self.scope.config.summarizer {
             Some(summarizer) => {
                 self.announce(input_bytes, None).await;
-                let asked = self.ask_summarizer(summarizer, &candidate.reading).await;
+                let asked = self.ask_summarizer(summarizer.as_ref(), &candidate.reading).await;
                 asked.map_or_else(Made::missing, Made::by_summarizer)
             }
             None => {
@@ -275,21 +312,20 @@ impl Compactor<'_> {
 
     /// 发出已记录的开始的事件，内核发出请求时再发出请求的事件。
     async fn announce(&self, input_bytes: usize, request_entry_id: Option<String>) {
-        self.events
-            .emit(EventKind::CompactionStart {
-                input_bytes,
-                automatic: self.automatic(),
+        self.emit(EventKind::CompactionStart {
+            input_bytes,
+            automatic: self.automatic(),
+        })
+        .await;
+        if let Some(entry_id) = request_entry_id {
+            self.emit(EventKind::RequestStart {
+                kind: RequestKind::Summary,
+                entry_id,
+                model: self.scope.config.model.clone(),
+                // 手动摘要不在任何尝试之内，算作第一次。
+                attempt: self.scope.accounting.attempts.max(1),
             })
             .await;
-        if let Some(entry_id) = request_entry_id {
-            self.events
-                .emit(EventKind::RequestStart {
-                    kind: RequestKind::Summary,
-                    entry_id,
-                    model: self.model.to_string(),
-                    attempt: self.attempt,
-                })
-                .await;
         }
     }
 
@@ -298,22 +334,26 @@ impl Compactor<'_> {
     async fn ask_summarizer(&self, summarizer: &dyn Summarizer, records: &[ProjectedMessage]) -> Result<Summarized> {
         // 这个调用自己的取消令牌，这样摘要器启动的工作能得知一份超时的摘要已不再需要，
         // 而不必取消运行。
-        let child = self.cancel.child_token();
+        let child = self.scope.cancel().child_token();
         let _cancel_on_drop = child.drop_guard_ref();
         let source = SummarySource {
             records,
-            max_summary_tokens: self.compaction.max_summary_tokens,
+            max_summary_tokens: self.scope.config.compaction.max_summary_tokens,
             cancel: CancelSignal::new(child.clone()),
         };
-        let asked = summarizer.summarize(&source);
-        match bounded(asked, self.compaction.timeout, self.cancel, Priority::Cancellation).await {
-            Ok(Ok(summarized)) => Ok(summarized),
-            Ok(Err(reason)) => bail!("summarizer {} failed: {reason}", summarizer.name()),
-            Err(Stopped::Cancelled) => bail!(CANCELLED),
-            Err(stopped @ (Stopped::TimedOut(_) | Stopped::Panicked)) => {
-                bail!("summarizer {} {stopped}", summarizer.name())
-            }
-        }
+        let asked = format!("summarizer {}", summarizer.name());
+        let summarized = self.bounded(&asked, summarizer.summarize(&source)).await?;
+        summarized.map_err(|reason| anyhow!("{asked} failed: {reason}"))
+    }
+
+    /// 等待 `work`，受摘要的超时与运行的取消约束；`asked` 在错误中指明等的是谁。
+    async fn bounded<T>(&self, asked: &str, work: impl Future<Output = T>) -> Result<T> {
+        let timeout = self.scope.config.compaction.timeout;
+        let ended = bounded(work, timeout, self.scope.cancel(), Priority::Cancellation).await;
+        ended.map_err(|stopped| match stopped {
+            Stopped::Cancelled => anyhow!(CANCELLED),
+            Stopped::TimedOut(_) | Stopped::Panicked => anyhow!("{asked} {stopped}"),
+        })
     }
 
     /// 按将要发送的样子记录 `compaction_id` 的摘要请求。返回请求及其 `request_started` 条目的 ID；
@@ -324,18 +364,19 @@ impl Compactor<'_> {
         // 没有图片：记录以文本形式进入摘要，其中的图片以媒体类型表示。
         let messages = summary_messages(SUMMARY_INSTRUCTIONS, input, system_timestamp, user_timestamp);
         let request = Request {
-            max_tokens: Some(self.compaction.max_summary_tokens),
-            ..Request::new(self.model, messages)
+            max_tokens: Some(self.scope.config.compaction.max_summary_tokens),
+            ..Request::new(self.scope.config.model.as_str(), messages)
         };
         let source = RequestSource::Summary {
             compaction_id: compaction_id.into(),
             system_timestamp,
             user_timestamp,
         };
-        let options = self.provider.provider_options();
+        let options = self.scope.config.provider.provider_options();
         let entry_id = self
+            .scope
             .transcript
-            .record_request(&request, self.provider.name(), options, source)
+            .record_request(&request, self.scope.config.provider.name(), options, source)
             .await
             .context("cannot persist summary request checkpoint")?;
         Ok((request, entry_id))
@@ -344,33 +385,25 @@ impl Compactor<'_> {
     /// 发送摘要请求并收集它的响应，大小与时间都有界限。
     async fn request_summary(&self, request: Request) -> Result<AssistantMessage> {
         // 请求自己的取消令牌，这样超时的摘要会停掉它的流，而不取消运行。
-        let child = self.cancel.child_token();
+        let child = self.scope.cancel().child_token();
         let _cancel_on_drop = child.drop_guard_ref();
-        let mut stream = self.provider.stream(request, child.clone());
-        let wait = async {
+        let mut stream = self.scope.config.provider.stream(request, child.clone());
+        let answer = async {
             let mut streamed = ResponseBytes::default();
-            loop {
-                let event = tokio::select! {
-                    biased;
-                    () = child.cancelled() => bail!(CANCELLED),
-                    event = stream.next() => event,
-                };
+            while let Some(event) = stream.next().await {
                 match event {
-                    Some(StreamEvent::Delta(delta)) => streamed.add(&delta)?,
-                    Some(StreamEvent::End(mut message)) => {
+                    StreamEvent::Delta(delta) => streamed.add(&delta)?,
+                    StreamEvent::End(mut message) => {
                         // 也约束不经增量、直接给出内容的 provider。
                         ResponseBytes::of(&message).validate()?;
-                        message.usage.price(self.models, self.model);
+                        message.usage.price(&self.scope.config.models, &self.scope.config.model);
                         return Ok(*message);
                     }
-                    None => bail!("summary stream ended without a final event"),
                 }
             }
+            bail!("summary stream ended without a final event")
         };
-        match tokio::time::timeout(self.compaction.timeout, wait).await {
-            Ok(result) => result,
-            Err(_) => bail!("summary timed out after {:?}", self.compaction.timeout),
-        }
+        self.bounded("summary", answer).await?
     }
 
     /// 检查开始记录为 `id` 的摘要拿回的内容，记录摘要或失败。返回摘要怎样结束。
@@ -387,6 +420,7 @@ impl Compactor<'_> {
             Err(error) => return self.fail(id, error, response, usage).await,
         };
         let recorded = self
+            .scope
             .transcript
             .append_compaction(id, summary, usage.clone())
             .await
@@ -395,15 +429,14 @@ impl Compactor<'_> {
             Ok(entry_id) => entry_id,
             Err(error) => return self.fail(id, error, response, usage).await,
         };
-        self.events
-            .emit(EventKind::CompactionEnd {
-                entry_id: entry_id.clone(),
-                input_bytes,
-                output_bytes,
-                usage,
-                automatic: self.automatic(),
-            })
-            .await;
+        self.emit(EventKind::CompactionEnd {
+            entry_id: entry_id.clone(),
+            input_bytes,
+            output_bytes,
+            usage,
+            automatic: self.automatic(),
+        })
+        .await;
         End::Completed { entry_id, output_bytes }
     }
 
@@ -430,7 +463,7 @@ impl Compactor<'_> {
                 .is_none_or(|trigger| estimated_tokens(output_bytes) <= trigger),
             "kept context still exceeds trigger_tokens; reduce the kept input or raise the trigger"
         );
-        if self.cancel.is_cancelled() {
+        if self.scope.is_cancelled() {
             bail!(CANCELLED);
         }
         Ok((summary, output_bytes))
@@ -439,21 +472,21 @@ impl Compactor<'_> {
     /// 记录开始记录为 `id` 的摘要因 `error` 失败并报告。返回摘要怎样结束：
     /// 运行被取消时为取消，否则为失败；会话无法记录这次失败时为未记录，它记不下结果时也记不下失败。
     async fn fail(&mut self, id: &str, error: Error, response: Option<AssistantMessage>, usage: Usage) -> End {
-        let cancelled = self.cancel.is_cancelled();
+        let cancelled = self.scope.is_cancelled();
         let mut error = format!("{error:#}");
         let recorded = self
+            .scope
             .transcript
             .append_compaction_failed(id, error.clone(), usage, response)
             .await;
         if let Err(write_error) = &recorded {
             error = format!("cannot persist compaction failure: {write_error:#}; {error}");
         }
-        self.events
-            .emit(EventKind::CompactionFailed {
-                error: error.clone(),
-                automatic: self.automatic(),
-            })
-            .await;
+        self.emit(EventKind::CompactionFailed {
+            error: error.clone(),
+            automatic: self.automatic(),
+        })
+        .await;
         match recorded {
             Err(_) => End::Unrecorded(Error::msg(error)),
             Ok(_) if cancelled => End::Cancelled(error),

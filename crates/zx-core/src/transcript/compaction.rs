@@ -180,13 +180,3 @@ pub struct CompactionFailedEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<AssistantMessage>,
 }
-
-/// 摘要的开始记录记下什么，在请求摘要之前记下。
-pub(crate) struct CompactionPlan {
-    pub(crate) first_kept_entry_id: String,
-    /// 见 [`CompactionStartedEntry::kept_input_entry_id`]。
-    pub(crate) kept_input_entry_id: Option<String>,
-    pub(crate) source_entry_ids: Vec<String>,
-    pub(crate) by: SummarizedBy,
-    pub(crate) input_bytes: usize,
-}

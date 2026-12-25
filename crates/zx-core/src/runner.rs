@@ -7,14 +7,15 @@
 //! - `step_loop`：运行每次尝试运行一次的循环
 //! - `accounting`：一次运行跨各次尝试的花费与预算；每次尝试的循环向它计入
 //! - `trace`：一次运行的身份与事件编号，以及它的事件去往哪里：先到运行的读取方，再到观察它们的钩子
-//! - `run_scope`：一次运行跨各次尝试所用的内容（循环与 `compactor` 经由它工作）、运行怎样开启，
-//!   以及怎样摘要它的上下文
+//! - `run_scope`：一次运行跨各次尝试所用的内容（循环与 `compactor` 经由它工作），以及运行怎样开启
+//! - `compactor`：执行一次摘要，以及付费的自动摘要失败之后的暂停
 //! - `failure`：provider 失败之后怎么做：重试，或从模型以过长为由拒绝的上下文中恢复一次
 //! - `interrupted`：为中断的运行留下的未完成工具调用补上结果
 //! - `final_answer`：回答，由续写被截断回答的各部分拼接而成
 //! - `tests`，只在测试时编译：无法写入的会话怎样在运行行动之前停止它
 
 mod accounting;
+mod compactor;
 mod config;
 mod failure;
 mod final_answer;
@@ -31,13 +32,14 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use self::accounting::{Exhausted, RunAccounting};
+use self::compactor::{CompactionPause, Initiative};
 pub(crate) use self::config::RunnerConfig;
 use self::final_answer::{final_answer, is_truncated};
-use self::run_scope::{CompactionPause, FirstInput, PERSIST_FAILED, RunScope, RunStop};
+use self::run_scope::{FirstInput, PERSIST_FAILED, RunScope, RunStop};
 use self::step_loop::{Halt, StepLoop};
 pub(crate) use self::trace::RunTrace;
 use crate::ai::{Provider, Reasoning};
-use crate::compaction::{self, Initiative};
+use crate::compaction;
 use crate::events::{Event, EventKind, RunOutcome, RunReport};
 use crate::input::PendingInput;
 use crate::policy::ApprovalGate;

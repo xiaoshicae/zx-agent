@@ -3,11 +3,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use super::RunLink;
-use crate::events::{EVENT_SCHEMA_VERSION, Emit, Event, EventKind};
+use crate::events::{EVENT_SCHEMA_VERSION, Event, EventKind};
 use crate::guard::RunContext;
 use crate::hooks::{HookChain, HookContext, HookError};
 use crate::time::now_ms;
@@ -108,14 +107,6 @@ impl<'a> RunTrace<'a> {
             drop(self.hooks.on_event(&report, &self.context).await);
         }
         text
-    }
-}
-
-#[async_trait]
-impl Emit for RunTrace<'_> {
-    async fn emit(&self, event: EventKind) {
-        // 固有方法：它不装箱。
-        RunTrace::emit(self, event).await;
     }
 }
 

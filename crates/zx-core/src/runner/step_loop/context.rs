@@ -6,10 +6,11 @@ use anyhow::{Context, Result, anyhow};
 
 use super::{Halt, StepLoop};
 use crate::ai::{Message, Role, UserMessage, UserMessageKind};
-use crate::compaction::{self, End};
+use crate::compaction;
 use crate::events::{CustomMessageInfo, EventKind};
 use crate::hooks::{ContextEdit, out_of_bounds};
 use crate::input::{Input, Queue, QueueMode};
+use crate::runner::compactor::End;
 use crate::runner::run_scope::{PERSIST_FAILED, RunScope};
 use crate::transcript::{CustomMessage, Entry};
 

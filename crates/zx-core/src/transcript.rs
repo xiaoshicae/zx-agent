@@ -42,7 +42,7 @@ pub use self::compaction::{
     CompactionEntry, CompactionFailedEntry, CompactionStartedEntry, CompactionSummary, MAX_SUMMARY_BYTES,
     MAX_SUMMARY_STATEMENTS, SummarizedBy, SummaryFact,
 };
-pub(crate) use self::compaction::{CompactionPlan, summary_input, summary_messages};
+pub(crate) use self::compaction::{summary_input, summary_messages};
 pub use self::entry::{
     ContextEditEntry, CustomEntry, CustomMessage, CustomMessageEntry, CustomType, Entry, EntryKind, MessageEntry,
     TranscriptHeader,

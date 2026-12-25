@@ -2,10 +2,10 @@
 //! 被模型以过长为由拒绝的上下文改为摘要一次。不论哪种，失败的回答都留在会话中，并从上下文中移出。
 
 use super::Ending;
+use super::compactor::End;
 use super::run_scope::{RunScope, RunStop};
 use crate::ai::AssistantMessage;
 use crate::ai::retry::{is_context_overflow, is_retryable};
-use crate::compaction::End;
 use crate::events::EventKind;
 use crate::time::duration_ms;
 
