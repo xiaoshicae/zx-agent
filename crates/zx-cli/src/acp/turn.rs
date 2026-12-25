@@ -39,8 +39,8 @@ pub(super) struct Turn {
 
 impl Turn {
     /// 回合的 `work` 结束后对 `session/prompt` 的响应：它的停止原因或错误。摘要找不到足够旧、
-    /// 可以摘要的内容时会说明这一点，因为没有别的东西能表明它运行过。发送响应之前，
-    /// 先告诉客户端此刻（加上回合的工具结果或摘要之后）上下文用了多少。
+    /// 可以摘要的内容时会说明这一点，因为没有别的东西能表明它运行过。任务与摘要在响应之前，
+    /// 先告诉客户端此刻（加上工具结果或摘要之后）上下文用了多少。
     pub(super) async fn answer(mut self, work: Work) -> Result<PromptResponse> {
         let reason = match work {
             Work::Name(name) => return commands::name(self.updates.session(), &self.session, name).await,
