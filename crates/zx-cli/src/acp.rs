@@ -49,10 +49,11 @@ use zx_app::config::{Builtin, READ_SKILL};
 use zx_app::otel::Telemetry;
 use zx_app::{Application, Approvals, ConfiguredAgent, SessionPlace};
 use zx_core::Session;
+use zx_core::input::Input;
 use zx_util::stdio::eprint_line;
 
 use self::commands::Command;
-use self::turn::{Prompt, Running, Turn};
+use self::turn::{Turn, Work, prompt_images, prompt_text};
 use self::updates::{ClientSession, ClientSupport, Updates};
 use crate::application::with_application;
 use crate::cli::AcpArgs;
@@ -170,62 +171,61 @@ impl Host {
     }
 
     /// `session/prompt`：回合在分派循环之外运行，这样取消与权限回答能继续到达；回合结束时发送响应。
-    /// 既无文本也无图片的提示词被拒绝，与 `run` 拒绝空提示词一样；含有无法适配模型 API
-    /// 限制的图片的提示词也被拒绝。提示词是 agent 的命令时改为运行该命令，命令不接受图片；
-    /// `/compact` 自成一个回合，与提示词的回合一样被接管和取消。
-    ///
-    /// 适配图片与为回合接管会话都在这里、在分派循环里完成：紧跟在提示词之后的 `session/cancel`
-    /// 因此能找到这个回合（尽管它还没开始运行），而循环只在适配提示词的图片时等待。
-    /// 会话忙碌或已关闭时立即回答这个提示词。
     async fn prompt(
         &self,
         request: &PromptRequest,
         responder: Responder<PromptResponse, V1>,
         cx: &ConnectionTo<Client>,
     ) -> Result<(), Error> {
-        let Some(session) = self.session(&request.session_id) else {
-            return responder.respond_with_error(self.not_open(&request.session_id));
+        let (turn, work) = match self.start_turn(request, cx).await {
+            Ok(started) => started,
+            Err(error) => return responder.respond_with_error(error),
         };
-        let prompt = match Prompt::of(&request.prompt).await {
-            Ok(prompt) => prompt,
-            Err(why) => return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, why)),
-        };
-        // 内核接受任何输入；空输入会作为一条消息发到模型。
-        if prompt.is_empty() {
-            return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, "the prompt is empty"));
-        }
-        let client = ClientSession::new(cx, &request.session_id);
-        let command = commands::parse(&prompt.text);
-        if command.is_some() && !prompt.images.is_empty() {
-            return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, "a command takes no images"));
-        }
-        let started = match command {
-            Some(Command::Name(name)) => {
-                return cx.spawn(async move {
-                    let answer = commands::name(&client, &session, name).await;
-                    responder.respond_with_result(answer.map_err(protocol_error))
-                });
-            }
-            Some(Command::Invalid(hint)) => {
-                return responder.respond_with_error(Error::new(ErrorCode::INVALID_PARAMS, hint));
-            }
-            Some(Command::Compact) => session.compact().map(Running::Compaction),
-            None => session.send(prompt.into_input()).map(Running::Task),
-        };
-        let running = match started {
-            Ok(running) => running,
-            Err(error) => return responder.respond_with_error(protocol_error(error.into())),
-        };
-        let updates = Updates::new(client, session.cwd().to_path_buf(), self.client());
-        let turn = Turn::new(session, updates, self.stop.clone(), Arc::clone(&self.models));
         // 停止过程已等到所有回合结束时为 None：此时这个回合随进程一起结束。
         let in_progress = self.turns.upgrade();
         cx.spawn(async move {
-            let answer = turn.answer(running).await;
-            let answered = responder.respond_with_result(answer.map_err(protocol_error));
+            let answered = responder.respond_with_result(turn.answer(work).await.map_err(protocol_error));
             drop(in_progress);
             answered
         })
+    }
+
+    /// 提示词开始的回合与它的工作。既无文本也无图片的提示词被拒绝，与 `run` 拒绝空提示词一样；
+    /// 含有无法适配模型 API 限制的图片的提示词也被拒绝。提示词是 agent 的命令时改为运行该命令，
+    /// 命令不接受图片。会话未打开、忙碌或已关闭时失败。
+    ///
+    /// 适配图片与为回合接管会话都在这里、在分派循环里完成：紧跟在提示词之后的 `session/cancel`
+    /// 因此能找到这个回合（尽管它还没开始运行），而循环只在适配提示词的图片时等待。
+    async fn start_turn(&self, request: &PromptRequest, cx: &ConnectionTo<Client>) -> Result<(Turn, Work), Error> {
+        let refused = |why: &str| Error::new(ErrorCode::INVALID_PARAMS, why);
+        let session = self
+            .session(&request.session_id)
+            .ok_or_else(|| self.not_open(&request.session_id))?;
+        let images = prompt_images(&request.prompt).await.map_err(|why| refused(&why))?;
+        let text = prompt_text(&request.prompt);
+        // 内核接受任何输入；空输入会作为一条消息发到模型。
+        if text.trim().is_empty() && images.is_empty() {
+            return Err(refused("the prompt is empty"));
+        }
+        let started = match commands::parse(&text) {
+            None => {
+                let actor = None;
+                session.send(Input::User { text, images, actor }).map(Work::Task)
+            }
+            Some(_) if !images.is_empty() => return Err(refused("a command takes no images")),
+            Some(Command::Invalid(hint)) => return Err(refused(hint)),
+            Some(Command::Name(name)) => Ok(Work::Name(name)),
+            Some(Command::Compact) => session.compact().map(Work::Compaction),
+        };
+        let work = started.map_err(|error| protocol_error(error.into()))?;
+        let client = ClientSession::new(cx, &request.session_id);
+        let turn = Turn {
+            updates: Updates::new(client, session.cwd().to_path_buf(), self.client()),
+            session,
+            stop: self.stop.clone(),
+            models: Arc::clone(&self.models),
+        };
+        Ok((turn, work))
     }
 
     /// `session/set_config_option`：修改空闲会话的模型或推理级别；响应里是修改后的全部选项。

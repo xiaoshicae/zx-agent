@@ -13,56 +13,42 @@ use zx_app::builtin::images;
 use zx_app::shutdown::next_event;
 use zx_core::compaction::Outcome;
 use zx_core::events::{Budget, EventKind, RunOutcome, RunReport};
-use zx_core::input::Input;
+use zx_core::transcript::TranscriptName;
 use zx_core::{Run, Session, compaction};
 
 use super::updates::Updates;
-use super::{permissions, usage};
+use super::{commands, permissions, usage};
 
-/// 回合运行的内容：提示词启动的任务，或 `/compact` 启动的摘要。
-pub(super) enum Running {
+/// 回合的工作：给会话命名，提示词启动的任务，或 `/compact` 启动的摘要。
+pub(super) enum Work {
+    Name(TranscriptName),
     Task(Run),
     Compaction(Run<compaction::Report>),
 }
 
 /// 会话的一个回合：对话，以及它向之报告、向之询问的客户端。
 pub(super) struct Turn {
-    session: Session,
+    pub(super) session: Session,
     /// 客户端与它所知道的会话，以及客户端能展示什么。
-    updates: Updates,
+    pub(super) updates: Updates,
     /// 进程被要求停止时取消。
-    stop: CancellationToken,
+    pub(super) stop: CancellationToken,
     /// config.toml 列出的模型，用于查每个回答所用模型的上下文窗口。
-    models: Arc<HashMap<String, ModelMeta>>,
+    pub(super) models: Arc<HashMap<String, ModelMeta>>,
 }
 
 impl Turn {
-    /// `session` 的回合，经 `updates` 向客户端报告；进程被要求停止时取消 `stop`，`models`
-    /// 给出上下文窗口。
-    pub(super) fn new(
-        session: Session,
-        updates: Updates,
-        stop: CancellationToken,
-        models: Arc<HashMap<String, ModelMeta>>,
-    ) -> Self {
-        Self {
-            session,
-            updates,
-            stop,
-            models,
-        }
-    }
-
-    /// 回合 `running` 结束后对 `session/prompt` 的响应：它的停止原因或错误。摘要找不到足够旧、
+    /// 回合的 `work` 结束后对 `session/prompt` 的响应：它的停止原因或错误。摘要找不到足够旧、
     /// 可以摘要的内容时会说明这一点，因为没有别的东西能表明它运行过。发送响应之前，
     /// 先告诉客户端此刻（加上回合的工具结果或摘要之后）上下文用了多少。
-    pub(super) async fn answer(mut self, running: Running) -> Result<PromptResponse> {
-        let reason = match running {
-            Running::Task(mut run) => {
+    pub(super) async fn answer(mut self, work: Work) -> Result<PromptResponse> {
+        let reason = match work {
+            Work::Name(name) => return commands::name(self.updates.session(), &self.session, name).await,
+            Work::Task(mut run) => {
                 self.read(&mut run).await?;
                 stop_reason(&run.wait().await)
             }
-            Running::Compaction(mut run) => {
+            Work::Compaction(mut run) => {
                 self.read(&mut run).await?;
                 let report = run.wait().await;
                 if report.outcome == Outcome::Noop {
@@ -94,50 +80,24 @@ impl Turn {
     }
 }
 
-/// 提示词交给模型的内容：它的文本，以及适配到模型 API 限制的图片。agent 声明支持图片，
-/// 不支持音频与嵌入上下文，所以客户端除了文本与所有 agent 都接受的资源链接，不会发送别的内容。
-pub(super) struct Prompt {
-    pub(super) text: String,
-    pub(super) images: Vec<Image>,
-}
-
-impl Prompt {
-    /// `blocks` 构成的提示词，图片逐个适配。有图片无法适配时提示词失败，
-    /// 并用给客户端的文字说明是哪张图片以及原因。
-    pub(super) async fn of(blocks: &[ContentBlock]) -> Result<Self, String> {
-        let mut fitted = Vec::new();
-        for block in blocks {
-            if let ContentBlock::Image(image) = block {
-                let number = fitted.len() + 1;
-                let image = images::fit_base64(&image.data)
-                    .await
-                    .map_err(|reason| format!("image {number} of the prompt cannot be used: {reason}"))?;
-                fitted.push(image.image);
-            }
-        }
-        Ok(Self {
-            text: prompt_text(blocks),
-            images: fitted,
-        })
-    }
-
-    /// 提示词是否既无文本也无图片。
-    pub(super) fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.images.is_empty()
-    }
-
-    /// 启动提示词所对应运行的输入。
-    pub(super) fn into_input(self) -> Input {
-        Input::User {
-            text: self.text,
-            images: self.images,
-            actor: None,
+/// `blocks` 中的图片，逐个适配到模型 API 的限制。有图片无法适配时失败，并用给客户端的文字说明是哪张以及原因。
+pub(super) async fn prompt_images(blocks: &[ContentBlock]) -> Result<Vec<Image>, String> {
+    let mut fitted = Vec::new();
+    for block in blocks {
+        if let ContentBlock::Image(image) = block {
+            let number = fitted.len() + 1;
+            let image = images::fit_base64(&image.data)
+                .await
+                .map_err(|reason| format!("image {number} of the prompt cannot be used: {reason}"))?;
+            fitted.push(image.image);
         }
     }
+    Ok(fitted)
 }
 
-/// 提示词的文本：它的文本块，每块一行，每个资源链接再加一行写明。
-fn prompt_text(blocks: &[ContentBlock]) -> String {
+/// 提示词的文本：它的文本块，每块一行，每个资源链接再加一行写明。agent 声明支持图片，
+/// 不支持音频与嵌入上下文，所以客户端除了这些与图片，不会发送别的内容。
+pub(super) fn prompt_text(blocks: &[ContentBlock]) -> String {
     blocks
         .iter()
         .filter_map(|block| match block {
@@ -277,17 +237,11 @@ mod tests {
             ContentBlock::Text(TextContent::new("what is this?")),
             ContentBlock::Image(ImageContent::new(ONE_PIXEL_PNG, "image/png")),
         ];
-        let prompt = Prompt::of(&blocks).await.unwrap();
-        assert_eq!(prompt.text, "what is this?");
-        assert_eq!(prompt.images.len(), 1);
-        assert_eq!(prompt.images[0].mime_type, "image/png");
-        assert_eq!(prompt.images[0].data, ONE_PIXEL_PNG);
-
-        let alone = Prompt::of(&[ContentBlock::Image(ImageContent::new(ONE_PIXEL_PNG, "image/png"))])
-            .await
-            .unwrap();
-        assert!(!alone.is_empty(), "an image alone is a prompt");
-        assert!(Prompt::of(&[]).await.unwrap().is_empty());
+        let images = prompt_images(&blocks).await.unwrap();
+        assert_eq!(prompt_text(&blocks), "what is this?");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(images[0].data, ONE_PIXEL_PNG);
     }
 
     #[tokio::test]
@@ -296,7 +250,7 @@ mod tests {
             ContentBlock::Image(ImageContent::new(ONE_PIXEL_PNG, "image/png")),
             ContentBlock::Image(ImageContent::new("not base64!", "image/png")),
         ];
-        let error = Prompt::of(&blocks).await.err().unwrap();
+        let error = prompt_images(&blocks).await.unwrap_err();
         assert!(
             error.starts_with("image 2 of the prompt cannot be used: the image is not valid base64"),
             "{error}"
