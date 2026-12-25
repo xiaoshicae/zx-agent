@@ -689,6 +689,21 @@ async fn compaction_timeout_is_bounded_and_keeps_original_context() {
 }
 
 #[tokio::test]
+async fn a_provider_that_panics_fails_the_compaction_and_not_the_process() {
+    let (seed, _) = seeded_session().await;
+    let provider = EditingProvider {
+        provider: Arc::new(FauxProvider::new([FauxStep::text("an answer")])),
+        edit: |_| panic!("a bug of the provider"),
+    };
+    let runner = driven_in(manual(Arc::new(provider)), seed).await;
+
+    let report = runner.compact().await.unwrap();
+
+    assert_eq!(report.outcome, Outcome::Failed);
+    assert_eq!(report.error.as_deref(), Some("summary panicked"));
+}
+
+#[tokio::test]
 async fn a_source_over_its_byte_limit_is_not_sent() {
     let (mut seed, _) = seeded_session().await;
     seed.append_message(Message::user("x".repeat(MAX_SOURCE_BYTES)))

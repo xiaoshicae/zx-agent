@@ -256,6 +256,20 @@ async fn a_run_dropped_while_a_record_is_written_closes_the_session_which_opens_
 }
 
 #[tokio::test]
+async fn creating_a_session_clears_the_places_of_no_use() {
+    let (agent, _, _) = agent([]);
+    assert!(agent.open_session("missing").await.is_err());
+    let closed = agent.create_session(SessionOptions::new(cwd())).await.unwrap();
+    // 不经过 agent，像记录无法再写入的会话那样自行关闭。
+    assert!(closed.close());
+
+    let session = agent.create_session(SessionOptions::new(cwd())).await.unwrap();
+
+    let places: Vec<String> = lock(&agent.shared.sessions).keys().cloned().collect();
+    assert_eq!(places, [session.id()]);
+}
+
+#[tokio::test]
 async fn closing_a_session_cancels_its_run_and_frees_it_once_the_run_ended() {
     let (agent, _, _) = agent([FauxStep::Hang]);
     let session = agent.create_session(SessionOptions::new(cwd())).await.unwrap();
