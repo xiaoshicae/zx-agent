@@ -11,7 +11,7 @@ use crate::ai::{Message, StopReason};
 use crate::events::EventKind;
 use crate::input::{Input, PendingInput, Queue};
 use crate::policy::ApprovalGate;
-use crate::transcript::Transcript;
+use crate::transcript::{ProjectedMessage, Transcript};
 
 /// 会话无法记录条目时，给错误加的上下文说明。
 pub(super) const PERSIST_FAILED: &str = "cannot persist session entry";
@@ -25,18 +25,6 @@ pub(super) enum FirstInput {
     /// 队列中等待的后续消息，像在步骤之间那样取出：每次取队列所说的条数，
     /// 且每条只在会话记录它之后才取走。
     QueuedFollowUps,
-}
-
-/// 模型读到的对话中最后一条不是 system 的消息。
-enum LastMessage {
-    /// 没有：对话为空，或只有 system 消息。
-    Nothing,
-    /// 提示、消息或工具结果，等待模型回答。
-    Unanswered,
-    /// 失败或被取消的回答，按它的条目。
-    Failed(String),
-    /// 完成的回答。
-    Answered,
 }
 
 /// 一次运行用到的一切：它从运行器借来的东西（会话、配置、审批的关口与暂停状态），
@@ -137,9 +125,11 @@ impl RunScope<'_> {
                 provider: config.provider.name().into(),
             })
             .await;
-        // 续跑丢弃的失败回答先于恢复处理：否则恢复会为它从未运行的调用补写结果。
         if matches!(start, Start::Continue) {
-            self.omit_failed_answer().await?;
+            // 模型重新回答，与重试时一样。先于恢复处理：否则恢复会为它从未运行的调用补写结果。
+            while let Some(failed) = self.failed_answer() {
+                self.omit_answer(&failed).await?;
+            }
         }
         // 在任何系统提示词变化或输入之前进行，这样结果紧跟在它们的调用之后。
         self.recover_interrupted_calls()
@@ -151,57 +141,36 @@ impl RunScope<'_> {
         }
     }
 
-    /// 用上下文修正省略对话末尾失败或被取消的回答，与重试时一样：模型重新回答。
-    async fn omit_failed_answer(&mut self) -> Result<(), String> {
-        match self.last_message() {
-            LastMessage::Failed(failed) => self.omit_answer(&failed).await,
-            LastMessage::Nothing | LastMessage::Unanswered | LastMessage::Answered => Ok(()),
-        }
-    }
-
-    /// 续跑开始时的输入，在 [`omit_failed_answer`](Self::omit_failed_answer)
-    /// 略去末尾的失败回答之后得出；没有需要模型回答的内容时返回错误。排队的输入留在队列中：
+    /// 续跑开始时的输入，在 [`open`](Self::open) 略去末尾的失败回答之后得出；
+    /// 没有需要模型回答的内容时返回错误。排队的输入留在队列中：
     /// 循环像在步骤之间那样取它，这样一条消息只在记录之后才被取走，
     /// 被停止的运行没有取走的仍在队列中。
     fn continuation(&self) -> Result<FirstInput, String> {
-        match self.last_message() {
-            LastMessage::Nothing => Err("nothing to continue: the conversation is empty; send a prompt instead".into()),
-            LastMessage::Unanswered => Ok(FirstInput::Conversation),
-            // 末尾的失败回答已经略去：这里再有一个就是连续第二个，而没有运行会留下这种情况。
-            LastMessage::Failed(_) => {
-                Err("nothing to continue: the conversation ends with a failed answer; send a prompt instead".into())
-            }
-            LastMessage::Answered => {
-                let queues = &self.config.queues;
-                if queues.has(Queue::Steering) {
-                    // 每一步都先取插话。
-                    Ok(FirstInput::Conversation)
-                } else if queues.has(Queue::FollowUp) {
-                    Ok(FirstInput::QueuedFollowUps)
-                } else {
-                    Err(
-                        "nothing to continue: the conversation ends with a finished answer; send a prompt instead"
-                            .into(),
-                    )
-                }
-            }
-        }
+        let queues = &self.config.queues;
+        let nothing = match self.last_message().map(|last| last.message) {
+            None | Some(Message::System(_)) => "the conversation is empty",
+            Some(Message::User(_) | Message::ToolResult(_)) => return Ok(FirstInput::Conversation),
+            // 每一步都先取插话。
+            Some(Message::Assistant(_)) if queues.has(Queue::Steering) => return Ok(FirstInput::Conversation),
+            Some(Message::Assistant(_)) if queues.has(Queue::FollowUp) => return Ok(FirstInput::QueuedFollowUps),
+            Some(Message::Assistant(_)) => "the conversation ends with a finished answer",
+        };
+        Err(format!("nothing to continue: {nothing}; send a prompt instead"))
     }
 
-    /// 模型读到的对话以什么结尾：它最后一条不是 system 的消息。
-    fn last_message(&self) -> LastMessage {
-        self.transcript
-            .projection()
-            .iter()
-            .rev()
-            .find_map(|item| match &item.message {
-                Message::System(_) => None,
-                Message::User(_) | Message::ToolResult(_) => Some(LastMessage::Unanswered),
-                Message::Assistant(answer) if matches!(answer.stop_reason, StopReason::Error | StopReason::Aborted) => {
-                    Some(LastMessage::Failed(item.entry_id.clone()))
-                }
-                Message::Assistant(_) => Some(LastMessage::Answered),
-            })
-            .unwrap_or(LastMessage::Nothing)
+    /// 对话末尾失败或被取消的回答（如果有），按它的条目。
+    fn failed_answer(&self) -> Option<String> {
+        let last = self.last_message()?;
+        let failed = matches!(&last.message, Message::Assistant(answer)
+            if matches!(answer.stop_reason, StopReason::Error | StopReason::Aborted));
+        failed.then_some(last.entry_id)
+    }
+
+    /// 模型读到的对话中最后一条不是 system 的消息。
+    fn last_message(&self) -> Option<ProjectedMessage> {
+        let projection = self.transcript.projection();
+        projection
+            .into_iter()
+            .rfind(|item| !matches!(item.message, Message::System(_)))
     }
 }

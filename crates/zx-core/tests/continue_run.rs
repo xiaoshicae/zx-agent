@@ -104,6 +104,23 @@ async fn a_failed_answer_with_calls_at_the_end_is_omitted_and_answered_again() {
 }
 
 #[tokio::test]
+async fn every_failed_or_cancelled_answer_at_the_end_is_omitted() {
+    let mut seed = Seed::in_memory(header()).await;
+    seed.append_message(Message::user("question")).await.unwrap();
+    for stop in [StopReason::Error, StopReason::Aborted] {
+        let failed = AssistantMessage::failure("faux", "test-model", stop, "no answer");
+        seed.append_message(Message::Assistant(failed)).await.unwrap();
+    }
+    let provider = Arc::new(FauxProvider::new([FauxStep::text("answer")]));
+    let runner = runner(&provider, seed.into()).await;
+
+    let report = runner.continue_run().await.unwrap();
+
+    assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
+    assert_eq!(summarize(&provider.requests()[0].messages), ["user:question"]);
+}
+
+#[tokio::test]
 async fn a_failed_answer_at_the_end_is_omitted_and_answered_again() {
     let provider = Arc::new(FauxProvider::new([
         FauxStep::fail(ProviderErrorKind::Other, "HTTP 400: bad request"),
