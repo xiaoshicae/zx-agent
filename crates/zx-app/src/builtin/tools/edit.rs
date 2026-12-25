@@ -8,8 +8,9 @@ use serde_json::{Map, Value, json};
 use zx_ai::ToolDef;
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
-use super::edit_text::{Edit, NO_EDITS, add_patch, apply_edits, split_bom};
+use super::edit_text::{Edit, NO_EDITS, apply_edits, split_bom};
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
+use super::patch::add_patch;
 use super::{DEFAULT_MAX_FILE_BYTES, looks_binary, parse_args, path_text, unless_cancelled};
 use crate::builtin::executor::{Executor, LocalExecutor};
 

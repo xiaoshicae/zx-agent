@@ -3,8 +3,8 @@
 //! 中再检查一次。
 //!
 //! - `bash`：运行 shell 命令
-//! - `read`、`write` 与 `edit`：分页读取文件、写入整个文件、替换确切文本；`edit_text`
-//!   负责替换及其补丁，`mutation` 是让每个文件一次只改一处的队列
+//! - `read`、`write` 与 `edit`：分页读取文件、写入整个文件、替换确切文本；`edit_text` 负责替换，
+//!   `patch` 是改动的补丁，`mutation` 是让每个文件一次只改一处的队列
 //! - `search`：`grep`、`find` 与 `ls`
 //! - `truncate`：每个工具的输出都要遵守的上限
 //! - `paging`：工具一次返回一页的文本，以及为此读取的本机文件
@@ -14,6 +14,7 @@ mod edit;
 mod edit_text;
 mod mutation;
 pub mod paging;
+mod patch;
 mod read;
 mod search;
 pub mod truncate;
