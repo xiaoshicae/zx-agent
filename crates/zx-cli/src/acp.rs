@@ -294,13 +294,14 @@ async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
     let stop = CancellationToken::new();
     cancel_on_signals(stop.clone());
     let (turns, mut turns_ended) = mpsc::channel::<()>(1);
-    let connection = client_connection(Arc::new(Host {
+    let host = Arc::new(Host {
         configured,
         models,
         stop: stop.clone(),
         turns: turns.downgrade(),
         client: OnceLock::new(),
-    }));
+    });
+    let connection = client_connection(&host);
     tokio::pin!(connection);
     tokio::select! {
         served = &mut connection => served.context("the ACP connection failed")?,
@@ -318,21 +319,13 @@ async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
 }
 
 /// 经 stdio 与客户端的连接，每个请求与通知都由 `host` 处理，直到客户端关闭连接。
-async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
-    let on_initialize = Arc::clone(&host);
-    let on_new = Arc::clone(&host);
-    let on_load = Arc::clone(&host);
-    let on_resume = Arc::clone(&host);
-    let on_list = Arc::clone(&host);
-    let on_prompt = Arc::clone(&host);
-    let on_set_option = Arc::clone(&host);
-    let on_cancel = Arc::clone(&host);
-    let on_close = Arc::clone(&host);
+/// 只有在分派循环之外运行的任务才各持有 `host` 的一份。
+async fn client_connection(host: &Arc<Host>) -> Result<(), Error> {
     Agent
         .v1()
         .name("zx-agent")
         .on_receive_request(
-            async move |request: InitializeRequest, responder, _cx| on_initialize.initialize(&request, responder),
+            async move |request: InitializeRequest, responder, _cx| host.initialize(&request, responder),
             agent_client_protocol::on_receive_request!(),
         )
         // 打开会话要装配它，可能耗时较长，例如启动它的容器；列出会话要读取目录里的每个会话。
@@ -340,7 +333,7 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         // 客户端拿到回答之后才使用会话。
         .on_receive_request(
             async move |request: NewSessionRequest, responder, cx| {
-                let host = Arc::clone(&on_new);
+                let host = Arc::clone(host);
                 cx.spawn({
                     let cx = cx.clone();
                     async move { host.new_session(&request, responder, &cx).await }
@@ -350,7 +343,7 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         )
         .on_receive_request(
             async move |request: LoadSessionRequest, responder, cx| {
-                let host = Arc::clone(&on_load);
+                let host = Arc::clone(host);
                 cx.spawn({
                     let cx = cx.clone();
                     async move { host.load_session(&request, responder, &cx).await }
@@ -360,7 +353,7 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         )
         .on_receive_request(
             async move |request: ResumeSessionRequest, responder, cx| {
-                let host = Arc::clone(&on_resume);
+                let host = Arc::clone(host);
                 cx.spawn({
                     let cx = cx.clone();
                     async move { host.resume_session(&request, responder, &cx).await }
@@ -370,28 +363,28 @@ async fn client_connection(host: Arc<Host>) -> Result<(), Error> {
         )
         .on_receive_request(
             async move |request: ListSessionsRequest, responder, cx| {
-                let host = Arc::clone(&on_list);
+                let host = Arc::clone(host);
                 cx.spawn(async move { host.list_sessions(&request, responder).await })
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: PromptRequest, responder, cx| on_prompt.prompt(&request, responder, &cx).await,
+            async move |request: PromptRequest, responder, cx| host.prompt(&request, responder, &cx).await,
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: SetSessionConfigOptionRequest, responder, cx| {
-                on_set_option.set_config_option(&request, responder, &cx)
+                host.set_config_option(&request, responder, &cx)
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |request: CloseSessionRequest, responder, _cx| on_close.close_session(&request, responder),
+            async move |request: CloseSessionRequest, responder, _cx| host.close_session(&request, responder),
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_notification(
             async move |notification: CancelNotification, _cx| {
-                on_cancel.cancel(&notification);
+                host.cancel(&notification);
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
