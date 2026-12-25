@@ -87,9 +87,6 @@ impl PlatformFactory for NotBuilt {
     }
 }
 
-/// 每条发出消息的字符数，超过时通道用 [`split_text`] 拆分文本。Slack 建议消息文本不超过 4,000
-/// 个字符（chat.postMessage，“Truncating content”）；其他平台允许更多，但消息太长在哪里都不好读。
-const MAX_TEXT_CHARS: usize = 4000;
 /// 每次平台调用与打开连接的时限，除非通道的设置另有规定：足以等到慢的回应，又足够短，
 /// 使不再响应的平台很快被重试。
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -201,57 +198,6 @@ fn expanded_section(
     Ok((section, found))
 }
 
-/// 把文本拆成每段最多 `max` 个字符：第一段（可能为空）与其余各段。
-///
-/// 每个字符由 `push` 写出，`push` 可以把一个字符写成多个（例如一个实体），但不会拆开它写出的内容。
-/// 一段在保留至少一半内容的前提下，结束于其中最后一个换行处。
-/// 供必须拆分超过一条平台消息长度的文本的通道使用。
-///
-/// 各段由通道自己发出：第一段发往目的地，其余发到第一段的线程里。这几行代码各平台各写一份；
-/// 共用它们需要一个返回 boxed future 的回调，比这几行更难读。
-fn split_text(text: &str, max: usize, push: fn(&mut String, char)) -> (String, Vec<String>) {
-    let mut first = None;
-    let mut rest = Vec::new();
-    let mut current = String::new();
-    let mut count = 0;
-    // `push` 为一个字符写出的内容。
-    let mut piece = String::new();
-    for c in text.chars() {
-        piece.clear();
-        push(&mut piece, c);
-        let size = piece.chars().count();
-        if count + size > max && count > 0 {
-            let cut = current
-                .rfind('\n')
-                .filter(|at| current[..*at].chars().count() >= max / 2);
-            let part = match cut {
-                Some(at) => {
-                    let after = current.split_off(at + 1);
-                    count = after.chars().count();
-                    std::mem::replace(&mut current, after)
-                }
-                None => {
-                    count = 0;
-                    std::mem::take(&mut current)
-                }
-            };
-            match first {
-                None => first = Some(part),
-                Some(_) => rest.push(part),
-            }
-        }
-        current.push_str(&piece);
-        count += size;
-    }
-    match first {
-        None => (current, rest),
-        Some(first) => {
-            rest.push(current);
-            (first, rest)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,15 +280,6 @@ mod tests {
                 &[("type", "image")]
             ),
             "http://127.0.0.1:8080/open/v1/resources/img_1?type=image"
-        );
-    }
-
-    #[test]
-    fn the_first_part_is_there_even_for_empty_text() {
-        assert_eq!(split_text("", 4, String::push), (String::new(), Vec::new()));
-        assert_eq!(
-            split_text("abcdefghij", 4, String::push),
-            ("abcd".to_string(), vec!["efgh".to_string(), "ij".to_string()])
         );
     }
 }

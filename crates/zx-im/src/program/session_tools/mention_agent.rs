@@ -10,7 +10,7 @@ use zx_ai::ToolDef;
 use zx_app::builtin::tools::{parse_args, unless_cancelled};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
 
-use crate::server::timed;
+use crate::server::mention;
 use crate::{Destination, ImChannel, Peer};
 
 pub(super) const MENTION_AGENT: &str = "mention_agent";
@@ -97,7 +97,7 @@ impl Tool for MentionAgent {
             return Err(format!("message is empty: say what you want from {agent}"));
         }
         let act = format!("mention {agent}");
-        let posted = timed(&act, self.channel.mention(&self.to, &peer.user, &message));
+        let posted = mention(self.channel.as_ref(), &self.to, &peer.user, &act, &message);
         match unless_cancelled(ctx, posted).await {
             None => Err(format!("the mention of {agent} was cancelled")),
             Some(Err(error)) => Err(error),
@@ -115,9 +115,10 @@ mod tests {
 
     use tokio_util::sync::CancellationToken;
 
-    use super::super::test_support::{Posting, peer, thread};
+    use super::super::test_support::{peer, thread};
     use super::*;
     use crate::UserId;
+    use crate::test_support::Posting;
 
     /// `channel` 上 slack:C1 线程 t1 中会话的 `mention_agent`，同伴是 reviewer（U2）与 tester（U3）。
     fn tool(channel: &Arc<Posting>) -> MentionAgent {

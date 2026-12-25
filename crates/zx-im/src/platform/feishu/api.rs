@@ -22,23 +22,6 @@ const RATE_LIMIT_CODES: [i64; 2] = [99_991_400, 230_020];
 /// 给出触发频率限制后需等待秒数的头部。
 const RATE_LIMIT_RESET: &str = "x-ogw-ratelimit-reset";
 
-/// API 调用失败的原因。
-pub(super) enum CallError {
-    /// 飞书回应的错误码不是 0：它拒绝了调用，原因写在这里供运维人员查看，包括错误码。
-    Refused(String),
-    /// 没有收到能说明调用结果的回应，或者拿不到 token：密钥被拒，或 token 端点失败。
-    Failed(ImError),
-}
-
-impl From<CallError> for ImError {
-    fn from(error: CallError) -> Self {
-        match error {
-            CallError::Refused(message) => ImError::Transport(message),
-            CallError::Failed(error) => error,
-        }
-    }
-}
-
 impl FeishuChannel {
     /// 租户 token，快过期时续期。密钥被拒是配置错误。
     async fn token(&self) -> Result<String, ImError> {
@@ -112,14 +95,7 @@ impl FeishuChannel {
         if !status.is_success() || content_type_is(&response, "application/json") {
             // 正文不是 JSON 时没有错误码；此时由状态说明失败原因。
             let answer: Option<Value> = response.json().await.ok();
-            let code = answer.as_ref().map_or(Value::Null, |answer| answer["code"].clone());
-            let detail = answer
-                .as_ref()
-                .and_then(|answer| answer["msg"].as_str())
-                .unwrap_or("no message");
-            return Err(ImError::Transport(format!(
-                "{what}: HTTP {status}, code {code}: {detail}"
-            )));
+            return Err(refusal(&what, status, answer.as_ref()));
         }
         body_within(response, max_bytes)
             .await
@@ -134,7 +110,7 @@ impl FeishuChannel {
         path: &str,
         args: &[(&str, &str)],
         body: Option<&Value>,
-    ) -> Result<Value, CallError> {
+    ) -> Result<Value, ImError> {
         let url = self.api_base.at(path, args);
         self.answer(path, |token| {
             let request = self.http.request(method.clone(), url.clone()).bearer_auth(token);
@@ -171,14 +147,14 @@ impl FeishuChannel {
 
     /// `request` 带着租户 token 向 `path` 发出的请求得到的回应。遇到频率限制时在 `RateLimitWaits`
     /// 的范围内等待后重发；错误码不是 0 视为拒绝。
-    async fn answer(&self, path: &str, request: impl Fn(&str) -> RequestBuilder) -> Result<Value, CallError> {
+    async fn answer(&self, path: &str, request: impl Fn(&str) -> RequestBuilder) -> Result<Value, ImError> {
         let mut waits = RateLimitWaits::new(RATE_LIMIT_RETRIES);
         loop {
-            let token = self.token().await.map_err(CallError::Failed)?;
+            let token = self.token().await?;
             let response = request(&token)
                 .send()
                 .await
-                .map_err(|error| CallError::Failed(ImError::Transport(format!("feishu {path}: {error}"))))?;
+                .map_err(|error| ImError::Transport(format!("feishu {path}: {error}")))?;
             let status = response.status();
             let asked = asked_wait(response.headers(), RATE_LIMIT_RESET);
             // 正文不是 JSON 时没有错误码；此时由状态说明失败原因。
@@ -190,30 +166,23 @@ impl FeishuChannel {
                 let what = format!("feishu {path}");
                 let wait = waits
                     .next(asked, &what, &self.config.on_error)
-                    .map_err(|why| CallError::Failed(ImError::Transport(format!("{what}: {why}"))))?;
+                    .map_err(|why| ImError::Transport(format!("{what}: {why}")))?;
                 tokio::time::sleep(wait).await;
                 continue;
             }
-            return match (answer, code) {
-                (Some(answer), Some(0)) => Ok(answer),
-                (answer, code) => {
-                    let detail = answer
-                        .as_ref()
-                        .and_then(|answer| answer["msg"].as_str())
-                        .unwrap_or("no message");
-                    Err(match code {
-                        Some(code) => {
-                            CallError::Refused(format!("feishu {path}: HTTP {status}, code {code}: {detail}"))
-                        }
-                        // 正文不是 JSON 或没有错误码时，无法说明调用结果。
-                        None => CallError::Failed(ImError::Transport(format!(
-                            "feishu {path}: HTTP {status}, no code: {detail}"
-                        ))),
-                    })
-                }
+            return match answer {
+                Some(answer) if code == Some(0) => Ok(answer),
+                answer => Err(refusal(&format!("feishu {path}"), status, answer.as_ref())),
             };
         }
     }
+}
+
+/// `what` 没有成功：回应的状态，以及正文是 JSON 时其中的错误码与说明。
+fn refusal(what: &str, status: StatusCode, answer: Option<&Value>) -> ImError {
+    let code = answer.map_or(&Value::Null, |answer| &answer["code"]);
+    let detail = answer.and_then(|answer| answer["msg"].as_str()).unwrap_or("no message");
+    ImError::Transport(format!("{what}: HTTP {status}, code {code}: {detail}"))
 }
 
 /// `multipart/form-data` 正文（RFC 7578）：先是文本字段，再是 `file` 下的一个文件。

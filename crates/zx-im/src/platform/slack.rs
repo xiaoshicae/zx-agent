@@ -22,18 +22,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use zx_ai::Proxy;
+use zx_core::events::ApprovalResult;
 
 use self::api::CallError;
 use self::events::{Me, button, card_request, escape, resolution, section, split};
 use super::rate_limit::Pacer;
 use super::socket::Backoff;
 use super::{
-    ApiBase, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, MAX_TEXT_CHARS, PlatformFactory, PlatformInput, SLACK, body_within,
+    ApiBase, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, PlatformFactory, PlatformInput, SLACK, body_within,
     content_type_is, expanded_section, http_client,
 };
+use crate::channel::MAX_TEXT_CHARS;
 use crate::{
-    Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet, MessageRef, Post,
-    Replacement, Said, UserId,
+    ApprovalCard, ApprovalId, Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet,
+    MessageRef, Said, UserId,
 };
 
 /// Web API 的地址。
@@ -227,85 +229,61 @@ impl ImChannel for SlackChannel {
         }
     }
 
-    async fn send(&self, to: &Destination, message: &Post) -> Result<MessageRef, ImError> {
-        match message {
-            Post::Text(text) => {
-                let (first, rest) = split(text, MAX_TEXT_CHARS);
-                let posted = self.post(to, &first, None).await?;
-                // 其余部分发到同一个线程；第一条直接发在聊天里时由它开启这个线程。
-                let thread = posted.thread();
-                for part in &rest {
-                    self.post(&thread, part, None).await?;
-                }
-                Ok(posted)
-            }
-            Post::ApprovalRequest { id, card } => {
-                let labels = &self.config.labels;
-                let request = card_request(labels, card);
-                // 线程放在按钮的 value 里传递：文档列出的 block_actions 字段不包括消息所在的线程。
-                let value = match &to.thread {
-                    Some(thread) => format!("{thread}/{id}"),
-                    None => id.0.clone(),
-                };
-                let blocks = json!([
-                    section(&request),
-                    {
-                        "type": "actions",
-                        "elements": [
-                            button(&labels.allow_once, ALLOW_ACTION, &value, "primary"),
-                            button(&labels.deny, DENY_ACTION, &value, "danger"),
-                        ],
-                    },
-                ]);
-                let fallback = escape(&format!("{}: {}", labels.title, card.tool));
-                self.post(to, &fallback, Some(blocks)).await
-            }
-        }
+    fn split<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
+        split(text, MAX_TEXT_CHARS)
     }
 
-    async fn update(&self, posted: &MessageRef, replacement: &Replacement) -> Result<(), ImError> {
-        match replacement {
-            Replacement::Text(text) => {
-                let (first, rest) = split(text, MAX_TEXT_CHARS);
-                let thread = posted.thread();
-                match self.edit(posted, &first, None).await {
-                    Ok(()) => {}
-                    // Slack 拒绝了编辑（例如原消息已被删除）：改为发出文本，不让它丢失。
-                    // 没有收到回应的调用可能已经编辑成功。
-                    Err(CallError::Refused { .. }) => {
-                        self.post(&thread, &first, None).await?;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                for part in &rest {
-                    self.post(&thread, part, None).await?;
-                }
-                Ok(())
-            }
-            Replacement::ApprovalResolved { card, user, result, .. } => {
-                let labels = &self.config.labels;
-                let result = resolution(labels, user.as_ref(), *result);
-                let blocks = json!([section(&card_request(labels, card)), section(&result)]);
-                self.edit(posted, &result, Some(blocks)).await.map_err(ImError::from)
-            }
-        }
+    async fn send(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
+        self.post(to, &escape(text), None).await
+    }
+
+    async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError> {
+        self.edit(posted, &escape(text), None).await
+    }
+
+    async fn send_card(&self, to: &Destination, id: &ApprovalId, card: &ApprovalCard) -> Result<MessageRef, ImError> {
+        let labels = &self.config.labels;
+        // 线程放在按钮的 value 里传递：文档列出的 block_actions 字段不包括消息所在的线程。
+        let value = match &to.thread {
+            Some(thread) => format!("{thread}/{id}"),
+            None => id.0.clone(),
+        };
+        let blocks = json!([
+            section(&card_request(labels, card)),
+            {
+                "type": "actions",
+                "elements": [
+                    button(&labels.allow_once, ALLOW_ACTION, &value, "primary"),
+                    button(&labels.deny, DENY_ACTION, &value, "danger"),
+                ],
+            },
+        ]);
+        let fallback = escape(&format!("{}: {}", labels.title, card.tool));
+        self.post(to, &fallback, Some(blocks)).await
+    }
+
+    async fn close_card(
+        &self,
+        posted: &MessageRef,
+        card: &ApprovalCard,
+        user: Option<&UserId>,
+        result: ApprovalResult,
+    ) -> Result<(), ImError> {
+        let labels = &self.config.labels;
+        let result = resolution(labels, user, result);
+        let blocks = json!([section(&card_request(labels, card)), section(&result)]);
+        self.edit(posted, &result, Some(blocks)).await
     }
 
     fn talks_to_bots(&self) -> bool {
         true
     }
 
-    /// `<@U…>` 是标记，保持原样；正文已转义，写不出别的 @。
+    /// `<@U…>` 是标记，保持原样；正文已转义，写不出别的 @。@ 不计入 `text` 的长度：
+    /// 一条消息多少个字符，Slack 只是建议。
     async fn mention(&self, to: &Destination, user: &UserId, text: &str) -> Result<(), ImError> {
-        let mention = format!("<@{user}> ");
-        // 每段都给 @ 留出位置：拆完才知道哪一段是最后一段。
-        let room = MAX_TEXT_CHARS.saturating_sub(mention.chars().count());
-        let (mut last, rest) = split(text, room);
-        for next in rest {
-            let part = std::mem::replace(&mut last, next);
-            self.post(to, &part, None).await?;
-        }
-        self.post(to, &format!("{mention}{last}"), None).await.map(drop)
+        let text = format!("<@{user}> {}", escape(text));
+        self.post(to, &text, None).await.map(drop)
     }
 
     /// 外部上传（需要 `files:write`）。

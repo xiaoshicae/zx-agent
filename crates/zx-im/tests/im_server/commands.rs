@@ -6,11 +6,11 @@ use super::*;
 async fn cancel_in_the_thread_stops_the_run_and_closes_its_card() {
     let mut h = start(answering(vec![echo_call(), FauxStep::text("unused")]));
     h.say("m1", None, "run echo").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
-    let (id, card) = h.card(&thread("m1")).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
+    let (_, card) = h.card(&thread("m1")).await;
     h.say("m2", Some("m1"), " /cancel ").await;
-    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, text(&h.replies.cancelled)).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
+    h.updated(&status, h.replies.cancelled.clone()).await;
     assert_eq!(h.sessions.echo.calls.load(Ordering::SeqCst), 0);
     assert_eq!(h.requests().len(), 1);
     h.stop().await.unwrap();
@@ -35,8 +35,8 @@ async fn compact_summarizes_the_earlier_talk_as_work_of_its_own() {
 
     h.say_directly("d3", " /compact ").await;
 
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text(&h.replies.compacted)).await;
+    let status = h.posted(&direct(), h.replies.working.clone()).await;
+    h.updated(&status, h.replies.compacted.clone()).await;
     h.say_directly("d4", "three").await;
     h.answered(&direct(), "third").await;
     // 命令没有作为提问发给模型，下一个回答读到的是摘要，而不是第一个回合。
@@ -51,7 +51,7 @@ async fn compact_summarizes_the_earlier_talk_as_work_of_its_own() {
 #[tokio::test]
 async fn compact_says_when_there_is_nothing_to_summarize() {
     let mut h = start(answering(vec![FauxStep::text("first")]));
-    let nothing: Post = text(&h.replies.nothing_to_compact);
+    let nothing = h.replies.nothing_to_compact.clone();
     // 没有会话的对话不会为这条命令得到会话。
     h.say("m1", None, "/compact").await;
     h.posted(&thread("m1"), nothing).await;
@@ -62,8 +62,8 @@ async fn compact_says_when_there_is_nothing_to_summarize() {
     h.say_directly("d2", "/compact").await;
 
     // 只有一个回合，就是最近的对话内容，摘要会原样保留它：不发请求。
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
-    h.updated(&status, text(&h.replies.nothing_to_compact)).await;
+    let status = h.posted(&direct(), h.replies.working.clone()).await;
+    h.updated(&status, h.replies.nothing_to_compact.clone()).await;
     assert_eq!(h.requests().len(), 1);
     h.stop().await.unwrap();
 }
@@ -77,7 +77,7 @@ async fn compacting(gate: &Arc<Gate>, more: Vec<FauxStep>) -> (Harness, MessageR
         summary_gate: Some(gate.clone()),
         ..answering(steps)
     });
-    let working: Post = text(&h.replies.working);
+    let working = h.replies.working.clone();
     for (id, prompt, answer) in [("d1", "one", "first"), ("d2", "two", "second")] {
         h.say_directly(id, prompt).await;
         h.answered(&direct(), answer).await;
@@ -95,10 +95,19 @@ async fn cancel_stops_a_compaction_like_a_run() {
 
     h.say_directly("d4", "/cancel").await;
 
-    h.updated(&status, text(&h.replies.cancelled)).await;
+    h.updated(&status, h.replies.cancelled.clone()).await;
     // 什么都没摘要：下一个回答读到的对话内容保持原样。
     assert_eq!(h.requests().len(), 2);
     h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_compaction_cancelled_by_the_stop_says_the_server_is_stopping() {
+    let gate = Gate::new();
+    let (mut h, status) = compacting(&gate, Vec::new()).await;
+    h.cancel.cancel();
+    h.updated(&status, h.replies.stopped.clone()).await;
+    h.server.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -110,7 +119,7 @@ async fn a_message_sent_during_a_compaction_is_answered_after_it() {
 
     h.acknowledged(&direct(), "d4").await;
     gate.release.cancel();
-    h.updated(&status, text(&h.replies.compacted)).await;
+    h.updated(&status, h.replies.compacted.clone()).await;
     h.answered(&direct(), "third").await;
     let read = h.requests()[2].join("\n");
     assert!(read.contains("user:three") && !read.contains("user:one"), "{read}");
@@ -121,21 +130,21 @@ async fn a_message_sent_during_a_compaction_is_answered_after_it() {
 async fn compact_during_a_run_says_that_the_conversation_is_busy() {
     let mut h = start(answering(vec![echo_call(), FauxStep::text("unused")]));
     h.say("m1", None, "run echo").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     let (_, _card) = h.card(&thread("m1")).await;
 
     h.say("m2", Some("m1"), "/compact").await;
 
-    h.posted(&thread("m1"), text(&h.replies.busy)).await;
+    h.posted(&thread("m1"), h.replies.busy.clone()).await;
     // 运行照旧继续：仍由 `/cancel` 结束。
     h.say("m3", Some("m1"), "/cancel").await;
     loop {
         match h.next().await {
-            Sent::Update { posted, message } if posted == status => {
-                assert_eq!(message, text(&h.replies.cancelled));
+            Sent::Update { posted, text } if posted == status => {
+                assert_eq!(text, h.replies.cancelled);
                 break;
             }
-            Sent::Update { .. } => {}
+            Sent::Closed { .. } => {}
             other => panic!("expected the run to be cancelled, got {other:?}"),
         }
     }
@@ -146,7 +155,7 @@ async fn compact_during_a_run_says_that_the_conversation_is_busy() {
 async fn cancel_with_nothing_running_says_so() {
     let mut h = start(Setup::default());
     h.say("m1", None, "/cancel").await;
-    h.posted(&thread("m1"), text(&h.replies.nothing_to_cancel)).await;
+    h.posted(&thread("m1"), h.replies.nothing_to_cancel.clone()).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 0);
     h.stop().await.unwrap();
 }
@@ -157,7 +166,7 @@ async fn new_starts_a_new_session_and_keeps_the_earlier_one() {
     h.say_directly("d1", "first").await;
     h.answered(&direct(), "one").await;
     h.say_directly("d2", " /new ").await;
-    h.posted(&direct(), text(&h.replies.new_session)).await;
+    h.posted(&direct(), h.replies.new_session.clone()).await;
     h.say_directly("d3", "second").await;
     h.answered(&direct(), "two").await;
     assert_eq!(h.requests()[1], ["user:second"]);
@@ -180,7 +189,7 @@ async fn a_conversation_released_after_new_goes_on_in_the_new_session() {
     // `/new` 之前先过了空闲时间，所以新会话比第一个会话的最后一条记录晚，差距超过时钟的精度。
     assert_eq!(h.event().await, released);
     h.say_directly("d2", "/new").await;
-    h.posted(&direct(), text(&h.replies.new_session)).await;
+    h.posted(&direct(), h.replies.new_session.clone()).await;
     // 再次释放后，对话什么都不记得：只有它一直持有到现在的新会话说明曾经要求过 `/new`。
     assert_eq!(h.event().await, released);
     h.say_directly("d3", "second").await;
@@ -198,7 +207,7 @@ async fn new_reports_a_session_it_cannot_create() {
     });
     h.say_directly("d1", "/new").await;
     let refused = format!("{}cannot set up the session: disk full", h.replies.cannot_open);
-    h.posted(&direct(), text(&refused)).await;
+    h.posted(&direct(), &refused).await;
     match h.event().await {
         ServerEvent::Failed { key: Some(key), error } => {
             assert_eq!(key, direct_key());
@@ -230,13 +239,13 @@ async fn the_stop_does_not_wait_for_the_session_new_is_making() {
 async fn new_during_a_run_cancels_it_and_then_starts_over() {
     let mut h = start(answering(vec![echo_call(), FauxStep::text("fresh")]));
     h.say_directly("d1", "run echo").await;
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
+    let status = h.posted(&direct(), h.replies.working.clone()).await;
     // 卡片显示运行正在等待，其请求已得到回答。
-    let (id, card) = h.card(&direct()).await;
+    let (_, card) = h.card(&direct()).await;
     h.say_directly("d2", "/new").await;
-    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, text(&h.replies.cancelled)).await;
-    h.posted(&direct(), text(&h.replies.new_session)).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
+    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.posted(&direct(), h.replies.new_session.clone()).await;
     h.say_directly("d3", "again").await;
     h.answered(&direct(), "fresh").await;
     assert_eq!(h.requests()[1], ["user:again"]);
@@ -252,11 +261,11 @@ async fn a_message_that_arrives_while_new_cancels_a_run_is_answered_in_the_new_s
     });
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    let (id, card) = h.card(&direct()).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    let (_, card) = h.card(&direct()).await;
     h.say_directly("d2", "/new").await;
     // 被取消的运行关闭它的卡片，平台压着这个更新不回：对话因此正忙，还没看到运行结束。
-    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
     h.say_directly("d3", "again").await;
     // 路由按收到的顺序转交消息：一旦它拒绝了这一条，前一条就在对话的收件箱里等着。
     h.say_in("C2", "m1", None, "hello").await;
@@ -264,13 +273,13 @@ async fn a_message_that_arrives_while_new_cancels_a_run_is_answered_in_the_new_s
         chat: ChatId("C2".into()),
         thread: Some(ThreadId("m1".into())),
     };
-    h.posted(&elsewhere, text(&replies.unauthorized)).await;
+    h.posted(&elsewhere, &replies.unauthorized).await;
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
-    h.updated(&status, text(&replies.cancelled)).await;
-    h.posted(&direct(), text(&replies.new_session)).await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    h.updated(&status, text("fresh")).await;
+    h.updated(&status, &replies.cancelled).await;
+    h.posted(&direct(), &replies.new_session).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    h.updated(&status, "fresh").await;
     assert_eq!(h.requests()[1], ["user:again"]);
     assert_eq!(h.sessions.of(&direct_key()).await.unwrap().len(), 2);
     h.stop().await.unwrap();
@@ -285,19 +294,19 @@ async fn new_starts_its_session_also_when_the_one_it_leaves_was_closed_meanwhile
     });
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    let (id, card) = h.card(&direct()).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    let (_, card) = h.card(&direct()).await;
     h.say_directly("d2", "/new").await;
-    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
     // 在被取消的运行结束期间，会话在对话不知情时被关闭，就像会话无法再写入记录时自行关闭那样。
     let left = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&left));
     release.cancel();
-    h.updated(&status, text(&replies.cancelled)).await;
-    h.posted(&direct(), text(&replies.new_session)).await;
+    h.updated(&status, &replies.cancelled).await;
+    h.posted(&direct(), &replies.new_session).await;
     h.say_directly("d3", "again").await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    h.updated(&status, text("fresh")).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    h.updated(&status, "fresh").await;
     assert_eq!(h.requests()[1], ["user:again"]);
     h.stop().await.unwrap();
 }
@@ -311,11 +320,11 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
     });
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    let (id, card) = h.card(&direct()).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    let (_, card) = h.card(&direct()).await;
     h.say_directly("d2", "/cancel").await;
     // 被取消的运行关闭它的卡片，平台压着这个更新不回：对话因此正忙，还没看到运行结束。
-    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
     h.say_directly("d3", "again").await;
     // 路由按收到的顺序转交消息：一旦它拒绝了这一条，前一条就在对话的收件箱里等着。
     h.say_in("C2", "m1", None, "hello").await;
@@ -323,12 +332,12 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
         chat: ChatId("C2".into()),
         thread: Some(ThreadId("m1".into())),
     };
-    h.posted(&elsewhere, text(&replies.unauthorized)).await;
+    h.posted(&elsewhere, &replies.unauthorized).await;
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
-    h.updated(&status, text(&replies.cancelled)).await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    h.updated(&status, text("fresh")).await;
+    h.updated(&status, &replies.cancelled).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    h.updated(&status, "fresh").await;
     let second = &h.requests()[1];
     assert_eq!(second.last().map(String::as_str), Some("user:again"), "{second:?}");
     h.stop().await.unwrap();
@@ -338,20 +347,19 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
 async fn cancel_drops_what_was_steered_into_the_run_it_cancels() {
     let mut h = start(answering(vec![FauxStep::Hang]));
     let replies = h.replies.clone();
-    let working: Post = text(&replies.working);
     h.say_directly("d1", "run").await;
-    let status = h.posted(&direct(), working.clone()).await;
+    let status = h.posted(&direct(), &replies.working).await;
     h.say_directly("d2", "also this").await;
     h.acknowledged(&direct(), "d2").await;
     h.say_directly("d3", "/cancel").await;
-    h.updated(&status, text(&replies.cancelled)).await;
+    h.updated(&status, &replies.cancelled).await;
 
     let (sent, _) = h.stop_and_take().await;
 
     assert!(
         !sent
             .iter()
-            .any(|sent| matches!(sent, Sent::Post { message, .. } if *message == working)),
+            .any(|sent| matches!(sent, Sent::Post { text, .. } if *text == replies.working)),
         "no run for the steering the cancelled run did not take in: {sent:?}"
     );
 }
@@ -367,16 +375,10 @@ async fn a_question_after_new_waits_for_the_next_start_when_the_server_stops() {
         ..Setup::default()
     });
     h.say_directly("d1", "run echo").await;
-    h.posted(&direct(), text(&h.replies.working)).await;
-    let (id, card) = h.card(&direct()).await;
+    h.posted(&direct(), h.replies.working.clone()).await;
+    let (_, card) = h.card(&direct()).await;
     h.say_directly("d2", "/new").await;
-    let closed = Replacement::ApprovalResolved {
-        card: echo_card(),
-        id,
-        user: None,
-        result: ApprovalResult::Cancelled,
-    };
-    h.updated(&card, closed).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
     h.say_directly("d3", "which branch?").await;
     // 路由拒绝了这一条，说明前一条已在对话的收件箱里。
     h.say_in("C2", "m1", None, "hello").await;
@@ -384,7 +386,7 @@ async fn a_question_after_new_waits_for_the_next_start_when_the_server_stops() {
         chat: ChatId("C2".into()),
         thread: Some(ThreadId("m1".into())),
     };
-    h.posted(&elsewhere, text(&h.replies.unauthorized)).await;
+    h.posted(&elsewhere, h.replies.unauthorized.clone()).await;
     gate.arm();
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
@@ -396,7 +398,7 @@ async fn a_question_after_new_waits_for_the_next_start_when_the_server_stops() {
     let (sent, _) = h.stop_and_take().await;
     let started = sent
         .iter()
-        .any(|sent| matches!(sent, Sent::Post { message: Post::Text(posted), .. } if *posted == working));
+        .any(|sent| matches!(sent, Sent::Post { text, .. } if *text == working));
     assert!(!started, "work started after the stop: {sent:?}");
     assert_eq!(pending(&backlog).await, ["d3"]);
 }

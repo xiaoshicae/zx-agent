@@ -15,7 +15,7 @@ pub struct Trigger {
     pub platform: String,
     /// 服务端所服务的一个频道或群（[`ServerConfig::access`](crate::ServerConfig::access)）。
     pub chat: ChatId,
-    /// 开出线程的那条消息写什么，例如 `Hourly check`。
+    /// 开出线程的那条消息写什么，例如 `Hourly check`：一条消息要放得下。
     pub title: String,
     /// 在线程里向模型提的问题。
     pub prompt: String,

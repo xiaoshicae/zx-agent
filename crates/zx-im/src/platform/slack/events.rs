@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use zx_core::events::ApprovalResult;
 
 use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
-use crate::platform::split_text;
+use crate::channel::split_text;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef, Inbound,
     MessageId, Received, SenderKind, ThreadId, UserId,
@@ -176,10 +176,6 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
     ) else {
         return Vec::new();
     };
-    // 较早的卡片或其他发送者可能没有在 value 里放线程。
-    let fallback = payload["message"]["thread_ts"]
-        .as_str()
-        .or_else(|| payload["container"]["thread_ts"].as_str());
     // 没有 action 的负载没有什么要决定的。
     let actions = payload["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
     actions
@@ -190,10 +186,11 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
                 DENY_ACTION => Choice::Deny,
                 _ => return None,
             };
+            // 私聊的卡片，值里没有线程。不看消息自己的 `thread_ts`：卡片一被回复就有它，审批却仍属于私聊。
             let value = action["value"].as_str()?;
             let (thread, approval) = match value.split_once('/') {
                 Some((thread, approval)) => (Some(thread), approval),
-                None => (fallback, value),
+                None => (None, value),
             };
             Some(Inbound::Decision {
                 at: Destination {
@@ -223,26 +220,12 @@ pub(super) fn unescape(text: &str) -> String {
 
 /// 把 `&`、`<` 与 `>` 写成实体，使文本永远不会被当作 @ 或链接。
 pub(super) fn escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for c in text.chars() {
-        push_escaped(&mut escaped, c);
-    }
-    escaped
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// 把 `c` 写成消息文本：`&`、`<` 与 `>` 写成实体。
-fn push_escaped(out: &mut String, c: char) {
-    match c {
-        '&' => out.push_str("&amp;"),
-        '<' => out.push_str("&lt;"),
-        '>' => out.push_str("&gt;"),
-        c => out.push(c),
-    }
-}
-
-/// 把转义后的文本拆成每段最多 `max` 个字符，从不在实体中间切开：第一段与其余各段。
-pub(super) fn split(text: &str, max: usize) -> (String, Vec<String>) {
-    split_text(text, max, push_escaped)
+/// `text` 中转义后不超过 `max` 个字符的开头，以及其余。
+pub(super) fn split(text: &str, max: usize) -> (&str, &str) {
+    split_text(text, max, |c| escape(c.encode_utf8(&mut [0; 4])).chars().count())
 }
 
 /// 卡片在打开时与关闭后显示的请求 `card` 的内容：已转义，不超过 section block 的长度。
@@ -250,13 +233,9 @@ pub(super) fn card_request(labels: &CardLabels, card: &ApprovalCard) -> String {
     let head = format!("*{}*: `{}`\n```", escape(&labels.title), escape(&card.tool));
     let tail = format!("```\n{}: {}", escape(&labels.reason), escape(&card.reason));
     let room = MAX_SECTION_CHARS.saturating_sub(head.chars().count() + tail.chars().count() + 1);
-    let (mut summary, rest) = split(&card.summary, room);
-    // 下一个实体放不下时，这一段在用满空间之前就结束，所以请求是否被截断要看剩下的段，
-    // 而不是这一段的长度。
-    if !rest.is_empty() {
-        summary.push('…');
-    }
-    format!("{head}{summary}{tail}")
+    let (summary, rest) = split(&card.summary, room);
+    let cut = if rest.is_empty() { "" } else { "…" };
+    format!("{head}{}{cut}{tail}", escape(summary))
 }
 
 pub(super) fn section(text: &str) -> Value {
@@ -308,30 +287,11 @@ mod tests {
         }
     }
 
-    /// 拆分后的各段，按顺序排列。
-    fn parts((first, rest): (String, Vec<String>)) -> Vec<String> {
-        let mut parts = vec![first];
-        parts.extend(rest);
-        parts
-    }
-
     #[test]
-    fn text_is_escaped_and_split_without_breaking_an_entity() {
+    fn text_is_escaped_and_split_by_its_escaped_length() {
         assert_eq!(escape("a < b && c > d"), "a &lt; b &amp;&amp; c &gt; d");
-        assert_eq!(parts(split("ab<cd", 4)), ["ab", "&lt;", "cd"]);
-        assert_eq!(split("", 10), (String::new(), Vec::new()));
-    }
-
-    #[test]
-    fn a_split_prefers_the_last_line_break_of_the_part() {
-        assert_eq!(parts(split("aaaa\nbbbb", 7)), ["aaaa\n", "bbbb"]);
-        // 在前一半里换行会让一段太短；硬切。
-        assert_eq!(parts(split("a\nbbbbbbb", 6)), ["a\nbbbb", "bbb"]);
-    }
-
-    #[test]
-    fn a_split_counts_characters_not_bytes() {
-        assert_eq!(parts(split("界界界", 2)), ["界界", "界"]);
+        assert_eq!(split("ab<cd", 4), ("ab", "<cd"));
+        assert_eq!(split("<cd", 4), ("<", "cd"));
     }
 
     #[test]

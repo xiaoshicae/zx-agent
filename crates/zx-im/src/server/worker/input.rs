@@ -4,7 +4,6 @@ use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
 use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
-use crate::server::admission::Limit;
 use crate::server::talk::{Asked, by, said, unshown, with_notes};
 use crate::{Addressee, Received};
 
@@ -64,15 +63,6 @@ impl Worker {
         };
         let text = with_notes(&message.text, &notes);
         let content = self.out.attributed(&message.sender, &text).await;
-        // 写着命令、却不是对机器人下的命令：现在才占份额。
-        let Some(permit) = permit.or_else(|| self.budget.try_reserve(message.text.len())) else {
-            self.out.failed(Limit::Pending.refusal().into());
-            // 机器人只记录的闲谈被拒绝时，不在对话里回复。
-            if answer {
-                self.out.post(self.out.replies().overloaded.clone()).await;
-            }
-            return;
-        };
         // 同伴说了什么，都不改变人的下一条消息是不是说给机器人的。
         if peer.is_none() {
             self.answering = answer.then(|| message.sender.clone());

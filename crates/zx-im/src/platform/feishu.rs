@@ -17,30 +17,31 @@ mod frame;
 mod history;
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use zx_ai::Proxy;
+use zx_core::events::ApprovalResult;
 use zx_util::random::random_fraction;
 use zx_util::sync::lock;
 
-use self::api::CallError;
 use self::connection::{ClientConfig, PREFIX};
 use self::events::{button, card, card_request, markdown, resolution, text_content};
 use super::rate_limit::Pacer;
 use super::socket::Backoff;
 use super::{
-    ApiBase, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, FEISHU, MAX_TEXT_CHARS, PlatformFactory, PlatformInput, address,
-    expanded_section, http_client, split_text,
+    ApiBase, BuiltChannel, DEFAULT_REQUEST_TIMEOUT, FEISHU, PlatformFactory, PlatformInput, address, expanded_section,
+    http_client,
 };
 use crate::{
-    Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet, MessageId, MessageRef, Post,
-    Replacement, Said,
+    ApprovalCard, ApprovalId, Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet,
+    MessageId, MessageRef, Said, UserId,
 };
 
 /// 开放 API 的地址。
@@ -159,7 +160,7 @@ pub struct FeishuChannel {
     /// 到目前为止见过的私聊：在私聊里回复不开话题。
     direct: Mutex<HashSet<String>>,
     /// 机器人的 open_id，问过一次后保存：@ 它时用的就是这个标识。
-    me: OnceLock<String>,
+    me: OnceCell<String>,
 }
 
 impl FeishuChannel {
@@ -175,7 +176,7 @@ impl FeishuChannel {
             config,
             token: tokio::sync::Mutex::new(None),
             direct: Mutex::default(),
-            me: OnceLock::new(),
+            me: OnceCell::new(),
         })
     }
 
@@ -204,10 +205,6 @@ impl FeishuChannel {
             at: to.clone(),
             id: MessageId(id.into()),
         })
-    }
-
-    async fn post_text(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
-        self.post(to, "text", text_content(text)).await
     }
 }
 
@@ -242,80 +239,56 @@ impl ImChannel for FeishuChannel {
         }
     }
 
-    async fn send(&self, to: &Destination, message: &Post) -> Result<MessageRef, ImError> {
-        match message {
-            Post::Text(text) => {
-                let (first, rest) = split(text);
-                let posted = self.post_text(to, &first).await?;
-                // 其余部分发到同一个线程；第一条直接发在聊天里时由它开启这个线程。
-                let thread = posted.thread();
-                for part in &rest {
-                    self.post_text(&thread, part).await?;
-                }
-                Ok(posted)
-            }
-            Post::ApprovalRequest { id, card: request } => {
-                let labels = &self.config.labels;
-                let text = card_request(labels, request);
-                // 点击带有找到对话所需的全部信息。
-                let value = |choice: &str| {
-                    json!({
-                        "zx": choice,
-                        "approval": id.0,
-                        "chat": to.chat.0,
-                        "thread": to.thread.as_ref().map(|thread| &thread.0),
-                    })
-                };
-                let card = card(&[
-                    markdown(&text),
-                    button(&labels.allow_once, "primary", &value("allow_once")),
-                    button(&labels.deny, "danger", &value("deny")),
-                ]);
-                self.post(to, "interactive", card).await
-            }
-        }
+    async fn send(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
+        self.post(to, "text", text_content(text)).await
     }
 
-    async fn update(&self, posted: &MessageRef, replacement: &Replacement) -> Result<(), ImError> {
-        match replacement {
-            Replacement::Text(text) => {
-                let (first, rest) = split(text);
-                let thread = posted.thread();
-                let path = format!("/open-apis/im/v1/messages/{}", posted.id.0);
-                let body = json!({"msg_type": "text", "content": text_content(&first)});
-                match self.api(Method::PUT, &path, &[], Some(&body)).await {
-                    Ok(_) => {}
-                    // 飞书拒绝了编辑（一条消息可编辑 20 次，且须在租户管理员设定的时间内）：
-                    // 改为发出文本，不让它丢失。
-                    Err(CallError::Refused(_)) => {
-                        self.post_text(&thread, &first).await?;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-                for part in &rest {
-                    self.post_text(&thread, part).await?;
-                }
-                Ok(())
-            }
-            Replacement::ApprovalResolved {
-                card: request,
-                user,
-                result,
-                ..
-            } => {
-                let labels = &self.config.labels;
-                let elements = vec![
-                    markdown(&card_request(labels, request)),
-                    markdown(&resolution(labels, user.as_ref(), *result)),
-                ];
-                let path = format!("/open-apis/im/v1/messages/{}", posted.id.0);
-                let body = json!({"content": card(&elements)});
-                self.api(Method::PATCH, &path, &[], Some(&body))
-                    .await
-                    .map(drop)
-                    .map_err(ImError::from)
-            }
-        }
+    /// 一条消息最多编辑 20 次，且须在租户管理员设定的时间内，否则失败。
+    async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError> {
+        let path = format!("/open-apis/im/v1/messages/{}", posted.id.0);
+        let body = json!({"msg_type": "text", "content": text_content(text)});
+        self.api(Method::PUT, &path, &[], Some(&body)).await.map(drop)
+    }
+
+    async fn send_card(
+        &self,
+        to: &Destination,
+        id: &ApprovalId,
+        request: &ApprovalCard,
+    ) -> Result<MessageRef, ImError> {
+        let labels = &self.config.labels;
+        // 点击带有找到对话所需的全部信息。
+        let value = |choice: &str| {
+            json!({
+                "zx": choice,
+                "approval": id.0,
+                "chat": to.chat.0,
+                "thread": to.thread.as_ref().map(|thread| &thread.0),
+            })
+        };
+        let card = card(&[
+            markdown(&card_request(labels, request)),
+            button(&labels.allow_once, "primary", &value("allow_once")),
+            button(&labels.deny, "danger", &value("deny")),
+        ]);
+        self.post(to, "interactive", card).await
+    }
+
+    async fn close_card(
+        &self,
+        posted: &MessageRef,
+        request: &ApprovalCard,
+        user: Option<&UserId>,
+        result: ApprovalResult,
+    ) -> Result<(), ImError> {
+        let labels = &self.config.labels;
+        let elements = [
+            markdown(&card_request(labels, request)),
+            markdown(&resolution(labels, user, result)),
+        ];
+        let path = format!("/open-apis/im/v1/messages/{}", posted.id.0);
+        let body = json!({"content": card(&elements)});
+        self.api(Method::PATCH, &path, &[], Some(&body)).await.map(drop)
     }
 
     /// 先上传文件，再作为文件消息发出：图片也这样处理，因此会显示为文件。
@@ -340,9 +313,4 @@ impl ImChannel for FeishuChannel {
         let path = format!("/open-apis/im/v1/messages/{}/resources/{}", message.id.0, image.key);
         self.resource(&path, &[("type", "image")], max_bytes).await
     }
-}
-
-/// 把文本拆成每段最多一条消息长度：第一段与其余各段。
-fn split(text: &str) -> (String, Vec<String>) {
-    split_text(text, MAX_TEXT_CHARS, String::push)
 }

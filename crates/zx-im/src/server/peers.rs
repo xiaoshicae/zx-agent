@@ -11,7 +11,8 @@ use zx_core::Session;
 use zx_core::transcript::{Entry, EntryKind};
 
 use super::talk::said_by_a_person;
-use crate::UserId;
+use super::timed;
+use crate::{Destination, ImChannel, UserId};
 
 /// 工具结果的 `details` 中写明它 @ 了谁的键。
 const MENTIONED: &str = "mentioned";
@@ -59,6 +60,25 @@ pub(crate) fn check(peers: &[Peer]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 在 `to` 说 `text` 并 @ `user`：一条消息放不下时逐条发出，@ 在最后一条里，对方被叫到时全文都已经在那里。
+/// 每条各有时限（[`timed`]），错误把整件事称作 `act`。
+pub(crate) async fn mention(
+    channel: &dyn ImChannel,
+    to: &Destination,
+    user: &UserId,
+    act: &str,
+    mut text: &str,
+) -> Result<(), String> {
+    loop {
+        let (first, rest) = channel.split(text);
+        if rest.is_empty() {
+            return timed(act, channel.mention(to, user, first)).await;
+        }
+        timed(act, channel.send(to, first)).await?;
+        text = rest;
+    }
 }
 
 /// 到此刻为止，会话记录里与同伴的往来。
