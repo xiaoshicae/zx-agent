@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use zx_core::tools::{ToolContext, ToolOutput};
-use zx_util::text::{prefix_noted, prefix_within};
+use zx_util::text::prefix_noted;
 
 pub use self::find::FindTool;
 pub use self::grep::GrepTool;
@@ -160,23 +160,9 @@ async fn search(executor: &dyn Executor, script: &str, ctx: &ToolContext) -> Res
     })
 }
 
-/// 每行在字符边界处截到 [`MAX_LINE_BYTES`]，然后整段文本像其他工具输出一样限长。返回文本，
-/// 以及是否有内容被截掉。
-fn bound(text: &str) -> (String, bool) {
-    let mut cut = false;
-    let mut lines = String::with_capacity(text.len().min(MAX_BYTES * 2));
-    for line in text.lines() {
-        if line.len() > MAX_LINE_BYTES {
-            lines.push_str(prefix_within(line, MAX_LINE_BYTES));
-            lines.push_str(LINE_TRUNCATED);
-            cut = true;
-        } else {
-            lines.push_str(line);
-        }
-        lines.push('\n');
-    }
-    let kept = head_within(&lines, MAX_LINES, MAX_BYTES);
-    (kept.to_string(), cut || kept.len() < lines.len())
+/// 在字符边界处截到 [`MAX_LINE_BYTES`] 的 `line`，截短时附上说明。
+fn cut_line(line: &str) -> String {
+    prefix_noted(line, MAX_LINE_BYTES, |_, _| LINE_TRUNCATED.to_string())
 }
 
 /// 搜索对其结果的说明：什么也没找到时、找到的行没有全部显示时，以及有行被截短时。
@@ -205,27 +191,24 @@ fn finish(searched: &Searched, shown: usize, wording: Wording) -> Result<ToolOut
             errors => Err(truncate_head_noted(errors, "errors")),
         };
     }
-    let mut all: Vec<&str> = searched.stdout.lines().collect();
-    let more = all.len() > shown;
-    all.truncate(shown);
-    let (text, cut) = bound(&all.join("\n"));
+    let found: Vec<&str> = searched.stdout.lines().collect();
+    let lines: String = found.iter().take(shown).map(|line| cut_line(line) + "\n").collect();
+    let text = head_within(&lines, MAX_LINES, MAX_BYTES);
     let kept = text.lines().count();
     let mut notes = Vec::new();
-    if more || kept < all.len() {
+    if kept < found.len() {
         notes.push(format!(
             "{}; showing the first {kept} lines; {}",
             wording.more, wording.advice
         ));
-    } else if cut {
+    } else if found.iter().any(|line| line.len() > MAX_LINE_BYTES) {
         notes.push(wording.long_lines.to_string());
     }
     notes.extend(engine_note);
-    if !searched.stderr.trim().is_empty() {
-        let first = searched.stderr.lines().next().unwrap_or_default();
-        let first = prefix_noted(first, MAX_LINE_BYTES, |_, _| LINE_TRUNCATED.to_string());
-        notes.push(format!("some paths could not be searched: {first}"));
+    if let Some(first) = searched.stderr.trim().lines().next() {
+        notes.push(format!("some paths could not be searched: {}", cut_line(first)));
     }
-    Ok(searched.output(text, &notes))
+    Ok(searched.output(text.to_string(), &notes))
 }
 
 /// 把模型写的 glob 转成两个程序都接受的形式：开头的 `./` 只是指搜索目录，而 ripgrep 用来匹配 glob
@@ -536,13 +519,10 @@ mod tests {
 
     #[test]
     fn long_lines_are_cut_at_a_character_boundary() {
-        let line = "界".repeat(MAX_LINE_BYTES);
-        let (text, cut) = bound(&format!("short\n{line}\n"));
-        assert!(cut);
-        let second = text.lines().nth(1).unwrap();
-        assert!(second.ends_with(LINE_TRUNCATED), "{second}");
-        assert!(second.len() <= MAX_LINE_BYTES + LINE_TRUNCATED.len());
-        assert_eq!(bound("a\nb\n"), ("a\nb\n".to_string(), false));
+        let cut = cut_line(&"界".repeat(MAX_LINE_BYTES));
+        assert!(cut.ends_with(LINE_TRUNCATED), "{cut}");
+        assert!(cut.len() <= MAX_LINE_BYTES + LINE_TRUNCATED.len());
+        assert_eq!(cut_line("short"), "short");
     }
 
     #[test]
