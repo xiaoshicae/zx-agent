@@ -12,7 +12,7 @@ use super::read_text;
 const MAX_CONTEXT_BYTES: usize = 256 * 1024;
 
 /// 会话准备时读取哪些项目说明。显式给出的路径在加载后是绝对路径。
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct ProjectContext {
     /// 发现从根目录到 cwd 的 AGENTS.md 文件，以最近的 Git 根目录为界。
     pub(crate) discover: bool,
