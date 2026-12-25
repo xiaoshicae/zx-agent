@@ -1,22 +1,14 @@
-//! 容器怎样启动、怎样描述：它的设置与检查、它对自身的报告，以及告诉模型命令在哪里运行的提示词段落。
+//! 容器怎样启动、怎样描述：它的设置与检查，以及告诉模型命令在哪里运行的提示词段落。
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
-use crate::builtin::executor::environment::{
-    OPENED_LABEL, OS_LABEL, WORKING_DIRECTORY_LABEL, current_time, pretty_name,
-};
+use crate::builtin::executor::environment::{OPENED_LABEL, OS_LABEL, WORKING_DIRECTORY_LABEL, current_time};
 
 /// agent 自己以 root 运行或不在 Unix 上时，命令所用的用户：nobody。
 const NOBODY: &str = "65534:65534";
-/// 启动探测输出中存放 `uname -m` 的那一行的前缀。
-pub(super) const ARCH_FIELD: &str = "arch=";
-/// 启动探测输出中存放 `uname -r` 的那一行的前缀。
-pub(super) const KERNEL_FIELD: &str = "kernel=";
-/// 启动探测输出中的一行，其后跟着镜像的 `/etc/os-release`。
-pub(super) const OS_RELEASE_HEADER: &str = "--- os-release";
 
 /// 容器能否修改其文件系统的某个部分。配置文件中写作 `readWrite` 或 `readOnly`。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -118,17 +110,6 @@ pub(super) fn check_workspace(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 容器启动时对自身的报告。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Platform {
-    /// `/etc/os-release` 的内容；镜像中没有时为空。
-    os_release: String,
-    /// `uname -r`：容器与宿主机共用的内核。
-    kernel: String,
-    /// `uname -m`。
-    arch: String,
-}
-
 /// agent 自己的 `uid:gid`，这样在工作区里写的文件属于它的用户；agent 以 root 运行时为 nobody，
 /// 因为命令不能以 root 运行。
 #[cfg(unix)]
@@ -147,29 +128,9 @@ fn default_user() -> String {
     NOBODY.into()
 }
 
-/// 启动探测在 `output` 中打印的平台信息。
-pub(super) fn parse_platform(output: &str) -> Platform {
-    let (head, os_release) = output
-        .split_once(&format!("{OS_RELEASE_HEADER}\n"))
-        .unwrap_or((output, ""));
-    let field = |key: &str| {
-        head.lines()
-            .find_map(|line| line.strip_prefix(key))
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    };
-    Platform {
-        os_release: os_release.to_string(),
-        kernel: field(KERNEL_FIELD),
-        arch: field(ARCH_FIELD),
-    }
-}
-
-/// 命令在 `config` 启动的容器中运行时，提示词的 `environment` 段落：容器的系统、工作目录 `cwd`
-/// （即挂载进去的工作区），以及命令能修改和访问什么。
-pub(super) fn container_section(config: &ContainerConfig, platform: &Platform, cwd: &Path) -> String {
-    let name = pretty_name(&platform.os_release).unwrap_or_else(|| "Linux".to_string());
+/// 命令在 `config` 启动的容器中运行时，提示词的 `environment` 段落：容器启动时报告的系统 `os`、工作目录
+/// `cwd`（即挂载进去的工作区），以及命令能修改和访问什么。
+pub(super) fn container_section(config: &ContainerConfig, os: &str, cwd: &Path) -> String {
     let access = match config.workspace_access {
         Access::ReadWrite => "writable; changes are made to the host's files",
         Access::ReadOnly => "read-only",
@@ -183,10 +144,8 @@ pub(super) fn container_section(config: &ContainerConfig, platform: &Platform, c
         Access::ReadOnly => "outside the working directory only /tmp is writable",
     };
     format!(
-        "{OS_LABEL}{name}, Linux kernel {} ({}), in a container from image {}\n{OPENED_LABEL}{}\n\
+        "{OS_LABEL}{os}, in a container from image {}\n{OPENED_LABEL}{}\n\
          {WORKING_DIRECTORY_LABEL}{} ({access})\nIsolation: commands run as user {} {network}; {files}.",
-        platform.kernel,
-        platform.arch,
         config.image,
         current_time(),
         cwd.display(),
@@ -296,35 +255,14 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_output_describes_the_platform() {
-        let platform = parse_platform(
-            "arch=aarch64\nkernel=6.10.14-linuxkit\n--- os-release\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n",
-        );
-        assert_eq!(platform.arch, "aarch64");
-        assert_eq!(platform.kernel, "6.10.14-linuxkit");
-        assert_eq!(platform.os_release, "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n");
-        assert_eq!(
-            parse_platform("arch=x86_64\n"),
-            Platform {
-                arch: "x86_64".into(),
-                ..Platform::default()
-            }
-        );
-    }
-
-    #[test]
     fn the_environment_section_describes_the_container_and_its_isolation() {
-        let platform = Platform {
-            os_release: "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n".into(),
-            kernel: "6.10.14-linuxkit".into(),
-            arch: "aarch64".into(),
-        };
+        let os = "Debian GNU/Linux 12 (bookworm), Linux kernel 6.10.14-linuxkit (aarch64)";
         let open = ContainerConfig {
             user: "1000:1000".into(),
             ..ContainerConfig::new("debian:bookworm-slim")
         };
         let app = Path::new("/srv/app");
-        let section = container_section(&open, &platform, app);
+        let section = container_section(&open, os, app);
         let lines: Vec<&str> = section.lines().collect();
         assert_eq!(
             lines[0],
@@ -340,8 +278,6 @@ mod tests {
             "Isolation: commands run as user 1000:1000 with network access (Docker network bridge); \
              the container's own files are writable and are discarded with the container."
         );
-        let unnamed = Platform::default();
-        assert!(container_section(&open, &unnamed, app).starts_with("OS: Linux, Linux kernel"));
     }
 
     fn strict() -> ContainerConfig {
@@ -357,7 +293,7 @@ mod tests {
     #[test]
     fn a_strict_container_is_described_as_read_only_and_offline() {
         let app = Path::new("/srv/app");
-        let section = container_section(&strict(), &Platform::default(), app);
+        let section = container_section(&strict(), "Linux", app);
         let lines: Vec<&str> = section.lines().collect();
         assert_eq!(lines[2], "Working directory: /srv/app (read-only)");
         assert_eq!(

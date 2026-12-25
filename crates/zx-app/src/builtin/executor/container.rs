@@ -18,9 +18,9 @@ mod config;
 mod scripts;
 
 use std::ffi::OsStr;
-use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ use zx_core::tools::ExecutionMode;
 use zx_util::text::clip;
 
 pub use self::config::{Access, ContainerConfig};
-use self::config::{Platform, check_workspace, container_section, parse_platform};
+use self::config::{check_workspace, container_section};
 use self::scripts::{
     EXIT_DENIED, EXIT_DIRECTORY, EXIT_INCOMPLETE, EXIT_MISSING, EXIT_NO_DIRECTORY, EXIT_SPECIAL, PROBE, PROBE_MISSING,
     PROBE_NO_WORKSPACE, PROBE_READ_ONLY, PROBE_READ_ONLY_WORKSPACE, PROBE_ROOT, READ, RUN, SWEEP, WRITE,
@@ -50,6 +50,8 @@ const START_POLL: Duration = Duration::from_millis(100);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// 一次清扫命令用户进程的最长等待时间。
 const SWEEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// 一次读文件或写文件的最长等待时间：否则在检查之后换进来的 FIFO 会让它阻塞。
+const FILE_TIMEOUT: Duration = Duration::from_secs(30);
 /// PID 1 及其 `cat` 运行所用的用户：没有 capability 的 root，这样命令（不能以 root 运行）
 /// 就无法向维持容器存活的进程发信号。
 const KEEPER_USER: &str = "0:0";
@@ -108,7 +110,8 @@ pub struct ContainerExecutor {
     target: Target,
     /// 启动容器所用的设置，容器的提示词段落据此描述它。
     config: ContainerConfig,
-    platform: Platform,
+    /// 容器的系统，按启动探测打印的写法。
+    os: String,
     /// 一次只由一条命令、一次读文件或一次写文件取得，因为清扫会停止命令用户的所有进程。
     /// 命令的任务可能比发起它的调用活得更久，所以与它共享（`Arc`）。
     turn: Arc<tokio::sync::Mutex<()>>,
@@ -151,7 +154,7 @@ impl ContainerExecutor {
             .with_context(|| format!("cannot run {}; is Docker installed?", config.docker.display()))?;
         let stderr = Capture::spawn(client.stderr.take());
         let started = Instant::now();
-        let platform = loop {
+        let os = loop {
             if let Some(status) = client.try_wait().context("cannot check the docker run client")? {
                 bail!(
                     "docker run exited ({status}) before the container started: {}",
@@ -159,7 +162,7 @@ impl ContainerExecutor {
                 );
             }
             let reason = match probe(&target, &config, workspace).await {
-                Probe::Ready(platform) => break platform,
+                Probe::Ready(os) => break os,
                 Probe::Unusable(reason) => bail!(reason),
                 Probe::NotReady(reason) => reason,
             };
@@ -173,7 +176,7 @@ impl ContainerExecutor {
         Ok(Self {
             target,
             config,
-            platform,
+            os,
             turn: Arc::new(tokio::sync::Mutex::new(())),
             _client: client,
             _client_stderr: stderr,
@@ -184,81 +187,49 @@ impl ContainerExecutor {
     pub fn name(&self) -> &str {
         &self.target.name
     }
-}
 
-/// 一次读文件或写文件的最长等待时间：否则在检查之后换进来的 FIFO 会让它阻塞。
-const FILE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// 在 [`FILE_TIMEOUT`] 内运行对 `path` 执行 `verb`（`read` 或 `write`）的文件脚本 `command`。
-/// `transfer` 从启动的脚本上取得所需的管道，经由它们传送文件的字节；
-/// 之后收集脚本的退出状态与错误输出。返回该状态、`transfer` 的返回值与错误输出。
-///
-/// 在此期间调用方持有执行环境的轮次：为命令做的清扫也会停止这个脚本。
-async fn file_script<T, F>(
-    mut command: Command,
-    verb: &str,
-    path: &Path,
-    transfer: impl FnOnce(&mut Child) -> F,
-) -> Result<(ExitStatus, T, Vec<u8>), String>
-where
-    F: Future<Output = Result<T, String>>,
-{
-    command.stderr(Stdio::piped());
-    let script = async {
-        let mut child = command.spawn().map_err(|e| format!("cannot start docker exec: {e}"))?;
-        let stderr = Capture::spawn(child.stderr.take());
-        let moved = transfer(&mut child).await?;
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| format!("cannot {verb} {}: {e}", path.display()))?;
-        Ok((status, moved, stderr.finish().await.bytes))
-    };
-    tokio::time::timeout(FILE_TIMEOUT, script).await.map_err(|_| {
-        format!(
-            "cannot {verb} {} in the container: took longer than {FILE_TIMEOUT:?}",
-            path.display()
-        )
-    })?
-}
-
-/// 用写入脚本 `command` 把 `contents` 写到 `path`，方式如 [`Executor::write_file`]
-/// 对这个执行环境的描述。在此期间调用方持有执行环境的轮次。
-async fn write_script(command: Command, path: &Path, contents: &[u8]) -> Result<(), String> {
-    let write = |child: &mut Child| {
-        let stdin = child.stdin.take();
-        async move {
-            if let Some(mut stdin) = stdin {
+    /// 占用执行环境的轮次，在 [`FILE_TIMEOUT`] 内运行对 `path` 执行 `verb`（`read` 或 `write`）的文件脚本
+    /// `command`：把 `input` 写给它，再读它的输出，至多 `limit` 字节。
+    async fn file_script(
+        &self,
+        mut command: Command,
+        verb: &str,
+        path: &Path,
+        input: &[u8],
+        limit: u64,
+    ) -> Result<Output, String> {
+        let failed = |error: std::io::Error| format!("cannot {verb} {}: {error}", path.display());
+        command.stderr(Stdio::piped());
+        // 为命令做的清扫也会停止这个脚本。
+        let _turn = self.turn.lock().await;
+        let script = async {
+            let mut child = command.spawn().map_err(|e| format!("cannot start docker exec: {e}"))?;
+            let stderr = Capture::spawn(child.stderr.take());
+            if let Some(mut stdin) = child.stdin.take() {
                 // 拒绝该路径的脚本不读取输入就退出；它的状态说明了原因。
-                if let Err(error) = stdin.write_all(contents).await
-                    && error.kind() != std::io::ErrorKind::BrokenPipe
+                if let Err(error) = stdin.write_all(input).await
+                    && error.kind() != ErrorKind::BrokenPipe
                 {
-                    return Err(format!("cannot write {}: {error}", path.display()));
+                    return Err(failed(error));
                 }
                 // 丢弃 stdin 即关闭它，从而结束 `cat`。
             }
-            Ok(())
-        }
-    };
-    let (status, (), stderr) = file_script(command, "write", path, write).await?;
-    match status.code() {
-        Some(0) => Ok(()),
-        Some(EXIT_DIRECTORY) => Err(directory_write_error(path)),
-        Some(EXIT_SPECIAL) => Err(special_file_error(path)),
-        Some(EXIT_NO_DIRECTORY) => Err(format!(
-            "cannot create the directory of {} in the container: {}",
-            path.display(),
-            text(&stderr)
-        )),
-        Some(EXIT_INCOMPLETE) => Err(format!(
-            "cannot write {}: not all of its contents reached the container; the file was not changed",
-            path.display()
-        )),
-        _ => Err(format!(
-            "cannot write {} in the container: {}",
-            path.display(),
-            text(&stderr)
-        )),
+            let mut stdout = Vec::new();
+            if let Some(pipe) = child.stdout.take() {
+                pipe.take(limit).read_to_end(&mut stdout).await.map_err(failed)?;
+            }
+            Ok(Output {
+                status: child.wait().await.map_err(failed)?,
+                stdout,
+                stderr: stderr.finish().await.bytes,
+            })
+        };
+        tokio::time::timeout(FILE_TIMEOUT, script).await.map_err(|_| {
+            format!(
+                "cannot {verb} {} in the container: took longer than {FILE_TIMEOUT:?}",
+                path.display()
+            )
+        })?
     }
 }
 
@@ -281,7 +252,7 @@ impl Executor for ContainerExecutor {
     /// 容器：启动时报告的系统、镜像、工作目录以及命令能否修改它、命令用户、网络，
     /// 以及容器自己的哪些文件可写。
     fn environment_section(&self, cwd: &Path) -> String {
-        container_section(&self.config, &self.platform, cwd)
+        container_section(&self.config, &self.os, cwd)
     }
 
     async fn run(&self, request: &ShellCommand<'_>, cancel: &CancellationToken) -> Result<CommandOutput, String> {
@@ -332,27 +303,10 @@ impl Executor for ContainerExecutor {
             [path.as_os_str(), OsStr::new(&limit_text)],
         );
         command.stdout(Stdio::piped());
-        let read = |child: &mut Child| {
-            let stdout = child.stdout.take();
-            async move {
-                let mut bytes = Vec::new();
-                if let Some(stdout) = stdout {
-                    stdout
-                        .take(limit)
-                        .read_to_end(&mut bytes)
-                        .await
-                        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                }
-                Ok(bytes)
-            }
-        };
-        let (status, bytes, stderr) = {
-            let _turn = self.turn.lock().await;
-            file_script(command, "read", path, read).await?
-        };
-        match status.code() {
+        let read = self.file_script(command, "read", path, &[], limit).await?;
+        match read.status.code() {
             // 放不进 u64 的长度超过任何上限。
-            Some(0) if u64::try_from(bytes.len()).is_ok_and(|read| read <= max_bytes) => Ok(bytes),
+            Some(0) if u64::try_from(read.stdout.len()).is_ok_and(|length| length <= max_bytes) => Ok(read.stdout),
             Some(0) => Err(over_limit_error(path, max_bytes)),
             Some(EXIT_DIRECTORY) => Err(directory_read_error(path)),
             Some(EXIT_MISSING) => Err(format!("cannot read {}: no such file in the container", path.display())),
@@ -364,7 +318,7 @@ impl Executor for ContainerExecutor {
             _ => Err(format!(
                 "cannot read {} in the container: {}",
                 path.display(),
-                text(&stderr)
+                text(&read.stderr)
             )),
         }
     }
@@ -379,13 +333,32 @@ impl Executor for ContainerExecutor {
             [path.as_os_str(), OsStr::new(&length)],
         );
         command.stdout(Stdio::null());
-        let _turn = self.turn.lock().await;
-        write_script(command, path, &contents).await
+        let written = self.file_script(command, "write", path, &contents, 0).await?;
+        match written.status.code() {
+            Some(0) => Ok(()),
+            Some(EXIT_DIRECTORY) => Err(directory_write_error(path)),
+            Some(EXIT_SPECIAL) => Err(special_file_error(path)),
+            Some(EXIT_NO_DIRECTORY) => Err(format!(
+                "cannot create the directory of {} in the container: {}",
+                path.display(),
+                text(&written.stderr)
+            )),
+            Some(EXIT_INCOMPLETE) => Err(format!(
+                "cannot write {}: not all of its contents reached the container; the file was not changed",
+                path.display()
+            )),
+            _ => Err(format!(
+                "cannot write {} in the container: {}",
+                path.display(),
+                text(&written.stderr)
+            )),
+        }
     }
 }
 
 enum Probe {
-    Ready(Platform),
+    /// 可以使用；带上它对自己的系统的一行说明。
+    Ready(String),
     /// 镜像无法使用，或者命令用户无法使用工作区；重试也没用。
     Unusable(String),
     /// 容器还没有开始接受命令。
@@ -416,7 +389,7 @@ async fn probe(target: &Target, config: &ContainerConfig, workspace: &Path) -> P
     };
     let (user, workspace) = (&config.user, workspace.display());
     match output.status.code() {
-        Some(0) => Probe::Ready(parse_platform(&String::from_utf8_lossy(&output.stdout))),
+        Some(0) => Probe::Ready(text(&output.stdout)),
         Some(PROBE_ROOT | PROBE_MISSING) => Probe::Unusable(format!(
             "container image {} cannot be used: {}",
             config.image,
@@ -522,7 +495,6 @@ fn text(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::config::{ARCH_FIELD, KERNEL_FIELD, OS_RELEASE_HEADER};
     use super::*;
 
     /// 这些测试的容器挂载的工作区。
@@ -534,13 +506,6 @@ mod tests {
         assert_eq!(text(long.as_bytes()), format!("{}...", &long[..MAX_QUOTED_CHARS]));
         assert_eq!(text(b" refused \n"), "refused");
         assert_eq!(text(b" \n"), "(no output)");
-    }
-
-    #[test]
-    fn the_probe_prints_the_lines_the_platform_is_read_from() {
-        for line in [ARCH_FIELD, KERNEL_FIELD, OS_RELEASE_HEADER] {
-            assert!(PROBE.contains(&format!("echo \"{line}")), "{line}");
-        }
     }
 
     fn config() -> ContainerConfig {

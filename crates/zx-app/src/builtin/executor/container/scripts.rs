@@ -14,7 +14,7 @@ pub(super) const PROBE_READ_ONLY_WORKSPACE: i32 = 98;
 pub(super) const PROBE_READ_ONLY: &str = "ro";
 
 /// 检查命令以非 root 用户运行、镜像具备必需的程序、
-/// 该用户能读取工作区并在工作区以可写方式挂载时能写入；打印平台信息。参数：运行命令所用的 shell、
+/// 该用户能读取工作区并在工作区以可写方式挂载时能写入；打印一行系统说明。参数：运行命令所用的 shell、
 /// 工作区，以及 `rw` 或 `ro`。
 pub(super) const PROBE: &str = r#"shell=$1 workspace=$2 access=$3
 uid=
@@ -29,10 +29,8 @@ done
 [ -z "$missing" ] || { echo "the image lacks:$missing" >&2; exit 91; }
 { [ -r "$workspace" ] && [ -x "$workspace" ]; } || exit 93
 [ "$access" = ro ] || [ -w "$workspace" ] || exit 98
-echo "arch=$(uname -m)"
-echo "kernel=$(uname -r)"
-echo "--- os-release"
-cat /etc/os-release 2>/dev/null
+name=$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")
+echo "${name:-Linux}, Linux kernel $(uname -r) ($(uname -m))"
 exit 0"#;
 
 /// 变成那个 shell。参数：shell 与命令。

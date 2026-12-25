@@ -2,8 +2,7 @@
 //!
 //! 模型需要的事实（例如操作系统与日期）在打开会话时写进提示词，而不是留给模型自己去发现：
 //! 发现它们要花工具调用，而且策略可能拒绝或询问那些能揭示它们的命令。[`machine_section`] 为
-//! [`LocalExecutor`] 描述本机；容器用同样的标签、时间与操作系统名称描述自己（[`current_time`]、
-//! [`pretty_name`]）。
+//! [`LocalExecutor`] 描述本机；容器用同样的标签与时间描述自己（[`current_time`]）。
 //!
 //! [`LocalExecutor`]: super::LocalExecutor
 
@@ -70,7 +69,7 @@ fn os_release() -> String {
 }
 
 /// os-release 文件中的 `PRETTY_NAME`，例如 `Ubuntu 24.04.1 LTS`。
-pub(super) fn pretty_name(os_release: &str) -> Option<String> {
+fn pretty_name(os_release: &str) -> Option<String> {
     let value = os_release.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
     Some(value.trim().trim_matches('"').to_string())
 }
