@@ -85,7 +85,13 @@ impl StepLoop<'_, '_> {
         };
         let (answer, ()) = tokio::join!(AssertUnwindSafe(answer).catch_unwind(), report);
         answer.unwrap_or_else(|_| {
-            AssistantMessage::failure(provider.name(), &model, StopReason::Error, "the provider panicked")
+            // 与 provider 自己写的失败一样，说明运行是否已取消。
+            let stop = if self.scope.is_cancelled() {
+                StopReason::Aborted
+            } else {
+                StopReason::Error
+            };
+            AssistantMessage::failure(provider.name(), &model, stop, "the provider panicked")
         })
     }
 }

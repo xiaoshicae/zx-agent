@@ -579,8 +579,8 @@ async fn a_provider_error_ends_the_loop_after_a_start_end_pair() {
     );
 }
 
-/// 请求它就 panic 的 provider。
-struct PanickingProvider;
+/// 一被请求就 panic 的 provider，先对运行的取消令牌做 `0`。
+struct PanickingProvider(fn(&CancellationToken));
 
 #[async_trait]
 impl Provider for PanickingProvider {
@@ -588,14 +588,15 @@ impl Provider for PanickingProvider {
         "panicking"
     }
 
-    async fn answer(&self, _request: Request, _deltas: &mut Deltas, _cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, _request: Request, _deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
+        (self.0)(&cancel);
         panic!("a bug of the provider")
     }
 }
 
 #[tokio::test]
 async fn a_provider_that_panics_is_an_error_of_the_model_it_asked() {
-    let mut config = config(Arc::new(PanickingProvider), vec![]);
+    let mut config = config(Arc::new(PanickingProvider(|_| {})), vec![]);
     config.hooks.push("use_model", Arc::new(UseModel("other-model")));
     let mut context = Vec::new();
 
@@ -607,6 +608,15 @@ async fn a_provider_that_panics_is_an_error_of_the_model_it_asked() {
     };
     assert_eq!(answer.error_message.as_deref(), Some("the provider panicked"));
     assert_eq!(answer.model, "other-model");
+}
+
+#[tokio::test]
+async fn a_provider_that_panics_once_the_run_is_cancelled_ends_it_as_cancelled() {
+    let config = config(Arc::new(PanickingProvider(CancellationToken::cancel)), vec![]);
+
+    let (result, _) = run_prompt(config, &mut Vec::new(), "go").await;
+
+    assert_eq!(result.outcome, RunOutcome::Cancelled);
 }
 
 /// 把每个任务请求发给 `0`，而不是配置的模型。
