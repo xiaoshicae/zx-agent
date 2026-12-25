@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{EventReceiver, Message, PREAMBLE, Provider, ProviderErrorKind, Request, SystemPrompt, Usage};
+use zx_ai::{AssistantMessage, Deltas, Message, PREAMBLE, Provider, ProviderErrorKind, Request, SystemPrompt, Usage};
 use zx_core::AgentConfig;
 use zx_core::agent::RunLimits;
 use zx_core::events::RunOutcome;
@@ -55,19 +55,20 @@ struct AuditProbe {
     path: PathBuf,
 }
 
+#[async_trait]
 impl Provider for AuditProbe {
     fn name(&self) -> &str {
         "audit-probe"
     }
 
-    fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
+    async fn answer(&self, request: Request, deltas: Deltas, cancel: CancellationToken) -> AssistantMessage {
         let persisted = read_session_file(&self.path).unwrap();
         assert_eq!(
             request.messages,
             persisted.messages(),
-            "projection must be committed before provider.stream"
+            "projection must be committed before the provider is asked"
         );
-        self.provider.stream(request, cancel)
+        self.provider.answer(request, deltas, cancel).await
     }
 }
 

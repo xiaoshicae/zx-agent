@@ -4,13 +4,14 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zx_util::sync::lock;
 
-use crate::provider::{EventReceiver, EventSender, Failure, Provider, end, event_channel, send_event};
+use crate::provider::{Failure, end};
 use crate::{
-    AssistantMessage, ContentBlock, Delta, ProviderError, ProviderErrorKind, Request, StopReason, StreamEvent,
+    AssistantMessage, ContentBlock, Delta, Deltas, Provider, ProviderError, ProviderErrorKind, Request, StopReason,
     ToolCall, Usage,
 };
 
@@ -115,12 +116,13 @@ impl FauxProvider {
     }
 }
 
+#[async_trait]
 impl Provider for FauxProvider {
     fn name(&self) -> &str {
         "faux"
     }
 
-    fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
+    async fn answer(&self, request: Request, mut deltas: Deltas, cancel: CancellationToken) -> AssistantMessage {
         let started = Instant::now();
         let mut answer = AssistantMessage::new("faux", &request.model, StopReason::Stop, Vec::new());
         // 先取出来，让锁在计算步骤运行前释放。
@@ -129,28 +131,22 @@ impl Provider for FauxProvider {
             step = Some(compute(&request));
         }
         lock(&self.requests).push(request);
-        let (mut tx, rx) = event_channel();
-        // 不等待：任务随响应结束，即发出最终事件时、接收端被丢弃时或 `cancel` 触发时（`Provider`
-        // 的契约）；`Hang` 步骤只在 `cancel` 触发时结束。
-        tokio::spawn(async move {
-            let outcome = play(step, &mut answer, &cancel, &mut tx).await;
-            end(outcome, answer, started, &mut tx).await;
-        });
-        rx
+        let outcome = play(step, &mut answer, &cancel, &mut deltas).await;
+        end(outcome, answer, started)
     }
 }
 
-/// 按 `step` 作答：增量经 `tx` 发出，内容写进 `answer`；得出回答怎样结束。
+/// 按 `step` 作答：增量经 `deltas` 送出，内容写进 `answer`；得出回答怎样结束。
 async fn play(
     step: Option<FauxStep>,
     answer: &mut AssistantMessage,
     cancel: &CancellationToken,
-    tx: &mut EventSender,
+    deltas: &mut Deltas,
 ) -> Result<StopReason, Failure> {
     match step {
         Some(FauxStep::Respond { blocks, stop }) => {
             for delta in blocks.iter().flat_map(deltas_for) {
-                send_event(tx, StreamEvent::Delta(delta)).await?;
+                deltas.send(delta).await;
             }
             answer.content = blocks;
             answer.usage = Usage {
@@ -175,7 +171,7 @@ async fn play(
             cancel.cancelled().await;
             Err(Failure::Aborted)
         }
-        // `stream` 已把计算步骤换成它算出的那一步。
+        // `answer` 已把计算步骤换成它算出的那一步。
         Some(FauxStep::Compute(_)) | None => Err(Failure::error(
             ProviderErrorKind::Other,
             "faux provider: no scripted response left",
@@ -212,19 +208,19 @@ mod tests {
         Request::new("m", vec![])
     }
 
-    async fn events(provider: &FauxProvider) -> Vec<StreamEvent> {
-        provider.stream(request(), CancellationToken::new()).collect().await
+    /// `provider` 对一个请求送出的增量与它的回答。
+    async fn asked(provider: &FauxProvider) -> (Vec<Delta>, AssistantMessage) {
+        let (deltas, pieces) = Deltas::channel();
+        let answer = provider.answer(request(), deltas, CancellationToken::new());
+        tokio::join!(pieces.collect(), answer)
     }
 
     #[tokio::test]
-    async fn a_scripted_answer_streams_start_deltas_and_done() {
+    async fn a_scripted_answer_is_returned_after_its_deltas() {
         let provider = FauxProvider::new([FauxStep::text("hi")]);
-        let events = events(&provider).await;
-        assert!(matches!(
-            events.as_slice(),
-            [StreamEvent::Delta(Delta::Text { .. }), StreamEvent::End(message)]
-                if message.text() == "hi"
-        ));
+        let (deltas, answer) = asked(&provider).await;
+        assert!(matches!(deltas.as_slice(), [Delta::Text { .. }]), "{deltas:?}");
+        assert_eq!(answer.text(), "hi");
         assert_eq!(provider.requests().len(), 1);
     }
 
@@ -233,11 +229,8 @@ mod tests {
         let provider = FauxProvider::new([FauxStep::compute(|request| {
             FauxStep::text(format!("answer for {}", request.model))
         })]);
-        let events = events(&provider).await;
-        assert!(matches!(
-            events.last(),
-            Some(StreamEvent::End(message)) if message.text() == "answer for m"
-        ));
+        let (_, answer) = asked(&provider).await;
+        assert_eq!(answer.text(), "answer for m");
         assert_eq!(provider.requests().len(), 1);
     }
 
@@ -247,47 +240,36 @@ mod tests {
             crate::ProviderErrorKind::RateLimited,
             "HTTP 429: slow down",
         )]);
-        let events = events(&provider).await;
-        assert!(matches!(
-            events.as_slice(),
-            [StreamEvent::End(message)] if message.stop_reason == StopReason::Error
-                && message.error_message.as_deref() == Some("HTTP 429: slow down")
-                && message.provider_error == Some(crate::ProviderErrorKind::RateLimited.into())
-        ));
+        let (deltas, answer) = asked(&provider).await;
+        assert!(deltas.is_empty(), "{deltas:?}");
+        assert_eq!(answer.stop_reason, StopReason::Error);
+        assert_eq!(answer.error_message.as_deref(), Some("HTTP 429: slow down"));
+        assert_eq!(
+            answer.provider_error,
+            Some(crate::ProviderErrorKind::RateLimited.into())
+        );
     }
 
     #[tokio::test]
     async fn requests_beyond_the_script_fail() {
         let provider = FauxProvider::new(Vec::<FauxStep>::new());
-        let events = events(&provider).await;
-        assert!(matches!(
-            events.as_slice(),
-            [StreamEvent::End(message)] if message.stop_reason == StopReason::Error
-        ));
+        let (_, answer) = asked(&provider).await;
+        assert_eq!(answer.stop_reason, StopReason::Error);
     }
 
     #[tokio::test]
     async fn a_burst_larger_than_the_buffer_keeps_every_delta_and_the_final_message() {
-        let count = crate::provider::STREAM_EVENT_BUFFER * 3;
+        let count = crate::provider::DELTA_BUFFER * 3;
         let blocks = (0..count).map(|_| ContentBlock::Text { text: "x".into() }).collect();
         let provider = FauxProvider::new([FauxStep::Respond {
             blocks,
             stop: StopReason::Stop,
         }]);
-        let mut receiver = provider.stream(request(), CancellationToken::new());
-        let mut deltas = 0;
-        let mut final_text = None;
-        while let Some(event) = receiver.next().await {
-            match event {
-                StreamEvent::Delta(_) => deltas += 1,
-                StreamEvent::End(message) => {
-                    assert_eq!(message.stop_reason, StopReason::Stop, "{message:?}");
-                    final_text = Some(message.text());
-                }
-            }
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(deltas, count);
-        assert_eq!(final_text, Some("x".repeat(count)));
+        let (deltas, answer) = asked(&provider).await;
+        assert_eq!(deltas.len(), count);
+        assert_eq!(
+            (answer.stop_reason, answer.text()),
+            (StopReason::Stop, "x".repeat(count))
+        );
     }
 }

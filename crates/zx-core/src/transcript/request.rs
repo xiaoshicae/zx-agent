@@ -44,7 +44,7 @@ pub enum RequestSource {
 
 /// 即将发送的模型请求：它的配置，以及怎样重建它的消息。
 ///
-/// 在 `Provider::stream` 之前写入。没有响应说明发送结果不明；
+/// 在请求 provider 之前写入。没有响应说明发送结果不明；
 /// 单凭这条记录无法证明远端服务器接受了请求。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

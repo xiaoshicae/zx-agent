@@ -1,10 +1,12 @@
 //! 模型请求的记录与流式接收。
 
+use std::panic::AssertUnwindSafe;
+
 use anyhow::Context;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 
 use super::{Halt, StepLoop};
-use crate::ai::{AssistantMessage, Request, Role, StopReason, StreamEvent};
+use crate::ai::{AssistantMessage, Deltas, Request, Role, StopReason};
 use crate::events::{EventKind, RequestKind};
 use crate::hooks::RequestSettings;
 use crate::runner::accounting::check_priced;
@@ -60,41 +62,30 @@ impl StepLoop<'_, '_> {
         .await;
         self.scope.accounting.model_requests = self.scope.accounting.model_requests.saturating_add(1);
         let model = request.model.clone();
-        let mut message = self.stream(request, &model).await;
+        let mut message = self.answer(request).await;
         message.usage.price(&config.models, &model);
         self.scope.accounting.usage.add(&message.usage);
         Ok(message)
     }
 
-    /// 流式接收对 `request`（请求 `model`）的响应，报告它的开始与增量。
-    /// 调用方记录响应并报告它的结束。
-    async fn stream(&self, request: Request, model: &str) -> AssistantMessage {
-        let config = self.scope.config;
-        let mut events = config.provider.stream(request, self.scope.cancel().clone());
-        let mut started = false;
-        while let Some(event) = events.next().await {
-            if !started {
-                started = true;
-                self.emit(EventKind::MessageStart { role: Role::Assistant }).await;
-            }
-            match event {
-                StreamEvent::Delta(delta) => self.emit(EventKind::MessageUpdate { delta }).await,
-                StreamEvent::End(message) => return *message,
-            }
-        }
-        let stop = if self.scope.is_cancelled() {
-            StopReason::Aborted
-        } else {
-            StopReason::Error
-        };
-        if !started {
+    /// 模型对 `request` 的回答，报告它的开始与增量；调用方记录它并报告它的结束。
+    async fn answer(&self, request: Request) -> AssistantMessage {
+        let provider = self.scope.config.provider.as_ref();
+        let model = request.model.clone();
+        let (deltas, mut pieces) = Deltas::channel();
+        let answer = AssertUnwindSafe(provider.answer(request, deltas, self.scope.cancel().clone())).catch_unwind();
+        let report = async {
+            // 没有增量的回答也有开始。
+            let mut piece = pieces.next().await;
             self.emit(EventKind::MessageStart { role: Role::Assistant }).await;
-        }
-        AssistantMessage::failure(
-            config.provider.name(),
-            model,
-            stop,
-            "provider stream ended without a final event",
-        )
+            while let Some(delta) = piece {
+                self.emit(EventKind::MessageUpdate { delta }).await;
+                piece = pieces.next().await;
+            }
+        };
+        let (answer, ()) = tokio::join!(answer, report);
+        answer.unwrap_or_else(|_| {
+            AssistantMessage::failure(provider.name(), &model, StopReason::Error, "the provider panicked")
+        })
     }
 }

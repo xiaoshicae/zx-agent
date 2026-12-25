@@ -9,14 +9,14 @@ mod candidate;
 mod pause;
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 
 use self::answer::{ResponseBytes, parse_answer};
 use self::candidate::Candidate;
 pub(super) use self::pause::CompactionPause;
 use super::accounting::check_priced;
 use super::run_scope::RunScope;
-use crate::ai::{AssistantMessage, Request, StopReason, StreamEvent, Usage};
+use crate::ai::{AssistantMessage, Deltas, Request, StopReason, Usage};
 use crate::compaction::{
     Outcome, Report, Summarized, Summarizer, SummarySource, context_bytes, estimated_tokens, message_bytes,
 };
@@ -126,7 +126,7 @@ impl From<Compacted> for Report {
 enum SummaryReply {
     /// 没有发出请求。
     NotRequested,
-    /// 没有完整的回答：provider 失败、流断开，或超时。
+    /// 没有完整的回答：请求失败或超时，或回答越过大小上限。
     Missing,
     /// 模型或宿主的摘要器作出了回答。
     Answered,
@@ -382,28 +382,25 @@ impl Compactor<'_, '_> {
         Ok((request, entry_id))
     }
 
-    /// 发送摘要请求并收集它的响应，大小与时间都有界限。
+    /// 发送摘要请求并取得它的回答，大小与时间都有界限。
     async fn request_summary(&self, request: Request) -> Result<AssistantMessage> {
-        // 请求自己的取消令牌，这样超时的摘要会停掉它的流，而不取消运行。
-        let child = self.scope.cancel().child_token();
-        let _cancel_on_drop = child.drop_guard_ref();
-        let mut stream = self.scope.config.provider.stream(request, child.clone());
-        let answer = async {
+        let config = self.scope.config;
+        let (deltas, mut pieces) = Deltas::channel();
+        let answer = config.provider.answer(request, deltas, self.scope.cancel().clone());
+        let within_limit = async {
             let mut streamed = ResponseBytes::default();
-            while let Some(event) = stream.next().await {
-                match event {
-                    StreamEvent::Delta(delta) => streamed.add(&delta)?,
-                    StreamEvent::End(mut message) => {
-                        // 也约束不经增量、直接给出内容的 provider。
-                        ResponseBytes::of(&message).validate()?;
-                        message.usage.price(&self.scope.config.models, &self.scope.config.model);
-                        return Ok(*message);
-                    }
-                }
+            while let Some(delta) = pieces.next().await {
+                streamed.add(&delta)?;
             }
-            bail!("summary stream ended without a final event")
+            anyhow::Ok(())
         };
-        self.bounded("summary", answer).await?
+        // 越过大小上限时丢弃还在进行的请求。
+        let asked = async { tokio::try_join!(answer.map(Ok), within_limit) };
+        let (mut message, ()) = self.bounded("summary", asked).await??;
+        // 也约束不经增量、直接给出内容的 provider。
+        ResponseBytes::of(&message).validate()?;
+        message.usage.price(&config.models, &config.model);
+        Ok(message)
     }
 
     /// 检查开始记录为 `id` 的摘要拿回的内容，记录摘要或失败。返回摘要怎样结束。

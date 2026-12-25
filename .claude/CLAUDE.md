@@ -13,7 +13,7 @@
 | crate | 负责 |
 |---|---|
 | `zx-util` | 几个 crate 共用、没有业务含义的小工具，不属于 API；准入条件见它的 `lib.rs` |
-| `zx-ai` | 模型层：消息类型、流式事件、`Provider` 契约，两个 provider 与它们共用的 `http`，以及程序的其他 HTTP 客户端也用的 `http_client`（代理）。协议的写法与失败的归类留在各 provider。工作区以 `default-features = false` 引用它，内核不打开 provider |
+| `zx-ai` | 模型层：消息类型、流式增量、`Provider` 契约，两个 provider 与它们共用的 `http`，以及程序的其他 HTTP 客户端也用的 `http_client`（代理）。协议的写法与失败的归类留在各 provider。工作区以 `default-features = false` 引用它，内核不打开 provider |
 | `zx-core` | 内核：入口 `Agent`、`Session`、`Run`，循环，会话记录与存储接口，摘要，工具、策略、钩子的接口 |
 | `zx-app` | 应用层，各程序与别的宿主共用：附带的实现（`builtin`）、`config.toml` 与 agent 文件（`config`）、装配 agent 的 `Application`、追踪导出、进程收尾。不知道命令行、终端与协议，不打印，要说的返回给宿主 |
 | `zx-cli` | 程序 `zx-agent`（代码都在库里，`main.rs` 只调用它）：参数、输出与退出码 |
@@ -68,7 +68,7 @@
 
 修改相关模块时必须保持；每一条都有测试覆盖，测试失败说明不变量被破坏了。
 
-1. **provider 不报错。** `Provider::stream` 立即返回；所有失败都编码进最终的 `StreamEvent::End`，其回答的 `stop_reason` 为 `Error` 或 `Aborted`；接收端存续时，每个流恰好以一个 `End` 结束（`crates/zx-ai/src/{provider,retry}.rs`）。
+1. **provider 不报错。** `Provider::answer` 总是返回一个回答：所有失败都写在其中，`stop_reason` 为 `Error` 或 `Aborted`；provider 的 panic 由内核变成这样的回答（`crates/zx-ai/src/{provider,retry}.rs`、`crates/zx-core/src/runner/step_loop/model.rs`）。
 2. **由模型决定何时停止。** 工具失败（找不到、参数无效、被策略拒绝、执行报错、panic、同一回答里重复的调用编号）都变成 `is_error` 的工具结果，循环继续（`crates/zx-core/src/runner/step_loop/tools.rs`）。
 3. **并行执行工具分三个阶段：** 逐个检查 → 并发执行 → 按调用顺序写结果。只要有一个工具是 `Sequential`，整批改为串行。
 4. **回复因 `Length` 截断时，不执行其中的工具调用。**
@@ -85,7 +85,7 @@
 
 | 新能力 | 本仓库的做法 | 参照 |
 |---|---|---|
-| provider | 遵守不变量 1；每个失败归入 `ProviderErrorKind`，解析与归类写单元测试；用 `ai::provider` 的事件通道与 `end`，走 HTTP 的写在 `zx-ai` 里，用它的 `http`。由 `provider.api` 按名字选用的再实现 `zx_app::ProviderFactory` | `crates/zx-app/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
+| provider | 遵守不变量 1；每个失败归入 `ProviderErrorKind`，解析与归类写单元测试；用 `ai::provider` 的 `Deltas` 与 `end`，走 HTTP 的写在 `zx-ai` 里，用它的 `http`。由 `provider.api` 按名字选用的再实现 `zx_app::ProviderFactory` | `crates/zx-app/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
 | 工具 | 遵守不变量 8；参数是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-app/src/builtin/tools/` |
 | 策略 | 无法判断时返回 `Deny`；钩子不做放行判断 | `crates/zx-app/src/builtin/policy/` |
 | 钩子 | 运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-core/tests/hooks.rs` |

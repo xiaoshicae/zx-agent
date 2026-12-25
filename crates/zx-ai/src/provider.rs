@@ -1,18 +1,19 @@
 //! provider 契约，以及实现一个 provider 需要的东西（pi: packages/agent/src/types.ts）：
-//! 本模块里的响应事件的有界通道，以及
+//! 本模块里送出增量的有界通道，以及
 //! - `api_key`：provider 用于认证的 API key（[`ApiKey`]）
-//! - `end`：流的结束，不论发生了什么都以唯一一个事件结束它（[`end`](fn@end)）
+//! - `end`：请求怎样结束，都写进回答（[`end`](fn@end)）
 //! - `convert`：消息缺少某些内容或 API 不接受时，provider 改向模型 API 发送什么，以及这类 API
 //!   在名字或 ID 中接受的字符
 //! - `options`：provider 随每个请求记录的选项，以及把它们读回
 //!
-//! 契约、API key 与流的接收端也在 crate 根上。
+//! 契约、API key 与增量的通道也在 crate 根上。
 
 mod api_key;
 mod convert;
 mod end;
 mod options;
 
+use async_trait::async_trait;
 use futures::SinkExt;
 use futures::channel::mpsc::{Receiver, Sender, channel};
 use tokio_util::sync::CancellationToken;
@@ -23,72 +24,32 @@ pub use self::convert::{
 };
 pub use self::end::{Failure, end};
 pub use self::options::{record_options, recorded_options};
+use crate::message::AssistantMessage;
 use crate::request::Request;
-use crate::stream::StreamEvent;
+use crate::stream::Delta;
 
-/// 每个响应在生产者等待消费者之前可缓冲的事件数。
-pub(crate) const STREAM_EVENT_BUFFER: usize = 64;
+/// 每个回答在 provider 等待读取方之前可缓冲的增量数。
+pub(crate) const DELTA_BUFFER: usize = 64;
 
-/// 一个流式响应的接收端，缓冲有界并有背压。
-pub type EventReceiver = Receiver<StreamEvent>;
+/// provider 送出回答增量的一端，缓冲有界并有背压。
+pub struct Deltas(Sender<Delta>);
 
-/// 一个响应的发送端。生产者等待发送完成，接收端关闭后停止。
-pub type EventSender = Sender<StreamEvent>;
+impl Deltas {
+    /// 一个回答的通道：交给 provider 的一端，以及读取方逐个取增量的一端，provider 放下它时结束。
+    pub fn channel() -> (Self, Receiver<Delta>) {
+        let (sender, receiver) = channel(DELTA_BUFFER);
+        (Self(sender), receiver)
+    }
 
-/// 创建 provider 使用的有界事件通道。单个发送端在共享缓冲之外还可以多持有一个正在发送的事件。
-pub fn event_channel() -> (EventSender, EventReceiver) {
-    channel(STREAM_EVENT_BUFFER)
+    /// 送出回答的下一片，读取方跟不上时等待。
+    pub async fn send(&mut self, delta: Delta) {
+        // 读取方不再听时丢弃：回答仍由 `Provider::answer` 返回。
+        let _ = self.0.send(delta).await;
+    }
 }
 
-/// 一个模型 provider。
-///
-/// 契约（与 pi 的 `StreamFn` 相同）：
-/// - `stream` 立即返回；准备工作与 I/O 在后台任务中进行，所以要在 Tokio 运行时内调用它。
-/// - 它从不 panic，也从不返回错误。每种失败都以一条 `stop_reason` 为 `Error` 或 `Aborted`
-///   的消息结束流，所以 agent 循环在模型调用周围不需要错误处理。
-/// - 流恰好以一个 `StreamEvent::End` 结束。其中的消息写明本 provider（[`name`](Self::name)）
-///   与请求的模型；服务端报告的另一个模型写在 `response_model`。
-/// - 取消 `cancel` 会以 `Aborted` 结束流，保留已生成的内容。
-///
-/// # 示例
-///
-/// 一个对每个请求都回答同样文字的 provider。面向模型 API 的 provider 把回答的每一片作为
-/// [`StreamEvent::Delta`] 发出，并以 [`end`](fn@end) 结束，它也把失败或取消转成最终事件。
-///
-/// ```
-/// use tokio_util::sync::CancellationToken;
-/// use zx_ai::provider::{event_channel, send_event};
-/// use zx_ai::{AssistantMessage, ContentBlock, EventReceiver, Provider, Request, StopReason, StreamEvent};
-///
-/// struct Canned(String);
-///
-/// impl Provider for Canned {
-///     fn name(&self) -> &str {
-///         "canned"
-///     }
-///
-///     fn stream(&self, request: Request, _cancel: CancellationToken) -> EventReceiver {
-///         let (mut tx, rx) = event_channel();
-///         let content = vec![ContentBlock::Text { text: self.0.clone() }];
-///         let answer = AssistantMessage::new(self.name(), &request.model, StopReason::Stop, content);
-///         // 立即返回；事件由单独的任务发出。
-///         tokio::spawn(async move {
-///             // 消费方已离开就不需要回答。
-///             let _ = send_event(&mut tx, StreamEvent::End(Box::new(answer))).await;
-///         });
-///         rx
-///     }
-/// }
-///
-/// // agent 这样使用它：`AgentConfig::new(Arc::new(Canned("hello".into())), "model-id")`。
-/// # #[tokio::main(flavor = "current_thread")]
-/// # async fn main() {
-/// #     use futures::StreamExt;
-/// #     let request = Request::new("model-id", vec![zx_ai::Message::user("hi")]);
-/// #     let events: Vec<StreamEvent> = Canned("hello".into()).stream(request, CancellationToken::new()).collect().await;
-/// #     assert!(matches!(events.as_slice(), [StreamEvent::End(answer)] if answer.text() == "hello"));
-/// # }
-/// ```
+/// 一个模型 provider（pi: `StreamFn`）。
+#[async_trait]
 pub trait Provider: Send + Sync {
     /// 记录在 assistant 消息上以及随每个请求记录的名字。不能为空白：会话不会以空白的名字记录请求，
     /// 所以内核拒绝没有名字的 provider。
@@ -99,12 +60,44 @@ pub trait Provider: Send + Sync {
     fn provider_options(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
-    /// 开始一个请求并返回它的事件流。
-    fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver;
-}
-
-/// 供 provider 带背压地发送。消费方关闭后以 [`Failure::Closed`] 失败，发送失败只说明这一点；
-/// 生产者必须停止。
-pub async fn send_event(tx: &mut EventSender, event: StreamEvent) -> Result<(), Failure> {
-    tx.send(event).await.map_err(|_| Failure::Closed)
+    /// 请求模型并返回它的回答，到达的每一片先经 `deltas` 送出。
+    ///
+    /// 没有错误可返回：失败的回答以 `Error` 停止，`cancel` 取消的以 `Aborted` 停止并保留已生成的内容
+    /// （[`end`](fn@end)）。回答写明本 provider（[`name`](Self::name)）与请求的模型；
+    /// 服务端报告的另一个模型写在 `response_model`。
+    ///
+    /// 返回的 future 被丢弃就是放弃了请求，例如摘要超时：为它另起的任务要随之停下。
+    ///
+    /// # 示例
+    ///
+    /// 一个对每个请求都回答同样文字的 provider：
+    ///
+    /// ```
+    /// use tokio_util::sync::CancellationToken;
+    /// use zx_ai::provider::Deltas;
+    /// use zx_ai::{AssistantMessage, ContentBlock, Provider, Request, StopReason};
+    ///
+    /// struct Canned(String);
+    ///
+    /// #[async_trait::async_trait]
+    /// impl Provider for Canned {
+    ///     fn name(&self) -> &str {
+    ///         "canned"
+    ///     }
+    ///
+    ///     async fn answer(&self, request: Request, _deltas: Deltas, _cancel: CancellationToken) -> AssistantMessage {
+    ///         let content = vec![ContentBlock::Text { text: self.0.clone() }];
+    ///         AssistantMessage::new(self.name(), &request.model, StopReason::Stop, content)
+    ///     }
+    /// }
+    ///
+    /// // agent 这样使用它：`AgentConfig::new(Arc::new(Canned("hello".into())), "model-id")`。
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// #     let request = Request::new("model-id", vec![zx_ai::Message::user("hi")]);
+    /// #     let answer = Canned("hello".into()).answer(request, Deltas::channel().0, CancellationToken::new()).await;
+    /// #     assert_eq!(answer.text(), "hello");
+    /// # }
+    /// ```
+    async fn answer(&self, request: Request, deltas: Deltas, cancel: CancellationToken) -> AssistantMessage;
 }

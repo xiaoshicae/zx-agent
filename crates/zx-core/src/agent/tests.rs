@@ -7,8 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::ai::faux::{FauxProvider, FauxStep};
-use crate::ai::provider::event_channel;
-use crate::ai::{EventReceiver, Message, ModelCost, Request, ToolDef};
+use crate::ai::{AssistantMessage, Deltas, Message, ModelCost, Request, ToolDef};
 use crate::compaction::{Summarized, SummarySource};
 use crate::events::RunOutcome;
 use crate::hooks::{Hook, HookContext, HookResult};
@@ -379,17 +378,17 @@ async fn an_opening_that_fails_leaves_the_session_to_be_opened_later() {
     agent.open_session(&header.id).await.unwrap();
 }
 
-/// 名为 `name` 的 provider，它的流立即结束。
+/// 名为 `name` 的 provider。
 struct Called(&'static str);
 
+#[async_trait]
 impl Provider for Called {
     fn name(&self) -> &str {
         self.0
     }
 
-    fn stream(&self, _request: Request, _cancel: CancellationToken) -> EventReceiver {
-        let (_sender, receiver) = event_channel();
-        receiver
+    async fn answer(&self, _request: Request, _deltas: Deltas, _cancel: CancellationToken) -> AssistantMessage {
+        unreachable!("no session asks it")
     }
 }
 

@@ -223,7 +223,7 @@ stdout 每行一个 JSON 对象，都有 `type` 与 `timeMs`（Unix 毫秒）；
 | 失败或被取消的回答 | 其后有新的用户消息时，写出的正文与调用仍发给模型，只有思考的不发；pi 整条略去 |
 | 续跑 | 以失败或被取消的回答结尾时，先省略该回答再续跑 |
 | `prepare_request` | 只能替换模型与推理强度，不能改上下文 |
-| 流式事件 | 增量只有文本、思考、工具调用的开始与参数四种；流以一个 `End` 结束，成败看回答的 `stop_reason`（pi 分 `done` 与 `error`） |
+| 流式增量 | 只有文本、思考、工具调用的开始与参数四种；回答由 `Provider::answer` 返回，成败看它的 `stop_reason`（pi 的流以 `done` 或 `error` 事件结束） |
 | 推理写法 | OpenAI 兼容服务由 `provider.reasoningFormat` 显式选择；Anthropic 写成自适应思考加 `output_config.effort` |
 | 模型元数据 | 只有 `[[models]]` 给出的上下文窗口、单价与能否看图，没有内置模型表 |
 | 界面 | 没有 TUI，交互界面交给 ACP 客户端 |
@@ -313,4 +313,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.67 · 2026年12月
+REFERENCE.md · v0.68 · 2026年12月

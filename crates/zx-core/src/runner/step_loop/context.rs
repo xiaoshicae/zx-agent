@@ -16,7 +16,7 @@ use crate::runner::run_scope::{PERSIST_FAILED, RunScope};
 use crate::transcript::{CustomMessage, Entry};
 
 impl StepLoop<'_, '_> {
-    /// 记录一条完成的消息（它的开始已由流报告），然后报告它的结束。返回它的条目 ID。
+    /// 记录一条完成的消息（它的开始已经报告过），然后报告它的结束。返回它的条目 ID。
     pub(super) async fn record_finished_message(&mut self, message: Message) -> Result<String, Halt> {
         self.scope.record(message, None, None).await.map_err(Halt::Unrecorded)
     }

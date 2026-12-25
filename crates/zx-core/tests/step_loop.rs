@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{
-    EventReceiver, Message, PREAMBLE, Provider, ProviderErrorKind, Request, StopReason, SystemPrompt, ToolCall,
-    ToolDef, Usage,
+    AssistantMessage, Deltas, Message, PREAMBLE, Provider, ProviderErrorKind, Request, StopReason, SystemPrompt,
+    ToolCall, ToolDef, Usage,
 };
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, EventKind, RunOutcome};
@@ -579,24 +579,23 @@ async fn a_provider_error_ends_the_loop_after_a_start_end_pair() {
     );
 }
 
-/// 违反 provider 契约：它的流结束时没有 `End` 事件。
-struct SilentProvider;
+/// 请求它就 panic 的 provider。
+struct PanickingProvider;
 
-impl Provider for SilentProvider {
+#[async_trait]
+impl Provider for PanickingProvider {
     fn name(&self) -> &str {
-        "silent"
+        "panicking"
     }
 
-    fn stream(&self, _request: Request, _cancel: CancellationToken) -> EventReceiver {
-        // 丢弃发送端会立即结束流。
-        let (_sender, receiver) = zx_ai::provider::event_channel();
-        receiver
+    async fn answer(&self, _request: Request, _deltas: Deltas, _cancel: CancellationToken) -> AssistantMessage {
+        panic!("a bug of the provider")
     }
 }
 
 #[tokio::test]
-async fn a_stream_without_a_final_event_is_an_error_of_the_model_it_asked() {
-    let mut config = config(Arc::new(SilentProvider), vec![]);
+async fn a_provider_that_panics_is_an_error_of_the_model_it_asked() {
+    let mut config = config(Arc::new(PanickingProvider), vec![]);
     config.hooks.push("use_model", Arc::new(UseModel("other-model")));
     let mut context = Vec::new();
 
@@ -606,10 +605,7 @@ async fn a_stream_without_a_final_event_is_an_error_of_the_model_it_asked() {
     let Some(Message::Assistant(answer)) = context.last() else {
         panic!("the failure is recorded as an assistant message: {context:?}");
     };
-    assert_eq!(
-        answer.error_message.as_deref(),
-        Some("provider stream ended without a final event")
-    );
+    assert_eq!(answer.error_message.as_deref(), Some("the provider panicked"));
     assert_eq!(answer.model, "other-model");
 }
 
