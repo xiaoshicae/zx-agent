@@ -26,7 +26,7 @@ pub use self::config::{AnthropicConfig, ApiKeyHeader, BodyOptions, DEFAULT_API_V
 use self::failure::failure;
 pub use self::request::replay_body;
 use crate::http::failure::{ErrorReport, answers_json};
-use crate::http::request::{resolve_api_key, send};
+use crate::http::request::post;
 use crate::http::stream::SseEvents;
 use crate::provider::{Failure, end};
 use crate::{AssistantMessage, Deltas, Provider, Request, StopReason};
@@ -38,12 +38,12 @@ pub struct AnthropicMessages {
 }
 
 impl AnthropicMessages {
-    /// 检查设置并构建 HTTP 客户端。设置被 `AnthropicConfig::check` 拒绝、代理不是代理的 `http://`
-    /// URL，或客户端无法构建时失败。
+    /// 检查设置并构建 HTTP 客户端。设置被 `AnthropicConfig::check` 拒绝、头部不能按原样发送、代理不是代理的
+    /// `http://` URL，或客户端无法构建时失败。
     pub fn new(config: AnthropicConfig) -> anyhow::Result<Self> {
         config.check()?;
         Ok(Self {
-            client: config.http.client()?,
+            client: config.http.client(&[(VERSION_HEADER, DEFAULT_API_VERSION)])?,
             config,
         })
     }
@@ -99,29 +99,11 @@ impl AnthropicMessages {
         acc.outcome()
     }
 
-    /// 发送请求，API 版本与 API key 放在各自的头部中，并在空闲超时内等待响应头部。
+    /// 以设置选定的头部携带 API key，发送请求，并在空闲超时内等待响应头部。
     async fn send(&self, request: &Request) -> Result<reqwest::Response, Failure> {
         let http = &self.config.http;
-        let url = format!("{}/v1/messages", http.base_url.trim_end_matches('/'));
         let body = request::build_body(request, &self.config.body, &http.provider_name);
-        let mut request = self.client.post(url).json(&body);
-        if !self.config.names_version() {
-            request = request.header(VERSION_HEADER, DEFAULT_API_VERSION);
-        }
-        for (name, value) in &http.headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        if let Some(key) = resolve_api_key(http).await? {
-            let value = match self.config.api_key_header {
-                ApiKeyHeader::XApiKey => key,
-                ApiKeyHeader::Authorization => format!("Bearer {key}"),
-            };
-            let mut value = reqwest::header::HeaderValue::from_str(&value)
-                .expect("`resolve_api_key` gives keys a header can carry");
-            // 不出现在 Debug 输出中，与 `bearer_auth` 对 OpenAI 兼容 provider 的 key 的处理一样。
-            value.set_sensitive(true);
-            request = request.header(self.config.api_key_header.name(), value);
-        }
-        send(request, http.idle_timeout).await
+        let key_header = self.config.api_key_header.key_header();
+        post(&self.client, http, "/v1/messages", key_header, &body).await
     }
 }

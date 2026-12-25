@@ -26,7 +26,7 @@ pub use self::config::{BodyOptions, MaxTokensField, OpenAiConfig, ReasoningForma
 use self::failure::failure;
 pub use self::request::replay_body;
 use crate::http::failure::{ErrorReport, answers_json};
-use crate::http::request::{resolve_api_key, send};
+use crate::http::request::{KeyHeader, post};
 use crate::http::stream::SseEvents;
 use crate::provider::{Failure, end};
 use crate::{AssistantMessage, Deltas, Provider, Request, StopReason};
@@ -38,12 +38,12 @@ pub struct OpenAiCompatible {
 }
 
 impl OpenAiCompatible {
-    /// 检查设置并构建 HTTP 客户端。设置被 `OpenAiConfig::check` 拒绝、代理不是代理的 `http://`
-    /// URL，或客户端无法构建时失败。
+    /// 检查设置并构建 HTTP 客户端。设置被 `OpenAiConfig::check` 拒绝、头部不能按原样发送、代理不是代理的
+    /// `http://` URL，或客户端无法构建时失败。
     pub fn new(config: OpenAiConfig) -> anyhow::Result<Self> {
         config.check()?;
         Ok(Self {
-            client: config.http.client()?,
+            client: config.http.client(&[])?,
             config,
         })
     }
@@ -99,15 +99,7 @@ impl OpenAiCompatible {
     /// 以 API key 为 bearer token 发送请求，并在空闲超时内等待响应头部。
     async fn send(&self, request: &Request) -> Result<reqwest::Response, Failure> {
         let http = &self.config.http;
-        let url = format!("{}/chat/completions", http.base_url.trim_end_matches('/'));
         let body = request::build_body(request, &self.config.body, &http.provider_name);
-        let mut request = self.client.post(url).json(&body);
-        for (name, value) in &http.headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        if let Some(key) = resolve_api_key(http).await? {
-            request = request.bearer_auth(key);
-        }
-        send(request, http.idle_timeout).await
+        post(&self.client, http, "/chat/completions", KeyHeader::BEARER, &body).await
     }
 }
