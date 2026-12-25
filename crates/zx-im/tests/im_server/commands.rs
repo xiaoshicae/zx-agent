@@ -102,6 +102,15 @@ async fn cancel_stops_a_compaction_like_a_run() {
 }
 
 #[tokio::test]
+async fn a_compaction_cancelled_by_the_stop_says_the_server_is_stopping() {
+    let gate = Gate::new();
+    let (mut h, status) = compacting(&gate, Vec::new()).await;
+    h.cancel.cancel();
+    h.updated(&status, h.replies.stopped.clone()).await;
+    h.server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_message_sent_during_a_compaction_is_answered_after_it() {
     let gate = Gate::new();
     let (mut h, status) = compacting(&gate, vec![FauxStep::text("third")]).await;

@@ -1,6 +1,7 @@
-//! 对话服务期间持有的会话（[`Opened`]）：打开、新建或换成新的，往里记下听到的内容，以及在其中运行提问或摘要。
+//! 对话服务期间持有的会话（[`Opened`]）：打开、新建或换成新的，往里记下听到的内容，以及在其中做的工作（[`Work`]）。
 
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use zx_app::shutdown::next_event;
 use zx_core::input::{Input, PendingInput};
 use zx_core::session::SessionError;
@@ -162,46 +163,48 @@ impl Outlet {
         }
     }
 
-    /// 在 `session` 中把 `prompt` 运行到结束，就像运行的任务那样。它的审批，以及它接着继续的回答，
-    /// 经 `updates` 交给 worker；服务端停止时取消这次运行，运行仍会被读到结束。
-    pub(super) fn run(
-        &self,
-        session: &Session,
-        prompt: PendingInput,
-        updates: &mpsc::Sender<RunUpdate>,
-    ) -> impl Future<Output = Result<Finished, SessionError>> + Send + 'static {
-        let (session, updates, stop) = (session.clone(), updates.clone(), self.shared.stop.clone());
-        async move {
-            let mut run = session.send(prompt)?;
-            let mut answer = None;
-            while let Some(event) = next_event(&mut run, &session, &stop).await {
-                if let Some(update) = update(event, &mut answer) {
-                    // worker 从不等运行而不读更新，所以这里不会互相等待；worker 已结束时没人需要它。
-                    updates.send(update).await.ok();
-                }
-            }
-            Ok(Finished::Run(run.wait().await))
-        }
-    }
-
-    /// 摘要 `session` 的较早部分，直到摘要结束，就像 `/compact` 的任务那样；
-    /// 服务端停止时像取消运行一样取消它。
-    pub(super) fn compact(
-        &self,
-        session: &Session,
-    ) -> impl Future<Output = Result<Finished, SessionError>> + Send + 'static {
-        let (session, stop) = (session.clone(), self.shared.stop.clone());
-        async move {
-            let mut run = session.compact()?;
-            while next_event(&mut run, &session, &stop).await.is_some() {}
-            Ok(Finished::Compaction(run.wait().await))
-        }
-    }
-
     /// 把听到的 `message` 写进 `session`；写不进时告诉运维人员。
     pub(super) async fn record(&self, session: &Session, message: CustomMessage) {
         if let Err(error) = session.append_custom_message(message).await {
             self.failed(format!("cannot record a message: {error}"));
+        }
+    }
+}
+
+/// 对话在会话里做的一项工作。
+pub(super) enum Work {
+    /// 运行这个提示词。
+    Run(PendingInput),
+    /// `/compact`：摘要会话较早的部分。
+    Compact,
+}
+
+impl Work {
+    /// 在 `session` 中把工作做到结束。运行的审批，以及它接着继续的回答，经 `updates` 交给 worker；
+    /// `stop`（服务端停止）取消它，它仍会被读到结束。
+    pub(super) async fn run_in(
+        self,
+        session: Session,
+        updates: mpsc::Sender<RunUpdate>,
+        stop: CancellationToken,
+    ) -> Result<Finished, SessionError> {
+        match self {
+            Self::Run(prompt) => {
+                let mut run = session.send(prompt)?;
+                let mut answer = None;
+                while let Some(event) = next_event(&mut run, &session, &stop).await {
+                    if let Some(update) = update(event, &mut answer) {
+                        // worker 从不等运行而不读更新，所以这里不会互相等待；worker 已结束时没人需要它。
+                        updates.send(update).await.ok();
+                    }
+                }
+                Ok(Finished::Run(run.wait().await))
+            }
+            Self::Compact => {
+                let mut run = session.compact()?;
+                while next_event(&mut run, &session, &stop).await.is_some() {}
+                Ok(Finished::Compaction(run.wait().await))
+            }
         }
     }
 }

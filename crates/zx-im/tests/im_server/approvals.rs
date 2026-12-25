@@ -172,3 +172,23 @@ async fn an_unanswered_approval_times_out_and_its_card_says_so() {
     assert_eq!(h.sessions.echo.calls.load(Ordering::SeqCst), 0);
     h.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_call_whose_card_cannot_be_posted_is_denied_and_the_model_is_told_why() {
+    let mut h = start(Setup {
+        refused: Some("echo".into()),
+        ..answering(vec![echo_call(), FauxStep::text("not run")])
+    });
+    h.say("m1", None, "run echo").await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
+    h.card(&thread("m1")).await;
+    // 状态消息之后没有卡片，所以回答替换它。
+    h.updated(&status, "not run").await;
+    assert_eq!(h.sessions.echo.calls.load(Ordering::SeqCst), 0);
+    let told = h.requests()[1].join("\n");
+    assert!(
+        told.contains("cannot post the approval request: card refused"),
+        "{told}"
+    );
+    h.stop().await.unwrap();
+}
