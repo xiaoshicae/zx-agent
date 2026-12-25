@@ -2,7 +2,6 @@
 //! 循环在每个请求、响应与工具调用发生时计数，并在每次请求之前检查预算；运行读取总数写进报告。
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 
 use super::RunLimits;
 use crate::ai::{ModelMeta, Usage};
@@ -50,48 +49,6 @@ pub(super) fn check_priced(
     Ok(())
 }
 
-/// 不再给下一个请求留出余量的预算，以及运行在它上面花了多少。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Exhausted {
-    /// 运行发出了 `max_model_requests` 个请求。
-    ModelRequests { max_model_requests: u32 },
-    /// 运行用了 `token_budget` 中的 `used` 个 token。
-    Tokens { used: u64, token_budget: u64 },
-    /// 运行花了 `cost_budget` 中的 `spent`。
-    Cost { spent: f64, cost_budget: f64 },
-}
-
-impl Exhausted {
-    /// 事件与报告中的预算名称。
-    pub(crate) fn budget(self) -> Budget {
-        match self {
-            Self::ModelRequests { .. } => Budget::ModelRequests,
-            Self::Tokens { .. } => Budget::Tokens,
-            Self::Cost { .. } => Budget::Cost,
-        }
-    }
-}
-
-impl fmt::Display for Exhausted {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ModelRequests { max_model_requests } => write!(
-                formatter,
-                "model request limit reached (max_model_requests = {max_model_requests})"
-            ),
-            Self::Tokens { used, token_budget } => write!(
-                formatter,
-                "token budget reached ({used} tokens used, token_budget = {token_budget})"
-            ),
-            Self::Cost { spent, cost_budget } => write!(
-                formatter,
-                "cost budget reached ({} spent, cost_budget = {cost_budget})",
-                amount(*spent)
-            ),
-        }
-    }
-}
-
 impl RunAccounting {
     /// 还没有任何花费，按 `limits` 的预算。
     pub(crate) fn new(limits: &RunLimits) -> Self {
@@ -119,26 +76,29 @@ impl RunAccounting {
             .map(|limit| limit.saturating_sub(self.model_requests))
     }
 
-    /// 不再给下一个请求留出余量的预算（如果有）：先看请求数，再看 token，再看费用。
-    /// 在每次请求之前检查，所以最后一次请求可能超出 token 或费用预算。
-    pub(crate) fn exhausted(&self) -> Option<Exhausted> {
-        if let Some(max_model_requests) = self.limits.max_model_requests
-            && self.model_requests >= max_model_requests
+    /// 不再给下一个请求留出余量的预算（如果有），以及运行在它上面花了多少：先看请求数，再看 token，
+    /// 再看费用。在每次请求之前检查，所以最后一次请求可能超出 token 或费用预算。
+    pub(crate) fn exhausted(&self) -> Option<(Budget, String)> {
+        if let Some(limit) = self.limits.max_model_requests
+            && self.model_requests >= limit
         {
-            return Some(Exhausted::ModelRequests { max_model_requests });
+            let reason = format!("model request limit reached (max_model_requests = {limit})");
+            return Some((Budget::ModelRequests, reason));
         }
         let used = self.usage.input_and_output();
-        if let Some(token_budget) = self.limits.token_budget
-            && used >= token_budget
+        if let Some(budget) = self.limits.token_budget
+            && used >= budget
         {
-            return Some(Exhausted::Tokens { used, token_budget });
+            let reason = format!("token budget reached ({used} tokens used, token_budget = {budget})");
+            return Some((Budget::Tokens, reason));
         }
         // 还没有计价的，就是还没有花费。
         let spent = self.usage.total_cost.unwrap_or(0.0);
-        if let Some(cost_budget) = self.limits.cost_budget
-            && spent >= cost_budget
+        if let Some(budget) = self.limits.cost_budget
+            && spent >= budget
         {
-            return Some(Exhausted::Cost { spent, cost_budget });
+            let reason = format!("cost budget reached ({} spent, cost_budget = {budget})", amount(spent));
+            return Some((Budget::Cost, reason));
         }
         None
     }
@@ -150,14 +110,13 @@ mod tests {
 
     #[test]
     fn a_reached_cost_budget_shows_a_small_spending_to_its_first_two_digits() {
-        let reached = Exhausted::Cost {
-            spent: 0.000_062_1,
-            cost_budget: 0.000_05,
-        };
+        let mut accounting = RunAccounting::new(&RunLimits {
+            cost_budget: Some(0.000_05),
+            ..RunLimits::default()
+        });
+        accounting.usage.total_cost = Some(0.000_062_1);
 
-        assert_eq!(
-            reached.to_string(),
-            "cost budget reached (0.000062 spent, cost_budget = 0.00005)"
-        );
+        let reason = "cost budget reached (0.000062 spent, cost_budget = 0.00005)";
+        assert_eq!(accounting.exhausted(), Some((Budget::Cost, reason.to_string())));
     }
 }

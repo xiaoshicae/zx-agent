@@ -458,6 +458,7 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        // 不论运行结束还是被丢弃：它的工具与钩子留在后台的工作由此得知不必再做。
         if let Some(cancel) = &self.cancel {
             cancel.cancel();
         }

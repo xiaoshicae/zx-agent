@@ -4,8 +4,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio_util::sync::CancellationToken;
-
 use crate::ai::retry::RetryPolicy;
 use crate::ai::{ModelMeta, Provider, Reasoning, SystemPrompt};
 use crate::compaction::{self, Summarizer};
@@ -72,14 +70,9 @@ impl RunnerConfig {
         }
     }
 
-    /// `transcript` 的运行 `link` 的追踪，由 `cancel` 取消：
+    /// `transcript` 的运行 `link` 的追踪：
     /// 它的钩子与策略得知会话的标签与最近输入的发送者，它的钩子能访问这份配置的队列与工具集。
-    pub(crate) fn trace<'a>(
-        &'a self,
-        transcript: &Transcript,
-        link: &'a RunLink,
-        cancel: CancellationToken,
-    ) -> RunTrace<'a> {
+    pub(crate) fn trace<'a>(&'a self, transcript: &Transcript, link: &'a RunLink) -> RunTrace<'a> {
         let header = transcript.header();
         let context = HookContext {
             run: RunContext {
@@ -88,7 +81,7 @@ impl RunnerConfig {
                 cwd: self.cwd.clone(),
                 labels: header.labels.clone(),
                 actor: transcript.latest_actor().map(String::from),
-                cancel: CancelSignal::new(cancel),
+                cancel: CancelSignal::new(link.cancel.clone()),
             },
             queues: Arc::clone(&self.queues),
             active_tools: Arc::clone(&self.active_tools),

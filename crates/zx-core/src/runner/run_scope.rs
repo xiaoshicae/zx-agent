@@ -6,7 +6,7 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 use super::compactor::CompactionPause;
-use super::{Ending, RunAccounting, RunTimer, RunTrace, RunnerConfig, Start};
+use super::{RunAccounting, RunTimer, RunTrace, RunnerConfig, Start};
 use crate::ai::{Message, StopReason};
 use crate::events::EventKind;
 use crate::input::{Input, PendingInput, Queue};
@@ -15,14 +15,6 @@ use crate::transcript::Transcript;
 
 /// 会话无法记录条目时，给错误加的上下文说明。
 pub(super) const PERSIST_FAILED: &str = "cannot persist session entry";
-
-/// 运行怎样结束：按最后一次尝试的结束方式，或因某个原因失败。
-pub(super) enum RunStop {
-    /// 最后一次尝试这样结束，本身就说明了原因。
-    Ended(Ending),
-    /// 运行因为这个原因失败。
-    Failed(String),
-}
 
 /// 一次尝试以什么开始。
 pub(super) enum FirstInput {

@@ -10,6 +10,7 @@ use crate::compaction;
 use crate::events::{CustomMessageInfo, EventKind};
 use crate::hooks::{ContextEdit, out_of_bounds};
 use crate::input::{Input, Queue, QueueMode};
+use crate::runner::Ending;
 use crate::runner::compactor::End;
 use crate::runner::run_scope::{PERSIST_FAILED, RunScope};
 use crate::transcript::{CustomMessage, Entry};
@@ -71,8 +72,7 @@ impl StepLoop<'_, '_> {
     /// 只有模型以过长为由拒绝上下文时才必须摘要，从这种溢出中恢复时会尝试。
     /// 运行在之后的请求之前不再尝试。自动摘要暂停期间，运行改为等待暂停时更高的触发点。
     ///
-    /// 错误会停止循环：上下文无法度量或摘要被取消（[`Halt::Failed`]），
-    /// 或会话无法记录（[`Halt::Unrecorded`]）。
+    /// 上下文无法度量、摘要被取消或会话无法记录时停止循环。
     pub(super) async fn prepare_context(&mut self) -> Result<bool, Halt> {
         let RunScope { config, pause, .. } = &*self.scope;
         let configured = || config.compaction.trigger_tokens_for(&config.models, &config.model);
@@ -80,7 +80,7 @@ impl StepLoop<'_, '_> {
             return Ok(false);
         };
         let tokens = compaction::context_tokens(self.scope.transcript)
-            .map_err(|error| Halt::Failed(format!("cannot measure context: {error:#}")))?;
+            .map_err(|error| Halt::failed(format!("cannot measure context: {error:#}")))?;
         if tokens <= trigger || self.scope.accounting.automatic_compaction_failed {
             return Ok(false);
         }
@@ -91,7 +91,7 @@ impl StepLoop<'_, '_> {
                 Ok(false)
             }
             End::Unrecorded(error) => Err(Halt::Unrecorded(error)),
-            End::Cancelled(error) => Err(Halt::Failed(error)),
+            End::Cancelled(_) => Err(Halt::Ended(Ending::Cancelled)),
         }
     }
 
@@ -104,7 +104,7 @@ impl StepLoop<'_, '_> {
         mut target_ids: Vec<String>,
         edits: Vec<ContextEdit>,
     ) -> Result<(), Halt> {
-        let missing = |index: usize| Halt::Failed(out_of_bounds(index));
+        let missing = |index: usize| Halt::failed(out_of_bounds(index));
         for edit in edits {
             match edit {
                 ContextEdit::Append { message } => target_ids.push(self.append(message).await?),
