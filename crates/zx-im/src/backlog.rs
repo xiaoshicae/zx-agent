@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use zx_util::sync::lock;
 
 pub(crate) use self::files::BacklogFiles;
@@ -25,7 +26,7 @@ const REMEMBERED: usize = 1024;
 pub(crate) const HANDLED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// backlog 对一条消息的称呼：它到达的平台、所在的聊天，以及它在那里的 ID。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MessageKey {
     pub platform: String,
     pub chat: ChatId,
