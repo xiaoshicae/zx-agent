@@ -61,7 +61,7 @@ impl Provider for AuditProbe {
         "audit-probe"
     }
 
-    async fn answer(&self, request: Request, deltas: Deltas, cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
         let persisted = read_session_file(&self.path).unwrap();
         assert_eq!(
             request.messages,

@@ -588,7 +588,7 @@ impl Provider for PanickingProvider {
         "panicking"
     }
 
-    async fn answer(&self, _request: Request, _deltas: Deltas, _cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, _request: Request, _deltas: &mut Deltas, _cancel: CancellationToken) -> AssistantMessage {
         panic!("a bug of the provider")
     }
 }

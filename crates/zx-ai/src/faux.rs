@@ -122,7 +122,7 @@ impl Provider for FauxProvider {
         "faux"
     }
 
-    async fn answer(&self, request: Request, mut deltas: Deltas, cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
         let started = Instant::now();
         let mut answer = AssistantMessage::new("faux", &request.model, StopReason::Stop, Vec::new());
         // 先取出来，让锁在计算步骤运行前释放。
@@ -131,7 +131,7 @@ impl Provider for FauxProvider {
             step = Some(compute(&request));
         }
         lock(&self.requests).push(request);
-        let outcome = play(step, &mut answer, &cancel, &mut deltas).await;
+        let outcome = play(step, &mut answer, &cancel, deltas).await;
         end(outcome, answer, started)
     }
 }
@@ -203,6 +203,7 @@ mod tests {
     use futures::StreamExt;
 
     use super::*;
+    use crate::provider::ask;
 
     fn request() -> Request {
         Request::new("m", vec![])
@@ -210,8 +211,7 @@ mod tests {
 
     /// `provider` 对一个请求送出的增量与它的回答。
     async fn asked(provider: &FauxProvider) -> (Vec<Delta>, AssistantMessage) {
-        let (deltas, pieces) = Deltas::channel();
-        let answer = provider.answer(request(), deltas, CancellationToken::new());
+        let (answer, pieces) = ask(provider, request(), CancellationToken::new());
         tokio::join!(pieces.collect(), answer)
     }
 

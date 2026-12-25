@@ -6,7 +6,8 @@ use anyhow::Context;
 use futures::{FutureExt, StreamExt};
 
 use super::{Halt, StepLoop};
-use crate::ai::{AssistantMessage, Deltas, Request, Role, StopReason};
+use crate::ai::provider::ask;
+use crate::ai::{AssistantMessage, Request, Role, StopReason};
 use crate::events::{EventKind, RequestKind};
 use crate::hooks::RequestSettings;
 use crate::runner::accounting::check_priced;
@@ -72,8 +73,7 @@ impl StepLoop<'_, '_> {
     async fn answer(&self, request: Request) -> AssistantMessage {
         let provider = self.scope.config.provider.as_ref();
         let model = request.model.clone();
-        let (deltas, mut pieces) = Deltas::channel();
-        let answer = AssertUnwindSafe(provider.answer(request, deltas, self.scope.cancel().clone())).catch_unwind();
+        let (answer, mut pieces) = ask(provider, request, self.scope.cancel().clone());
         let report = async {
             // 没有增量的回答也有开始。
             let mut piece = pieces.next().await;
@@ -83,7 +83,7 @@ impl StepLoop<'_, '_> {
                 piece = pieces.next().await;
             }
         };
-        let (answer, ()) = tokio::join!(answer, report);
+        let (answer, ()) = tokio::join!(AssertUnwindSafe(answer).catch_unwind(), report);
         answer.unwrap_or_else(|_| {
             AssistantMessage::failure(provider.name(), &model, StopReason::Error, "the provider panicked")
         })

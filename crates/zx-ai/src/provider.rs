@@ -1,5 +1,5 @@
-//! provider 契约，以及实现一个 provider 需要的东西（pi: packages/agent/src/types.ts）：
-//! 本模块里送出增量的有界通道，以及
+//! provider 契约，以及请求与实现一个 provider 需要的东西（pi: packages/agent/src/types.ts）：
+//! 本模块里请求它的 [`ask`] 与送出增量的有界通道，以及
 //! - `api_key`：provider 用于认证的 API key（[`ApiKey`]）
 //! - `end`：请求怎样结束，都写进回答（[`end`](fn@end)）
 //! - `convert`：消息缺少某些内容或 API 不接受时，provider 改向模型 API 发送什么，以及这类 API
@@ -31,16 +31,24 @@ use crate::stream::Delta;
 /// 每个回答在 provider 等待读取方之前可缓冲的增量数。
 pub(crate) const DELTA_BUFFER: usize = 64;
 
+/// 请求 `provider`：得出回答的 future，以及它边到达边送出的增量，回答返回时结束。
+/// 两者要同时读：增量没人取走时，provider 会等。只要回答时，丢弃增量这一端。
+pub fn ask(
+    provider: &dyn Provider,
+    request: Request,
+    cancel: CancellationToken,
+) -> (impl Future<Output = AssistantMessage>, Receiver<Delta>) {
+    let (sender, pieces) = channel(DELTA_BUFFER);
+    let mut deltas = Deltas(sender);
+    // 通道归这个 future 所有，回答返回时随它放下。
+    let answer = async move { provider.answer(request, &mut deltas, cancel).await };
+    (answer, pieces)
+}
+
 /// provider 送出回答增量的一端，缓冲有界并有背压。
 pub struct Deltas(Sender<Delta>);
 
 impl Deltas {
-    /// 一个回答的通道：交给 provider 的一端，以及读取方逐个取增量的一端，provider 放下它时结束。
-    pub fn channel() -> (Self, Receiver<Delta>) {
-        let (sender, receiver) = channel(DELTA_BUFFER);
-        (Self(sender), receiver)
-    }
-
     /// 送出回答的下一片，读取方跟不上时等待。
     pub async fn send(&mut self, delta: Delta) {
         // 读取方不再听时丢弃：回答仍由 `Provider::answer` 返回。
@@ -60,7 +68,7 @@ pub trait Provider: Send + Sync {
     fn provider_options(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
-    /// 请求模型并返回它的回答，到达的每一片先经 `deltas` 送出。
+    /// 请求模型并返回它的回答，到达的每一片先经 `deltas` 送出。调用方经 [`ask`] 请求它。
     ///
     /// 没有错误可返回：失败的回答以 `Error` 停止，`cancel` 取消的以 `Aborted` 停止并保留已生成的内容
     /// （[`end`](fn@end)）。回答写明本 provider（[`name`](Self::name)）与请求的模型；
@@ -85,7 +93,12 @@ pub trait Provider: Send + Sync {
     ///         "canned"
     ///     }
     ///
-    ///     async fn answer(&self, request: Request, _deltas: Deltas, _cancel: CancellationToken) -> AssistantMessage {
+    ///     async fn answer(
+    ///         &self,
+    ///         request: Request,
+    ///         _deltas: &mut Deltas,
+    ///         _cancel: CancellationToken,
+    ///     ) -> AssistantMessage {
     ///         let content = vec![ContentBlock::Text { text: self.0.clone() }];
     ///         AssistantMessage::new(self.name(), &request.model, StopReason::Stop, content)
     ///     }
@@ -95,9 +108,10 @@ pub trait Provider: Send + Sync {
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
     /// #     let request = Request::new("model-id", vec![zx_ai::Message::user("hi")]);
-    /// #     let answer = Canned("hello".into()).answer(request, Deltas::channel().0, CancellationToken::new()).await;
-    /// #     assert_eq!(answer.text(), "hello");
+    /// #     let canned = Canned("hello".into());
+    /// #     let (answer, _) = zx_ai::provider::ask(&canned, request, CancellationToken::new());
+    /// #     assert_eq!(answer.await.text(), "hello");
     /// # }
     /// ```
-    async fn answer(&self, request: Request, deltas: Deltas, cancel: CancellationToken) -> AssistantMessage;
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage;
 }

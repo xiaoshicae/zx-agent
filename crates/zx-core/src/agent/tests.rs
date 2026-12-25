@@ -387,7 +387,7 @@ impl Provider for Called {
         self.0
     }
 
-    async fn answer(&self, _request: Request, _deltas: Deltas, _cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, _request: Request, _deltas: &mut Deltas, _cancel: CancellationToken) -> AssistantMessage {
         unreachable!("no session asks it")
     }
 }

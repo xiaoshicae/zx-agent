@@ -59,7 +59,7 @@ impl Provider for NotifyingProvider {
         "notifying"
     }
 
-    async fn answer(&self, request: Request, deltas: Deltas, cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
         *self.token.lock().unwrap() = Some(cancel.clone());
         self.requests.lock().unwrap().push(request.clone());
         self.started.notify_one();
@@ -80,7 +80,7 @@ impl Provider for EditingProvider {
         self.provider.name()
     }
 
-    async fn answer(&self, request: Request, deltas: Deltas, cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
         let mut answer = self.provider.answer(request, deltas, cancel).await;
         (self.edit)(&mut answer);
         answer

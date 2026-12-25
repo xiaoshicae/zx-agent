@@ -59,13 +59,13 @@ impl Provider for OpenAiCompatible {
         request::provider_options(&self.config.body)
     }
 
-    async fn answer(&self, request: Request, mut deltas: Deltas, cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
         let started = Instant::now();
         let mut acc = Accumulator::new(self.name(), &request.model);
         let outcome = tokio::select! {
             biased;
             () = cancel.cancelled() => Err(Failure::Aborted),
-            outcome = self.stream_response(&request, &mut acc, &mut deltas) => outcome,
+            outcome = self.stream_response(&request, &mut acc, deltas) => outcome,
         };
         end(outcome, acc.answer(), started)
     }

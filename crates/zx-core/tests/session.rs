@@ -399,7 +399,7 @@ impl Provider for Unnamed {
         " "
     }
 
-    async fn answer(&self, _request: Request, _deltas: Deltas, _cancel: CancellationToken) -> AssistantMessage {
+    async fn answer(&self, _request: Request, _deltas: &mut Deltas, _cancel: CancellationToken) -> AssistantMessage {
         unreachable!("no session asks it")
     }
 }

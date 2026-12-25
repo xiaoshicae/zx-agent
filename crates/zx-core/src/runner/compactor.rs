@@ -16,7 +16,8 @@ use self::candidate::Candidate;
 pub(super) use self::pause::CompactionPause;
 use super::accounting::check_priced;
 use super::run_scope::RunScope;
-use crate::ai::{AssistantMessage, Deltas, Request, StopReason, Usage};
+use crate::ai::provider::ask;
+use crate::ai::{AssistantMessage, Request, StopReason, Usage};
 use crate::compaction::{
     Outcome, Report, Summarized, Summarizer, SummarySource, context_bytes, estimated_tokens, message_bytes,
 };
@@ -385,8 +386,7 @@ impl Compactor<'_, '_> {
     /// 发送摘要请求并取得它的回答，大小与时间都有界限。
     async fn request_summary(&self, request: Request) -> Result<AssistantMessage> {
         let config = self.scope.config;
-        let (deltas, mut pieces) = Deltas::channel();
-        let answer = config.provider.answer(request, deltas, self.scope.cancel().clone());
+        let (answer, mut pieces) = ask(config.provider.as_ref(), request, self.scope.cancel().clone());
         let within_limit = async {
             let mut streamed = ResponseBytes::default();
             while let Some(delta) = pieces.next().await {
