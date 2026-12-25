@@ -101,11 +101,18 @@ impl Toolbox {
             .collect()
     }
 
-    /// `arguments` 为什么不符合名为 `name` 的工具声明的参数 schema（如果不符合）。
+    /// `arguments` 为什么不符合名为 `name` 的工具声明的参数 schema（如果不符合），以出错的参数开头，
+    /// 例如 `edits/0/oldText`。
     #[cfg(feature = "json-schema")]
     pub(crate) fn schema_mismatch(&self, name: &str, arguments: &Value) -> Option<String> {
-        let schema = &self.declared(name)?.schema;
-        schema.validate(arguments).err().map(|error| error.to_string())
+        let error = self.declared(name)?.schema.validate(arguments).err()?;
+        // 整个参数对象不对时（缺少参数、多了参数）没有路径，错误自己说明是哪个参数。
+        let argument = error.instance_path().as_str().trim_start_matches('/');
+        Some(if argument.is_empty() {
+            error.to_string()
+        } else {
+            format!("{argument}: {error}")
+        })
     }
 
     /// 没有 `json-schema` feature 时，不与声明的 schema 比较：每个工具自己检查参数。
