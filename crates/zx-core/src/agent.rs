@@ -149,36 +149,15 @@ struct Shared {
 /// 会话在表中的位置：会话打开之前为空。
 type Opening = Arc<OnceCell<Session>>;
 
-/// 会话 `id` 关闭时，把它的位置从表中取出，例如因记录无法再写入而自行关闭的会话。
+/// 从表中取出没有用处的位置：自行关闭的会话（例如记录无法再写入），以及没有调用还在打开的空位置。
 /// 取回的东西由调用方在不持有表锁时丢弃：它持有宿主的对象。
-fn forget_closed(sessions: &mut HashMap<String, Opening>, id: &str) -> Option<Opening> {
-    let closed = sessions.get(id)?.get().is_some_and(Session::is_closed);
-    if closed { sessions.remove(id) } else { None }
-}
-
-/// 请求位置的调用结束时，如果位置仍为空、且没有其他调用在等它，就把会话的位置再从表中取出。
-/// 仍在等待的调用会自己去打开会话，并在它是最后一个时取出位置。
-struct ForgetUnopened<'a> {
-    sessions: &'a Mutex<HashMap<String, Opening>>,
-    id: &'a str,
-    opening: &'a Opening,
-}
-
-impl Drop for ForgetUnopened<'_> {
-    fn drop(&mut self) {
-        let mut sessions = lock(self.sessions);
-        // 表持有的一份和这个调用持有的一份：调用只在持有表锁时拿到位置，所以别人都没有这一个，
-        // 现在也没人能填入它。同时失败的几个调用可能各自发现对方的那份还在，于是都留下这个空位置，
-        // 由这个会话的下一个调用取走。
-        let unused = !self.opening.initialized() && Arc::strong_count(self.opening) == 2;
-        if unused
-            && sessions
-                .get(self.id)
-                .is_some_and(|place| Arc::ptr_eq(place, self.opening))
-        {
-            sessions.remove(self.id);
-        }
-    }
+fn sweep(sessions: &mut HashMap<String, Opening>) -> Vec<(String, Opening)> {
+    let unused = |_: &String, opening: &mut Opening| match Arc::get_mut(opening) {
+        // 只剩表的这一份；调用只在持有表锁时拿到位置，所以没有人还能填入它。
+        Some(place) => place.get().is_none_or(Session::is_closed),
+        None => opening.get().is_some_and(Session::is_closed),
+    };
+    sessions.extract_if(unused).collect()
 }
 
 impl Agent {
@@ -252,25 +231,19 @@ impl Agent {
     /// 自行关闭的会话算作没有打开。存储里没有这个会话或拒绝打开它（例如第二个写入者），
     /// 以及它的设置失败时，返回错误。
     pub async fn open_session(&self, id: &str) -> Result<Session> {
-        let (opening, closed) = {
+        let (opening, swept) = {
             let mut sessions = lock(&self.shared.sessions);
-            let closed = forget_closed(&mut sessions, id);
-            (sessions.entry(id.to_string()).or_default().clone(), closed)
+            let swept = sweep(&mut sessions);
+            (sessions.entry(id.to_string()).or_default().clone(), swept)
         };
-        drop(closed);
-        // 打开失败，或这个调用在等待时被丢弃。
-        let _forget = ForgetUnopened {
-            sessions: &self.shared.sessions,
-            id,
-            opening: &opening,
-        };
+        drop(swept);
         opening.get_or_try_init(|| self.open(id)).await.cloned()
     }
 
     /// 会话 `id` 打开着时返回它。不读取任何东西：只在存储里的会话找不到。
     pub fn session(&self, id: &str) -> Option<Session> {
         let session = lock(&self.shared.sessions).get(id)?.get().cloned()?;
-        // 自行关闭的会话留在表中，直到再次被请求。
+        // 自行关闭的会话留在表中，直到下一次创建或打开会话。
         (!session.is_closed()).then_some(session)
     }
 
@@ -281,7 +254,7 @@ impl Agent {
     pub fn close_session(&self, id: &str) -> bool {
         let closed = {
             let mut sessions = lock(&self.shared.sessions);
-            // 仍为空的格子属于正在打开会话的调用。
+            // 仍为空的格子属于正在打开会话的调用，或是失败的打开留下的。
             if !sessions.get(id).is_some_and(|opening| opening.initialized()) {
                 return false;
             }
@@ -379,10 +352,10 @@ impl Agent {
     /// 把这个调用创建的 `session` 放进打开着的会话表。表中已有同一 ID 的会话（打开着或正在打开）
     /// 时失败；此时丢弃 `session`。
     fn register(&self, session: Session) -> Result<Session> {
-        let closed;
+        let swept;
         {
             let mut sessions = lock(&self.shared.sessions);
-            closed = forget_closed(&mut sessions, session.id());
+            swept = sweep(&mut sessions);
             anyhow::ensure!(
                 !sessions.contains_key(session.id()),
                 "session {} is already open",
@@ -391,7 +364,7 @@ impl Agent {
             let opening = Arc::new(OnceCell::new_with(Some(session.clone())));
             sessions.insert(session.id().to_string(), opening);
         }
-        drop(closed);
+        drop(swept);
         Ok(session)
     }
 }
