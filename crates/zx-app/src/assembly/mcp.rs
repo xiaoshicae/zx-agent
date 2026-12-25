@@ -20,15 +20,15 @@ pub(super) async fn connect(config: &Config) -> Result<(Vec<Arc<dyn Tool>>, Vec<
     let mut notices = Vec::new();
     for (settings, server) in config.mcp.iter().zip(connected) {
         let server = server.map_err(anyhow::Error::msg)?;
-        let offered = server.tools();
-        let listed: Vec<String> = offered
+        let listed: Vec<String> = server
+            .tools
             .iter()
             .map(|tool| match tool.effects() {
                 Effects::ReadOnly => format!("{} (read-only)", tool.name()),
                 Effects::SideEffects => tool.name().to_string(),
             })
             .collect();
-        let origin = server.origin();
+        let origin = server.origin;
         let plain = if sends_credentials(settings, &config.credentials) && origin.starts_with("http://") {
             "; credentials are sent unencrypted"
         } else {
@@ -38,9 +38,9 @@ pub(super) async fn connect(config: &Config) -> Result<(Vec<Arc<dyn Tool>>, Vec<
             "[mcp] {}: {}; protocol {}; {origin}{plain}",
             settings.name,
             listed.join(", "),
-            server.protocol_version()
+            server.protocol_version
         ));
-        tools.extend(offered);
+        tools.extend(server.tools);
     }
     Ok((tools, notices))
 }
