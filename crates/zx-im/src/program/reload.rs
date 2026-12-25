@@ -60,28 +60,30 @@ impl Reload {
         let Plan {
             served_chats,
             approvers,
-            held_back,
-            changed,
+            deferred,
         } = plan(was_served, &self.own_chats, sections);
         log::reloaded(served_chats.len(), approvers.len());
         self.access.replace(served_chats, approvers);
-        for (platform, chat) in &held_back {
-            log::held_back(platform, chat);
-        }
-        for (platform, chat) in &changed {
-            log::settings_wait(platform, chat);
+        for (platform, chat, change) in &deferred {
+            log::deferred(platform, chat, change);
         }
     }
 }
 
-/// 一次重读如何处理读到的文件：交给服务端的名单，以及自己的设置要等重启的聊天，后者会告知运维人员。
+/// 新加的聊天留到重启的内容：它不进名单。
+const SERVICE_WAITS: &str =
+    "serving the chat waits for a restart: its settings in [[chats]] are not the ones in effect";
+/// 已服务的聊天留到重启的内容：重启前按生效中的设置服务。
+const SETTINGS_WAIT: &str =
+    "its settings in [[chats]] change at a restart: the chat is served with the ones in effect until then";
+
+/// 一次重读如何处理读到的文件：交给服务端的名单，以及告知运维人员的、留到重启的内容。
 struct Plan {
     served_chats: Vec<(String, ChatId)>,
     approvers: Vec<(String, UserId)>,
-    /// 文件服务、此前未服务、且自己的设置与生效中的不同的聊天：不放进服务的聊天，重启后才服务。
-    held_back: Vec<(String, ChatId)>,
-    /// 重读前后都服务、文件改了其自己设置的聊天：重启前按生效中的设置服务。
-    changed: Vec<(String, ChatId)>,
+    /// 文件给的自己的设置与生效中的不同的聊天，各带留到重启的内容
+    /// （[`SERVICE_WAITS`] 或 [`SETTINGS_WAIT`]）。
+    deferred: Vec<(String, ChatId, &'static str)>,
 }
 
 /// 在按 `was_served` 回答、各聊天自己的设置为 `in_effect`（即启动时的设置）的服务端里，重读 `file`
@@ -105,18 +107,17 @@ fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file:
     let mut plan = Plan {
         served_chats: Vec::with_capacity(listed.len()),
         approvers,
-        held_back: Vec::new(),
-        changed: Vec::new(),
+        deferred: Vec::new(),
     };
     for (platform, chat) in listed {
         if own(&chats, &platform, &chat) == own(in_effect, &platform, &chat) {
             plan.served_chats.push((platform, chat));
         } else if was_served(&platform, &chat) {
             // 既要指明也要服务：两个名单各一份。
-            plan.changed.push((platform.clone(), chat.clone()));
+            plan.deferred.push((platform.clone(), chat.clone(), SETTINGS_WAIT));
             plan.served_chats.push((platform, chat));
         } else {
-            plan.held_back.push((platform, chat));
+            plan.deferred.push((platform, chat, SERVICE_WAITS));
         }
     }
     plan
@@ -155,13 +156,17 @@ mod tests {
         ("slack".into(), ChatId(chat.into()))
     }
 
+    /// slack 的聊天 `chat` 把 `change` 留到重启。
+    fn waits(chat: &str, change: &'static str) -> (String, ChatId, &'static str) {
+        ("slack".into(), ChatId(chat.into()), change)
+    }
+
     #[test]
     fn a_new_chat_with_settings_of_its_own_is_held_back_and_named() {
         let start = file(&["C1"], "");
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], PROD));
         assert_eq!(plan.served_chats, [slack("C1")]);
-        assert_eq!(plan.held_back, [slack("C2")]);
-        assert_eq!(plan.changed, []);
+        assert_eq!(plan.deferred, [waits("C2", SERVICE_WAITS)]);
     }
 
     #[test]
@@ -169,8 +174,7 @@ mod tests {
         let start = file(&["C1"], "");
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], ""));
         assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
-        assert_eq!(plan.held_back, []);
-        assert_eq!(plan.changed, []);
+        assert_eq!(plan.deferred, []);
     }
 
     #[test]
@@ -179,8 +183,7 @@ mod tests {
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], PROD));
         assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
-        assert_eq!(plan.held_back, []);
-        assert_eq!(plan.changed, []);
+        assert_eq!(plan.deferred, []);
     }
 
     #[test]
@@ -189,8 +192,7 @@ mod tests {
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], ""));
         assert_eq!(plan.served_chats, [slack("C1")]);
-        assert_eq!(plan.held_back, [slack("C2")]);
-        assert_eq!(plan.changed, []);
+        assert_eq!(plan.deferred, [waits("C2", SERVICE_WAITS)]);
     }
 
     #[test]
@@ -199,8 +201,7 @@ mod tests {
         for own in [PROD.replace("slack:U9", "slack:U8"), String::new()] {
             let plan = planned(&["C1", "C2"], &start, file(&["C1", "C2"], &own));
             assert_eq!(plan.served_chats, [slack("C1"), slack("C2")], "{own}");
-            assert_eq!(plan.held_back, [], "{own}");
-            assert_eq!(plan.changed, [slack("C2")], "{own}");
+            assert_eq!(plan.deferred, [waits("C2", SETTINGS_WAIT)], "{own}");
         }
     }
 
@@ -209,8 +210,7 @@ mod tests {
         let start = file(&["C1", "C2"], "");
         let plan = planned(&["C1", "C2"], &start, file(&["C1", "C2"], PROD));
         assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
-        assert_eq!(plan.held_back, []);
-        assert_eq!(plan.changed, [slack("C2")]);
+        assert_eq!(plan.deferred, [waits("C2", SETTINGS_WAIT)]);
     }
 
     #[test]
@@ -218,8 +218,7 @@ mod tests {
         let start = file(&["C1", "C2"], PROD);
         let plan = planned(&["C1", "C2"], &start, file(&["C1"], ""));
         assert_eq!(plan.served_chats, [slack("C1")]);
-        assert_eq!(plan.held_back, []);
-        assert_eq!(plan.changed, []);
+        assert_eq!(plan.deferred, []);
     }
 
     #[test]
