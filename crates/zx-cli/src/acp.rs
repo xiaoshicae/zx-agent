@@ -81,7 +81,7 @@ impl Host {
 
     /// 客户端已打开的会话 `id`。
     fn session(&self, id: &SessionId) -> Option<Session> {
-        self.configured.agent().session(&id.0)
+        self.configured.agent.session(&id.0)
     }
 
     /// 请求涉及的会话 `id` 未被客户端打开时的错误：从未打开、被客户端关闭，
@@ -97,7 +97,7 @@ impl Host {
 
     /// 会话是否保存为文件，让之后的请求或进程能再找到：`--no-session` 时不保存。
     fn keeps_files(&self) -> bool {
-        self.configured.place().is_persistent()
+        self.configured.place.is_persistent()
     }
 
     /// `initialize`：agent 能做什么；会话保存为文件时，可以加载、列出与恢复会话。
@@ -239,7 +239,7 @@ impl Host {
         let Some(session) = self.session(&request.session_id) else {
             return responder.respond_with_error(self.not_open(&request.session_id));
         };
-        match options::set(&session, self.configured.provider(), &self.models, request) {
+        match options::set(&session, &self.configured.provider, &self.models, request) {
             Ok(options) => {
                 responder.respond(SetSessionConfigOptionResponse::new(options))?;
                 let client = ClientSession::new(cx, &request.session_id);
@@ -264,7 +264,7 @@ impl Host {
         request: &CloseSessionRequest,
         responder: Responder<CloseSessionResponse, V1>,
     ) -> Result<(), Error> {
-        self.configured.agent().close_session(&request.session_id.0);
+        self.configured.agent.close_session(&request.session_id.0);
         responder.respond(CloseSessionResponse::new())
     }
 }

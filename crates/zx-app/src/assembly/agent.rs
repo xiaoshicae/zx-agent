@@ -60,18 +60,26 @@ pub enum Approvals {
 /// 由 config.toml 与 agent 文件配置、叠加了宿主设定的 agent，以及存放其会话的 [`SessionPlace`]；
 /// 另附宿主要显示的信息，例如它的名字与不经询问就执行的命令。
 pub struct ConfiguredAgent {
-    agent: Agent,
-    provider: Arc<dyn Provider>,
-    name: String,
-    /// [`auto_approve_commands`](Self::auto_approve_commands)。
-    auto_approve_commands: Option<Vec<String>>,
-    /// [`isolates_commands`](Self::isolates_commands)。
-    isolates_commands: bool,
-    /// [`hidden_env`](Self::hidden_env)。
-    hidden_env: Vec<String>,
-    /// [`notices`](Self::notices)。
-    notices: Vec<String>,
-    place: SessionPlace,
+    /// 装配好的内核 agent，用于发送输入、列出和关闭会话。
+    pub agent: Agent,
+    /// agent 的 provider，供切换会话模型的宿主使用。
+    pub provider: Arc<dyn Provider>,
+    /// 所配置角色的名字，供宿主显示。
+    pub name: String,
+    /// agent 自动批准的命令前缀：匹配的 bash 命令不经询问就执行，其余命令都要询问回答审批的人；
+    /// 没有命令要询问时为 `None`，因为所有调用都已被 agent 或宿主批准（[`Asking::Never`]）。
+    /// 供宿主显示。
+    pub auto_approve_commands: Option<Vec<String>>,
+    /// 执行环境是否在本机之外执行命令，即在容器之类的隔离环境中（[`ExecutorFactory::isolates`]）。
+    /// 供宿主显示。
+    pub isolates_commands: bool,
+    /// agent 的命令不能看到的变量：API key 与其他凭据的变量。宿主自己运行程序时同样去掉它们。
+    pub hidden_env: Vec<String>,
+    /// 宿主在第一次运行前告诉用户一次的关于 agent 的事：没有人回答审批且执行环境不隔离命令时，bash
+    /// 命令会不经任何人询问就在本机执行。没有要说的时为空。
+    pub notices: Vec<String>,
+    /// agent 存放会话的地方，供列出会话或显示会话文件的宿主使用。
+    pub place: SessionPlace,
     /// 请求没有指定目录时新会话的工作目录：[`Overrides::cwd`]。
     cwd: Option<PathBuf>,
 }
@@ -180,50 +188,6 @@ impl Application {
 }
 
 impl ConfiguredAgent {
-    /// 装配好的内核 agent，用于发送输入、列出和关闭会话。
-    pub fn agent(&self) -> &Agent {
-        &self.agent
-    }
-
-    /// 所配置角色的名字，供宿主显示。
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// provider，供切换会话模型的宿主使用。
-    pub fn provider(&self) -> &Arc<dyn Provider> {
-        &self.provider
-    }
-
-    /// agent 自动批准的命令前缀：匹配的 bash 命令不经询问就执行，其余命令都要询问回答审批的人；
-    /// 没有命令要询问时为 `None`，因为所有调用都已被 agent 或宿主批准（[`Asking::Never`]）。
-    /// 供宿主显示。
-    pub fn auto_approve_commands(&self) -> Option<&[String]> {
-        self.auto_approve_commands.as_deref()
-    }
-
-    /// 执行环境是否在本机之外执行命令，即在容器之类的隔离环境中（[`ExecutorFactory::isolates`]）。
-    /// 供宿主显示。
-    pub fn isolates_commands(&self) -> bool {
-        self.isolates_commands
-    }
-
-    /// agent 的命令不能看到的变量：API key 与其他凭据的变量。宿主自己运行程序时同样去掉它们。
-    pub fn hidden_env(&self) -> &[String] {
-        &self.hidden_env
-    }
-
-    /// 宿主在第一次运行前告诉用户一次的关于 agent 的事：没有人回答审批且执行环境不隔离命令时，bash
-    /// 命令会不经任何人询问就在本机执行。没有要说的时为空。
-    pub fn notices(&self) -> &[String] {
-        &self.notices
-    }
-
-    /// agent 存放会话的地方，供列出会话或显示会话文件的宿主使用。
-    pub fn place(&self) -> &SessionPlace {
-        &self.place
-    }
-
     /// 打开一个已存储的会话；无法打开时，错误中写明它的文件。
     pub async fn open(&self, id: &str) -> Result<Session> {
         match self.agent.open_session(id).await {

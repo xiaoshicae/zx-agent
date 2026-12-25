@@ -166,7 +166,7 @@ async fn build_session(app: &Application, file: Option<&Path>) -> Result<Session
     };
     let agent = app.build(Builtin::Unattended.name(), app.model(), &place, Approvals::Nobody)?;
     // 在运行之前输出，就像应用连接时输出它的提示一样。
-    for notice in agent.notices() {
+    for notice in &agent.notices {
         eprint_line(notice);
     }
     open_or_create(&agent, held.as_deref()).await
