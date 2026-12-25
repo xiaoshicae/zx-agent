@@ -332,7 +332,7 @@ async fn the_reasoning_level_changes_between_prompts_and_is_recorded_for_the_aud
     let configs = transcript
         .entries()
         .iter()
-        .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig(_)))
+        .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig { .. }))
         .count();
     assert_eq!(configs, 3);
 }
@@ -709,7 +709,7 @@ async fn switching_models_keeps_the_session_header_and_append_only_history() {
         .entries()
         .iter()
         .filter_map(|entry| match &entry.kind {
-            EntryKind::RequestConfig(entry) => Some(entry.config.model.as_str()),
+            EntryKind::RequestConfig { config } => Some(config.model.as_str()),
             _ => None,
         })
         .collect();

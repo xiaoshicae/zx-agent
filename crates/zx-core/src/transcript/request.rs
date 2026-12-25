@@ -27,13 +27,6 @@ pub struct RequestConfig {
     pub provider_options: Value,
 }
 
-/// 从这里起请求使用的配置。只在任一字段与分支上最近的配置不同时才记录。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestConfigEntry {
-    pub config: RequestConfig,
-}
-
 /// 检查点记录的是哪一次请求（名称同 `request_start` 事件的 `kind`），
 /// 以及怎样在不复制整份会话记录的情况下重建它的消息。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,10 +79,7 @@ impl Transcript {
             .map(|(id, _)| id.to_string());
         let config_id = match unchanged {
             Some(id) => id,
-            None => {
-                self.append(EntryKind::RequestConfig(RequestConfigEntry { config }))
-                    .await?
-            }
+            None => self.append(EntryKind::RequestConfig { config }).await?,
         };
         self.append(EntryKind::RequestStarted(RequestStartedEntry { config_id, source }))
             .await
@@ -123,22 +113,22 @@ impl Transcript {
     fn request_config_at(&self, id: Option<&str>) -> Option<(&str, &RequestConfig)> {
         let entry = &self.entries[self.request_configs[*self.index.get(id?)?]?];
         match &entry.kind {
-            EntryKind::RequestConfig(recorded) => Some((&entry.id, &recorded.config)),
+            EntryKind::RequestConfig { config } => Some((&entry.id, config)),
             _ => None,
         }
     }
 
     fn request_config(&self, id: &str) -> Result<&RequestConfig> {
         match self.get(id).map(|entry| &entry.kind) {
-            Some(EntryKind::RequestConfig(entry)) => Ok(&entry.config),
+            Some(EntryKind::RequestConfig { config }) => Ok(config),
             _ => bail!("request config {id:?} not found"),
         }
     }
 
     /// 请求配置遵守的规则：写明 provider 与模型。
-    pub(super) fn validate_request_config(id: &str, entry: &RequestConfigEntry) -> Result<()> {
+    pub(super) fn validate_request_config(id: &str, config: &RequestConfig) -> Result<()> {
         ensure!(
-            !entry.config.model.trim().is_empty() && !entry.config.provider.trim().is_empty(),
+            !config.model.trim().is_empty() && !config.provider.trim().is_empty(),
             "request configuration {id}: the model or the provider is empty"
         );
         Ok(())
@@ -218,7 +208,7 @@ mod tests {
         transcript
             .entries()
             .iter()
-            .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig(_)))
+            .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig { .. }))
             .map(|entry| entry.id.clone())
             .collect()
     }
@@ -317,7 +307,7 @@ mod tests {
         let configs: Vec<Value> = transcript
             .entries()
             .iter()
-            .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig(_)))
+            .filter(|entry| matches!(entry.kind, EntryKind::RequestConfig { .. }))
             .map(|entry| serde_json::to_value(entry).unwrap())
             .collect();
         assert_eq!(configs[0]["config"].get("takesImages"), None, "absent when false");

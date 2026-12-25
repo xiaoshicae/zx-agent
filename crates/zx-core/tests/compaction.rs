@@ -214,7 +214,7 @@ async fn sdk_defaults_do_not_make_summary_requests() {
     // 请求检查点总会写入；不能出现摘要记录。
     assert!(runner.transcript().entries().iter().all(|entry| matches!(
         entry.kind,
-        EntryKind::Message(_) | EntryKind::RequestConfig(_) | EntryKind::RequestStarted(_)
+        EntryKind::Message(_) | EntryKind::RequestConfig { .. } | EntryKind::RequestStarted(_)
     )));
 }
 

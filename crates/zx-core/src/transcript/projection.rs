@@ -283,12 +283,12 @@ impl Transcript {
                 }
                 EntryKind::CompactionStarted(_)
                 | EntryKind::CompactionFailed(_)
-                | EntryKind::RequestConfig(_)
+                | EntryKind::RequestConfig { .. }
                 | EntryKind::RequestStarted(_)
                 | EntryKind::ToolCallStarted(_)
                 | EntryKind::Custom(_)
                 | EntryKind::CustomMessage(_)
-                | EntryKind::Name(_) => {}
+                | EntryKind::Name { .. } => {}
             }
         }
         None

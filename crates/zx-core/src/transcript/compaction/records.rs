@@ -71,12 +71,12 @@ impl Transcript {
                 EntryKind::Message(_)
                 | EntryKind::ContextEdit(_)
                 | EntryKind::CompactionStarted(_)
-                | EntryKind::RequestConfig(_)
+                | EntryKind::RequestConfig { .. }
                 | EntryKind::RequestStarted(_)
                 | EntryKind::ToolCallStarted(_)
                 | EntryKind::Custom(_)
                 | EntryKind::CustomMessage(_)
-                | EntryKind::Name(_) => false,
+                | EntryKind::Name { .. } => false,
             }),
             "compaction {id} already finished"
         );

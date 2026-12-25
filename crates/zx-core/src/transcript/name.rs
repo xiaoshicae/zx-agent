@@ -54,24 +54,17 @@ impl From<TranscriptName> for String {
     }
 }
 
-/// `name` 记录：给会话记录起的名称。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NameEntry {
-    pub name: TranscriptName,
-}
-
 impl Transcript {
     /// 给会话记录命名。与每条记录一样，它是叶子的子条目，所以复制分支时会一起带走；
     /// 它从不到达模型。返回条目的 ID。
     pub async fn append_name(&mut self, name: TranscriptName) -> Result<String> {
-        self.append(EntryKind::Name(NameEntry { name })).await
+        self.append(EntryKind::Name { name }).await
     }
 
     /// 会话记录的名称：最近记录的那个，在任一分支上；给出名称之前为 `None`。
     pub fn name(&self) -> Option<&TranscriptName> {
         self.entries.iter().rev().find_map(|entry| {
-            if let EntryKind::Name(NameEntry { name }) = &entry.kind {
+            if let EntryKind::Name { name } = &entry.kind {
                 Some(name)
             } else {
                 None
