@@ -477,11 +477,11 @@ fn run_args(config: &ContainerConfig, workspace: &Path, name: &str, label: &str)
     args
 }
 
-/// 错误消息最多引用的客户端输出字符数：Docker 的错误只有一行，脚本却可能打印任意多的内容，
-/// 而这些内容会作为工具的错误交给模型。
+/// 最多引用的客户端输出字符数：Docker 的错误与探测的系统说明只有一行，脚本却可能打印任意多的内容，
+/// 而这些内容会交给模型。
 const MAX_QUOTED_CHARS: usize = 2000;
 
-/// 用于错误消息的客户端输出：按有损 UTF-8 解码，去掉首尾空白并截到 [`MAX_QUOTED_CHARS`]；
+/// 写进错误消息或系统说明的客户端输出：按有损 UTF-8 解码，去掉首尾空白并截到 [`MAX_QUOTED_CHARS`]；
 /// 没有输出时给出说明。
 fn text(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
