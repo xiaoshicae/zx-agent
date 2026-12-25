@@ -176,10 +176,6 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
     ) else {
         return Vec::new();
     };
-    // 较早的卡片或其他发送者可能没有在 value 里放线程。
-    let fallback = payload["message"]["thread_ts"]
-        .as_str()
-        .or_else(|| payload["container"]["thread_ts"].as_str());
     // 没有 action 的负载没有什么要决定的。
     let actions = payload["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
     actions
@@ -190,10 +186,11 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
                 DENY_ACTION => Choice::Deny,
                 _ => return None,
             };
+            // 私聊的卡片，值里没有线程。不看消息自己的 `thread_ts`：卡片一被回复就有它，审批却仍属于私聊。
             let value = action["value"].as_str()?;
             let (thread, approval) = match value.split_once('/') {
                 Some((thread, approval)) => (Some(thread), approval),
-                None => (fallback, value),
+                None => (None, value),
             };
             Some(Inbound::Decision {
                 at: Destination {

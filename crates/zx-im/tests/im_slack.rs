@@ -266,7 +266,7 @@ async fn a_button_click_becomes_a_decision_in_the_cards_thread() {
             "channel": {"id": "C1"},
             "container": {"type": "message", "message_ts": "4.2", "channel_id": "C1", "thread_ts": "4.1"},
             "message": {"ts": "4.2", "thread_ts": "4.1"},
-            "actions": [{"action_id": action, "value": "A1", "type": "button"}],
+            "actions": [{"action_id": action, "value": "4.1/A1", "type": "button"}],
         })
     };
     socket
@@ -306,6 +306,32 @@ async fn a_click_finds_its_thread_in_the_button_value() {
             at: at("C1", Some("4.1")),
             user: UserId("U2".into()),
             approval: ApprovalId("A2".into()),
+            choice: Choice::AllowOnce,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_click_on_a_direct_message_card_that_was_replied_to_is_of_the_direct_message() {
+    let mut slack = FakeSlack::start().await;
+    let mut running = run_channel(channel(&slack));
+    let mut socket = slack.socket().await;
+    // 有人回复了卡片，所以它现在是一个线程的第一条消息；卡片属于私聊，值里没有线程。
+    let click = json!({
+        "type": "block_actions",
+        "user": {"id": "U1"},
+        "channel": {"id": "D1"},
+        "container": {"type": "message", "message_ts": "4.2", "channel_id": "D1", "thread_ts": "4.2"},
+        "message": {"ts": "4.2", "thread_ts": "4.2"},
+        "actions": [{"action_id": "zx_allow_once", "value": "A3", "type": "button"}],
+    });
+    socket.send(envelope("i1", "interactive", &click)).await;
+    assert_eq!(
+        running.next().await,
+        Inbound::Decision {
+            at: at("D1", None),
+            user: UserId("U1".into()),
+            approval: ApprovalId("A3".into()),
             choice: Choice::AllowOnce,
         }
     );
