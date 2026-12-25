@@ -171,16 +171,6 @@ pub struct Attachment {
     pub bytes: Vec<u8>,
 }
 
-/// 服务发出的内容（[`ImChannel::send`](crate::ImChannel::send)）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum Post {
-    /// 纯文本；可以含代码块。
-    Text(String),
-    /// 显示 `card` 的卡片，带“允许一次”与“拒绝”两个按钮，点击以带这个 `id` 的 [`Inbound::Decision`]
-    /// 传回。
-    ApprovalRequest { id: ApprovalId, card: ApprovalCard },
-}
-
 /// 审批卡片在打开时与关闭后显示的请求内容。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalCard {
@@ -189,21 +179,6 @@ pub struct ApprovalCard {
     pub summary: String,
     /// 策略询问的原因。
     pub reason: String,
-}
-
-/// 服务用来替换它发出的某条消息的内容（[`ImChannel::update`](crate::ImChannel::update)）。
-#[derive(Clone, Debug, PartialEq)]
-pub enum Replacement {
-    /// 纯文本；可以含代码块。运行的回答，替换它的状态消息。
-    Text(String),
-    /// 审批的结局（文案见 [`CardLabels::outcome`]），替换它的卡片，并再次显示 `card`；`user` 是点击的人，
-    /// 没有人决定时（超时、取消、失败）为 `None`。
-    ApprovalResolved {
-        id: ApprovalId,
-        card: ApprovalCard,
-        user: Option<UserId>,
-        result: ApprovalResult,
-    },
 }
 
 /// 审批卡片上的一个按钮。

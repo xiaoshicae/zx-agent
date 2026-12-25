@@ -13,8 +13,7 @@ use super::trigger::Trigger;
 use super::worker::{self, Command, Incoming, Outlet, Retire, WorkerInput};
 use super::{Channels, ServerEvent, SessionKey, Shared};
 use crate::{
-    Addressee, ChatKind, Destination, ImError, Inbound, Inlet, MessageKey, MessageRef, Post, Received, SenderKind,
-    ThreadId,
+    Addressee, ChatKind, Destination, ImError, Inbound, Inlet, MessageKey, MessageRef, Received, SenderKind, ThreadId,
 };
 
 /// 在通道与 router 之间缓冲的入站事件，router 只负责转交。
@@ -314,9 +313,8 @@ impl Router {
                 thread: None,
             };
             let act = format!("open a thread in {} for {}", trigger.chat, trigger.source);
-            let title = Post::Text(trigger.title.clone());
             // 失败已报告；丢弃这个触发。
-            let root = shared.bounded(None, &act, channel.send(&to, &title)).await?;
+            let root = shared.bounded(None, &act, channel.send(&to, &trigger.title)).await?;
             Some(Opening { trigger, root })
         });
     }
@@ -371,7 +369,7 @@ impl Router {
         let to = key.at.clone();
         self.refusals.spawn(async move {
             let act = format!("answer in {}", to.chat);
-            shared.bounded(None, &act, channel.send(&to, &Post::Text(text))).await;
+            shared.bounded(None, &act, channel.send(&to, &text)).await;
         });
     }
 

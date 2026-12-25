@@ -71,7 +71,7 @@ async fn the_day_counts_on_from_what_the_usage_store_kept_and_the_work_is_added_
 
     // 之前的进程已用掉当天的一半：加上这次回答就用完了。
     h.say("m2", None, "again").await;
-    h.posted(&thread("m2"), text(&h.replies.daily_limit)).await;
+    h.posted(&thread("m2"), h.replies.daily_limit.clone()).await;
     h.stop().await.unwrap();
     let asked = store.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "read once, as the server starts");
@@ -99,9 +99,9 @@ async fn once_the_day_s_usage_is_used_up_a_message_and_compact_start_no_work() {
 
     // 第一个回答用完了当天的用量，对新对话与第一个对话都一样。
     h.say("m2", None, "again").await;
-    h.posted(&thread("m2"), text(&h.replies.daily_limit)).await;
+    h.posted(&thread("m2"), h.replies.daily_limit.clone()).await;
     h.say("m3", Some("m1"), "/compact").await;
-    h.posted(&thread("m1"), text(&h.replies.daily_limit)).await;
+    h.posted(&thread("m1"), h.replies.daily_limit.clone()).await;
     assert_eq!(h.requests().len(), 1);
     // 没有等待的：被拒绝的消息已处理完毕。
     let backlog = Arc::clone(&h.backlog);
@@ -123,7 +123,7 @@ async fn a_chat_that_used_up_its_day_leaves_the_other_chats_their_work() {
     h.say_directly("d1", "hello").await;
     h.answered(&direct(), "direct").await;
     h.say_directly("d2", "again").await;
-    h.posted(&direct(), text(&h.replies.daily_limit)).await;
+    h.posted(&direct(), h.replies.daily_limit.clone()).await;
     // 群没有自己的上限，服务也没有。
     h.say("m1", None, "hello").await;
     h.answered(&thread("m1"), "in the group").await;
@@ -144,17 +144,17 @@ async fn a_session_made_only_for_what_was_heard_starts_with_the_thread_too() {
     }];
     let mut h = start(setup);
     h.say("a", None, "task a").await;
-    let status = h.posted(&thread("a"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("a"), h.replies.working.clone()).await;
     let (id, card) = h.card(&thread("a")).await;
     h.say("b1", Some("b"), "why?").await;
-    h.posted(&thread("b"), text(&h.replies.queued)).await;
+    h.posted(&thread("b"), h.replies.queued.clone()).await;
     h.say_as(OTHER, "b2", "b", Addressee::Nobody, "fixed it").await;
 
     h.click("a", APPROVER, &id, Choice::AllowOnce).await;
-    h.closed(&card, id, Some(APPROVER), ApprovalResult::AllowOnce).await;
-    h.posted(&thread("a"), text("a done")).await;
-    h.updated(&status, text(&h.replies.answer_below)).await;
-    h.posted(&thread("b"), text(&h.replies.daily_limit)).await;
+    h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
+    h.posted(&thread("a"), "a done").await;
+    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.posted(&thread("b"), h.replies.daily_limit.clone()).await;
 
     let sessions = h.sessions.clone();
     h.stop().await.unwrap();

@@ -5,7 +5,7 @@ use zx_core::policy::ApprovalDecision;
 use zx_core::session::SessionError;
 
 use super::{Phase, Worker};
-use crate::{ApprovalCard, ApprovalId, Choice, MessageRef, Post, Replacement, UserId};
+use crate::{ApprovalCard, ApprovalId, Choice, MessageRef, UserId};
 
 /// 等待结果的卡片。
 pub(super) struct Card {
@@ -30,7 +30,7 @@ impl Worker {
             let refused = &mut self.cards[index].refused;
             if !refused.contains(&user) {
                 refused.push(user);
-                self.out.post(self.out.replies().not_approver.clone()).await;
+                self.out.post(&self.out.replies().not_approver).await;
             }
             return;
         }
@@ -56,11 +56,7 @@ impl Worker {
     /// 有调用在等审批：在运行的状态消息下面发它的卡片。没有卡片就没人能决定，所以拒绝这个调用，
     /// 并告诉模型原因。
     pub(super) async fn post_card(&mut self, id: ApprovalId, shown: ApprovalCard) {
-        let request = Post::ApprovalRequest {
-            id: id.clone(),
-            card: shown.clone(),
-        };
-        match self.out.post_card(&request).await {
+        match self.out.post_card(&id, &shown).await {
             Ok(posted) => {
                 if let Phase::Running(running) = &mut self.phase {
                     running.status.cover();
@@ -91,13 +87,9 @@ impl Worker {
             return (None, None);
         };
         let card = self.cards.swap_remove(index);
-        let closed = Replacement::ApprovalResolved {
-            id: card.id.clone(),
-            card: card.shown,
-            user: card.decided_by.clone(),
-            result,
-        };
-        self.out.replace(&card.posted, &closed).await;
+        self.out
+            .close_card(&card.posted, &card.shown, card.decided_by.as_ref(), result)
+            .await;
         (Some(card.id), card.decided_by)
     }
 }

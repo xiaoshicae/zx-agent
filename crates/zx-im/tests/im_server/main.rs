@@ -11,7 +11,7 @@
 //! - `chats`：聊天自己的设置：agent、审批人
 //! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
 //! - `access`：服务的聊天与审批人，在服务器运行中替换
-//! - `files`：服务器发出的文件：长回答作为文件
+//! - `long_answers`：一条消息放不下的回答：拆成几条，太长时作为文件
 //! - `peers`：可以互相 @ 的其他 agent：它们的消息何时得到回答、回答 @ 谁，以及往来的上限
 //! - `worktrees`：每个对话自己的 git worktree：会话在哪里工作，过期后的删除与重建
 
@@ -21,11 +21,11 @@ mod chats;
 mod commands;
 mod conversations;
 mod daily;
-mod files;
 #[path = "../common/git.rs"]
 mod git;
 mod images;
 mod lifecycle;
+mod long_answers;
 mod peers;
 mod runs;
 mod statuses;
@@ -61,8 +61,8 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inbound, Inlet, MemoryBacklog, MessageId,
-    MessageRef, Peer, Post, Received, Replacement, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig,
-    ServerEvent, ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
+    MessageRef, Peer, Received, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
+    ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
@@ -77,14 +77,27 @@ const OTHER: &str = "U-other";
 /// 服务器要求通道做的事。
 #[derive(Debug, PartialEq)]
 enum Sent {
+    /// 发出的文本，成为消息 `posted`。
     Post {
         to: Destination,
-        message: Post,
+        text: String,
         posted: MessageRef,
     },
-    Update {
+    /// 发出的审批卡片，成为消息 `posted`。
+    Card {
+        to: Destination,
+        id: ApprovalId,
+        card: ApprovalCard,
         posted: MessageRef,
-        message: Replacement,
+    },
+    /// 消息 `posted` 的文本换成了 `text`。
+    Update { posted: MessageRef, text: String },
+    /// 卡片 `posted` 换成了审批的结局。
+    Closed {
+        posted: MessageRef,
+        card: ApprovalCard,
+        user: Option<UserId>,
+        result: ApprovalResult,
     },
     /// 保存进 [`Statuses`] 的状态消息。
     Kept(MessageRef),
@@ -93,10 +106,7 @@ enum Sent {
     /// 确认已收下的消息。
     Acknowledged(MessageRef),
     /// 发出的文件。
-    File {
-        to: Destination,
-        file: Attachment,
-    },
+    File { to: Destination, file: Attachment },
     /// @ 了 `user` 的消息。
     Mention {
         to: Destination,
@@ -105,17 +115,7 @@ enum Sent {
     },
 }
 
-/// 平台如何对待 @ 其他机器人；支持时，无论成败都记下这次 @。
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Mentions {
-    #[default]
-    Done,
-    Refused,
-    /// 通道不与其他机器人往来。
-    Unsupported,
-}
-
-/// 平台如何应答一次更新；无论如何都记下这次更新。
+/// 平台如何应答一次更新，包括关闭卡片；无论如何都记下这次更新。
 #[derive(Clone, Default)]
 enum Updates {
     #[default]
@@ -125,6 +125,20 @@ enum Updates {
     Hang,
     /// 测试取消该 token 时应答，此后立即应答。
     Held(CancellationToken),
+}
+
+impl Updates {
+    async fn answer(&self) -> Result<(), ImError> {
+        match self {
+            Self::Done => Ok(()),
+            Self::Refused => Err(ImError::Transport("update refused".into())),
+            Self::Hang => std::future::pending().await,
+            Self::Held(release) => {
+                release.cancelled().await;
+                Ok(())
+            }
+        }
+    }
 }
 
 /// 像平台的通道那样投递 `event`，以 `acknowledge` 向平台确认。
@@ -147,11 +161,11 @@ struct FakeChannel {
     next: AtomicUsize,
     fail: Option<String>,
     updates: Updates,
-    /// 平台拒绝发出的文本；无论如何都记下这次发送。
-    refused_post: Option<String>,
-    /// 平台拒绝发出的文件名；无论如何都记下这次发送。
-    refused_file: Option<String>,
-    mentions: Mentions,
+    /// 平台拒绝发出的一段文本、一个文件的名字，或一张卡片的工具；无论如何都记下这次发送。
+    refused: Option<String>,
+    /// 平台收下发出的内容要多久；没有时立即收下。
+    pace: Option<Duration>,
+    talks_to_bots: bool,
     /// 每个线程在机器人被 @ 之前已有的内容。
     history: Vec<Said>,
     /// 有关口时，挡住每次读取线程历史。
@@ -164,6 +178,28 @@ struct FakeChannel {
     images: HashMap<String, Result<Vec<u8>, String>>,
     /// 有关口时，挡住平台的两种调用：取图片与发文本。
     platform_gate: Option<Arc<Gate>>,
+}
+
+impl FakeChannel {
+    /// 发到 `to` 的下一条消息。
+    fn next_message(&self, to: &Destination) -> MessageRef {
+        let number = self.next.fetch_add(1, Ordering::SeqCst);
+        MessageRef {
+            at: to.clone(),
+            id: MessageId(format!("out{number}")),
+        }
+    }
+
+    /// 平台对发出 `what` 的应答：一段文本、一个文件的名字，或一张卡片的工具，`kind` 说明是哪一种。
+    async fn take_in(&self, kind: &str, what: &str) -> Result<(), ImError> {
+        if let Some(pace) = self.pace {
+            tokio::time::sleep(pace).await;
+        }
+        if self.refused.as_deref() == Some(what) {
+            return Err(ImError::Transport(format!("{kind} refused")));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -225,44 +261,62 @@ impl ImChannel for FakeChannel {
         std::future::pending().await
     }
 
-    async fn send(&self, to: &Destination, message: &Post) -> Result<MessageRef, ImError> {
-        let number = self.next.fetch_add(1, Ordering::SeqCst);
-        let posted = MessageRef {
-            at: to.clone(),
-            id: MessageId(format!("out{number}")),
-        };
+    async fn send(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
+        let posted = self.next_message(to);
         self.sent
             .send(Sent::Post {
                 to: to.clone(),
-                message: message.clone(),
+                text: text.into(),
                 posted: posted.clone(),
             })
             .unwrap();
-        if let (Post::Text(_), Some(gate)) = (message, &self.platform_gate) {
+        if let Some(gate) = &self.platform_gate {
             gate.pass().await;
         }
-        if matches!((message, &self.refused_post), (Post::Text(text), Some(refused)) if text == refused) {
-            return Err(ImError::Transport("post refused".into()));
-        }
+        self.take_in("post", text).await?;
         Ok(posted)
     }
 
-    async fn update(&self, posted: &MessageRef, message: &Replacement) -> Result<(), ImError> {
+    async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError> {
         self.sent
             .send(Sent::Update {
                 posted: posted.clone(),
-                message: message.clone(),
+                text: text.into(),
             })
             .unwrap();
-        match &self.updates {
-            Updates::Done => Ok(()),
-            Updates::Refused => Err(ImError::Transport("update refused".into())),
-            Updates::Hang => std::future::pending().await,
-            Updates::Held(release) => {
-                release.cancelled().await;
-                Ok(())
-            }
-        }
+        self.updates.answer().await
+    }
+
+    async fn send_card(&self, to: &Destination, id: &ApprovalId, card: &ApprovalCard) -> Result<MessageRef, ImError> {
+        let posted = self.next_message(to);
+        self.sent
+            .send(Sent::Card {
+                to: to.clone(),
+                id: id.clone(),
+                card: card.clone(),
+                posted: posted.clone(),
+            })
+            .unwrap();
+        self.take_in("card", &card.tool).await?;
+        Ok(posted)
+    }
+
+    async fn close_card(
+        &self,
+        posted: &MessageRef,
+        card: &ApprovalCard,
+        user: Option<&UserId>,
+        result: ApprovalResult,
+    ) -> Result<(), ImError> {
+        self.sent
+            .send(Sent::Closed {
+                posted: posted.clone(),
+                card: card.clone(),
+                user: user.cloned(),
+                result,
+            })
+            .unwrap();
+        self.updates.answer().await
     }
 
     async fn send_file(&self, to: &Destination, file: &Attachment) -> Result<(), ImError> {
@@ -272,14 +326,11 @@ impl ImChannel for FakeChannel {
                 file: file.clone(),
             })
             .unwrap();
-        if self.refused_file.as_ref() == Some(&file.name) {
-            return Err(ImError::Transport("file refused".into()));
-        }
-        Ok(())
+        self.take_in("file", &file.name).await
     }
 
     fn talks_to_bots(&self) -> bool {
-        self.mentions != Mentions::Unsupported
+        self.talks_to_bots
     }
 
     async fn mention(&self, to: &Destination, user: &UserId, text: &str) -> Result<(), ImError> {
@@ -290,10 +341,7 @@ impl ImChannel for FakeChannel {
                 text: text.into(),
             })
             .unwrap();
-        match self.mentions {
-            Mentions::Done => Ok(()),
-            Mentions::Refused | Mentions::Unsupported => Err(ImError::Transport("mention refused".into())),
-        }
+        self.take_in("mention", text).await
     }
 }
 
@@ -613,11 +661,12 @@ struct Setup {
     statuses: Option<Vec<(String, MessageRef)>>,
     broken: Option<Broken>,
     updates: Updates,
-    /// 通道拒绝发出的文本。
-    refused_post: Option<String>,
-    /// 通道拒绝发出的文件名。
-    refused_file: Option<String>,
-    mentions: Mentions,
+    /// 通道拒绝发出的一段文本、一个文件的名字，或一张卡片的工具。
+    refused: Option<String>,
+    /// 通道收下发出的内容要多久。
+    pace: Option<Duration>,
+    /// 通道与其他机器人往来。
+    talks_to_bots: bool,
     history: Vec<Said>,
     chat: Vec<Said>,
     names: HashMap<String, String>,
@@ -657,9 +706,9 @@ impl Default for Setup {
             statuses: None,
             broken: None,
             updates: Updates::default(),
-            refused_post: None,
-            refused_file: None,
-            mentions: Mentions::default(),
+            refused: None,
+            pace: None,
+            talks_to_bots: true,
             history: Vec::new(),
             chat: Vec::new(),
             names: HashMap::new(),
@@ -740,9 +789,9 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         next: AtomicUsize::new(0),
         fail: setup.fail_channel,
         updates: setup.updates,
-        refused_post: setup.refused_post,
-        refused_file: setup.refused_file,
-        mentions: setup.mentions,
+        refused: setup.refused,
+        pace: setup.pace,
+        talks_to_bots: setup.talks_to_bots,
         history: setup.history,
         history_gate: setup.history_gate,
         chat: setup.chat,
@@ -804,28 +853,6 @@ fn thread(root: &str) -> Destination {
         chat: ChatId(CHAT.into()),
         thread: Some(ThreadId(root.into())),
     }
-}
-
-/// 服务器发出的、可以是纯文本的内容：一条消息，或替换消息的内容。
-trait Plain {
-    fn plain(text: String) -> Self;
-}
-
-impl Plain for Post {
-    fn plain(text: String) -> Self {
-        Self::Text(text)
-    }
-}
-
-impl Plain for Replacement {
-    fn plain(text: String) -> Self {
-        Self::Text(text)
-    }
-}
-
-/// 纯文本，作为一条消息或替换消息的内容：由用到它的地方决定取哪一种。
-fn text<T: Plain>(text: &str) -> T {
-    T::plain(text.into())
 }
 
 /// 与提问者的私聊。
@@ -912,18 +939,19 @@ impl Harness {
             .expect("the channel is alive")
     }
 
-    /// 期望 `message` 发到了 `to`，返回它发在哪里。
-    async fn posted(&mut self, to: &Destination, message: Post) -> MessageRef {
+    /// 期望 `text` 发到了 `to`，返回它成为的消息。
+    async fn posted(&mut self, to: &Destination, text: impl Into<String>) -> MessageRef {
+        let text = text.into();
         match self.next().await {
             Sent::Post {
                 to: actual,
-                message: sent,
+                text: sent,
                 posted,
             } => {
-                assert_eq!((&actual, &sent), (to, &message));
+                assert_eq!((&actual, &sent), (to, &text));
                 posted
             }
-            other => panic!("expected a post of {message:?}, got {other:?}"),
+            other => panic!("expected a post of {text:?}, got {other:?}"),
         }
     }
 
@@ -939,40 +967,33 @@ impl Harness {
         }
     }
 
-    async fn updated(&mut self, posted: &MessageRef, message: Replacement) {
-        match self.next().await {
-            Sent::Update {
-                posted: actual,
-                message: sent,
-            } => assert_eq!((&actual, &sent), (posted, &message)),
-            other => panic!("expected an update to {message:?}, got {other:?}"),
-        }
+    /// 期望消息 `posted` 的文本换成了 `text`。
+    async fn updated(&mut self, posted: &MessageRef, text: impl Into<String>) {
+        let expected = Sent::Update {
+            posted: posted.clone(),
+            text: text.into(),
+        };
+        assert_eq!(self.next().await, expected);
     }
 
     /// 状态消息发到 `to`，随后被 `answer` 取代。
     async fn answered(&mut self, to: &Destination, answer: &str) {
-        let working = text(&self.replies.working);
-        let status = self.posted(to, working).await;
-        self.updated(&status, text(answer)).await;
+        let status = self.posted(to, self.replies.working.clone()).await;
+        self.updated(&status, answer).await;
     }
 
-    /// 审批卡片 `card` 关闭，写明结果，以及是谁决定的（有人决定时）。
-    async fn closed(&mut self, card: &MessageRef, id: ApprovalId, user: Option<&str>, result: ApprovalResult) {
-        let resolved = Replacement::ApprovalResolved {
-            card: echo_card(),
-            id,
-            user: user.map(|user| UserId(user.into())),
-            result,
-        };
-        self.updated(card, resolved).await;
+    /// 期望 `echo` 调用的卡片 `card` 关闭，写明结果，以及是谁决定的（有人决定时）。
+    async fn closed(&mut self, card: &MessageRef, user: Option<&str>, result: ApprovalResult) {
+        assert_eq!(self.next().await, closing(card, user, result));
     }
 
     /// 期望 `to` 中有 echo 调用 `{"text": "done"}` 的审批卡片。
     async fn card(&mut self, to: &Destination) -> (ApprovalId, MessageRef) {
         match self.next().await {
-            Sent::Post {
+            Sent::Card {
                 to: actual,
-                message: Post::ApprovalRequest { id, card },
+                id,
+                card,
                 posted,
             } => {
                 assert_eq!(&actual, to);
@@ -1050,6 +1071,16 @@ fn echo_card() -> ApprovalCard {
         tool: "echo".into(),
         summary: r#"{"text":"done"}"#.into(),
         reason: "echo needs approval".into(),
+    }
+}
+
+/// `echo` 调用的卡片 `posted` 换成了 `result`，写明由 `user` 决定（有人决定时）。
+fn closing(posted: &MessageRef, user: Option<&str>, result: ApprovalResult) -> Sent {
+    Sent::Closed {
+        posted: posted.clone(),
+        card: echo_card(),
+        user: user.map(|user| UserId(user.into())),
+        result,
     }
 }
 

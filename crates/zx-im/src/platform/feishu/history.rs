@@ -88,7 +88,7 @@ impl FeishuChannel {
     async fn list(&self, container: &[(&str, &str)]) -> Result<Value, ImError> {
         let mut args = vec![("sort_type", "ByCreateTimeDesc"), ("page_size", PAGE_MESSAGES)];
         args.extend_from_slice(container);
-        Ok(self.api(Method::GET, "/open-apis/im/v1/messages", &args, None).await?)
+        self.api(Method::GET, "/open-apis/im/v1/messages", &args, None).await
     }
 
     /// 机器人的 open_id（@ 它时用的标识），向机器人信息 API 问一次；这个 API 不需要权限，
@@ -101,7 +101,7 @@ impl FeishuChannel {
         let answer = match self.api(Method::GET, path, &[], None).await {
             Ok(answer) => answer,
             Err(error) => {
-                (self.config.on_error)(&ImError::from(error));
+                (self.config.on_error)(&error);
                 return None;
             }
         };

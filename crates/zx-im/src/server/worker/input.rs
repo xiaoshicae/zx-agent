@@ -69,7 +69,7 @@ impl Worker {
             self.out.failed(Limit::Pending.refusal().into());
             // 机器人只记录的闲谈被拒绝时，不在对话里回复。
             if answer {
-                self.out.post(self.out.replies().overloaded.clone()).await;
+                self.out.post(&self.out.replies().overloaded).await;
             }
             return;
         };

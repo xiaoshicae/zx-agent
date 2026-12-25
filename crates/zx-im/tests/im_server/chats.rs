@@ -78,15 +78,15 @@ async fn in_a_chat_with_approvers_of_its_own_only_they_decide() {
     setup.config.chats = vec![own_settings(CHAT, None, Some(OTHER))];
     let mut h = start(setup);
     h.say("m1", None, "run echo").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     let (id, card) = h.card(&thread("m1")).await;
     // 服务器的审批人不是这个聊天的审批人。
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
-    h.posted(&thread("m1"), text(&h.replies.not_approver)).await;
+    h.posted(&thread("m1"), h.replies.not_approver.clone()).await;
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
-    h.closed(&card, id, Some(OTHER), ApprovalResult::AllowOnce).await;
-    h.posted(&thread("m1"), text("finished")).await;
-    h.updated(&status, text(&h.replies.answer_below)).await;
+    h.closed(&card, Some(OTHER), ApprovalResult::AllowOnce).await;
+    h.posted(&thread("m1"), "finished").await;
+    h.updated(&status, h.replies.answer_below.clone()).await;
     h.stop().await.unwrap();
 }
 

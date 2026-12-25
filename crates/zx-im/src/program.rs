@@ -471,34 +471,10 @@ fn exit_code(served: Result<(), ImError>) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use async_trait::async_trait;
-
     use self::config_file::SERVER;
     use super::*;
     use crate::platform::BuiltChannel;
-    use crate::{Destination, Inlet, MessageRef, Post, Replacement};
-
-    /// 只用其平台名字的通道。
-    struct Named(String);
-
-    #[async_trait]
-    impl ImChannel for Named {
-        fn platform(&self) -> &str {
-            &self.0
-        }
-
-        async fn run(&self, _inlet: Inlet) -> ImError {
-            std::future::pending().await
-        }
-
-        async fn send(&self, _to: &Destination, _message: &Post) -> Result<MessageRef, ImError> {
-            Err(ImError::Transport("nothing is sent".into()))
-        }
-
-        async fn update(&self, _posted: &MessageRef, _replacement: &Replacement) -> Result<(), ImError> {
-            Ok(())
-        }
-    }
+    use crate::test_support::Posting;
 
     /// 宿主登记的平台：它的通道用 `teams` 或其段的 `goesBy` 作名字，变量 `TEAMS_TOKEN`
     /// 存放它的凭据。
@@ -508,7 +484,10 @@ mod tests {
         fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel> {
             let name = input.section.get("goesBy").and_then(toml::Value::as_str);
             Ok(BuiltChannel {
-                channel: Arc::new(Named(name.unwrap_or("teams").into())),
+                channel: Arc::new(Posting {
+                    platform: name.unwrap_or("teams").into(),
+                    ..Posting::default()
+                }),
                 credentials: Credentials {
                     variables: vec!["TEAMS_TOKEN".into()],
                     values: Vec::new(),

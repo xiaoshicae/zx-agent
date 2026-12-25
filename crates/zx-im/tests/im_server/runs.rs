@@ -32,17 +32,17 @@ async fn the_run_limit_makes_other_threads_wait_their_turn() {
         },
         ..answering(vec![echo_call(), FauxStep::text("a done"), FauxStep::text("b done")])
     });
-    let working: Post = text(&h.replies.working);
+    let working = h.replies.working.clone();
     h.say("a", None, "task a").await;
     let status_a = h.posted(&thread("a"), working.clone()).await;
     // 线程 a 现在持有唯一的运行名额，在等审批。
     let (id, card) = h.card(&thread("a")).await;
     h.say("b", None, "task b").await;
-    h.posted(&thread("b"), text(&h.replies.queued)).await;
+    h.posted(&thread("b"), h.replies.queued.clone()).await;
     h.click("a", APPROVER, &id, Choice::AllowOnce).await;
-    h.closed(&card, id, Some(APPROVER), ApprovalResult::AllowOnce).await;
-    h.posted(&thread("a"), text("a done")).await;
-    h.updated(&status_a, text(&h.replies.answer_below)).await;
+    h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
+    h.posted(&thread("a"), "a done").await;
+    h.updated(&status_a, h.replies.answer_below.clone()).await;
     h.answered(&thread("b"), "b done").await;
     assert_eq!(h.requests()[2], ["user:U-asker: task b"]);
     h.stop().await.unwrap();
@@ -52,14 +52,14 @@ async fn the_run_limit_makes_other_threads_wait_their_turn() {
 async fn a_message_during_a_run_is_steered_into_it() {
     let mut h = start(answering(vec![echo_call(), FauxStep::text("final")]));
     h.say("m1", None, "run echo").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     let (id, card) = h.card(&thread("m1")).await;
     h.say("m2", Some("m1"), "also check the logs").await;
     h.acknowledged(&thread("m1"), "m2").await;
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
-    h.closed(&card, id, Some(APPROVER), ApprovalResult::AllowOnce).await;
-    h.posted(&thread("m1"), text("final")).await;
-    h.updated(&status, text(&h.replies.answer_below)).await;
+    h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
+    h.posted(&thread("m1"), "final").await;
+    h.updated(&status, h.replies.answer_below.clone()).await;
     assert_eq!(
         h.requests()[1],
         [
@@ -80,13 +80,13 @@ async fn an_answer_the_run_goes_on_from_is_posted_before_the_next_one() {
         ..answering(vec![FauxStep::text("first answer"), FauxStep::text("second answer")])
     });
     h.say("m1", None, "write it").await;
-    let first = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let first = h.posted(&thread("m1"), h.replies.working.clone()).await;
     gate.reached().await;
     // 在模型完成回答之后插入：运行会接着把这条也回答了。
     h.say("m2", Some("m1"), "and one more thing").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
-    h.updated(&first, text("first answer")).await;
+    h.updated(&first, "first answer").await;
     h.answered(&thread("m1"), "second answer").await;
     assert_eq!(
         h.requests()[1],
@@ -127,18 +127,17 @@ async fn input_left_by_a_run_waits_behind_a_conversation_that_queued_first() {
     });
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
-    h.posted(&direct(), text(&replies.working)).await;
+    h.posted(&direct(), &replies.working).await;
     // 运行在等审批，持有唯一的名额。
     h.card(&direct()).await;
     h.say("b1", None, "the other thread").await;
-    h.posted(&thread("b1"), text(&replies.queued)).await;
+    h.posted(&thread("b1"), &replies.queued).await;
     h.say_directly("d2", "more").await;
     h.acknowledged(&direct(), "d2").await;
     // 关闭会话会结束运行，把 "more" 留到重新打开的会话里回答。
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
-    let done: Replacement = text("a done");
-    while !matches!(h.next().await, Sent::Update { message, .. } if message == done) {}
+    while !matches!(h.next().await, Sent::Update { text, .. } if text == "a done") {}
 
     let requests = h.requests();
     assert!(
@@ -170,23 +169,23 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
     };
     // 机器人参与了这个线程，随后该线程的会话被释放。
     h.say_as(ASKER, "m2", "slow-thread", Addressee::Bot, "first").await;
-    let status = h.posted(&thread("slow-thread"), text(&replies.working)).await;
-    h.updated(&status, text("first")).await;
+    let status = h.posted(&thread("slow-thread"), &replies.working).await;
+    h.updated(&status, "first").await;
     while h.event().await != released {}
     gate.arm();
     // 私聊的运行持有唯一的名额。
     h.say_directly("d1", "run").await;
-    let running = h.posted(&direct(), text(&replies.working)).await;
+    let running = h.posted(&direct(), &replies.working).await;
 
     // 线程里的闲谈等名额，而不是立即设置会话，因此其间线程的 worker 仍能回应命令。
     h.say_as(OTHER, "m3", "slow-thread", Addressee::Nobody, "said meanwhile")
         .await;
     h.say_as(ASKER, "m4", "slow-thread", Addressee::Bot, "/cancel").await;
-    h.posted(&thread("slow-thread"), text(&replies.nothing_to_cancel)).await;
+    h.posted(&thread("slow-thread"), &replies.nothing_to_cancel).await;
 
     // 名额空出后，设置会话并记下说过的话。
     h.say_directly("d2", "/cancel").await;
-    h.updated(&running, text(&replies.cancelled)).await;
+    h.updated(&running, &replies.cancelled).await;
     gate.reached().await;
     gate.release.cancel();
     while h.event().await != released {}
@@ -209,9 +208,9 @@ async fn the_conversation_limit_refuses_new_workers_before_session_setup() {
         ..answering(vec![FauxStep::Hang])
     });
     h.say("m1", None, "run").await;
-    h.posted(&thread("m1"), text(&h.replies.working)).await;
+    h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.say_directly("d1", "another conversation").await;
-    h.posted(&direct(), text(&h.replies.overloaded)).await;
+    h.posted(&direct(), h.replies.overloaded.clone()).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 1);
     h.stop().await.unwrap();
 }
@@ -227,15 +226,15 @@ async fn a_waiting_conversation_bounds_its_messages_and_still_accepts_cancel() {
         ..answering(vec![FauxStep::Hang])
     });
     h.say("m1", None, "run").await;
-    h.posted(&thread("m1"), text(&h.replies.working)).await;
+    h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.say_directly("d1", "wait").await;
-    h.posted(&direct(), text(&h.replies.queued)).await;
+    h.posted(&direct(), h.replies.queued.clone()).await;
     h.say_directly("d2", "too much").await;
-    h.posted(&direct(), text(&h.replies.overloaded)).await;
+    h.posted(&direct(), h.replies.overloaded.clone()).await;
     h.say_directly("d3", "/cancel").await;
-    h.posted(&direct(), text(&h.replies.cancelled)).await;
+    h.posted(&direct(), h.replies.cancelled.clone()).await;
     h.say_directly("d4", "wait again").await;
-    h.posted(&direct(), text(&h.replies.queued)).await;
+    h.posted(&direct(), h.replies.queued.clone()).await;
     assert_eq!(
         h.sessions.opened.load(Ordering::SeqCst),
         1,
@@ -255,7 +254,7 @@ async fn talk_refused_for_capacity_gets_no_reply_and_a_request_does() {
         setup_gate: Some(gate.clone()),
         ..Setup::default()
     });
-    let overloaded: Post = text(&h.replies.overloaded);
+    let overloaded = h.replies.overloaded.clone();
     h.say_as(ASKER, "m1", "slow-thread", Addressee::Bot, "first").await;
     // 设置会话期间，第一条消息仍占着它的预算份额。
     gate.reached().await;
@@ -270,7 +269,7 @@ async fn talk_refused_for_capacity_gets_no_reply_and_a_request_does() {
     assert!(
         !sent
             .iter()
-            .any(|sent| matches!(sent, Sent::Post { message, .. } if *message == overloaded)),
+            .any(|sent| matches!(sent, Sent::Post { text, .. } if *text == overloaded)),
         "{sent:?}"
     );
     let refused = events
@@ -290,13 +289,13 @@ async fn steering_is_bounded_by_utf8_bytes_without_acknowledging_rejected_messag
         ..answering(vec![FauxStep::Hang])
     });
     h.say_directly("d1", "run").await;
-    let status = h.posted(&direct(), text(&h.replies.working)).await;
+    let status = h.posted(&direct(), h.replies.working.clone()).await;
     h.say_directly("d2", "中文").await;
     h.acknowledged(&direct(), "d2").await;
     h.say_directly("d3", "x").await;
-    h.posted(&direct(), text(&h.replies.overloaded)).await;
+    h.posted(&direct(), h.replies.overloaded.clone()).await;
     h.say_directly("d4", "/cancel").await;
-    h.updated(&status, text(&h.replies.cancelled)).await;
+    h.updated(&status, h.replies.cancelled.clone()).await;
     h.stop().await.unwrap();
 }
 
@@ -310,7 +309,7 @@ async fn an_oversized_message_is_refused_without_opening_a_session() {
         ..Setup::default()
     });
     h.say_directly("d1", "中文").await;
-    h.posted(&direct(), text(&h.replies.overloaded)).await;
+    h.posted(&direct(), h.replies.overloaded.clone()).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 0);
     h.stop().await.unwrap();
 }

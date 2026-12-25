@@ -42,7 +42,7 @@ use zx_core::{Agent, compaction};
 
 pub use self::access::Access;
 pub use self::peers::Peer;
-pub(crate) use self::peers::check as check_peers;
+pub(crate) use self::peers::{check as check_peers, mention};
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 use self::router::Router;
@@ -63,7 +63,7 @@ const DEFAULT_PENDING_BYTES: NonZeroUsize = NonZeroUsize::new(256 * 1024).expect
 const DEFAULT_IDLE: Duration = Duration::from_secs(30 * 60);
 /// 够一次请求加几轮修改；再多往往是在原地打转，该由人来决定。
 const DEFAULT_MAX_PEER_TURNS: NonZeroUsize = NonZeroUsize::new(6).expect("6 is not zero");
-/// 两条文本消息（每条 `platform::MAX_TEXT_CHARS`）：更长的回答作为文件读起来比一串消息更好。
+/// 两条文本消息（每条 `channel::MAX_TEXT_CHARS`）：更长的回答作为文件读起来比一串消息更好。
 const DEFAULT_LONG_ANSWER_CHARS: NonZeroUsize = NonZeroUsize::new(8000).expect("8000 is not zero");
 
 /// 一个对话，有自己的会话：一个私聊，或群里的一个线程。

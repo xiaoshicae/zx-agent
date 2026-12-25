@@ -131,14 +131,14 @@ impl SlackChannel {
     /// 替换已发出的消息。不带 `blocks` 时，Slack 删除消息的 block 并显示 `text`（chat.update：“If
     /// the `text` argument is provided and `blocks` are not provided, the `blocks` will be
     /// removed”）。
-    pub(super) async fn edit(&self, posted: &MessageRef, text: &str, blocks: Option<Value>) -> Result<(), CallError> {
+    pub(super) async fn edit(&self, posted: &MessageRef, text: &str, blocks: Option<Value>) -> Result<(), ImError> {
         let mut body = json!({"channel": posted.at.chat.0, "ts": posted.id.0, "text": text});
         if let Some(blocks) = blocks {
             body["blocks"] = blocks;
         }
         self.call("chat.update", &self.config.bot_token, &[], Some(&body))
-            .await
-            .map(drop)
+            .await?;
+        Ok(())
     }
 }
 

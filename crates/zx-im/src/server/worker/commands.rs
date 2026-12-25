@@ -95,7 +95,7 @@ impl Worker {
         let free = match &mut self.phase {
             Phase::Idle { open, .. } => {
                 if open.is_none() && self.out.shared.session_of(&self.out.key).is_none() {
-                    self.out.post(self.out.replies().nothing_to_compact.clone()).await;
+                    self.out.post(&self.out.replies().nothing_to_compact).await;
                     return;
                 }
                 let slot = Arc::clone(&self.out.shared.run_slots).try_acquire_owned();
@@ -105,7 +105,7 @@ impl Worker {
             Phase::Waiting { .. } | Phase::Running(_) => None,
         };
         let Some((open, slot)) = free else {
-            self.out.post(self.out.replies().busy.clone()).await;
+            self.out.post(&self.out.replies().busy).await;
             return;
         };
         let open = match self.opened(open, None).await {

@@ -311,7 +311,7 @@ impl Worker {
             open,
         };
         if !self.asked.is_empty() {
-            self.out.post(self.out.replies().queued.clone()).await;
+            self.out.post(&self.out.replies().queued).await;
         }
     }
 

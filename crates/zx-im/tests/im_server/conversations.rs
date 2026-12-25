@@ -47,13 +47,13 @@ async fn the_operator_hears_where_a_refused_message_came_from_and_who_wrote_it()
         thread: Some(ThreadId(root.into())),
     };
     h.say_in("C2", "m1", None, "hello").await;
-    h.posted(&refused("m1"), text(&h.replies.unauthorized)).await;
+    h.posted(&refused("m1"), h.replies.unauthorized.clone()).await;
     // 那里人与人之间的闲谈不会被拒绝，所以运维人员不会得知；路由按顺序接收消息，
     // 所以之后那条消息被拒绝，说明这条闲谈已被略过。
     let talk = group_message("C2", "m2", Some("m1"), "U-other", Addressee::Nobody, "lunch?");
     h.inject.send(talk).await.unwrap();
     h.say_in("C2", "m3", None, "again").await;
-    h.posted(&refused("m3"), text(&h.replies.unauthorized)).await;
+    h.posted(&refused("m3"), h.replies.unauthorized.clone()).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 0);
     assert!(h.requests().is_empty());
     let (_, events) = h.stop_and_take().await;
@@ -334,7 +334,7 @@ async fn a_session_started_by_new_does_not_read_what_was_said_in_the_thread() {
         ..answering(vec![FauxStep::text("one")])
     });
     h.say("m2", Some("t1"), "/new").await;
-    h.posted(&thread("t1"), text(&h.replies.new_session)).await;
+    h.posted(&thread("t1"), h.replies.new_session.clone()).await;
     // 释放之后，对话像打开它自己的其他会话一样打开这个会话。
     assert_eq!(h.event().await, ServerEvent::Released { key: key("t1") });
     h.say("m3", Some("t1"), "why?").await;
@@ -408,7 +408,7 @@ async fn talk_heard_before_a_thread_has_a_session_is_read_with_the_thread_at_the
     });
     // 一次不建会话的 @。
     h.say("m2", Some("t1"), "/cancel").await;
-    h.posted(&thread("t1"), text(&h.replies.nothing_to_cancel)).await;
+    h.posted(&thread("t1"), h.replies.nothing_to_cancel.clone()).await;
     h.say_as(OTHER, "m3", "t1", Addressee::Nobody, "any news?").await;
     h.say("m4", Some("t1"), "why?").await;
     h.answered(&thread("t1"), "one").await;

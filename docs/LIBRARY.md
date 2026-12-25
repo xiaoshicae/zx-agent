@@ -86,7 +86,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 | 要做的事 | 用什么 |
 |---|---|
-| 接入别的聊天平台 | 实现 `ImChannel` 与从 `im.toml` 的段建出它的 `PlatformFactory`，经 `Program::register_platform(名字, factory)` 登记：以这个名字为段名的段交给它，`platform()` 须等于这个名字。段的占位符用 `zx_app::config::expand_table` 展开，凭据经 `BuiltChannel::credentials` 报告。长文本第一条之外的部分发到 `MessageRef::thread`，已结束的审批卡片用 `CardLabels::outcome` 的文案。能与其他机器人往来的平台另实现 `talks_to_bots` 与 `mention` |
+| 接入别的聊天平台 | 实现 `ImChannel` 与从 `im.toml` 的段建出它的 `PlatformFactory`，经 `Program::register_platform(名字, factory)` 登记：以这个名字为段名的段交给它，`platform()` 须等于这个名字。段的占位符用 `zx_app::config::expand_table` 展开，凭据经 `BuiltChannel::credentials` 报告。每次调用只管一条消息：长文本由服务按 `split` 逐条发出（默认每条 4,000 个字符，平台算法不同时覆盖它），`update` 换不了时返回错误，要不要另发由服务决定。已结束的审批卡片用 `CardLabels::outcome` 的文案。能与其他机器人往来的平台另实现 `talks_to_bots` 与 `mention` |
 | 给 agent 加工具、钩子、策略、provider 或执行环境 | `Program::customize`：闭包拿到 `Application`，动词同上；按对话给工具时（`add_session_tools`），`SessionKey::of_labels` 由会话的标签得到对话 |
 | 不等人发消息就开始对话 | `Program::on_triggers` 给出的 `Triggers`：`start(Trigger { .. })` |
 | 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage_store`（`UsageStore`） |
@@ -105,4 +105,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.63 · 2026年12月
+LIBRARY.md · v0.65 · 2026年12月

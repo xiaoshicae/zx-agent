@@ -152,7 +152,7 @@ impl Outlet {
             Ok(opened) => {
                 // 此前持有的会话在这里关闭；它仍留在存储中。
                 drop(open);
-                self.post(self.replies().new_session.clone()).await;
+                self.post(&self.replies().new_session).await;
                 Some(opened)
             }
             Err(error) => {
