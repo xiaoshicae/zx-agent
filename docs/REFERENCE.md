@@ -135,7 +135,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 
 ### 容量与用量
 
-- 达到 `[limits]` 的上限时，消息不被接纳，记一条 `failed` 写明碰到的是哪一项；要机器人回答的消息另回复 `replies.overloaded`。一条消息从被接纳到处理完都计入它所在会话的数量与字节配额；`/cancel`、`/new`、`/compact` 与审批点击不占文本配额，但每个会话的收件箱另有上限：32 条，`maxPendingMessages` 更大时与它相同。除 `/new` 新建的以外，打开会话都要先取得 `maxRunning` 的名额。
+- 达到 `[limits]` 的上限时，消息不被接纳，记一条 `failed` 写明碰到的是哪一项；要机器人回答的消息另回复 `replies.overloaded`。一条消息从被接纳到处理完都计入它所在会话的数量与字节配额；只写着 `/cancel`、`/new` 或 `/compact` 的消息与审批点击不占配额，但每个会话的收件箱另有上限：32 条，`maxPendingMessages` 更大时与它相同。除 `/new` 新建的以外，打开会话都要先取得 `maxRunning` 的名额。
 - 每天的用量：`dailyTokens`、`dailyCost` 在 `[limits]` 中限整个服务，在 `[[chats]]` 中限一个聊天，按 UTC 的一天计。每次运行与 `/compact` 结束时按它报告的用量计入，失败的尝试与摘要请求都算。用完后，要开始新工作的提问与 `/compact` 只回复 `replies.dailyLimit`，触发只记 `failed`；插进进行中运行的消息照常处理，进行中的运行照常结束，所以一天的用量可能超出上限，要硬上限时给 agent 设单次预算。会话存在目录时只在内存中计数，重启后当天从零计；存在 Postgres 时记在库里，重启后接着计。
 
 ### 主动发起

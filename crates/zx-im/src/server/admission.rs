@@ -8,7 +8,6 @@ use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// 一个对话待处理消息的份额：条数，以及其 UTF-8 文本的字节数。
-#[derive(Clone)]
 pub(super) struct InputBudget {
     messages: Arc<Semaphore>,
     bytes: Arc<Semaphore>,
@@ -37,8 +36,6 @@ impl InputBudget {
 /// 不被接受的消息碰到的是哪个上限。
 #[derive(Clone, Copy)]
 pub(super) enum Limit {
-    /// 这条消息自己的文本就超过了 `max_pending_bytes`。
-    MessageBytes,
     /// 对话已有 `max_pending_messages` 条待处理消息，或 `max_pending_bytes`
     /// 以内已放不下这条消息的文本。
     Pending,
@@ -53,9 +50,8 @@ impl Limit {
     /// [`ServerConfig`](super::ServerConfig) 字段。
     pub(super) fn refusal(self) -> &'static str {
         match self {
-            Self::MessageBytes => "message not accepted: its text is longer than max_pending_bytes",
             Self::Pending => {
-                "message not accepted: the conversation has max_pending_messages messages, or max_pending_bytes bytes, pending"
+                "message not accepted: with it, more than max_pending_messages messages or max_pending_bytes bytes would be pending"
             }
             Self::Inbox => "message not accepted: the conversation's inbox is full",
             Self::Conversations => "message not accepted: max_conversations conversations are served",

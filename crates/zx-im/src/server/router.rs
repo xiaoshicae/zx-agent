@@ -24,8 +24,6 @@ const INBOUND_CAPACITY: usize = 64;
 const INBOX_CAPACITY: usize = 32;
 /// 对话的空闲通知，router 立即处理。
 const RETIRE_CAPACITY: usize = 16;
-/// 不占待处理输入份额的命令的最大长度：即使文本预算很小，命令也仍然可用，而长文本反正也不是命令。
-const MAX_CONTROL_BYTES: usize = 64;
 
 /// `platform` 上的 `message` 所属的对话：私聊，或群里的线程。直接发在群里的 @ 会在其下开一个线程；
 /// 群里直接发的其他消息不属于任何对话，为 `None`。
@@ -43,11 +41,6 @@ fn conversation(platform: String, message: &Received) -> Option<SessionKey> {
     })
 }
 
-/// `text` 是否为对话的命令之一，命令不占待处理输入的份额。
-fn is_control(text: &str) -> bool {
-    text.len() <= MAX_CONTROL_BYTES && Command::parse(text).is_some()
-}
-
 struct WorkerHandle {
     sender: mpsc::Sender<WorkerInput>,
     budget: InputBudget,
@@ -58,8 +51,9 @@ struct WorkerHandle {
 impl WorkerHandle {
     /// 把 `input` 交给 worker，并统计它接收的，因为退役握手需要每条输入都计数；不接受时是碰到的上限。
     fn forward(&mut self, mut input: WorkerInput) -> Result<(), Limit> {
+        // 份额占满时命令仍然可用，所以写着命令的都不占。
         if let WorkerInput::Message(incoming) = &mut input
-            && !is_control(&incoming.message.text)
+            && Command::parse(&incoming.message.text).is_none()
         {
             let permit = self.budget.try_reserve(incoming.message.text.len());
             incoming.permit = Some(permit.ok_or(Limit::Pending)?);
@@ -221,9 +215,6 @@ impl Router {
         if addressee != Addressee::Bot && !self.workers.contains_key(key) && self.shared.session_of(key).is_none() {
             return;
         }
-        if message.text.len() > self.shared.config.max_pending_bytes.get() && !is_control(&message.text) {
-            return self.over_capacity(key, addressee, Limit::MessageBytes);
-        }
         let incoming = Incoming {
             message,
             permit: None,
@@ -236,15 +227,19 @@ impl Router {
 
     /// 把 `input` 交给对话 `key` 的 worker，没有时启动一个；不接受时是碰到的上限。
     fn deliver(&mut self, key: &SessionKey, input: WorkerInput) -> Result<(), Limit> {
-        let worker = match self.workers.get_mut(key) {
-            Some(worker) if !worker.sender.is_closed() => worker,
-            _ if self.tasks.len() >= self.shared.config.max_conversations.get() => return Err(Limit::Conversations),
-            _ => {
-                let worker = self.start_worker(key);
-                self.workers.entry(key.clone()).insert_entry(worker).into_mut()
-            }
-        };
-        worker.forward(input)
+        if let Some(worker) = self.workers.get_mut(key)
+            && !worker.sender.is_closed()
+        {
+            return worker.forward(input);
+        }
+        if self.tasks.len() >= self.shared.config.max_conversations.get() {
+            return Err(Limit::Conversations);
+        }
+        let mut worker = self.start_worker(key);
+        // 第一条输入就不接受时不留下 worker：没有了收件箱它随即结束，不占对话的名额。
+        worker.forward(input)?;
+        self.workers.insert(key.clone(), worker);
+        Ok(())
     }
 
     fn start_worker(&mut self, key: &SessionKey) -> WorkerHandle {
@@ -255,9 +250,7 @@ impl Router {
         );
         let channel = Arc::clone(&self.channels[&key.platform]);
         let out = Outlet::new(key.clone(), channel, Arc::clone(&self.shared));
-        let task = self
-            .tasks
-            .spawn(worker::run(out, inbox, budget.clone(), self.retire_to.clone()));
+        let task = self.tasks.spawn(worker::run(out, inbox, self.retire_to.clone()));
         self.conversations.insert(task.id(), key.clone());
         WorkerHandle {
             sender,

@@ -313,3 +313,20 @@ async fn an_oversized_message_is_refused_without_opening_a_session() {
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 0);
     h.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn an_oversized_message_leaves_the_place_of_its_conversation_to_another() {
+    let mut h = start(Setup {
+        config: ServerConfig {
+            max_conversations: NonZeroUsize::MIN,
+            max_pending_bytes: NonZeroUsize::new(5).unwrap(),
+            ..Setup::default().config
+        },
+        ..answering(vec![FauxStep::text("hello")])
+    });
+    h.say("m1", None, "too long").await;
+    h.posted(&thread("m1"), h.replies.overloaded.clone()).await;
+    h.say_directly("d1", "hi").await;
+    h.answered(&direct(), "hello").await;
+    h.stop().await.unwrap();
+}

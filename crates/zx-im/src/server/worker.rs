@@ -46,7 +46,7 @@ use self::progress::RunUpdate;
 use self::render::{Ending, Finished, ending_of};
 use self::session::Opened;
 use self::turn::Turn;
-use super::admission::{InputBudget, InputPermit};
+use super::admission::InputPermit;
 use super::peers::Asker;
 use super::received::Receipt;
 use super::talk::Asked;
@@ -60,7 +60,7 @@ const UPDATE_CAPACITY: usize = 16;
 pub(super) struct Incoming {
     /// 机器人发的消息中，只有同伴 @ 了本机器人的才算发给它。
     pub(super) message: Received,
-    /// 命令不占份额，所以没有。
+    /// 写着命令的不占份额，所以没有。
     pub(super) permit: Option<InputPermit>,
     /// 它在 backlog 中的位置，处理完之前一直随消息保留。
     pub(super) receipt: Receipt,
@@ -90,17 +90,11 @@ pub(super) struct Retire {
 /// 停机后不再开始运行：没处理的消息随 worker 一起丢弃，因而留在 backlog 里等下次启动。
 /// 进行中的运行，连同正在发状态消息、即将开始的那次，经它的 token 取消，
 /// 其状态消息随即说明这一点（[`Replies::stopped`](super::Replies::stopped)）。
-pub(super) async fn run(
-    out: Outlet,
-    inbox: mpsc::Receiver<WorkerInput>,
-    budget: InputBudget,
-    retire_to: mpsc::Sender<Retire>,
-) {
+pub(super) async fn run(out: Outlet, inbox: mpsc::Receiver<WorkerInput>, retire_to: mpsc::Sender<Retire>) {
     let (updates, updated) = mpsc::channel(UPDATE_CAPACITY);
     let mut worker = Worker {
         out,
         inbox,
-        budget,
         left: CancellationToken::new(),
         received: 0,
         retire_to,
@@ -233,7 +227,6 @@ enum OpenFailure {
 struct Worker {
     out: Outlet,
     inbox: mpsc::Receiver<WorkerInput>,
-    budget: InputBudget,
     /// 收尾之后取消：此后随 worker 丢弃的消息没有处理（[`Receipt`]）。
     left: CancellationToken,
     /// 从收件箱取出的输入数，用于 [`Retire::received`]。
@@ -257,7 +250,7 @@ struct Worker {
 struct Heard {
     message: CustomMessage,
     /// 它占用的预算份额与回执，记下后一并释放。
-    hold: (InputPermit, Receipt),
+    hold: (Option<InputPermit>, Receipt),
 }
 
 impl Worker {
