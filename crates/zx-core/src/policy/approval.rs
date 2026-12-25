@@ -120,30 +120,19 @@ impl Waiting<'_> {
         &self.id
     }
 
-    /// 等待宿主的回答，最多 `timeout`，直到 `cancel` 被取消为止。超时的请求立即撤回；
-    /// 如果恰在此前有回答取走了它（[`ApprovalGate::resolve`] 报告为已取走），就以那个回答结束。
+    /// 等待宿主的回答，最多 `timeout`，直到 `cancel` 被取消为止。超时之后的回答没有人接收；
+    /// 恰在此前送到的仍然算数。
     pub(crate) async fn wait(&mut self, timeout: Duration, cancel: &CancellationToken) -> ApprovalEnd {
-        let end = tokio::select! {
+        tokio::select! {
             biased;
             () = cancel.cancelled() => ApprovalEnd::Cancelled,
-            decision = &mut self.answer => match decision {
-                Ok(decision) => ApprovalEnd::Decided(decision),
-                // 只有这个请求自己的撤回，会让发送端不作回答就被丢弃。
-                Err(_) => ApprovalEnd::Cancelled,
-            },
-            () = tokio::time::sleep(timeout) => ApprovalEnd::TimedOut(timeout),
-        };
-        if !matches!(end, ApprovalEnd::TimedOut(_)) {
-            return end;
-        }
-        let withdrawn = lock(&self.gate.state).waiting.remove(&self.id).is_some();
-        if withdrawn {
-            return end;
-        }
-        // 取走请求的回答在取走之后立即发送。
-        match (&mut self.answer).await {
-            Ok(decision) => ApprovalEnd::Decided(decision),
-            Err(_) => end,
+            // 只有这个请求自己的撤回，会让发送端不作回答就被丢弃。
+            decision = &mut self.answer => decision.map_or(ApprovalEnd::Cancelled, ApprovalEnd::Decided),
+            () = tokio::time::sleep(timeout) => {
+                // 从这里起 `send` 一律失败，`resolve` 随之返回 false。
+                self.answer.close();
+                self.answer.try_recv().map_or(ApprovalEnd::TimedOut(timeout), ApprovalEnd::Decided)
+            }
         }
     }
 }
@@ -186,7 +175,7 @@ mod tests {
         let end = request.wait(brief, &CancellationToken::new()).await;
 
         assert_eq!(end, ApprovalEnd::TimedOut(brief));
-        // 在超时时撤回，早于请求本身离开：宿主得知调用被拒绝了。
+        // 请求本身还在，但不再接收回答：宿主得知调用被拒绝了。
         assert!(!gate.resolve(request.id(), ApprovalDecision::AllowOnce));
     }
 
