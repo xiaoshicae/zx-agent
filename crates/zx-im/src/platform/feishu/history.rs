@@ -94,22 +94,16 @@ impl FeishuChannel {
     /// 机器人的 open_id（@ 它时用的标识），向机器人信息 API 问一次；这个 API 不需要权限，
     /// 只需要机器人能力。拿不到时为 `None`，并会报告：此时不把任何消息当作发给机器人的。
     async fn me(&self) -> Option<&str> {
-        if let Some(me) = self.me.get() {
-            return Some(me.as_str());
-        }
-        let path = "/open-apis/bot/v3/info";
-        let answer = match self.api(Method::GET, path, &[], None).await {
-            Ok(answer) => answer,
+        let ask = async || {
+            let path = "/open-apis/bot/v3/info";
+            let answer = self.api(Method::GET, path, &[], None).await?;
+            let id = answer["bot"]["open_id"].as_str().map(String::from);
+            id.ok_or_else(|| ImError::Transport(format!("feishu {path}: no open_id in the answer")))
+        };
+        match self.me.get_or_try_init(ask).await {
+            Ok(id) => Some(id),
             Err(error) => {
                 (self.config.on_error)(&error);
-                return None;
-            }
-        };
-        match answer["bot"]["open_id"].as_str() {
-            Some(id) => Some(self.me.get_or_init(|| id.to_string()).as_str()),
-            None => {
-                let missing = ImError::Transport(format!("feishu {path}: no open_id in the answer"));
-                (self.config.on_error)(&missing);
                 None
             }
         }

@@ -17,13 +17,14 @@ mod frame;
 mod history;
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use zx_ai::Proxy;
 use zx_core::events::ApprovalResult;
@@ -159,7 +160,7 @@ pub struct FeishuChannel {
     /// 到目前为止见过的私聊：在私聊里回复不开话题。
     direct: Mutex<HashSet<String>>,
     /// 机器人的 open_id，问过一次后保存：@ 它时用的就是这个标识。
-    me: OnceLock<String>,
+    me: OnceCell<String>,
 }
 
 impl FeishuChannel {
@@ -175,7 +176,7 @@ impl FeishuChannel {
             config,
             token: tokio::sync::Mutex::new(None),
             direct: Mutex::default(),
-            me: OnceLock::new(),
+            me: OnceCell::new(),
         })
     }
 
