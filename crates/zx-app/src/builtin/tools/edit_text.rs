@@ -71,16 +71,13 @@ fn which(index: usize, total: usize, single: &str) -> String {
     }
 }
 
-/// 不带编辑的 edit_file 调用所报的错误。
-pub(super) const NO_EDITS: &str = "edits must contain at least one replacement";
-
 /// 把 `edits` 应用到不含字节顺序标记的 `text`；以 `\r\n` 结尾的行按以 `\n` 结尾来匹配，
 /// 并保留原来的行尾。每个编辑都对照原始内容匹配，必须恰好匹配一次，且不能与其他编辑重叠（pi:
 /// `applyEditsToNormalizedContent`）。只要有一个编辑只能按宽松形式匹配，所有编辑都按宽松形式匹配；
 /// 这时替换涉及的行按宽松形式写出，其他每一行保留原始字节。错误会告诉模型如何修正调用。
 pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<String, String> {
     if edits.is_empty() {
-        return Err(NO_EDITS.into());
+        return Err("edits must contain at least one replacement".into());
     }
     // 按 `\n` 行尾匹配，与模型的写法一致；写回时用每行原有的行尾。
     let content = lf_endings(text);

@@ -37,6 +37,7 @@ async fn the_result_names_the_argument_that_is_wrong() {
         ),
         ("extra", "bash", json!({"command": "echo hi", "timeout": 5})),
         ("missing", "bash", json!({"timeoutSecs": 5})),
+        ("blank", "read_file", json!({"path": " @ "})),
     ])
     .await;
     let expected = [
@@ -46,6 +47,7 @@ async fn the_result_names_the_argument_that_is_wrong() {
         r#"the arguments of "edit_file" are invalid: edits/0/oldText: 1 is not of type "string""#,
         r#"the arguments of "bash" are invalid: Additional properties are not allowed ('timeout' was unexpected)"#,
         r#"the arguments of "bash" are invalid: "command" is a required property"#,
+        r#"the arguments of "read_file" are invalid: path is empty"#,
     ];
     assert_eq!(results, expected.map(|reason| format!("Not executed: {reason}")));
 }

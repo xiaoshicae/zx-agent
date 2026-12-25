@@ -1,5 +1,6 @@
 //! `grep` 工具：用 ripgrep 或系统的 grep 找出匹配模式的文件内容。
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -51,12 +52,12 @@ struct Args {
     #[serde(default)]
     context: usize,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<NonZeroUsize>,
 }
 
 impl Args {
-    /// 检查过的调用参数，以及调用最多显示的匹配数。
-    fn parse(args: &Value) -> Result<(Self, usize), String> {
+    /// 检查过的调用参数。
+    fn parse(args: &Value) -> Result<Self, String> {
         let args: Self = parse_args(args)?;
         if args.pattern.is_empty() {
             return Err("pattern is empty".into());
@@ -64,8 +65,7 @@ impl Args {
         if args.context > MAX_CONTEXT {
             return Err(format!("context must be at most {MAX_CONTEXT}"));
         }
-        let limit = limit_or(args.limit, DEFAULT_LIMIT)?;
-        Ok((args, limit))
+        Ok(args)
     }
 
     /// 模型给出的 glob（如果有），转成两个程序都接受的形式。匹配一切的等于没有给：ripgrep 的
@@ -165,7 +165,8 @@ impl Tool for GrepTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let (args, limit) = Args::parse(&args)?;
+        let args = Args::parse(&args)?;
+        let limit = limit_or(args.limit, DEFAULT_LIMIT);
         // 没有上下文时每一行都是匹配；有上下文时，匹配带着它的上下文，组与组之间有分隔符。
         let lines = if args.context == 0 {
             limit
@@ -197,7 +198,7 @@ mod tests {
 
     #[test]
     fn version_control_is_excluded_after_the_models_glob() {
-        let (args, _) = Args::parse(&json!({"pattern": "x", "glob": "*.rs"})).unwrap();
+        let args = Args::parse(&json!({"pattern": "x", "glob": "*.rs"})).unwrap();
         let script = args.script(10).unwrap();
         let model = script.find("--glob '*.rs'").unwrap();
         let excluded = script.find("--glob '!.git'").unwrap();
@@ -206,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_glob_that_starts_at_the_search_directory_reaches_ripgrep_without_the_dot() {
-        let (args, _) = Args::parse(&json!({"pattern": "x", "glob": "./src/*.rs"})).unwrap();
+        let args = Args::parse(&json!({"pattern": "x", "glob": "./src/*.rs"})).unwrap();
         let script = args.script(10).unwrap();
         assert!(script.contains("--glob 'src/*.rs'"), "{script}");
     }

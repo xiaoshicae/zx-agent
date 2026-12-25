@@ -12,6 +12,7 @@ mod find;
 mod grep;
 mod ls;
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use serde_json::json;
@@ -310,15 +311,8 @@ fn search_path(raw: Option<&str>) -> &str {
 }
 
 /// 调用要求的上限，最多为 [`MAX_LINES`]（反正一个结果也只能显示这么多）；没有要求时为 `default`。
-/// 拒绝零。
-fn limit_or(limit: Option<usize>, default: usize) -> Result<usize, String> {
-    match limit {
-        Some(0) => Err(format!(
-            "limit must be at least 1; omit it to use the default of {default}"
-        )),
-        Some(limit) => Ok(limit.min(MAX_LINES)),
-        None => Ok(default),
-    }
+fn limit_or(limit: Option<NonZeroUsize>, default: usize) -> usize {
+    limit.map_or(default, |limit| limit.get().min(MAX_LINES))
 }
 
 #[cfg(test)]
@@ -571,7 +565,7 @@ mod tests {
 
     #[test]
     fn limits_are_capped_at_what_a_result_can_show() {
-        assert_eq!(limit_or(Some(1_000_000), 10), Ok(MAX_LINES));
-        assert_eq!(limit_or(None, 10), Ok(10));
+        assert_eq!(limit_or(NonZeroUsize::new(1_000_000), 10), MAX_LINES);
+        assert_eq!(limit_or(None, 10), 10);
     }
 }
