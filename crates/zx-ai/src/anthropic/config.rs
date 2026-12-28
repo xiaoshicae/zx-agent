@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::http::request::KeyHeader;
 use crate::{HttpSettings, SystemUpdates};
 
 /// 设置的头部没有指定其他版本时请求所用的 API 版本：最新的版本，它相对上一版的改动不涉及本 provider
@@ -11,12 +12,6 @@ pub const DEFAULT_API_VERSION: &str = "2026-10-21";
 
 /// 指定 API 版本的头部。
 pub(crate) const VERSION_HEADER: &str = "anthropic-version";
-
-/// Anthropic API 接收 API key 的头部。
-pub(crate) const X_API_KEY_HEADER: &str = "x-api-key";
-
-/// 以 bearer token 形式携带 API key 的头部。
-const AUTHORIZATION_HEADER: &str = "authorization";
 
 /// 由 provider 自己设置的请求体字段，[`BodyOptions::extra_fields`] 不能替换它们。
 const RESERVED_FIELDS: [&str; 6] = ["model", "messages", "system", "tools", "max_tokens", "stream"];
@@ -57,14 +52,6 @@ impl AnthropicConfig {
     pub(crate) fn check(&self) -> anyhow::Result<()> {
         self.http.check(self.api_key_header.name())?;
         self.body.check()
-    }
-
-    /// 头部是否指定了 API 版本以代替默认版本。
-    pub(crate) fn names_version(&self) -> bool {
-        self.http
-            .headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case(VERSION_HEADER))
     }
 }
 
@@ -132,9 +119,17 @@ pub enum ApiKeyHeader {
 impl ApiKeyHeader {
     /// 头部的名字。
     pub fn name(self) -> &'static str {
+        self.key_header().name
+    }
+
+    /// 发送时怎样写这个头部。
+    pub(crate) fn key_header(self) -> KeyHeader {
         match self {
-            Self::XApiKey => X_API_KEY_HEADER,
-            Self::Authorization => AUTHORIZATION_HEADER,
+            Self::XApiKey => KeyHeader {
+                name: "x-api-key",
+                prefix: "",
+            },
+            Self::Authorization => KeyHeader::BEARER,
         }
     }
 }
@@ -195,13 +190,5 @@ mod tests {
             ..AnthropicConfig::default()
         };
         assert!(config.check().unwrap_err().to_string().contains("\"max_tokens\""));
-    }
-
-    #[test]
-    fn a_header_names_the_api_version() {
-        let mut config = AnthropicConfig::default();
-        config.http.headers = vec![("Anthropic-Version".into(), "2023-06-01".into())];
-        assert!(config.names_version());
-        assert!(!AnthropicConfig::default().names_version());
     }
 }

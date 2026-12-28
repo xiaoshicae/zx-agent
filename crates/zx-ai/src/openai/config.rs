@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::http::request::KeyHeader;
 use crate::{HttpSettings, SystemUpdates};
 
 /// 由 provider 自己设置的请求体字段，[`BodyOptions::extra_fields`] 不能替换它们。输出 token
@@ -38,7 +39,7 @@ impl Default for OpenAiConfig {
 impl OpenAiConfig {
     /// 检查设置：连接的设置（[`HttpSettings`]），以及 provider 自己设置的额外字段。
     pub(crate) fn check(&self) -> anyhow::Result<()> {
-        self.http.check("Authorization")?;
+        self.http.check(KeyHeader::BEARER.name)?;
         self.body.check()
     }
 }

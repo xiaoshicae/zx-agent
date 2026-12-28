@@ -110,7 +110,7 @@ impl JsonlFile {
         file.read_to_end(&mut content).with_context(|| cannot_read(path))?;
         let loaded = parse(&content, path)?;
         let repair = match loaded.incomplete_tail_bytes {
-            0 if !content.is_empty() && !content.ends_with(b"\n") => Repair::Terminate,
+            0 if !content.ends_with(b"\n") => Repair::Terminate,
             0 => Repair::Nothing,
             tail => Repair::Truncate(u64::try_from(content.len() - tail)?),
         };
@@ -192,21 +192,16 @@ pub(super) fn read_header(path: &Path) -> Result<TranscriptHeader> {
 fn parse(content: &[u8], path: &Path) -> Result<LoadedTranscript> {
     // 最后一次写入不完整时可能结束在一个 UTF-8 字符中间，所以逐条检查记录，而不是在 UTF-8
     // 解码时拒绝整个文件。
-    let mut lines = Vec::new();
-    let mut offset = 0;
-    for raw in content.split_inclusive(|&byte| byte == b'\n') {
-        if !is_blank(raw) {
-            lines.push((offset, raw));
-        }
-        offset += raw.len();
-    }
-    let header = header_in(lines.first().map(|&(_, first)| first), path)?;
-
+    let mut lines = content
+        .split_inclusive(|&byte| byte == b'\n')
+        .filter(|line| !is_blank(line));
+    let header = header_in(lines.next(), path)?;
     let mut records = Vec::new();
-    let mut incomplete = None;
-    for (position, &(line_offset, raw)) in lines.iter().enumerate().skip(1) {
-        if position + 1 == lines.len() && incomplete_tail(raw) {
-            incomplete = Some(line_offset);
+    let mut incomplete_tail_bytes = 0;
+    for (position, raw) in (1usize..).zip(lines) {
+        // 只有文件的最后一行可能缺少换行符。
+        if incomplete_tail(raw) {
+            incomplete_tail_bytes = raw.len();
             break;
         }
         let record = std::str::from_utf8(raw).with_context(|| format!("{}: record {position}", path.display()))?;
@@ -215,7 +210,7 @@ fn parse(content: &[u8], path: &Path) -> Result<LoadedTranscript> {
     Ok(LoadedTranscript {
         header,
         records,
-        incomplete_tail_bytes: incomplete.map_or(0, |start| content.len() - start),
+        incomplete_tail_bytes,
     })
 }
 

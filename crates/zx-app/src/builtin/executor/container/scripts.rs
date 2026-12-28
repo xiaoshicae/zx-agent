@@ -14,8 +14,8 @@ pub(super) const PROBE_READ_ONLY_WORKSPACE: i32 = 98;
 pub(super) const PROBE_READ_ONLY: &str = "ro";
 
 /// 检查命令以非 root 用户运行、镜像具备必需的程序、
-/// 该用户能读取工作区并在工作区以可写方式挂载时能写入；打印平台信息。参数：运行命令所用的 shell、
-/// 工作区，以及 `rw` 或 `ro`。
+/// 该用户能读取工作区并在工作区以可写方式挂载时能写入；打印一行系统说明，系统名只取自 os-release。
+/// 参数：运行命令所用的 shell、工作区，以及 `rw` 或 `ro`。
 pub(super) const PROBE: &str = r#"shell=$1 workspace=$2 access=$3
 uid=
 while read -r key value rest; do
@@ -29,10 +29,8 @@ done
 [ -z "$missing" ] || { echo "the image lacks:$missing" >&2; exit 91; }
 { [ -r "$workspace" ] && [ -x "$workspace" ]; } || exit 93
 [ "$access" = ro ] || [ -w "$workspace" ] || exit 98
-echo "arch=$(uname -m)"
-echo "kernel=$(uname -r)"
-echo "--- os-release"
-cat /etc/os-release 2>/dev/null
+name=$(unset PRETTY_NAME; . /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")
+echo "${name:-Linux}, Linux kernel $(uname -r) ($(uname -m))"
 exit 0"#;
 
 /// 变成那个 shell。参数：shell 与命令。
@@ -135,6 +133,47 @@ mod tests {
             PROBE.contains(&format!("[ \"$access\" = {PROBE_READ_ONLY} ]")),
             "{PROBE}"
         );
+    }
+
+    /// 用本机的 `sh` 运行探测，它读的两个系统文件换成测试写的。
+    #[cfg(unix)]
+    mod probe {
+        use std::process::Command;
+
+        use super::super::PROBE;
+
+        /// 镜像的 os-release 内容为 `os_release`（`None` 是没有这个文件）时，探测打印的系统名。
+        /// 镜像自己的环境变量里也有一个 `PRETTY_NAME`。
+        fn system_name(os_release: Option<&str>) -> String {
+            let dir = tempfile::tempdir().unwrap();
+            let status = dir.path().join("status");
+            std::fs::write(&status, "Name:\tsh\nUid:\t1000\t1000\t1000\t1000\n").unwrap();
+            let release = dir.path().join("os-release");
+            if let Some(text) = os_release {
+                std::fs::write(&release, text).unwrap();
+            }
+            let script = PROBE
+                .replace("/proc/self/status", status.to_str().unwrap())
+                .replace("/etc/os-release", release.to_str().unwrap());
+            let output = Command::new("sh")
+                .args(["-c", &script, "zx-agent-probe", "sh"])
+                .arg(dir.path())
+                .arg("rw")
+                .env("PRETTY_NAME", "from the environment")
+                .output()
+                .unwrap();
+            let printed = String::from_utf8(output.stdout).unwrap();
+            let (name, _) = printed.split_once(", Linux kernel ").unwrap();
+            name.to_string()
+        }
+
+        #[test]
+        fn a_system_has_the_name_its_os_release_gives_it() {
+            let debian = "ID=debian\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n";
+            assert_eq!(system_name(Some(debian)), "Debian GNU/Linux 12 (bookworm)");
+            assert_eq!(system_name(Some("ID=unnamed\n")), "Linux");
+            assert_eq!(system_name(None), "Linux");
+        }
     }
 
     /// 用本机的 `sh` 运行写脚本，与容器里的运行方式相同：它做的事都是普通的 POSIX。

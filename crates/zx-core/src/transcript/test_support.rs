@@ -1,5 +1,5 @@
 //! 会话记录各模块的单元测试共用的东西：一个头部、消息、会话记录投影出的文本、
-//! 一次摘要的计划与摘要、记录去向由测试决定的存储，以及总是失败的 sink。
+//! 一次摘要的开始记录与摘要、记录去向由测试决定的存储，以及总是失败的 sink。
 //! crate 中其余的测试经 `crate::transcript::...` 使用 [`FailingSink`] 与 [`TestStore`]。
 
 use std::io::Write;
@@ -10,8 +10,8 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 
 use super::{
-    CompactionPlan, CompactionSummary, LoadedTranscript, SummarizedBy, SummaryFact, Transcript, TranscriptHeader,
-    TranscriptList, TranscriptQuery, TranscriptStore,
+    CompactionStartedEntry, CompactionSummary, LoadedTranscript, SummarizedBy, SummaryFact, Transcript,
+    TranscriptHeader, TranscriptList, TranscriptQuery, TranscriptStore,
 };
 use crate::ai::{AssistantMessage, ContentBlock, Message, StopReason, UserMessage};
 use crate::sync::lock;
@@ -185,15 +185,15 @@ pub(super) fn summary(id: &str) -> CompactionSummary {
     }
 }
 
-/// 由模型来做的 `transcript` 的一次摘要，从 `first_kept` 起保留，读取它之前的每条记录。
-pub(super) fn plan(transcript: &Transcript, first_kept: &str) -> CompactionPlan {
+/// 由模型来做的 `transcript` 的一次摘要的开始记录：从 `first_kept` 起保留，读取它之前的每条记录。
+pub(super) fn start(transcript: &Transcript, first_kept: &str) -> CompactionStartedEntry {
     let source_entry_ids = transcript
         .raw_projection()
         .into_iter()
         .take_while(|item| item.entry_id != first_kept)
         .map(|item| item.entry_id)
         .collect();
-    CompactionPlan {
+    CompactionStartedEntry {
         first_kept_entry_id: first_kept.into(),
         kept_input_entry_id: None,
         source_entry_ids,

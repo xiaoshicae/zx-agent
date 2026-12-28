@@ -60,7 +60,7 @@ input = ["text", "image"]                                  # 这个模型能看�
 | `provider.fillMissingReasoning` | 仅 `openai`。`true` 时，只要此前有一个回答带 `reasoning_content`，其余回答发送时补一个空的，用于拒绝“只有部分回答带推理”的思考模式服务 |
 | `provider.promptCacheKey` | 仅 `openai`。`true` 时把会话 ID 作为 `prompt_cache_key` 发送；拒绝未知字段的服务不能打开 |
 | `provider.extraFields` | 加到每个请求体中的字段，TOML 的值按 JSON 发送；不能写的字段见表后 |
-| `provider.headers` | 每个请求都发送的请求头，如网关的路由头；不能是携带 API key 的头（`openai` 的 `Authorization`，`anthropic` 由 `apiKeyHeader` 定） |
+| `provider.headers` | 每个请求都发送的请求头，如网关的路由头；不能是携带 API key 的头（`openai` 的 `Authorization`，`anthropic` 由 `apiKeyHeader` 定）；`Content-Type` 总是 `application/json`，写了不生效 |
 | `provider.idleTimeoutSecs` | 等待响应头或下一段流的最长时间，秒，至少 1，默认 120 |
 | `provider.maxRetries` | 临时性错误的重试次数，默认 3 |
 | `execution` | 命令在哪里执行：`local`（默认，本机）、`container`（见下文“容器执行”），或宿主经 `register_executor` 注册的名字；没有注册的名字以 2 报错 |
@@ -100,7 +100,7 @@ api = "anthropic"                  # API key 默认取 ANTHROPIC_API_KEY
 # baseUrl = "https://llm-gateway.example.com/anthropic"
 ```
 
-- 请求带 `anthropic-version: 2026-10-21`，`headers` 中的同名头替换它，其他请求头原样发送。不设 `maxTokens` 时每次请求的输出上限为 64000 token（这个 API 要求给出上限）。
+- 请求带 `anthropic-version: 2026-10-21`，`headers` 中的同名头替换它。不设 `maxTokens` 时每次请求的输出上限为 64000 token（这个 API 要求给出上限）。
 - `reasoning` 写成自适应思考（`thinking.type = "adaptive"`、`display = "summarized"`）加 `output_config.effort`，`minimal` 与 `low` 都写成 `low`；`off` 写成 `thinking.type = "disabled"`，不接受它的模型（如 Claude Opus 5.5）返回 400，这时去掉 `reasoning`。不设 `reasoning` 时请求不带思考设置；只接受 `budget_tokens` 的旧模型把 `thinking` 写进 `extraFields`。
 - 思考块连同签名记入会话，只回传给产生它的 provider 名与模型。系统提示词、工具定义与对话末尾标为缓存断点（`cache_control`）。
 - 思考块的签名绑定产生它时的对话开头；之后的请求开头不同时（如 `collapse` 下系统提示词变了），服务按 `thinking.block_binding.prefix_mismatch_behavior` 处理：`"error"` 以 400 拒绝，`"drop_block"` 丢掉这些思考块后照常回答，不设时由模型与账号决定。服务报告的改动（`input_transformations`）记入回答的 `inputTransformations`；provider 不改写请求。要让服务丢掉这些思考块，带上请求头并设这个字段（不设 `reasoning` 时 `thinking` 还要写 `type`）：
@@ -434,4 +434,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.69 · 2026年12月
+CONFIGURATION.md · v0.70 · 2026年12月

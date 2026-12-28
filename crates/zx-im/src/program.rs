@@ -201,7 +201,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 ..server_config(&file.limits, file.replies, access.clone())
             };
             let service = Service {
-                server: Server::new(config, agent.agent().clone(), Arc::new(Log))?,
+                server: Server::new(config, agent.agent.clone(), Arc::new(Log))?,
                 channels,
                 schedules,
                 trigger_sources,
@@ -286,7 +286,7 @@ async fn conversations_agents(
     chats: Vec<OwnChat>,
 ) -> Result<(ConfiguredAgent, Vec<ChatConfig>)> {
     let server = conversations_agent(app, place, SERVER_AGENT.name()).await?;
-    let mut built = HashMap::from([(SERVER_AGENT.name().to_string(), server.agent().clone())]);
+    let mut built = HashMap::from([(SERVER_AGENT.name().to_string(), server.agent.clone())]);
     let mut configs = Vec::with_capacity(chats.len());
     for OwnChat {
         platform,
@@ -324,7 +324,7 @@ async fn named_agent(
     if let Some(agent) = built.get(&name) {
         return Ok(agent.clone());
     }
-    let agent = conversations_agent(app, place, &name).await?.agent().clone();
+    let agent = conversations_agent(app, place, &name).await?.agent;
     built.insert(name, agent.clone());
     Ok(agent)
 }

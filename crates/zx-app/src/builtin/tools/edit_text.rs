@@ -1,12 +1,6 @@
-//! `edit_file` 的确切文本替换（带宽松的回退），以及改动的统一格式补丁（pi:
-//! coding-agent/src/core/tools/edit-diff.ts）。
+//! `edit_file` 的确切文本替换，带宽松的回退（pi: coding-agent/src/core/tools/edit-diff.ts）。
 
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
-use zx_core::tools::MAX_DETAILS_BYTES;
-use zx_util::text::prefix_noted;
-
-use super::PATCH_DETAIL;
 
 /// 模型要求的一处替换。
 #[derive(Debug, Deserialize)]
@@ -19,17 +13,6 @@ pub(super) struct Edit {
 /// 字节顺序标记，模型从来不写它：匹配时先把它放在一边。
 const BOM: char = '\u{feff}';
 
-/// 补丁中每处改动前后的上下文行数，与 `diff -u` 的输出一致。
-const CONTEXT_LINES: usize = 3;
-
-/// 补丁搜索最多寻找的行插入与删除次数。超过这个数，改动区域整块显示为删除再添加：
-/// 搜索花费的时间与内存随这个数的平方增长。
-const MAX_DIFF_EDITS: usize = 500;
-
-/// 结果详情中补丁的最大字节数：超过循环上限的详情会被整个丢弃，所以长补丁要截短，
-/// 给其他字段留出空间。
-const MAX_PATCH_BYTES: usize = MAX_DETAILS_BYTES - 4 * 1024;
-
 /// 去掉开头字节顺序标记的 `text`，以及那个标记（如果有）。
 pub(super) fn split_bom(text: &str) -> (&str, &str) {
     match text.strip_prefix(BOM) {
@@ -40,7 +23,7 @@ pub(super) fn split_bom(text: &str) -> (&str, &str) {
 
 /// 把每个 `\r\n` 换成 `\n` 后的 `text`。单独的 `\r` 不是行尾，保持不变，这样结果的各行与 `text`
 /// 的各行一一对应。
-fn lf_endings(text: &str) -> String {
+pub(super) fn lf_endings(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
@@ -88,16 +71,13 @@ fn which(index: usize, total: usize, single: &str) -> String {
     }
 }
 
-/// 不带编辑的 edit_file 调用所报的错误。
-pub(super) const NO_EDITS: &str = "edits must contain at least one replacement";
-
 /// 把 `edits` 应用到不含字节顺序标记的 `text`；以 `\r\n` 结尾的行按以 `\n` 结尾来匹配，
 /// 并保留原来的行尾。每个编辑都对照原始内容匹配，必须恰好匹配一次，且不能与其他编辑重叠（pi:
 /// `applyEditsToNormalizedContent`）。只要有一个编辑只能按宽松形式匹配，所有编辑都按宽松形式匹配；
 /// 这时替换涉及的行按宽松形式写出，其他每一行保留原始字节。错误会告诉模型如何修正调用。
 pub(super) fn apply_edits(text: &str, edits: &[Edit], path: &str) -> Result<String, String> {
     if edits.is_empty() {
-        return Err(NO_EDITS.into());
+        return Err("edits must contain at least one replacement".into());
     }
     // 按 `\n` 行尾匹配，与模型的写法一致；写回时用每行原有的行尾。
     let content = lf_endings(text);
@@ -211,259 +191,46 @@ fn check_overlaps(replacements: &[Replacement<'_>], path: &str) -> Result<(), St
 /// 其他每一行保留原始字节，包括行尾。`base` 是行尾换成 `\n` 的 `original`，或者它的宽松形式，
 /// 两者的行相同（pi: `applyReplacementsPreservingUnchangedLines`）。
 fn replace_touched_lines(original: &str, base: &str, replacements: &[Replacement<'_>]) -> String {
-    let original_lines: Vec<&str> = original.split_inclusive('\n').collect();
-    let mut spans = Vec::new();
-    let mut offset = 0;
-    for line in base.split_inclusive('\n') {
-        spans.push((offset, offset + line.len()));
-        offset += line.len();
-    }
-    // 由完整的 base 行组成的组，每组带着落在其中的替换。
-    let mut groups: Vec<(usize, usize, Vec<&Replacement<'_>>)> = Vec::new();
-    for replacement in replacements {
-        let end = replacement.start + replacement.len;
-        let first = spans
-            .iter()
-            .position(|&(start, stop)| replacement.start >= start && replacement.start < stop)
-            .expect("a match is not empty, so it starts before the end of the text, in a line");
-        let last = first
-            + 1
-            + spans[first..]
-                .iter()
-                .position(|&(_, stop)| stop >= end)
-                .expect("a match ends at the end of the text at the latest, which ends a line");
-        match groups.last_mut() {
-            Some(group) if first < group.1 => {
-                group.1 = group.1.max(last);
-                group.2.push(replacement);
-            }
-            _ => groups.push((first, last, vec![replacement])),
-        }
-    }
+    // 宽松形式可能丢掉只有空白的最后一行，用空行补上。
+    let base_lines = base.split_inclusive('\n').chain(std::iter::repeat(""));
+    let mut lines = original.split_inclusive('\n').zip(base_lines);
+    let mut pending = replacements.iter().peekable();
     let mut result = String::with_capacity(original.len());
-    let mut next_line = 0;
-    // 一组从上一组结束的那一行或其后开始。
-    for (first, last, group) in groups {
-        for line in &original_lines[next_line..first] {
-            result.push_str(line);
+    // 已经走过的 base 行在哪里结束。
+    let mut end = 0;
+    while let Some((kept, line)) = lines.next() {
+        let mut cursor = end;
+        end += line.len();
+        if pending.peek().is_none_or(|next| next.start >= end) {
+            result.push_str(kept);
+            continue;
         }
-        let (group_start, group_end) = (spans[first].0, spans[last - 1].1);
         let mut rewritten = String::new();
-        let mut cursor = group_start;
-        for replacement in group {
-            rewritten.push_str(&base[cursor..replacement.start]);
-            rewritten.push_str(replacement.new_text);
-            cursor = replacement.start + replacement.len;
+        while let Some(next) = pending.next_if(|next| next.start < end) {
+            rewritten.push_str(&base[cursor..next.start]);
+            rewritten.push_str(next.new_text);
+            cursor = next.start + next.len;
+            // 替换跨过的行与它开始的那一行一起改写。
+            while end < cursor
+                && let Some((_, line)) = lines.next()
+            {
+                end += line.len();
+            }
         }
-        rewritten.push_str(&base[cursor..group_end]);
+        rewritten.push_str(&base[cursor..end]);
         // 改写后的行按其中第一行原来的行尾结束；若那一行是文件的最后一行且没有行尾，
         // 则按它前一行的行尾。
-        let ended = if original_lines[first].ends_with('\n') || first == 0 {
-            original_lines[first]
+        let ended = if kept.ends_with('\n') {
+            kept
         } else {
-            original_lines[first - 1]
+            &original[..original.len() - kept.len()]
         };
         if ended.ends_with("\r\n") {
             rewritten = rewritten.replace('\n', "\r\n");
         }
         result.push_str(&rewritten);
-        next_line = last;
-    }
-    for line in original_lines.iter().skip(next_line) {
-        result.push_str(line);
     }
     result
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
-    Equal,
-    Delete,
-    Insert,
-}
-
-/// 从 `old` 到 `new` 的逐行编辑脚本，带有每个操作所涉及的行。
-fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(Op, &'a str)> {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let suffix = old[prefix..]
-        .iter()
-        .rev()
-        .zip(new[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let (a, b) = (&old[prefix..old.len() - suffix], &new[prefix..new.len() - suffix]);
-    let middle = myers(a, b).unwrap_or_else(|| {
-        a.iter()
-            .map(|line| (Op::Delete, *line))
-            .chain(b.iter().map(|line| (Op::Insert, *line)))
-            .collect()
-    });
-    old[..prefix]
-        .iter()
-        .map(|line| (Op::Equal, *line))
-        .chain(middle)
-        .chain(old[old.len() - suffix..].iter().map(|line| (Op::Equal, *line)))
-        .collect()
-}
-
-/// `n` 作为有符号索引。切片最多有 `isize::MAX` 个元素，
-/// 所以输入的长度以及指向它们的每个索引都放得下。
-fn signed(n: usize) -> isize {
-    isize::try_from(n).expect("a slice length fits in isize")
-}
-
-/// `n` 作为索引；对角线的范围保证它不小于零。
-fn unsigned(n: isize) -> usize {
-    usize::try_from(n).expect("the diagonal bounds keep indices at or above zero")
-}
-
-/// 用 Myers 的贪心算法求出的最短编辑脚本；需要的插入与删除超过 [`MAX_DIFF_EDITS`] 次时为 `None`。
-fn myers<'a>(a: &[&'a str], b: &[&'a str]) -> Option<Vec<(Op, &'a str)>> {
-    let (n, m) = (a.len(), b.len());
-    let limit = MAX_DIFF_EDITS.min(n + m);
-    // 对角线 k = x - y 落在 [-limit - 1, limit + 1] 之间；从零开始给它编号。
-    let offset = limit + 1;
-    let index = |k: isize| -> usize {
-        // k 从不小于 -(limit + 1)，所以和永远不为负。
-        unsigned(k + signed(offset))
-    };
-    let mut v = vec![0usize; 2 * limit + 3];
-    let mut trace = Vec::new();
-    for d in 0..=limit {
-        trace.push(v.clone());
-        let d = signed(d);
-        let mut k = -d;
-        while k <= d {
-            let mut x = if k == -d || (k != d && v[index(k - 1)] < v[index(k + 1)]) {
-                v[index(k + 1)]
-            } else {
-                v[index(k - 1)] + 1
-            };
-            // 在对角线 k 上 y = x - k，上面的范围保证它在 0..=m 之内。
-            let mut y = unsigned(signed(x) - k);
-            while x < n && y < m && a[x] == b[y] {
-                x += 1;
-                y += 1;
-            }
-            v[index(k)] = x;
-            if x >= n && y >= m {
-                return Some(backtrack(a, b, &trace, index));
-            }
-            k += 2;
-        }
-    }
-    None
-}
-
-/// 从终点沿 `trace` 回溯到起点，收集各个操作。
-fn backtrack<'a>(
-    a: &[&'a str],
-    b: &[&'a str],
-    trace: &[Vec<usize>],
-    index: impl Fn(isize) -> usize,
-) -> Vec<(Op, &'a str)> {
-    let (mut x, mut y) = (a.len(), b.len());
-    let mut ops = Vec::new();
-    for (d, v) in trace.iter().enumerate().rev() {
-        let d = signed(d);
-        let k = signed(x) - signed(y);
-        let previous_k = if k == -d || (k != d && v[index(k - 1)] < v[index(k + 1)]) {
-            k + 1
-        } else {
-            k - 1
-        };
-        let previous_x = v[index(previous_k)];
-        let previous_y = signed(previous_x) - previous_k;
-        while x > previous_x && signed(y) > previous_y {
-            ops.push((Op::Equal, a[x - 1]));
-            x -= 1;
-            y -= 1;
-        }
-        if d > 0 {
-            if x == previous_x {
-                ops.push((Op::Insert, b[y - 1]));
-            } else {
-                ops.push((Op::Delete, a[x - 1]));
-            }
-        }
-        x = previous_x;
-        y = unsigned(previous_y.max(0));
-    }
-    ops.reverse();
-    ops
-}
-
-/// 把文件 `path` 从 `old` 到 `new` 的改动加进结果的 `details`：补丁中的行按模型读到的样子（`\n`
-/// 行尾），且不超过 [`MAX_PATCH_BYTES`]，并把第一个改动的行记为 `firstChangedLine`。
-/// 没有改动时什么也不加。
-pub(super) fn add_patch(details: &mut Map<String, Value>, path: &str, old: &str, new: &str) {
-    if let Some((patch, first_changed_line)) = unified_patch(path, &lf_endings(old), &lf_endings(new)) {
-        details.insert(PATCH_DETAIL.into(), json!(bounded_patch(&patch)));
-        details.insert("firstChangedLine".into(), json!(first_changed_line));
-    }
-}
-
-/// 不超过 [`MAX_PATCH_BYTES`] 的 `patch`，截短时附上说明。
-fn bounded_patch(patch: &str) -> String {
-    prefix_noted(patch, MAX_PATCH_BYTES, |kept, total| {
-        format!("\n[patch truncated at {kept} of {total} bytes]\n")
-    })
-}
-
-/// 从 `old` 到 `new`、带 [`CONTEXT_LINES`] 行上下文、以 `path` 为标题的统一格式补丁，以及 `new`
-/// 中第一个改动的行（从 1 开始）。没有改动时为 `None`。
-fn unified_patch(path: &str, old: &str, new: &str) -> Option<(String, usize)> {
-    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
-    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
-    let ops = line_diff(&old_lines, &new_lines);
-    let changes: Vec<usize> = (0..ops.len()).filter(|&i| ops[i].0 != Op::Equal).collect();
-    let (&first_change, _) = changes.split_first()?;
-    // 每个操作之前两侧各自的行数。
-    let mut positions = Vec::with_capacity(ops.len() + 1);
-    let (mut old_line, mut new_line) = (0, 0);
-    for (op, _) in &ops {
-        positions.push((old_line, new_line));
-        match op {
-            Op::Equal => {
-                old_line += 1;
-                new_line += 1;
-            }
-            Op::Delete => old_line += 1,
-            Op::Insert => new_line += 1,
-        }
-    }
-    positions.push((old_line, new_line));
-
-    let mut patch = format!("--- {path}\n+++ {path}\n");
-    let mut cluster_start = 0;
-    for i in 0..changes.len() {
-        let last = i + 1 == changes.len();
-        if !last && changes[i + 1] - changes[i] <= 2 * CONTEXT_LINES + 1 {
-            continue;
-        }
-        let start = changes[cluster_start].saturating_sub(CONTEXT_LINES);
-        let end = (changes[i] + CONTEXT_LINES + 1).min(ops.len());
-        let hunk = &ops[start..end];
-        let old_count = hunk.iter().filter(|(op, _)| *op != Op::Insert).count();
-        let new_count = hunk.iter().filter(|(op, _)| *op != Op::Delete).count();
-        // 空的一侧指它之前的那一行，与 `diff -u` 的做法一样。
-        let old_start = positions[start].0 + usize::from(old_count > 0);
-        let new_start = positions[start].1 + usize::from(new_count > 0);
-        patch.push_str(&format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"));
-        for (op, line) in hunk {
-            patch.push(match op {
-                Op::Equal => ' ',
-                Op::Delete => '-',
-                Op::Insert => '+',
-            });
-            patch.push_str(line);
-            if !line.ends_with('\n') {
-                patch.push_str("\n\\ No newline at end of file\n");
-            }
-        }
-        cluster_start = i + 1;
-    }
-    Some((patch, positions[first_change].1 + 1))
 }
 
 #[cfg(test)]
@@ -580,130 +347,6 @@ mod tests {
     fn multibyte_text_is_replaced_at_character_boundaries() {
         let changed = apply_edits("名字：旧\n下一行\n", &[edit("旧", "新")], "f").unwrap();
         assert_eq!(changed, "名字：新\n下一行\n");
-    }
-
-    #[test]
-    fn a_patch_shows_each_change_with_context_and_the_first_changed_line() {
-        let old: String = (1..=20).map(|i| format!("line {i}\n")).collect();
-        let new = old.replace("line 5\n", "line five\n").replace("line 18\n", "");
-        let (patch, first) = unified_patch("src/a.rs", &old, &new).unwrap();
-        assert_eq!(first, 5);
-        assert_eq!(
-            patch,
-            "--- src/a.rs\n+++ src/a.rs\n\
-             @@ -2,7 +2,7 @@\n line 2\n line 3\n line 4\n-line 5\n+line five\n line 6\n line 7\n line 8\n\
-             @@ -15,6 +15,5 @@\n line 15\n line 16\n line 17\n-line 18\n line 19\n line 20\n"
-        );
-    }
-
-    #[test]
-    fn nearby_changes_share_a_hunk_and_a_missing_final_newline_is_marked() {
-        let (patch, first) = unified_patch("f", "a\nb\nc\nd", "A\nb\nc\nD").unwrap();
-        assert_eq!(first, 1);
-        assert_eq!(
-            patch,
-            "--- f\n+++ f\n@@ -1,4 +1,4 @@\n-a\n+A\n b\n c\n-d\n\\ No newline at end of file\n+D\n\\ No newline at end of file\n"
-        );
-        assert!(unified_patch("f", "same\n", "same\n").is_none());
-    }
-
-    #[test]
-    fn an_added_file_and_a_cleared_file_name_the_line_before_the_empty_side() {
-        let (patch, _) = unified_patch("f", "", "new\n").unwrap();
-        assert!(patch.contains("@@ -0,0 +1,1 @@\n+new\n"), "{patch}");
-        let (patch, _) = unified_patch("f", "old\n", "").unwrap();
-        assert!(patch.contains("@@ -1,1 +0,0 @@\n-old\n"), "{patch}");
-    }
-
-    #[test]
-    fn a_change_too_large_to_search_is_shown_removed_and_added_whole() {
-        let old: String = (0..MAX_DIFF_EDITS).map(|i| format!("old {i}\n")).collect();
-        let new: String = (0..MAX_DIFF_EDITS).map(|i| format!("new {i}\n")).collect();
-        let (patch, first) = unified_patch("f", &old, &new).unwrap();
-        assert_eq!(first, 1);
-        assert_eq!(patch.matches("\n-old").count(), MAX_DIFF_EDITS);
-        assert_eq!(patch.matches("\n+new").count(), MAX_DIFF_EDITS);
-    }
-
-    /// 最长公共子序列的长度，用教科书上的表格法求出。
-    fn lcs(a: &[&str], b: &[&str]) -> usize {
-        let mut table = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-        for i in 1..=a.len() {
-            for j in 1..=b.len() {
-                table[i][j] = if a[i - 1] == b[j - 1] {
-                    table[i - 1][j - 1] + 1
-                } else {
-                    table[i - 1][j].max(table[i][j - 1])
-                };
-            }
-        }
-        table[a.len()][b.len()]
-    }
-
-    #[test]
-    fn the_diff_is_minimal_and_rebuilds_both_sides_for_many_inputs() {
-        // 固定的线性同余序列：每次运行都是相同的用例。
-        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-        let mut next = |bound: u64| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 33) % bound
-        };
-        let alphabet = ["a\n", "b\n", "c\n", "d"];
-        for _ in 0..2000 {
-            let old: Vec<&str> = (0..next(9))
-                .map(|_| alphabet[usize::try_from(next(4)).unwrap()])
-                .collect();
-            let new: Vec<&str> = (0..next(9))
-                .map(|_| alphabet[usize::try_from(next(4)).unwrap()])
-                .collect();
-            let ops = line_diff(&old, &new);
-            let side = |skip: Op| -> Vec<&str> { ops.iter().filter(|(op, _)| *op != skip).map(|(_, l)| *l).collect() };
-            assert_eq!(side(Op::Insert), old, "{old:?} -> {new:?}");
-            assert_eq!(side(Op::Delete), new, "{old:?} -> {new:?}");
-            let edits = ops.iter().filter(|(op, _)| *op != Op::Equal).count();
-            assert_eq!(edits, old.len() + new.len() - 2 * lcs(&old, &new), "{old:?} -> {new:?}");
-        }
-    }
-
-    #[test]
-    fn the_diff_finds_the_shortest_script() {
-        let old = ["a\n", "b\n", "c\n", "a\n", "b\n", "b\n", "a\n"];
-        let new = ["c\n", "b\n", "a\n", "b\n", "a\n", "c\n"];
-        let ops = line_diff(&old, &new);
-        let edits = ops.iter().filter(|(op, _)| *op != Op::Equal).count();
-        // Myers 论文中的经典例子：五次插入与删除。
-        assert_eq!(edits, 5);
-        let rebuilt: Vec<&str> = ops
-            .iter()
-            .filter(|(op, _)| *op != Op::Delete)
-            .map(|(_, l)| *l)
-            .collect();
-        assert_eq!(rebuilt, new);
-        let original: Vec<&str> = ops
-            .iter()
-            .filter(|(op, _)| *op != Op::Insert)
-            .map(|(_, l)| *l)
-            .collect();
-        assert_eq!(original, old);
-    }
-
-    #[test]
-    fn a_long_patch_is_cut_at_a_character_boundary_with_a_note() {
-        // 上限落在一个字符中间；保留的部分是 String，所以在这个字符之前结束。
-        let text = format!("x{}", "界".repeat(MAX_PATCH_BYTES / 3 + 10));
-        let cut = bounded_patch(&text);
-        let (kept, note) = cut
-            .split_once("\n[patch truncated at ")
-            .expect("the patch is truncated");
-        assert!(
-            text.starts_with(kept) && kept.len() <= MAX_PATCH_BYTES,
-            "{} bytes kept",
-            kept.len()
-        );
-        assert_eq!(note, format!("{} of {} bytes]\n", kept.len(), text.len()));
-        assert_eq!(bounded_patch("short"), "short");
     }
 
     proptest::proptest! {

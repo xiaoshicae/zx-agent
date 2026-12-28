@@ -18,7 +18,7 @@ fn about_line(prefix: &str, conversation: &Conversation) -> Result<String> {
     Ok(format!(
         "{prefix} model={} · agent={} · session={kept} · cwd={}",
         session.model()?,
-        agent.name(),
+        agent.name,
         session.cwd().display()
     ))
 }
@@ -46,7 +46,7 @@ pub(super) fn banner(output: &mut Output, conversation: &Conversation) -> Result
         output.line(Tone::Dim, &line);
     }
     let tools = session.tool_names();
-    let commands = commands_part(tools, agent.auto_approve_commands(), agent.isolates_commands());
+    let commands = commands_part(tools, agent.auto_approve_commands.as_deref(), agent.isolates_commands);
     output.line(
         Tone::Dim,
         &format!("[chat] tools={}{commands} · /help for commands", tools.join(",")),

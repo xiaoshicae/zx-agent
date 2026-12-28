@@ -5,7 +5,7 @@
 //! 服务器暂时宕机，或重启后丢失了会话，在它恢复应答后可以继续调用：其间的调用会失败；
 //! 服务器表示会话已不存在时（HTTP 404），rmcp 会开一个新会话并重发请求。工具只在连接时列出一次。
 //!
-//! [`Server`] 提供它的工具（[`Server::tools`]），供 agent 的
+//! [`Server`] 提供它的工具（[`Server::tools`](Server#structfield.tools)），供 agent 的
 //! [`AgentConfig::tools`](zx_core::AgentConfig::tools) 使用。
 //!
 //! - `http`：服务器的传输层用来发送请求的 HTTP 客户端，经由它的代理
@@ -226,9 +226,14 @@ type Client = RunningService<RoleClient, Handler>;
 
 /// 已连接的 MCP 服务器，以及从中取用的工具。
 pub struct Server {
-    origin: String,
-    protocol_version: String,
-    tools: Vec<Arc<dyn Tool>>,
+    /// 服务器 URL 的协议、主机与端口，例如 `https://mcp.example.com`：这是它可以显示的部分，
+    /// 因为用户、路径或查询中可能含有凭据。
+    pub origin: String,
+    /// 与服务器商定的协议版本，例如 `2026-07-28`。
+    pub protocol_version: String,
+    /// 配置的工具，按配置顺序，供 agent 提供给模型。它们共享连接，只要还保留着其中任何一个，
+    /// 连接就保持打开。
+    pub tools: Vec<Arc<dyn Tool>>,
 }
 
 impl Server {
@@ -296,23 +301,6 @@ impl Server {
             tools,
         })
     }
-
-    /// 服务器 URL 的协议、主机与端口，例如 `https://mcp.example.com`：这是它可以显示的部分，
-    /// 因为用户、路径或查询中可能含有凭据。
-    pub fn origin(&self) -> &str {
-        &self.origin
-    }
-
-    /// 与服务器商定的协议版本，例如 `2026-07-28`。
-    pub fn protocol_version(&self) -> &str {
-        &self.protocol_version
-    }
-
-    /// 配置的工具，按配置顺序，供 agent 提供给模型。它们共享连接，只要还保留着其中任何一个，
-    /// 连接就保持打开。
-    pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.tools.clone()
-    }
 }
 
 /// `server` 的错误，服务器名写在最前面，这样每条消息都说明是哪个服务器失败了。
@@ -349,7 +337,7 @@ async fn connect_and_list(
         legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
     };
     let connecting = async {
-        let client = serve_client_with_lifecycle(Handler::new(), transport, lifecycle)
+        let client = serve_client_with_lifecycle(Handler::default(), transport, lifecycle)
             .await
             .map_err(|error| error.to_string())?;
         let listed = client.list_all_tools().await.map_err(|error| service_error(&error))?;
@@ -400,22 +388,12 @@ fn description(offered: Option<&str>) -> String {
 }
 
 /// 标识 zx-agent，不声明任何可选能力：只使用工具。进度通知按 rmcp 给其请求的 token 交给所属的调用。
+#[derive(Default)]
 struct Handler {
-    info: ClientConfig,
     progress: Mutex<HashMap<ProgressToken, mpsc::Sender<ProgressNotificationParam>>>,
 }
 
 impl Handler {
-    fn new() -> Self {
-        Self {
-            info: ClientConfig::new(
-                ClientCapabilities::default(),
-                Implementation::new("zx-agent", env!("CARGO_PKG_VERSION")),
-            ),
-            progress: Mutex::new(HashMap::new()),
-        }
-    }
-
     /// 携带 `token` 的进度通知，持续到这些更新被丢弃为止。
     fn subscribe(&self, token: ProgressToken) -> ProgressUpdates<'_> {
         let (sender, receiver) = mpsc::channel(MAX_QUEUED_PROGRESS);
@@ -430,7 +408,10 @@ impl Handler {
 
 impl ClientHandler for Handler {
     fn get_info(&self) -> ClientConfig {
-        self.info.clone()
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("zx-agent", env!("CARGO_PKG_VERSION")),
+        )
     }
 
     fn on_progress(
@@ -485,14 +466,6 @@ impl McpTool {
         )
     }
 
-    /// 调用在 `bound` 时间内既没有回答也没有进度时的错误。
-    fn no_answer_within(&self, bound: Duration) -> String {
-        fault(
-            &self.server,
-            format_args!("{} did not answer within {bound:?}", self.remote),
-        )
-    }
-
     /// 发送调用并等待结果，行为如 [`Tool::execute`] 对这个工具的说明。
     async fn call(&self, arguments: Map<String, Value>, ctx: &ToolContext) -> Result<CallToolResult, String> {
         let request = ClientRequest::CallToolRequest(CallToolRequest::new(
@@ -536,7 +509,10 @@ impl McpTool {
                 &self.server,
                 format_args!("{} answered with a result of another kind", self.remote),
             )),
-            Err(ServiceError::Timeout { timeout }) => Err(self.no_answer_within(timeout)),
+            Err(ServiceError::Timeout { timeout }) => Err(fault(
+                &self.server,
+                format_args!("{} did not answer within {timeout:?}", self.remote),
+            )),
             Err(error) => Err(self.failed(&error)),
         }
     }

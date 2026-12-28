@@ -12,8 +12,8 @@
 //! - [`input`]（transcript）：给一次运行的消息，以及运行期间保存它们的队列
 //! - [`policy`]（guard）：决定工具调用能否运行的接口，以及对策略询问的调用的审批
 //! - [`events`]（policy）：运行发出什么，以及每个事件的信封
-//! - [`compaction`]（transcript、events、guard）：对对话执行一次有界、可审计的摘要，
-//!   由内核请求模型或宿主的摘要器做出
+//! - [`compaction`]（transcript、guard）：对话的摘要：预算与 token 估算、一次摘要的报告，
+//!   以及由宿主做摘要的接口
 //! - [`hooks`]（transcript、events、guard、tools、input）：循环周围的扩展点，以及运行它们的链
 //! - `runner`（以上全部）：一次只进行一个运行：每次尝试的步骤循环，围绕它的重试、上限、摘要与恢复，
 //!   以及事件的投递（pi: packages/agent）
@@ -33,16 +33,16 @@
 //!     `transcript/compaction/records.rs`（追加与检查记录）、
 //!     `transcript/compaction/source.rs`（摘要读什么）、
 //!     `transcript/projection.rs`（上下文中的摘要，以及哪个回答的用量仍能测量它）
-//!   - 行动：`compaction.rs`（预算、token 估算与报告）、`compaction/compactor.rs`（一次摘要）、
-//!     `compaction/answer.rs`（模型的回答）、`runner/step_loop/context.rs`（请求之前何时摘要）、
-//!     `runner/run_scope.rs`（发起摘要，付费失败之后暂停）
+//!   - 行动：`compaction.rs`（预算、token 估算与报告）、`runner/compactor.rs`（一次摘要，
+//!     付费失败之后暂停）、`runner/step_loop/context.rs`（请求之前何时摘要）、
+//!     `runner/failure.rs`（上下文溢出之后摘要）
 //! - **中断的工具调用**
 //!   - 记录：`transcript/recovery.rs`（开始记录、没有结果的调用）
 //!   - 行动：`runner/step_loop/tools.rs`（记录有副作用调用的开始）、
 //!     `runner/interrupted.rs`（记录它们的结果）
 //! - **请求审计**
 //!   - 记录：`transcript/request.rs`（请求配置与每次请求的检查点）
-//!   - 行动：`runner/step_loop/model.rs`（任务请求）、`compaction/compactor.rs`（摘要请求）
+//!   - 行动：`runner/step_loop/model.rs`（任务请求）、`runner/compactor.rs`（摘要请求）
 //! - **上下文修正**
 //!   - 记录：`transcript.rs`（修正的规则）、`transcript/projection.rs`（应用修正）
 //!   - 行动：`hooks.rs`（在记录任何修正之前检查钩子的修正计划）、

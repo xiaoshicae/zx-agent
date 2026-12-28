@@ -337,6 +337,11 @@ async fn long_matching_lines_are_truncated() {
     let line = output.content.lines().next().unwrap();
     assert!(line.ends_with(" [line truncated]"), "{line}");
     assert!(line.len() < 600, "{}", line.len());
+    assert!(
+        output.content.contains("[long lines were truncated]"),
+        "{}",
+        output.content
+    );
 }
 
 #[tokio::test]

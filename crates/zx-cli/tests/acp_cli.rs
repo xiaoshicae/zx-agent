@@ -1434,6 +1434,25 @@ async fn images_in_a_prompt_reach_a_model_that_takes_them() {
 }
 
 #[tokio::test]
+async fn an_empty_prompt_is_refused_before_any_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![Reply::text("unused")]).await;
+    let mut acp = Acp::start(&server, dir.path(), &[]).await;
+    let session = acp.session(dir.path()).await;
+
+    for prompt in [json!([]), json!([{"type": "text", "text": " \n"}])] {
+        let refused = acp
+            .request("session/prompt", json!({"sessionId": session, "prompt": prompt}))
+            .await;
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        assert_eq!(refused["error"]["message"], "the prompt is empty", "{refused}");
+    }
+
+    assert!(server.requests().is_empty());
+    assert!(acp.finish().await.success());
+}
+
+#[tokio::test]
 async fn an_image_that_cannot_be_used_is_refused_before_any_request() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::text("unused")]).await;

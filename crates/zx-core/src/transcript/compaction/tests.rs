@@ -1,12 +1,12 @@
 use serde_json::json;
 
-use super::{CompactionPlan, CompactionSummary, SummarizedBy, summary_input, summary_messages};
+use super::{CompactionStartedEntry, CompactionSummary, SummarizedBy, summary_input, summary_messages};
 use crate::ai::{
     AssistantMessage, ContentBlock, Message, Request, StopReason, SystemMessage, SystemPrompt, ToolCall,
     ToolResultMessage, Usage, UserMessage,
 };
 use crate::time::now_ms;
-use crate::transcript::test_support::{header, loaded, plan, records_of, seeded, summary};
+use crate::transcript::test_support::{header, loaded, records_of, seeded, start, summary};
 use crate::transcript::{EntryKind, RequestSource, Transcript};
 
 /// 每条消息写成角色加内容，例如 `user:latest input`，与集成测试的 `zx_testing::summarize` 写法相同。
@@ -57,7 +57,7 @@ async fn a_compaction_replaces_only_the_old_prefix_and_preserves_all_system_upda
     let kept = transcript.append_message(Message::user("latest input")).await.unwrap();
     let raw = transcript.raw_projection();
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     let done = transcript
@@ -87,7 +87,7 @@ async fn unfinished_and_failed_compactions_do_not_change_the_context() {
     let (_, kept) = seeded(&mut transcript).await;
     let before = transcript.messages();
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     assert_eq!(transcript.messages(), before);
@@ -111,7 +111,7 @@ async fn a_completed_compaction_accepts_neither_a_second_result_nor_a_failure() 
     let mut transcript = Transcript::in_memory(header());
     let (old, kept) = seeded(&mut transcript).await;
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     transcript
@@ -139,7 +139,7 @@ async fn compactions_are_branch_local_and_references_to_other_branches_are_rejec
     let mut transcript = Transcript::in_memory(header());
     let (old, kept) = seeded(&mut transcript).await;
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     let done = transcript
@@ -161,7 +161,7 @@ async fn compactions_are_branch_local_and_references_to_other_branches_are_rejec
             .to_string()
             .contains("not on this branch")
     );
-    let mut invalid = plan(&transcript, &other);
+    let mut invalid = start(&transcript, &other);
     invalid.first_kept_entry_id = kept;
     assert!(transcript.append_compaction_started(invalid).await.is_err());
     transcript.branch(Some(&done)).unwrap();
@@ -173,7 +173,7 @@ async fn editing_summarized_evidence_falls_back_to_originals_with_the_edit_appli
     let mut transcript = Transcript::in_memory(header());
     let (old, kept) = seeded(&mut transcript).await;
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     transcript
@@ -196,7 +196,7 @@ async fn omitting_the_first_kept_message_keeps_the_summary_in_place_of_the_old_p
     let mut transcript = Transcript::in_memory(header());
     let (old, kept) = seeded(&mut transcript).await;
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     transcript
@@ -218,7 +218,7 @@ async fn a_compaction_cannot_finish_after_its_source_was_edited_during_the_summa
     let mut transcript = Transcript::in_memory(header());
     let (old, kept) = seeded(&mut transcript).await;
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     transcript
@@ -239,7 +239,7 @@ async fn invalid_fact_references_or_empty_summaries_never_append_a_success_recor
     let mut transcript = Transcript::in_memory(header());
     let (_, kept) = seeded(&mut transcript).await;
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     let count = transcript.entries().len();
@@ -262,10 +262,10 @@ async fn invalid_fact_references_or_empty_summaries_never_append_a_success_recor
 }
 
 #[tokio::test]
-async fn an_invalid_plan_writes_nothing() {
+async fn an_invalid_start_writes_nothing() {
     let mut transcript = Transcript::in_memory(header());
     let (_, kept) = seeded(&mut transcript).await;
-    let mut invalid = plan(&transcript, &kept);
+    let mut invalid = start(&transcript, &kept);
     invalid.source_entry_ids.push("invented".into());
     assert!(transcript.append_compaction_started(invalid).await.is_err());
     assert_eq!(transcript.entries().len(), 2);
@@ -276,7 +276,7 @@ async fn serialized_compaction_records_use_camel_case_fields_and_snake_case_tags
     let mut transcript = Transcript::in_memory(header());
     let (old, kept) = seeded(&mut transcript).await;
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     transcript
@@ -317,7 +317,7 @@ async fn a_loaded_compaction_keeps_from_the_boundary_its_start_records() {
     let kept = transcript.append_message(Message::user("kept question")).await.unwrap();
     transcript.append_message(Message::user("latest input")).await.unwrap();
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     transcript
@@ -345,7 +345,7 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_the_ins
         .take_while(|item| item.entry_id != kept)
         .collect();
     let started = transcript
-        .append_compaction_started(plan(&transcript, &kept))
+        .append_compaction_started(start(&transcript, &kept))
         .await
         .unwrap();
     let sent = Request {
@@ -382,15 +382,15 @@ async fn a_summary_request_is_rebuilt_from_its_request_configuration_and_the_ins
 async fn a_start_records_either_the_request_or_the_name_of_the_summarizer() {
     let mut transcript = Transcript::in_memory(header());
     let (old, kept) = seeded(&mut transcript).await;
-    let by_model = plan(&transcript, &kept);
+    let by_model = start(&transcript, &kept);
     let asked = transcript.append_compaction_started(by_model).await.unwrap();
     transcript
         .append_compaction_failed(&asked, "invalid".into(), Usage::default(), None)
         .await
         .unwrap();
-    let by_summarizer = CompactionPlan {
+    let by_summarizer = CompactionStartedEntry {
         by: SummarizedBy::Summarizer("notes".into()),
-        ..plan(&transcript, &kept)
+        ..start(&transcript, &kept)
     };
     let made = transcript.append_compaction_started(by_summarizer).await.unwrap();
     transcript
@@ -431,16 +431,16 @@ async fn a_start_records_either_the_request_or_the_name_of_the_summarizer() {
 async fn a_summarizer_needs_a_name_and_has_no_request_in_the_transcript() {
     let mut transcript = Transcript::in_memory(header());
     let (_, kept) = seeded(&mut transcript).await;
-    let nameless = CompactionPlan {
+    let nameless = CompactionStartedEntry {
         by: SummarizedBy::Summarizer(" ".into()),
-        ..plan(&transcript, &kept)
+        ..start(&transcript, &kept)
     };
     let error = transcript.append_compaction_started(nameless).await.unwrap_err();
     assert!(format!("{error:#}").contains("the summarizer has no name"), "{error:#}");
 
-    let named = CompactionPlan {
+    let named = CompactionStartedEntry {
         by: SummarizedBy::Summarizer("notes".into()),
-        ..plan(&transcript, &kept)
+        ..start(&transcript, &kept)
     };
     let started = transcript.append_compaction_started(named).await.unwrap();
     let request = Request {
@@ -512,9 +512,9 @@ async fn a_compaction_inside_a_run_keeps_the_input_of_that_run_before_its_summar
     let (mut transcript, [earlier, task, first_call, kept]) = a_run_with_two_calls().await;
 
     // 只有边界之前的最新输入可以被保留。
-    let wrong = CompactionPlan {
+    let wrong = CompactionStartedEntry {
         kept_input_entry_id: Some(earlier.clone()),
-        ..plan(&transcript, &kept)
+        ..start(&transcript, &kept)
     };
     let error = transcript.append_compaction_started(wrong).await.unwrap_err();
     assert!(
@@ -522,9 +522,9 @@ async fn a_compaction_inside_a_run_keeps_the_input_of_that_run_before_its_summar
         "{error:#}"
     );
 
-    let inside = CompactionPlan {
+    let inside = CompactionStartedEntry {
         kept_input_entry_id: Some(task.clone()),
-        ..plan(&transcript, &kept)
+        ..start(&transcript, &kept)
     };
     let started = transcript.append_compaction_started(inside).await.unwrap();
     transcript
@@ -555,12 +555,12 @@ async fn the_kept_tail_never_splits_an_assistant_tool_result_exchange() {
     let result = transcript.append_message(result).await.unwrap();
     assert!(
         transcript
-            .append_compaction_started(plan(&transcript, &result))
+            .append_compaction_started(start(&transcript, &result))
             .await
             .is_err()
     );
     let started = transcript
-        .append_compaction_started(plan(&transcript, &call))
+        .append_compaction_started(start(&transcript, &call))
         .await
         .unwrap();
     transcript
