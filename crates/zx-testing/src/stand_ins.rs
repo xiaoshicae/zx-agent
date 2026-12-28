@@ -7,12 +7,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use zx_ai::provider::{event_channel, send_event};
-use zx_ai::{AssistantMessage, EventReceiver, Provider, Request, StreamEvent, ToolDef};
+use zx_ai::{AssistantMessage, Deltas, Provider, Request, ToolDef};
 use zx_core::RunContext;
 use zx_core::hooks::HookContext;
 use zx_core::input::{Input, InputQueues};
@@ -55,17 +53,17 @@ impl NotifyingProvider {
     }
 }
 
+#[async_trait]
 impl Provider for NotifyingProvider {
     fn name(&self) -> &str {
         "notifying"
     }
 
-    fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
         *self.token.lock().unwrap() = Some(cancel.clone());
         self.requests.lock().unwrap().push(request.clone());
-        let events = self.provider.stream(request, cancel);
         self.started.notify_one();
-        events
+        self.provider.answer(request, deltas, cancel).await
     }
 }
 
@@ -76,26 +74,16 @@ pub struct EditingProvider {
     pub edit: fn(&mut AssistantMessage),
 }
 
+#[async_trait]
 impl Provider for EditingProvider {
     fn name(&self) -> &str {
         self.provider.name()
     }
 
-    fn stream(&self, request: Request, cancel: CancellationToken) -> EventReceiver {
-        let mut events = self.provider.stream(request, cancel);
-        let edit = self.edit;
-        let (mut tx, rx) = event_channel();
-        tokio::spawn(async move {
-            while let Some(mut event) = events.next().await {
-                if let StreamEvent::End(message) = &mut event {
-                    edit(message);
-                }
-                if send_event(&mut tx, event).await.is_err() {
-                    break;
-                }
-            }
-        });
-        rx
+    async fn answer(&self, request: Request, deltas: &mut Deltas, cancel: CancellationToken) -> AssistantMessage {
+        let mut answer = self.provider.answer(request, deltas, cancel).await;
+        (self.edit)(&mut answer);
+        answer
     }
 }
 

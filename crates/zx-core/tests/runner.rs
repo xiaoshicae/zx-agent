@@ -12,7 +12,7 @@ use zx_ai::{Message, ModelCost, ModelMeta, ProviderErrorKind, UserMessage};
 use zx_core::AgentConfig;
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, EVENT_SCHEMA_VERSION, Event, EventKind, RequestKind, RunOutcome};
-use zx_core::hooks::{Hook, HookContext, HookResult};
+use zx_core::hooks::{FinishedStep, Hook, HookContext, HookResult, StepDecision};
 use zx_core::input::Input;
 use zx_core::transcript::EntryKind;
 use zx_testing::{
@@ -514,6 +514,33 @@ async fn the_caller_can_cancel_a_waiting_run() {
     });
 
     assert_eq!(report.outcome, RunOutcome::Cancelled);
+}
+
+/// 每一步之后要求再问一次，同时用 provider 收到的取消令牌取消运行。
+struct AskAgainAndCancel(Arc<NotifyingProvider>);
+
+#[async_trait]
+impl Hook for AskAgainAndCancel {
+    async fn finish_step(&self, _finished: &FinishedStep<'_>, _ctx: &HookContext) -> HookResult<StepDecision> {
+        self.0.token.lock().unwrap().as_ref().unwrap().cancel();
+        Ok(StepDecision::FollowUp("again".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_run_cancelled_as_its_budget_runs_out_is_reported_as_cancelled() {
+    let provider = NotifyingProvider::new(FauxProvider::new([FauxStep::text("done")]));
+    let mut config = AgentConfig {
+        limits: request_budget(1),
+        ..config(provider.clone(), vec![])
+    };
+    config
+        .hooks
+        .push("ask_again_and_cancel", Arc::new(AskAgainAndCancel(provider)));
+
+    let report = driven(config).await.run("go").await;
+
+    assert_eq!((report.outcome, report.model_requests), (RunOutcome::Cancelled, 1));
 }
 
 #[tokio::test]

@@ -147,9 +147,9 @@ impl Updates {
                     kind: UserMessageKind::Custom,
                     ..
                 }) => {
-                    if let Some(EntryKind::CustomMessage(entry)) =
+                    if let Some(EntryKind::CustomMessage(message)) =
                         transcript.get(&item.entry_id).map(|entry| &entry.kind)
-                        && entry.message.display
+                        && message.display
                     {
                         self.send(SessionUpdate::UserMessageChunk(Self::text_chunk(content)));
                     }

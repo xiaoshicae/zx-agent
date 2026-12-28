@@ -1,8 +1,6 @@
-//! 流式响应的事件（pi: `AssistantMessageEvent`）。
+//! 流式回答的增量（pi: `AssistantMessageEvent`）。
 
 use serde::Serialize;
-
-use crate::message::AssistantMessage;
 
 /// 响应流式发送期间的增量输出。事件以 JSON 形式把它带给读者；这里没有代码把它读回。
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -20,17 +18,4 @@ pub enum Delta {
         id: String,
         text: String,
     },
-}
-
-/// 一个流式响应的事件协议（pi: `AssistantMessageEvent`，其中的 `done` 与 `error`
-/// 在这里是同一个事件）。
-///
-/// 一个流恰好以一个 `End` 结束。
-#[derive(Clone, Debug, PartialEq)]
-pub enum StreamEvent {
-    /// 回答的下一片。
-    Delta(Delta),
-    /// 响应，不论是什么结束了它：它的 `stop_reason` 说明回答是完成、失败还是被取消。装箱，
-    /// 这样每个增量（每片输出一个）不必占一整条消息的大小。
-    End(Box<AssistantMessage>),
 }

@@ -3,6 +3,9 @@
 use std::fmt;
 use std::time::Duration;
 
+use anyhow::Context as _;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
 use crate::http_client::{same_origin_redirects, with_proxy};
 use crate::{ApiKey, Proxy};
 
@@ -20,8 +23,8 @@ pub struct HttpSettings {
     pub base_url: String,
     /// 固定的或每次请求前索取的 key。本地服务端常常不需要。
     pub api_key: ApiKey,
-    /// 加到每个请求上的头部，例如网关的路由头。拒绝携带 key 的头部：key 经 `api_key` 给出。
-    /// 头部的名字与值都不记录在会话中。
+    /// 加到每个请求上的头部，例如网关的路由头；同名的以后一个为准，`Content-Type` 总是
+    /// `application/json`。拒绝携带 key 的头部：key 经 `api_key` 给出。头部的名字与值都不记录在会话中。
     pub headers: Vec<(String, String)>,
     /// 请求每一步的最长等待：从来源取 key、响应头部、每个流分块，以及错误响应的响应体。
     pub idle_timeout: Duration,
@@ -48,10 +51,23 @@ impl HttpSettings {
         }
     }
 
-    /// 按这些设置发送的 HTTP 客户端：经它们的代理，在固定的超时内建立连接，只跟随同源的重定向
-    /// （[`same_origin_redirects`]）。代理的地址不能用或客户端无法构建时失败。
-    pub(crate) fn client(&self) -> anyhow::Result<reqwest::Client> {
+    /// 按这些设置发送的 HTTP 客户端：每个请求带上 provider 自己的 `own_headers` 与设置的头部，同名的以
+    /// 后者为准；经它们的代理，在固定的超时内建立连接，只跟随同源的重定向（[`same_origin_redirects`]）。
+    /// 头部不能按原样发送、代理的地址不能用或客户端无法构建时失败。
+    pub(crate) fn client(&self, own_headers: &[(&str, &str)]) -> anyhow::Result<reqwest::Client> {
+        let configured = self.headers.iter().map(|(name, value)| (name.as_str(), value.as_str()));
+        let mut headers = HeaderMap::new();
+        for (name, value) in own_headers.iter().copied().chain(configured) {
+            let header = HeaderName::from_bytes(name.as_bytes())
+                .with_context(|| format!("invalid request header name {name:?}"))?;
+            let mut value =
+                HeaderValue::from_str(value).with_context(|| format!("invalid value for request header {name:?}"))?;
+            // 客户端的 Debug 输出列出这些头部；它们的值不能出现在里面。
+            value.set_sensitive(true);
+            headers.insert(header, value);
+        }
         let builder = reqwest::Client::builder()
+            .default_headers(headers)
             .connect_timeout(CONNECT_TIMEOUT)
             .redirect(same_origin_redirects());
         Ok(with_proxy(builder, &self.proxy).map_err(anyhow::Error::msg)?.build()?)
@@ -59,7 +75,7 @@ impl HttpSettings {
 
     /// 检查设置，`key_header` 是携带 key 的头部。拒绝空白的 provider 名字、请求无法发往的地址、
     /// 为零的上限（为零的 `idle_timeout` 会让每个请求立刻超时，而不是取消这项限制），
-    /// 客户端无法按原样发送的头部，以及 `key_header`。地址可能含有凭据，所以错误不重复它。
+    /// 以及名为 `key_header` 的头部。地址可能含有凭据，所以错误不重复它。
     pub(crate) fn check(&self, key_header: &str) -> anyhow::Result<()> {
         anyhow::ensure!(!self.provider_name.trim().is_empty(), "provider_name must not be empty");
         let url =
@@ -81,19 +97,12 @@ impl HttpSettings {
             "max_sse_event_bytes must be greater than zero"
         );
         anyhow::ensure!(!self.idle_timeout.is_zero(), "idle_timeout must be greater than zero");
-        for (name, value) in &self.headers {
-            anyhow::ensure!(
-                reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_ok(),
-                "invalid request header name {name:?}"
-            );
-            anyhow::ensure!(
-                reqwest::header::HeaderValue::from_str(value).is_ok(),
-                "invalid value for request header {name:?}"
-            );
-            anyhow::ensure!(
-                !name.eq_ignore_ascii_case(key_header),
-                "the {key_header} header comes from the API key; it cannot be set as a request header"
-            );
+        if let Some((name, _)) = self
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key_header))
+        {
+            anyhow::bail!("the {name} header comes from the API key; it cannot be set as a request header");
         }
         Ok(())
     }
@@ -120,12 +129,18 @@ impl fmt::Debug for HttpSettings {
 mod tests {
     use super::*;
 
-    /// 把默认的设置经 `change` 改过之后检查得到的错误。
+    /// 以 `x-api-key` 携带 key 的 provider 按 `settings` 构建时得到的客户端。
+    fn built(settings: &HttpSettings) -> anyhow::Result<reqwest::Client> {
+        settings.check("x-api-key")?;
+        settings.client(&[])
+    }
+
+    /// 默认的设置经 `change` 改过之后，构建时得到的错误。
     fn refused(change: impl FnOnce(&mut HttpSettings)) -> String {
         let mut settings = HttpSettings::new("p", "https://api.example.com/v1");
-        settings.check("x-api-key").unwrap();
+        built(&settings).unwrap();
         change(&mut settings);
-        settings.check("x-api-key").unwrap_err().to_string()
+        built(&settings).unwrap_err().to_string()
     }
 
     #[test]
@@ -147,10 +162,7 @@ mod tests {
             "http://localhost:8000",
             "https://api.openai.com/v1/",
         ] {
-            assert!(
-                HttpSettings::new("p", base_url).check("x-api-key").is_ok(),
-                "{base_url}"
-            );
+            assert!(built(&HttpSettings::new("p", base_url)).is_ok(), "{base_url}");
         }
     }
 
@@ -194,7 +206,7 @@ mod tests {
         }
         let mut settings = HttpSettings::new("p", "https://api.example.com/v1");
         settings.headers = vec![("X-Route".into(), "a b".into())];
-        assert!(settings.check("x-api-key").is_ok());
+        assert!(built(&settings).is_ok());
     }
 
     #[test]
@@ -204,5 +216,7 @@ mod tests {
         settings.headers = vec![("X-Route".into(), "route-secret".into())];
         let shown = format!("{settings:?}");
         assert!(!shown.contains("secret") && shown.contains("[REDACTED]"), "{shown}");
+        let client = format!("{:?}", built(&settings).unwrap());
+        assert!(!client.contains("secret") && client.contains("x-route"), "{client}");
     }
 }

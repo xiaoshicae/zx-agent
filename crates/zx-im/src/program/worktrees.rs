@@ -31,13 +31,13 @@ pub(super) async fn set_up(
     // 只问它的设置，不准备会话：命令在容器里执行时，在启动容器之前就拒绝。
     let agent = build_agent(&app, SERVER_AGENT.name(), place)?;
     ensure!(
-        !agent.isolates_commands(),
+        !agent.isolates_commands,
         "[worktrees] needs commands to run on this machine (execution = \"local\" in config.toml): an isolated environment sees only the working directory, and the git data of a worktree is in the repository"
     );
     let days = section.max_age_days();
     let max_age = days.map(|days| Duration::from_secs(u64::from(days.get()) * SECS_PER_DAY));
     let cwd = agent.new_session_cwd(None)?;
-    let worktrees = Worktrees::open(&cwd, &section.dir, max_age, agent.hidden_env().to_vec())
+    let worktrees = Worktrees::open(&cwd, &section.dir, max_age, agent.hidden_env)
         .await
         .map_err(|error| anyhow::anyhow!("[worktrees]: {error}"))?;
     let app = app.add_prompt_section(WORKTREE_SECTION, &prompt(worktrees.dir(), days));

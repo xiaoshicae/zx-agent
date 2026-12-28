@@ -17,20 +17,12 @@ macro_rules! serialize_by_name {
 
 pub(crate) mod report;
 
-use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::Value;
 
 pub use self::report::{Budget, RunOutcome, RunReport};
 use crate::ai::{Delta, Message, Role, Usage};
 use crate::policy::PolicyDecision;
-
-/// 一次运行的事件发往哪里，供运行之下的内核自有对象（例如 `compactor`）使用：由运行实现，
-/// 为每个事件填上信封字段，交给运行的读取方，再交给观察它的钩子。
-#[async_trait]
-pub(crate) trait Emit: Send + Sync {
-    async fn emit(&self, event: EventKind);
-}
 
 /// 事件 JSON 的版本，信封与事件类型一起算。删除或改名一个事件或字段、或改变其含义时提高；
 /// 新增事件类型或字段不改变它，所以读取方会跳过它不认识的类型与字段。

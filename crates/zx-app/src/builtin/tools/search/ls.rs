@@ -1,5 +1,6 @@
 //! `ls` 工具：一个目录中的条目。
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -36,17 +37,10 @@ struct Args {
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
-    limit: Option<usize>,
+    limit: Option<NonZeroUsize>,
 }
 
 impl Args {
-    /// 检查过的调用参数，以及调用最多显示的条目数。
-    fn parse(args: &Value) -> Result<(Self, usize), String> {
-        let args: Self = parse_args(args)?;
-        let limit = limit_or(args.limit, DEFAULT_LIMIT)?;
-        Ok((args, limit))
-    }
-
     /// shell 脚本：目录中的条目，已排序，最多 `limit + 1` 个。
     fn script(&self, limit: usize) -> String {
         let path = quote(search_path(self.path.as_deref()));
@@ -88,11 +82,12 @@ impl Tool for LsTool {
     }
 
     fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        Args::parse(args).map(|_| ())
+        parse_args::<Args>(args).map(|_| ())
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let (args, limit) = Args::parse(&args)?;
+        let args: Args = parse_args(&args)?;
+        let limit = limit_or(args.limit, DEFAULT_LIMIT);
         let searched = search(self.executor.as_ref(), &args.script(limit), ctx).await?;
         finish(
             &searched,
@@ -114,8 +109,8 @@ mod tests {
 
     #[test]
     fn the_limit_and_the_arguments_are_checked() {
-        assert!(Args::parse(&json!({"limit": 0})).is_err());
-        assert!(Args::parse(&json!({"path": "x", "extra": 1})).is_err());
-        assert!(Args::parse(&json!({"path": "x", "limit": 3})).is_ok());
+        assert!(parse_args::<Args>(&json!({"limit": 0})).is_err());
+        assert!(parse_args::<Args>(&json!({"path": "x", "extra": 1})).is_err());
+        assert!(parse_args::<Args>(&json!({"path": "x", "limit": 3})).is_ok());
     }
 }

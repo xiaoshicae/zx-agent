@@ -1,10 +1,10 @@
-//! 内置工具（pi: coding-agent/src/core/tools）。每个工具都在一个 `Args::parse` 中读取并检查参数：
-//! 在策略与审批之前于 `validate_arguments` 中检查一次，在宿主可能直接调用的 `execute`
-//! 中再检查一次。
+//! 内置工具（pi: coding-agent/src/core/tools）。每个工具把参数读进自己的 `Args`，类型表达不了的检查写在
+//! `Args::parse` 中：在策略与审批之前于 `validate_arguments` 中检查一次，在宿主可能直接调用的
+//! `execute` 中再检查一次。
 //!
 //! - `bash`：运行 shell 命令
-//! - `read`、`write` 与 `edit`：分页读取文件、写入整个文件、替换确切文本；`edit_text`
-//!   负责替换及其补丁，`mutation` 是让每个文件一次只改一处的队列
+//! - `read`、`write` 与 `edit`：分页读取文件、写入整个文件、替换确切文本；`edit_text` 负责替换，
+//!   `patch` 是改动的补丁，`mutation` 是让每个文件一次只改一处的队列
 //! - `search`：`grep`、`find` 与 `ls`
 //! - `truncate`：每个工具的输出都要遵守的上限
 //! - `paging`：工具一次返回一页的文本，以及为此读取的本机文件
@@ -14,13 +14,13 @@ mod edit;
 mod edit_text;
 mod mutation;
 pub mod paging;
+mod patch;
 mod read;
 mod search;
 pub mod truncate;
 mod write;
 
 use std::future::Future;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -123,12 +123,20 @@ pub fn executor_tools(
 /// 与 zx-im 的会话工具用到它。
 #[doc(hidden)]
 pub fn parse_args<'de, T: Deserialize<'de>>(args: &'de Value) -> Result<T, String> {
-    T::deserialize(args).map_err(|e| format!("invalid arguments: {e}"))
+    T::deserialize(args).map_err(|e| e.to_string())
 }
 
-/// 把 `raw` 作为路径，用 [`path_text`] 读取，相对路径以 `cwd` 为基准。
-fn resolve(cwd: &Path, raw: &str) -> Result<PathBuf, String> {
-    Ok(cwd.join(path_text(raw)?))
+/// 模型写的路径，已按 [`path_text`] 读取。
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct ToolPath(String);
+
+impl TryFrom<String> for ToolPath {
+    type Error = String;
+
+    fn try_from(raw: String) -> Result<Self, String> {
+        path_text(&raw).map(|path| Self(path.to_string()))
+    }
 }
 
 /// 模型写成 `raw` 的路径：去掉首尾空白，并去掉有些模型加在路径前的 `@`。什么都不剩时报错。

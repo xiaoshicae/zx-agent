@@ -116,7 +116,7 @@ zx-im       程序 zx-im：IM 服务与 Slack、飞书平台
   └─ zx-app       应用层：附带的实现（内置工具、执行环境、策略、钩子、会话文件、MCP 客户端），
        │          config.toml 与 agent 的装配、追踪导出与收尾
        └─ zx-core      内核：Agent、会话与运行，循环，会话记录，摘要，扩展接口
-            └─ zx-ai   模型层：消息类型、流式事件、provider 契约，OpenAI 兼容与 Anthropic 两个 provider
+            └─ zx-ai   模型层：消息类型、流式增量、provider 契约，OpenAI 兼容与 Anthropic 两个 provider
 
 zx-util     各 crate 共用的小工具，不属于 API
 zx-testing  集成测试共用的测试设施，只作测试依赖

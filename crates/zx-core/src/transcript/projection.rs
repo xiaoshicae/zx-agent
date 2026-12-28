@@ -283,12 +283,12 @@ impl Transcript {
                 }
                 EntryKind::CompactionStarted(_)
                 | EntryKind::CompactionFailed(_)
-                | EntryKind::RequestConfig(_)
+                | EntryKind::RequestConfig { .. }
                 | EntryKind::RequestStarted(_)
                 | EntryKind::ToolCallStarted(_)
                 | EntryKind::Custom(_)
                 | EntryKind::CustomMessage(_)
-                | EntryKind::Name(_) => {}
+                | EntryKind::Name { .. } => {}
             }
         }
         None
@@ -301,7 +301,7 @@ mod tests {
 
     use super::*;
     use crate::ai::{AssistantMessage, StopReason, UserMessageKind};
-    use crate::transcript::test_support::{header, plan, result_with_details, seeded, summary};
+    use crate::transcript::test_support::{header, result_with_details, seeded, start, summary};
 
     /// 报告了 `input` 个提示 token 与 10 个输出 token 的回答。
     fn answer_reporting(input: u64) -> Message {
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(rest, [latest]);
 
         let started = transcript
-            .append_compaction_started(plan(&transcript, &kept))
+            .append_compaction_started(start(&transcript, &kept))
             .await
             .unwrap();
         transcript
@@ -361,7 +361,7 @@ mod tests {
         let mut transcript = Transcript::in_memory(header());
         let (old, kept) = seeded(&mut transcript).await;
         let started = transcript
-            .append_compaction_started(plan(&transcript, &kept))
+            .append_compaction_started(start(&transcript, &kept))
             .await
             .unwrap();
         transcript
