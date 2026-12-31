@@ -54,7 +54,9 @@ use self::status::{left_behind, replace_left_behind};
 pub use self::trigger::{Trigger, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
-use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, Inbound, MemoryBacklog, ThreadId, UserId};
+use crate::{
+    ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, Inbound, MemoryBacklog, On, ThreadId, UserId,
+};
 
 const DEFAULT_MAX_RUNNING: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
 const DEFAULT_MAX_CONVERSATIONS: NonZeroUsize = NonZeroUsize::new(128).expect("128 is not zero");
@@ -80,6 +82,11 @@ const CHAT_LABEL: &str = "im.chat";
 const THREAD_LABEL: &str = "im.thread";
 
 impl SessionKey {
+    /// 对话所在的聊天。
+    pub(crate) fn chat(&self) -> On<ChatId> {
+        On::new(&self.platform, self.at.chat.clone())
+    }
+
     /// 本对话的会话所带的标签，不管 agent 把会话存在哪种存储里：
     /// 服务端把它们交给为这个对话创建的每个会话，
     /// 并通过按标签查询来重新找到对话的会话（[`TranscriptQuery`](zx_core::transcript::TranscriptQuery)）。
@@ -255,8 +262,7 @@ impl Default for ServerConfig {
 /// 服务端所服务的某个聊天自己的设置，取代 [`ServerConfig`] 给所有聊天的设置：
 /// 例如在讨论生产环境的聊天里用一个只读的 agent，审批人也更少。
 pub struct ChatConfig {
-    pub platform: String,
-    pub chat: ChatId,
+    pub chat: On<ChatId>,
     /// 该聊天的对话所属会话的 agent，取代服务端的 agent。它把会话存在服务端 agent 的存储里，
     /// 服务端启动时就在那里查找每个对话的会话。
     pub agent: Option<Agent>,
@@ -398,15 +404,15 @@ impl Server {
 /// 有自己设置的聊天中，某个不被服务，或给出了不止一次时返回错误。
 fn served_once(config: &ServerConfig) -> Result<(), ImError> {
     let mut seen = HashSet::new();
-    for ChatConfig { platform, chat, .. } in &config.chats {
-        if !config.access.serves(platform, chat) {
+    for ChatConfig { chat, .. } in &config.chats {
+        if !config.access.serves(chat) {
             return Err(ImError::Config(format!(
-                "the chat {platform}:{chat} has settings of its own but is not served"
+                "the chat {chat} has settings of its own but is not served"
             )));
         }
-        if !seen.insert((platform, chat)) {
+        if !seen.insert(chat) {
             return Err(ImError::Config(format!(
-                "the chat {platform}:{chat} has settings of its own more than once"
+                "the chat {chat} has settings of its own more than once"
             )));
         }
     }
@@ -429,7 +435,8 @@ fn by_platform(channels: Vec<Arc<dyn ImChannel>>) -> Result<Channels, ImError> {
 
 /// `peers` 中某个同伴所在平台的通道不与机器人往来时返回错误。
 fn reach_peers(channels: &Channels, peers: &[Peer]) -> Result<(), ImError> {
-    for Peer { platform, .. } in peers {
+    for Peer { user, .. } in peers {
+        let platform = &user.platform;
         if channels.get(platform).is_some_and(|channel| !channel.talks_to_bots()) {
             return Err(ImError::Config(format!(
                 "peers are listed on {platform}, whose channel does not talk to other bots"

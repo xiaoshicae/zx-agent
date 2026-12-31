@@ -12,8 +12,7 @@ const ALERTS: &str = "U-alerts";
 
 fn reviewer() -> Peer {
     Peer {
-        platform: PLATFORM.into(),
-        user: UserId(REVIEWER.into()),
+        user: On::new(PLATFORM, UserId(REVIEWER.into())),
         name: "reviewer".into(),
         description: "reviews changes".into(),
     }

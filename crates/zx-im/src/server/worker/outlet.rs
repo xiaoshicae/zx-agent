@@ -78,7 +78,7 @@ impl Outlet {
     /// 当天的用量（所有聊天的或本对话所在聊天的）是否已没有余量在这里开始新工作；
     /// 是的话告诉对话（[`Replies::daily_limit`]）。
     pub(super) async fn daily_limit_refuses(&self) -> bool {
-        let reached = self.shared.daily_limit_reached(&self.key.platform, &self.key.at.chat);
+        let reached = self.shared.daily_limit_reached(&self.key.chat());
         if reached {
             self.post(&self.replies().daily_limit).await;
         }

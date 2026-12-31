@@ -14,8 +14,7 @@ fn the_chat() -> Destination {
 /// 服务的聊天中每小时一次的定时触发。
 fn hourly() -> Trigger {
     Trigger {
-        platform: PLATFORM.into(),
-        chat: ChatId(CHAT.into()),
+        chat: On::new(PLATFORM, ChatId(CHAT.into())),
         title: "Hourly check".into(),
         prompt: "look around".into(),
         source: "schedule:hourly".into(),
@@ -66,7 +65,7 @@ async fn a_mention_in_a_triggered_thread_goes_on_in_its_session() {
 async fn a_trigger_for_a_chat_not_served_posts_nothing_and_is_reported() {
     let mut h = start(Setup::default());
     let elsewhere = Trigger {
-        chat: ChatId("C-other".into()),
+        chat: On::new(PLATFORM, ChatId("C-other".into())),
         ..hourly()
     };
     h.triggers.start(elsewhere).await;
@@ -82,7 +81,7 @@ async fn a_trigger_for_a_chat_not_served_posts_nothing_and_is_reported() {
 async fn a_trigger_for_a_platform_no_channel_serves_posts_nothing_and_is_reported() {
     let mut h = start(Setup::default());
     let elsewhere = Trigger {
-        platform: "other".into(),
+        chat: On::new("other", ChatId(CHAT.into())),
         ..hourly()
     };
     h.triggers.start(elsewhere).await;

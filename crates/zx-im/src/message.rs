@@ -40,6 +40,29 @@ id!(
     ApprovalId
 );
 
+/// 平台 `platform`（按其通道给自己起的名字，[`ImChannel::platform`](crate::ImChannel::platform)）上的
+/// `id`：ID 由各平台自己给出，两个平台上相同的 ID 指的是不同的聊天或用户。写作 `platform:id`。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct On<Id> {
+    pub platform: String,
+    pub id: Id,
+}
+
+impl<Id> On<Id> {
+    pub fn new(platform: impl Into<String>, id: Id) -> Self {
+        Self {
+            platform: platform.into(),
+            id,
+        }
+    }
+}
+
+impl<Id: fmt::Display> fmt::Display for On<Id> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.platform, self.id)
+    }
+}
+
 /// 消息发往的地方，或收到的消息所在的地方。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

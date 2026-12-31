@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use zx_util::sync::lock;
 
-use crate::{ChatId, UserId};
+use crate::{ChatId, On, UserId};
 
-/// 各名单，每项连同它的平台。都很短，查找时逐个比较。
+/// 各名单。都很短，查找时逐个比较。
 #[derive(Default)]
 struct Lists {
-    served_chats: Vec<(String, ChatId)>,
-    approvers: Vec<(String, UserId)>,
+    served_chats: Vec<On<ChatId>>,
+    approvers: Vec<On<UserId>>,
 }
 
 /// 谁可以使用服务端（[`ServerConfig::access`]）：它在其中回答的聊天，
@@ -23,12 +23,12 @@ struct Lists {
 pub struct Access(Arc<Mutex<Lists>>);
 
 impl Access {
-    /// 在 `served_chats` 中回答，接受 `approvers` 的点击，都按平台区分。来自其他聊天的消息只得到
+    /// 在 `served_chats` 中回答，接受 `approvers` 的点击。来自其他聊天的消息只得到
     /// [`Replies::unauthorized`]；其他人点击只得到 [`Replies::not_approver`]，不决定任何事。
     ///
     /// [`Replies::unauthorized`]: super::Replies::unauthorized
     /// [`Replies::not_approver`]: super::Replies::not_approver
-    pub fn new(served_chats: Vec<(String, ChatId)>, approvers: Vec<(String, UserId)>) -> Self {
+    pub fn new(served_chats: Vec<On<ChatId>>, approvers: Vec<On<UserId>>) -> Self {
         let access = Self::default();
         access.replace(served_chats, approvers);
         access
@@ -41,29 +41,20 @@ impl Access {
     /// 配置给它另一套设置的宿主，要等重新创建服务端时才把它放进名单，程序 `zx-im` 就是这样做的。
     ///
     /// [`ServerConfig::chats`]: super::ServerConfig::chats
-    pub fn replace(&self, served_chats: Vec<(String, ChatId)>, approvers: Vec<(String, UserId)>) {
+    pub fn replace(&self, served_chats: Vec<On<ChatId>>, approvers: Vec<On<UserId>>) {
         *lock(&self.0) = Lists {
             served_chats,
             approvers,
         };
     }
 
-    /// 服务端是否在 `platform` 上的聊天 `chat` 里回答。程序也会问，用来区分哪些聊天是 im.toml
-    /// 重读后新加服务的。
-    pub(crate) fn serves(&self, platform: &str, chat: &ChatId) -> bool {
-        let lists = lock(&self.0);
-        lists
-            .served_chats
-            .iter()
-            .any(|(on, served)| on == platform && served == chat)
+    /// 服务端是否在 `chat` 里回答。程序也会问，用来区分哪些聊天是 im.toml 重读后新加服务的。
+    pub(crate) fn serves(&self, chat: &On<ChatId>) -> bool {
+        lock(&self.0).served_chats.contains(chat)
     }
 
-    /// `platform` 上的 `user` 点击能否在没有自己审批人的聊天里决定审批。
-    pub(super) fn approves(&self, platform: &str, user: &UserId) -> bool {
-        let lists = lock(&self.0);
-        lists
-            .approvers
-            .iter()
-            .any(|(on, approver)| on == platform && approver == user)
+    /// `user` 的点击能否在没有自己审批人的聊天里决定审批。
+    pub(super) fn approves(&self, user: &On<UserId>) -> bool {
+        lock(&self.0).approvers.contains(user)
     }
 }

@@ -12,7 +12,7 @@ use zx_core::transcript::{Entry, EntryKind};
 
 use super::talk::said_by_a_person;
 use super::timed;
-use crate::{Destination, ImChannel, UserId};
+use crate::{Destination, ImChannel, On, UserId};
 
 /// 工具结果的 `details` 中写明它 @ 了谁的键。
 const MENTIONED: &str = "mentioned";
@@ -21,9 +21,8 @@ const MENTIONED: &str = "mentioned";
 /// 可以互相 @（[`ServerConfig::peers`](super::ServerConfig::peers)）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
-    pub platform: String,
-    /// 它在平台上的用户 ID：它以此发消息，别人以此 @ 它。
-    pub user: UserId,
+    /// 它在平台上的用户：它以此发消息，别人以此 @ 它。
+    pub user: On<UserId>,
     /// 本服务端的 agent 对它的称呼，也写在它的消息前面，代替平台给的名字。
     pub name: String,
     /// 它负责什么，供 agent 判断把什么交给它。
@@ -34,7 +33,7 @@ impl Peer {
     /// 工具 @ 了这个同伴后，放进其结果 [`details`](zx_core::tools::ToolOutput::details) 的内容：
     /// 服务端由此知道 agent 在等它，它接着发来的是答复，不必再回答。
     pub fn mention_details(&self) -> Value {
-        json!({MENTIONED: self.user.0})
+        json!({MENTIONED: self.user.id.0})
     }
 }
 
@@ -43,17 +42,17 @@ pub(crate) fn check(peers: &[Peer]) -> Result<(), String> {
     let mut seen = HashSet::new();
     for peer in peers {
         let Peer {
-            platform,
             user,
             name,
             description,
         } = peer;
-        for (what, text) in [("user", &user.0), ("name", name), ("description", description)] {
+        let On { platform, id } = user;
+        for (what, text) in [("user", &id.0), ("name", name), ("description", description)] {
             if text.trim().is_empty() {
-                return Err(format!("the peer {platform}:{user} has an empty {what}"));
+                return Err(format!("the peer {user} has an empty {what}"));
             }
         }
-        for (what, text) in [("user", &user.0), ("name", name)] {
+        for (what, text) in [("user", &id.0), ("name", name)] {
             if !seen.insert((platform, what, text)) {
                 return Err(format!("more than one peer on {platform} has the {what} {text:?}"));
             }

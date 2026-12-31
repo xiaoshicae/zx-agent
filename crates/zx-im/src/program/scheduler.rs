@@ -30,15 +30,14 @@ async fn tick(every: Duration, trigger: Trigger, triggers: Triggers) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ChatId;
+    use crate::{ChatId, On};
 
     /// 对不失败的测试足够长，只有测试失败时才会走到。
     const WAIT: Duration = Duration::from_secs(10);
 
     fn trigger(name: &str) -> Trigger {
         Trigger {
-            platform: "slack".into(),
-            chat: ChatId("C1".into()),
+            chat: On::new("slack", ChatId("C1".into())),
             title: name.into(),
             prompt: "look around".into(),
             source: format!("schedule:{name}"),

@@ -10,7 +10,9 @@ use serde::Deserialize;
 use zx_app::config::{Credentials, Holds, expand_table, parse_toml, read_text};
 
 use crate::server::check_peers;
-use crate::{Access, CardLabels, ChatId, DailyLimit, InvalidDailyLimit, Peer, Replies, ServerConfig, Trigger, UserId};
+use crate::{
+    Access, CardLabels, ChatId, DailyLimit, InvalidDailyLimit, On, Peer, Replies, ServerConfig, Trigger, UserId,
+};
 
 /// im.toml 中属于服务端的段；其余每段配置以其名字登记的平台。
 const SERVER_SECTIONS: [&str; 9] = [
@@ -29,9 +31,6 @@ const SERVER_SECTIONS: [&str; 9] = [
 const MIN_SCHEDULE_SECS: u64 = 60;
 /// 没有写 `worktrees.maxAgeDays` 时，对话的 worktree 在多少天没有人说话后删掉。
 const DEFAULT_WORKTREE_DAYS: u32 = 3;
-
-type ServedChats = Vec<(String, ChatId)>;
-type Approvers = Vec<(String, UserId)>;
 
 /// IM 服务的配置文件：服务端的各段，以及每个平台一段。
 #[derive(Deserialize)]
@@ -69,8 +68,8 @@ pub(super) struct ConfigFile {
 
 /// 文件中服务端的各段，已检查。
 pub(super) struct ServerSections {
-    pub(super) served_chats: ServedChats,
-    pub(super) approvers: Approvers,
+    pub(super) served_chats: Vec<On<ChatId>>,
+    pub(super) approvers: Vec<On<UserId>>,
     pub(super) chats: Vec<OwnChat>,
     pub(super) peers: Vec<Peer>,
     pub(super) daily: DailyLimit,
@@ -83,7 +82,8 @@ impl ConfigFile {
     /// 所以重读与重启对同一份文件的判断相同。
     pub(super) fn server_sections(&self) -> Result<ServerSections> {
         let platforms: HashSet<&str> = self.platforms.iter().map(|(name, _)| name.as_str()).collect();
-        let (served_chats, approvers) = access(&self.access, &platforms)?;
+        let served_chats = entries(&self.access.chats, ChatId, &platforms, "access.chats")?;
+        let approvers = entries(&self.access.approvers, UserId, &platforms, "access.approvers")?;
         let chats = chats(&self.chats, &served_chats)?;
         let peers = peers(&self.peers, &platforms)?;
         let daily = self.limits.daily()?;
@@ -246,8 +246,7 @@ struct ChatSection {
 /// 审批人顺序也相同时，两者相等：重读时把文件给某个聊天的设置与启动时读到的比较。
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct OwnChat {
-    pub(super) platform: String,
-    pub(super) chat: ChatId,
+    pub(super) chat: On<ChatId>,
     pub(super) agent: Option<String>,
     pub(super) approvers: Option<Vec<UserId>>,
     pub(super) daily: DailyLimit,
@@ -255,27 +254,23 @@ pub(super) struct OwnChat {
 
 /// 文件中有自己设置的聊天，已检查：每项指定 `served_chats` 中的一个聊天，只出现一次，并给出 agent、
 /// 审批人（须在该聊天的平台上）或每日上限。agent 是否存在要到构建它时才知道。
-fn chats(sections: &[ChatSection], served_chats: &ServedChats) -> Result<Vec<OwnChat>> {
+fn chats(sections: &[ChatSection], served_chats: &[On<ChatId>]) -> Result<Vec<OwnChat>> {
     let mut given = HashSet::new();
     let mut chats = Vec::with_capacity(sections.len());
     for section in sections {
-        let (platform, chat) = served_chat(&section.chat, served_chats, "chats")?;
+        let chat = served_chat(&section.chat, served_chats, "chats")?;
         let field = format!("chats {:?}", section.chat);
-        ensure!(
-            given.insert((platform.clone(), chat.clone())),
-            "{field}: the chat is given more than once"
-        );
+        ensure!(given.insert(chat.clone()), "{field}: the chat is given more than once");
         let daily = daily_limit(section.daily_tokens, section.daily_cost, &field)?;
         ensure!(
             section.agent.is_some() || section.approvers.is_some() || daily != DailyLimit::default(),
             "{field}: give agent, approvers, dailyTokens or dailyCost"
         );
         let approvers = match &section.approvers {
-            Some(listed) => Some(approvers_on(listed, &platform, &format!("{field}.approvers"))?),
+            Some(listed) => Some(approvers_on(listed, &chat.platform, &format!("{field}.approvers"))?),
             None => None,
         };
         chats.push(OwnChat {
-            platform,
             chat,
             agent: section.agent.clone(),
             approvers,
@@ -301,10 +296,8 @@ struct PeerSection {
 fn peers(sections: &[PeerSection], platforms: &HashSet<&str>) -> Result<Vec<Peer>> {
     let mut peers = Vec::with_capacity(sections.len());
     for section in sections {
-        let (platform, user) = entry(&section.user, platforms, "peers")?;
         peers.push(Peer {
-            platform,
-            user: UserId(user),
+            user: entry(&section.user, UserId, platforms, "peers")?,
             name: section.name.clone(),
             description: section.description.clone(),
         });
@@ -325,19 +318,19 @@ fn daily_limit(tokens: Option<NonZeroU64>, cost: Option<f64>, field: &str) -> Re
 fn approvers_on(listed: &[String], platform: &str, field: &str) -> Result<Vec<UserId>> {
     let mut users = Vec::with_capacity(listed.len());
     for user in listed {
-        let (on, id) = split(user, field)?;
+        let on = split(user, UserId, field)?;
         ensure!(
-            on == platform,
-            "{field}: \"{on}:{id}\" is on another platform than the chat"
+            on.platform == platform,
+            "{field}: \"{on}\" is on another platform than the chat"
         );
-        users.push(UserId(id.into()));
+        users.push(on.id);
     }
     Ok(users)
 }
 
 /// 文件中的定时任务，已检查：每项带着它的间隔和它请求的触发。每项指定 `served_chats` 中的一个聊天，
 /// 并有唯一的名字、提示词和至少一分钟的间隔。
-fn schedules(sections: &[ScheduleSection], served_chats: &ServedChats) -> Result<Vec<(Duration, Trigger)>> {
+fn schedules(sections: &[ScheduleSection], served_chats: &[On<ChatId>]) -> Result<Vec<(Duration, Trigger)>> {
     let mut names = HashSet::new();
     let mut schedules = Vec::with_capacity(sections.len());
     for section in sections {
@@ -348,14 +341,13 @@ fn schedules(sections: &[ScheduleSection], served_chats: &ServedChats) -> Result
             "schedules: more than one schedule is named {name:?}"
         );
         let field = format!("schedules {name:?}");
-        let (platform, chat) = served_chat(&section.chat, served_chats, &format!("{field}.chat"))?;
+        let chat = served_chat(&section.chat, served_chats, &format!("{field}.chat"))?;
         ensure!(
             section.every_secs >= MIN_SCHEDULE_SECS,
             "{field}.everySecs: at least {MIN_SCHEDULE_SECS}"
         );
         ensure!(!section.prompt.trim().is_empty(), "{field}.prompt is empty");
         let trigger = Trigger {
-            platform,
             chat,
             title: section.title.clone().unwrap_or_else(|| name.to_string()),
             prompt: section.prompt.clone(),
@@ -371,19 +363,6 @@ fn schedules(sections: &[ScheduleSection], served_chats: &ServedChats) -> Result
 pub(super) fn read_file(path: &Path) -> Result<ConfigFile> {
     let text = read_text(path)?;
     ConfigFile::parse(&text).with_context(|| format!("invalid IM service configuration {}", path.display()))
-}
-
-/// 机器人在其中回答的聊天与可以审批的用户，各自在一个已配置的平台上。
-fn access(section: &AccessSection, platforms: &HashSet<&str>) -> Result<(ServedChats, Approvers)> {
-    let served_chats = entries(&section.chats, platforms, "access.chats")?
-        .into_iter()
-        .map(|(platform, id)| (platform, ChatId(id)))
-        .collect();
-    let approvers = entries(&section.approvers, platforms, "access.approvers")?
-        .into_iter()
-        .map(|(platform, id)| (platform, UserId(id)))
-        .collect();
-    Ok((served_chats, approvers))
 }
 
 /// 文件给出的服务端设置：覆盖默认值的上限、文案，以及谁可以使用服务端。
@@ -406,9 +385,8 @@ pub(super) fn server_config(limits: &LimitsSection, replies: Replies, access: Ac
 }
 
 /// 为 `field` 给出的 `platform:id` 条目 `chat` 所指的聊天，须在 `served_chats` 中。
-fn served_chat(chat: &str, served_chats: &ServedChats, field: &str) -> Result<(String, ChatId)> {
-    let (platform, id) = split(chat, field)?;
-    let served = (platform.to_string(), ChatId(id.into()));
+fn served_chat(chat: &str, served_chats: &[On<ChatId>], field: &str) -> Result<On<ChatId>> {
+    let served = split(chat, ChatId, field)?;
     ensure!(
         served_chats.contains(&served),
         "{field}: {chat:?} is not in access.chats"
@@ -416,26 +394,36 @@ fn served_chat(chat: &str, served_chats: &ServedChats, field: &str) -> Result<(S
     Ok(served)
 }
 
-/// 拆分 `platform:id` 条目，每个都须指定一个已配置的平台（[`entry`]）。
-fn entries(entries: &[String], platforms: &HashSet<&str>, field: &str) -> Result<Vec<(String, String)>> {
-    entries.iter().map(|listed| entry(listed, platforms, field)).collect()
+/// `field` 的 `platform:id` 条目，每个都须指定一个已配置的平台（[`entry`]）。
+fn entries<Id>(
+    entries: &[String],
+    id: fn(String) -> Id,
+    platforms: &HashSet<&str>,
+    field: &str,
+) -> Result<Vec<On<Id>>> {
+    entries
+        .iter()
+        .map(|listed| entry(listed, id, platforms, field))
+        .collect()
 }
 
-/// 拆分 `field` 的 `platform:id` 条目 `entry`，它须指定一个已配置的平台。
-fn entry(entry: &str, platforms: &HashSet<&str>, field: &str) -> Result<(String, String)> {
-    let (platform, id) = split(entry, field)?;
+/// `field` 的 `platform:id` 条目 `entry`，它须指定一个已配置的平台。
+fn entry<Id>(entry: &str, id: fn(String) -> Id, platforms: &HashSet<&str>, field: &str) -> Result<On<Id>> {
+    let on = split(entry, id, field)?;
     ensure!(
-        platforms.contains(platform),
-        "{field}: {entry:?} names {platform:?}, which is not configured"
+        platforms.contains(on.platform.as_str()),
+        "{field}: {entry:?} names {:?}, which is not configured",
+        on.platform
     );
-    Ok((platform.to_string(), id.to_string()))
+    Ok(on)
 }
 
-/// `field` 的条目 `entry` 的平台与 id，写作 `platform:id`。
-fn split<'a>(entry: &'a str, field: &str) -> Result<(&'a str, &'a str)> {
+/// `field` 的条目 `entry`，写作 `platform:id`；`id` 给出它的 ID 的类型。
+fn split<Id>(entry: &str, id: fn(String) -> Id, field: &str) -> Result<On<Id>> {
     entry
         .split_once(':')
         .filter(|(platform, id)| !platform.is_empty() && !id.is_empty())
+        .map(|(platform, text)| On::new(platform, id(text.to_string())))
         .with_context(|| format!("{field}: {entry:?} is not of the form platform:id"))
 }
 
@@ -471,21 +459,28 @@ mod tests {
 
     #[test]
     fn entries_split_at_the_first_colon() {
-        let parsed = entries(&["slack:C1".into(), "slack:a:b".into()], &slack_only(), "f").unwrap();
-        assert_eq!(parsed, [("slack".into(), "C1".into()), ("slack".into(), "a:b".into())]);
+        let parsed = entries(&["slack:C1".into(), "slack:a:b".into()], ChatId, &slack_only(), "f").unwrap();
+        assert_eq!(
+            parsed,
+            [
+                On::new("slack", ChatId("C1".into())),
+                On::new("slack", ChatId("a:b".into()))
+            ]
+        );
+        assert_eq!(parsed[1].to_string(), "slack:a:b");
     }
 
     #[test]
     fn entries_without_a_platform_or_an_id_are_refused() {
         for entry in ["C1", ":C1", "slack:"] {
-            let error = entries(&[entry.into()], &slack_only(), "access.chats").unwrap_err();
+            let error = entries(&[entry.into()], ChatId, &slack_only(), "access.chats").unwrap_err();
             assert!(error.to_string().contains("platform:id"), "{entry}: {error}");
         }
     }
 
     #[test]
     fn entries_for_an_unconfigured_platform_are_refused() {
-        let error = entries(&["teams:C1".into()], &slack_only(), "access.approvers").unwrap_err();
+        let error = entries(&["teams:C1".into()], UserId, &slack_only(), "access.approvers").unwrap_err();
         assert!(error.to_string().contains("not configured"), "{error}");
     }
 
@@ -511,8 +506,7 @@ mod tests {
     fn a_schedule_asks_for_its_prompt_in_its_chat_with_its_name_as_title_and_source() {
         let schedules = checked_schedules(HOURLY).unwrap();
         let trigger = Trigger {
-            platform: "slack".into(),
-            chat: ChatId("C1".into()),
+            chat: On::new("slack", ChatId("C1".into())),
             title: "hourly".into(),
             prompt: "look around".into(),
             source: "schedule:hourly".into(),
@@ -557,8 +551,7 @@ mod tests {
     #[test]
     fn a_chat_has_an_agent_and_approvers_of_its_own() {
         let prod = OwnChat {
-            platform: "slack".into(),
-            chat: ChatId("C1".into()),
+            chat: On::new("slack", ChatId("C1".into())),
             agent: Some("prod".into()),
             approvers: Some(vec![UserId("U9".into())]),
             daily: DailyLimit::default(),
@@ -612,8 +605,7 @@ mod tests {
     #[test]
     fn the_agents_it_works_with_are_listed_by_their_users() {
         let reviewer = Peer {
-            platform: "slack".into(),
-            user: UserId("U2".into()),
+            user: On::new("slack", UserId("U2".into())),
             name: "reviewer".into(),
             description: "reviews changes".into(),
         };

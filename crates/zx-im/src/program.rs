@@ -289,7 +289,6 @@ async fn conversations_agents(
     let mut built = HashMap::from([(SERVER_AGENT.name().to_string(), server.agent.clone())]);
     let mut configs = Vec::with_capacity(chats.len());
     for OwnChat {
-        platform,
         chat,
         agent,
         approvers,
@@ -299,12 +298,11 @@ async fn conversations_agents(
         let agent = match agent {
             Some(name) => {
                 let named = named_agent(app, place, &mut built, name).await;
-                Some(named.with_context(|| format!("chats \"{platform}:{chat}\""))?)
+                Some(named.with_context(|| format!("chats \"{chat}\""))?)
             }
             None => None,
         };
         configs.push(ChatConfig {
-            platform,
             chat,
             agent,
             approvers,

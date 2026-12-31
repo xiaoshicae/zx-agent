@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use zx_ai::Usage;
 use zx_util::time::now_ms;
 
-use crate::ChatId;
+use crate::{ChatId, On};
 
 /// 一天的毫秒数。
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -65,8 +65,7 @@ pub enum InvalidDailyLimit {
 /// 一个聊天的工作在某天或某项工作中用了多少。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatUsage {
-    pub platform: String,
-    pub chat: ChatId,
+    pub chat: On<ChatId>,
     /// 输入加输出的 token 数，按 provider 报告的计。
     pub tokens: u64,
     /// 单位与配置的价格相同；没有价格的回应在这里不计成本。
@@ -74,19 +73,14 @@ pub struct ChatUsage {
 }
 
 impl ChatUsage {
-    /// `usage`（`platform` 上聊天 `chat` 里的工作的用量）计入多少。
-    pub(super) fn of(platform: &str, chat: &ChatId, usage: &Usage) -> Self {
+    /// `usage`（`chat` 里的工作的用量）计入多少。
+    pub(super) fn of(chat: On<ChatId>, usage: &Usage) -> Self {
         Self {
-            platform: platform.to_string(),
-            chat: chat.clone(),
+            chat,
             tokens: usage.input_and_output(),
             // 没有价格就算零花费：设了每天花费上限时，程序会要求配置价格。
             cost: usage.total_cost.unwrap_or(0.0),
         }
-    }
-
-    pub(super) fn is_in(&self, platform: &str, chat: &ChatId) -> bool {
-        self.platform == platform && self.chat == *chat
     }
 }
 
@@ -121,7 +115,7 @@ impl DayUsage {
     /// 计入 `used`，即其所在聊天在 `day` 的工作用量。
     pub(super) fn add(&mut self, day: u64, used: ChatUsage) {
         let chats = self.on(day);
-        match chats.iter_mut().find(|kept| kept.is_in(&used.platform, &used.chat)) {
+        match chats.iter_mut().find(|kept| kept.chat == used.chat) {
             Some(kept) => {
                 kept.tokens = kept.tokens.saturating_add(used.tokens);
                 kept.cost += used.cost;
@@ -142,15 +136,14 @@ mod tests {
 
     fn in_chat(platform: &str, chat: &str, tokens: u64, cost: f64) -> ChatUsage {
         ChatUsage {
-            platform: platform.into(),
-            chat: ChatId(chat.into()),
+            chat: On::new(platform, ChatId(chat.into())),
             tokens,
             cost,
         }
     }
 
-    fn chat(id: &str) -> ChatId {
-        ChatId(id.into())
+    fn chat(id: &str) -> On<ChatId> {
+        On::new("slack", ChatId(id.into()))
     }
 
     #[test]
@@ -175,15 +168,12 @@ mod tests {
             total_cost: Some(0.5),
             ..Usage::default()
         };
-        assert_eq!(
-            ChatUsage::of("slack", &chat("C1"), &usage),
-            in_chat("slack", "C1", 15, 0.5)
-        );
+        assert_eq!(ChatUsage::of(chat("C1"), &usage), in_chat("slack", "C1", 15, 0.5));
         let unpriced = Usage {
             total_cost: None,
             ..usage
         };
-        assert_eq!(ChatUsage::of("slack", &chat("C1"), &unpriced).cost, 0.0);
+        assert_eq!(ChatUsage::of(chat("C1"), &unpriced).cost, 0.0);
     }
 
     #[test]

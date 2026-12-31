@@ -8,7 +8,7 @@ use zx_core::events::RunOutcome;
 use zx_util::stdio::print_line;
 use zx_util::time::now_ms;
 
-use crate::{ChatId, ErrorReport, ImError, RunEnd, RunRecord, ServerEvent, ServerSink, SessionKey};
+use crate::{ChatId, ErrorReport, ImError, On, RunEnd, RunRecord, ServerEvent, ServerSink, SessionKey};
 
 /// 把 `platform` 的通道遇到后仍继续运行的错误报告为 `failed` 行，与服务端自己的一样。
 pub(super) fn failure_log(platform: &str) -> ErrorReport {
@@ -25,9 +25,10 @@ pub(super) fn reloaded(served_chats: usize, approvers: usize) {
     print_line(&line.to_string());
 }
 
-/// 记录一次 im.toml 重读在 `platform` 的聊天 `chat` 上留到重启的内容 `change`。
-pub(super) fn deferred(platform: &str, chat: &ChatId, change: &str) {
-    let line = json!({"type": "deferred", "platform": platform, "chat": chat.0, "change": change, "timeMs": now_ms()});
+/// 记录一次 im.toml 重读在 `chat` 上留到重启的内容 `change`。
+pub(super) fn deferred(chat: &On<ChatId>, change: &str) {
+    let On { platform, id } = chat;
+    let line = json!({"type": "deferred", "platform": platform, "chat": id.0, "change": change, "timeMs": now_ms()});
     print_line(&line.to_string());
 }
 

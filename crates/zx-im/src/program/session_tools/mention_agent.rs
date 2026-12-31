@@ -37,12 +37,11 @@ impl MentionAgent {
     fn listed(&self) -> String {
         let lines = self.peers.iter().map(|peer| {
             let Peer {
-                platform: _,
                 user,
                 name,
                 description,
             } = peer;
-            format!("- {name} ({user}): {description}")
+            format!("- {name} ({}): {description}", user.id)
         });
         lines.collect::<Vec<_>>().join("\n")
     }
@@ -98,7 +97,7 @@ impl TypedTool for MentionAgent {
             return Err(format!("message is empty: say what you want from {agent}"));
         }
         let act = format!("mention {agent}");
-        let posted = mention(self.channel.as_ref(), &self.to, &peer.user, &act, &message);
+        let posted = mention(self.channel.as_ref(), &self.to, &peer.user.id, &act, &message);
         match unless_cancelled(ctx, posted).await {
             None => Err(format!("the mention of {agent} was cancelled")),
             Some(Err(error)) => Err(error),

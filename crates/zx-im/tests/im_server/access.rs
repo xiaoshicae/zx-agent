@@ -22,10 +22,10 @@ async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
 
     h.access.replace(
         vec![
-            (PLATFORM.into(), ChatId(CHAT.into())),
-            (PLATFORM.into(), ChatId("C2".into())),
+            On::new(PLATFORM, ChatId(CHAT.into())),
+            On::new(PLATFORM, ChatId("C2".into())),
         ],
-        vec![(PLATFORM.into(), UserId(OTHER.into()))],
+        vec![On::new(PLATFORM, UserId(OTHER.into()))],
     );
     h.say_in("C2", "m2", None, "hello").await;
     h.answered(&thread_in("C2", "m2"), "hello from C2").await;
@@ -47,7 +47,7 @@ async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
 async fn a_chat_taken_off_the_list_is_no_longer_answered() {
     let mut h = start(Setup::default());
     h.access
-        .replace(Vec::new(), vec![(PLATFORM.into(), UserId(APPROVER.into()))]);
+        .replace(Vec::new(), vec![On::new(PLATFORM, UserId(APPROVER.into()))]);
     h.say("m1", None, "hello").await;
     h.posted(&thread("m1"), h.replies.unauthorized.clone()).await;
     assert!(h.requests().is_empty());

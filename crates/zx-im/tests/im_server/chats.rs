@@ -17,8 +17,7 @@ fn own_agent(store: &Arc<MemoryStore>, steps: Vec<FauxStep>) -> (Agent, Arc<Faux
 /// 假平台上 `chat` 自己的设置：`agent`，以及作为唯一审批人的 `approver`。
 fn own_settings(chat: &str, agent: Option<Agent>, approver: Option<&str>) -> ChatConfig {
     ChatConfig {
-        platform: PLATFORM.into(),
-        chat: ChatId(chat.into()),
+        chat: On::new(PLATFORM, ChatId(chat.into())),
         agent,
         approvers: approver.map(|user| vec![UserId(user.into())]),
         daily: DailyLimit::default(),
@@ -98,8 +97,8 @@ async fn a_server_runs_after_a_chat_with_settings_of_its_own_left_its_lists() {
     // 名单不再含服务器构建时带有设置的那个聊天。
     let mut h = start_after(setup, |access| {
         access.replace(
-            vec![(PLATFORM.into(), ChatId(CHAT.into()))],
-            vec![(PLATFORM.into(), UserId(APPROVER.into()))],
+            vec![On::new(PLATFORM, ChatId(CHAT.into()))],
+            vec![On::new(PLATFORM, UserId(APPROVER.into()))],
         );
     });
     h.say("m1", None, "hello").await;
