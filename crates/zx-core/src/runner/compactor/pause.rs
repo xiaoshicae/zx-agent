@@ -41,5 +41,5 @@ fn retry_above(transcript: &Transcript, config: &RunnerConfig) -> Option<u64> {
     // 度量失败不会启动摘要：它无法度量的上下文，
     // 会让下一次自动摘要的运行在检查触发点之前就停止（`prepare_context`）。
     let now = compaction::context_tokens(transcript).ok()?;
-    config.compaction.retry_tokens_for(&config.models, &config.model, now)
+    config.compaction_retry_trigger(now)
 }

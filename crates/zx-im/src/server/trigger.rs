@@ -2,7 +2,7 @@
 
 use tokio::sync::mpsc;
 
-use crate::ChatId;
+use crate::{ChatId, On};
 
 /// 等待 router 的触发：宿主再发送时要等 router 取走一个。
 const TRIGGER_CAPACITY: usize = 16;
@@ -11,10 +11,8 @@ const TRIGGER_CAPACITY: usize = 16;
 /// `prompt`。该线程里的回答、审批卡片以及之后对机器人的 @，与其他线程一样处理。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trigger {
-    /// `chat` 所在的平台，按其通道给自己起的名字（[`ImChannel::platform`](crate::ImChannel::platform)）。
-    pub platform: String,
     /// 服务端所服务的一个频道或群（[`ServerConfig::access`](crate::ServerConfig::access)）。
-    pub chat: ChatId,
+    pub chat: On<ChatId>,
     /// 开出线程的那条消息写什么，例如 `Hourly check`：一条消息要放得下。
     pub title: String,
     /// 在线程里向模型提的问题。

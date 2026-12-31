@@ -148,7 +148,7 @@ impl AgentDefinition {
     fn checked(self, config: &Config, host: &HostTools) -> Result<Self> {
         self.validate(config, host)?;
         ensure!(
-            self.skills.is_empty() || self.tools.iter().any(|tool| tool == READ_SKILL),
+            self.skills.is_empty() || lists(&self.tools, READ_SKILL),
             "skills: no skill can be read without {READ_SKILL:?} among tools; add it to tools, or remove [[skills]]"
         );
         Ok(self)
@@ -168,8 +168,8 @@ impl AgentDefinition {
     /// 权限可以列出这些工具与 `config` 的 MCP 工具。命令是否在可以批准所有调用的地方执行，
     /// 由执行环境说明，装配会检查这一点。
     pub(crate) fn validate(&self, config: &Config, host: &HostTools) -> Result<()> {
-        let known = |name: &str| known_tool(name) || host.own.iter().any(|own| own == name);
-        let session = |name: &str| host.session.iter().any(|session| session == name);
+        let known = |name: &str| known_tool(name) || lists(&host.own, name);
+        let session = |name: &str| lists(&host.session, name);
         for name in &self.tools {
             ensure!(
                 !session(name),
@@ -198,6 +198,11 @@ fn exists(path: &Path) -> Result<bool> {
 /// `name` 是否是 agent 可以启用的内置工具之一。
 pub(crate) fn known_tool(name: &str) -> bool {
     EXECUTOR_TOOL_NAMES.contains(&name) || name == READ_OUTPUT || name == READ_SKILL
+}
+
+/// `names` 是否列出了 `name`。
+pub(crate) fn lists(names: &[String], name: &str) -> bool {
+    names.iter().any(|listed| listed == name)
 }
 
 #[cfg(test)]

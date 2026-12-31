@@ -14,8 +14,7 @@ fn tokens(tokens: u64) -> DailyLimit {
 /// 群里 `tokens` 的工作计入多少。
 fn in_the_group(tokens: u64) -> ChatUsage {
     ChatUsage {
-        platform: PLATFORM.into(),
-        chat: ChatId(CHAT.into()),
+        chat: On::new(PLATFORM, ChatId(CHAT.into())),
         tokens,
         cost: 0.0,
     }
@@ -113,8 +112,7 @@ async fn once_the_day_s_usage_is_used_up_a_message_and_compact_start_no_work() {
 async fn a_chat_that_used_up_its_day_leaves_the_other_chats_their_work() {
     let mut setup = answering(vec![FauxStep::text("direct"), FauxStep::text("in the group")]);
     setup.config.chats = vec![ChatConfig {
-        platform: PLATFORM.into(),
-        chat: ChatId(DIRECT.into()),
+        chat: On::new(PLATFORM, ChatId(DIRECT.into())),
         agent: None,
         approvers: None,
         daily: tokens(ONE_ANSWER),

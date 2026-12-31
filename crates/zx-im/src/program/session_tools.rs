@@ -55,7 +55,7 @@ impl SessionTools for ConversationTools {
             channel: Arc::clone(channel),
             to: key.at.clone(),
         })];
-        let on_platform = self.peers.iter().filter(|peer| peer.platform == key.platform);
+        let on_platform = self.peers.iter().filter(|peer| peer.user.platform == key.platform);
         let peers: Vec<Peer> = on_platform.cloned().collect();
         if key.at.thread.is_some() && !peers.is_empty() {
             tools.push(Arc::new(MentionAgent {
@@ -75,7 +75,7 @@ mod tests {
     use super::test_support::peer;
     use super::*;
     use crate::test_support::Posting;
-    use crate::{ChatId, Destination, ThreadId};
+    use crate::{ChatId, Destination, On, ThreadId, UserId};
 
     /// `platform` 上 C1 中 `thread` 的会话得到的工具的名字；slack 上的同伴为 `peers`。
     fn offered(platform: &str, thread: Option<&str>, peers: Vec<Peer>) -> Vec<String> {
@@ -116,7 +116,7 @@ mod tests {
         );
         assert_eq!(offered("slack", None, reviewer.clone()), ["send_file"]);
         let elsewhere = Peer {
-            platform: "teams".into(),
+            user: On::new("teams", UserId("U2".into())),
             ..peer("U2", "reviewer")
         };
         assert_eq!(offered("slack", Some("t1"), vec![elsewhere]), ["send_file"]);

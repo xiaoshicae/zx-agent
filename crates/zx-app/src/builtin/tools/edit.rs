@@ -5,13 +5,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use zx_ai::ToolDef;
-use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{ExecutionMode, ToolContext, ToolOutput, TypedTool};
 
 use super::edit_text::{Edit, apply_edits, split_bom};
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
 use super::patch::add_patch;
-use super::{DEFAULT_MAX_FILE_BYTES, ToolPath, looks_binary, parse_args, unless_cancelled};
+use super::{DEFAULT_MAX_FILE_BYTES, ToolPath, looks_binary, unless_cancelled};
 use crate::builtin::executor::{Executor, LocalExecutor};
 
 /// 在一个不超过 [`DEFAULT_MAX_FILE_BYTES`] 字节的文件中，替换确切、唯一、互不重叠的文本片段。
@@ -33,50 +32,52 @@ impl Default for EditFileTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub struct Args {
     path: ToolPath,
     edits: Vec<Edit>,
 }
 
 #[async_trait]
-impl Tool for EditFileTool {
+impl TypedTool for EditFileTool {
+    type Args = Args;
+
     fn name(&self) -> &str {
         super::EDIT_FILE
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: super::EDIT_FILE.to_string(),
-            description: "Edit one file by exact text replacement. Every edits[].oldText must match a unique region of \
-                          the original file, including whitespace and line breaks, and must not overlap another edit; \
-                          all edits are matched against the original, not one after another. Change several places of \
-                          one file in one call. If two changes touch the same or nearby lines, merge them into one edit. \
-                          Keep oldText as short as possible while unique. Relative paths resolve against the working \
-                          directory."
-                .to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "File path" },
-                    "edits": {
-                        "type": "array",
-                        "minItems": 1,
-                        "description": "Targeted replacements, matched against the original file",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "oldText": { "type": "string", "description": "Exact text to replace; unique in the file" },
-                                "newText": { "type": "string", "description": "Replacement text" }
-                            },
-                            "required": ["oldText", "newText"],
-                            "additionalProperties": false
-                        }
+    fn description(&self) -> String {
+        "Edit one file by exact text replacement. Every edits[].oldText must match a unique region of \
+         the original file, including whitespace and line breaks, and must not overlap another edit; \
+         all edits are matched against the original, not one after another. Change several places of \
+         one file in one call. If two changes touch the same or nearby lines, merge them into one edit. \
+         Keep oldText as short as possible while unique. Relative paths resolve against the working \
+         directory."
+            .to_string()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "File path" },
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "Targeted replacements, matched against the original file",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "oldText": { "type": "string", "description": "Exact text to replace; unique in the file" },
+                            "newText": { "type": "string", "description": "Replacement text" }
+                        },
+                        "required": ["oldText", "newText"],
+                        "additionalProperties": false
                     }
-                },
-                "required": ["path", "edits"],
-                "additionalProperties": false
-            }),
-        }
+                }
+            },
+            "required": ["path", "edits"],
+            "additionalProperties": false
+        })
     }
 
     fn execution_mode(&self) -> ExecutionMode {
@@ -109,12 +110,7 @@ impl Tool for EditFileTool {
         (Some(&object) != args.as_object()).then_some(Value::Object(object))
     }
 
-    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        parse_args::<Args>(args).map(|_| ())
-    }
-
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args: Args = parse_args(&args)?;
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let shown = &args.path.0;
         let path = ctx.cwd.join(shown);
         let turn = unless_cancelled(ctx, self.queue.turn(&path))

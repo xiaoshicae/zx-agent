@@ -9,34 +9,32 @@ use crate::ai::{Message, Role, UserMessage, UserMessageKind};
 use crate::compaction;
 use crate::events::{CustomMessageInfo, EventKind};
 use crate::hooks::{ContextEdit, out_of_bounds};
-use crate::input::{Input, Queue, QueueMode};
+use crate::input::{Input, Queue, QueueMode, QueuedId};
 use crate::runner::Ending;
 use crate::runner::compactor::End;
-use crate::runner::run_scope::{PERSIST_FAILED, RunScope};
+use crate::runner::run_scope::{Origin, PERSIST_FAILED, RunScope};
 use crate::transcript::{CustomMessage, Entry};
 
 impl StepLoop<'_, '_> {
     /// 记录一条完成的消息（它的开始已经报告过），然后报告它的结束。返回它的条目 ID。
     pub(super) async fn record_finished_message(&mut self, message: Message) -> Result<String, Halt> {
-        self.scope.record(message, None, None).await.map_err(Halt::Unrecorded)
+        self.scope
+            .record(message, Origin::default())
+            .await
+            .map_err(Halt::Unrecorded)
     }
 
     /// 追加一条整条到达的消息：报告它的开始，记录它，再报告它的结束。
     pub(super) async fn append(&mut self, message: Message) -> Result<String, Halt> {
         self.scope
-            .append_from(message, None, None)
+            .append(message, Origin::default())
             .await
             .map_err(Halt::Unrecorded)
     }
 
     /// 追加一条来自扩展的消息（pi: `custom` 消息）：记录为 `custom_message` 条目，不经过输入钩子，
-    /// 模型把它看作用户消息。来自队列的消息（`queued`：队列，以及它在队列中的样子）
-    /// 在记录之后离开队列。
-    async fn record_custom_message(
-        &mut self,
-        message: CustomMessage,
-        queued: Option<(Queue, Input)>,
-    ) -> Result<(), Halt> {
+    /// 模型把它看作用户消息。来自队列的消息（`queued`）在记录之后离开队列。
+    async fn record_custom_message(&mut self, message: CustomMessage, queued: Option<QueuedId>) -> Result<(), Halt> {
         self.emit(EventKind::MessageStart { role: Role::User }).await;
         let transcript = &mut *self.scope.transcript;
         let id = transcript
@@ -47,19 +45,12 @@ impl StepLoop<'_, '_> {
         let Some(projected) = transcript.get(&id).and_then(Entry::projected).map(Cow::into_owned) else {
             return Err(Halt::Unrecorded(anyhow!("custom message {id} was not recorded")));
         };
-        if let Some((queue, original)) = queued {
-            self.scope.config.queues.remove_front(queue, &original);
-        }
-        self.emit(EventKind::MessageEnd {
-            message: projected,
-            entry_id: id,
-            custom: Some(CustomMessageInfo {
-                custom_type: message.custom_type.into(),
-                display: message.display,
-                details: message.details,
-            }),
-        })
-        .await;
+        let custom = CustomMessageInfo {
+            custom_type: message.custom_type.into(),
+            display: message.display,
+            details: message.details,
+        };
+        self.scope.recorded(projected, id, Some(custom), queued).await;
         Ok(())
     }
 
@@ -75,8 +66,7 @@ impl StepLoop<'_, '_> {
     /// 上下文无法度量、摘要被取消或会话无法记录时停止循环。
     pub(super) async fn prepare_context(&mut self) -> Result<bool, Halt> {
         let RunScope { config, pause, .. } = &*self.scope;
-        let configured = || config.compaction.trigger_tokens_for(&config.models, &config.model);
-        let Some(trigger) = pause.resume_above().or_else(configured) else {
+        let Some(trigger) = pause.resume_above().or_else(|| config.compaction_trigger()) else {
             return Ok(false);
         };
         let tokens = compaction::context_tokens(self.scope.transcript)
@@ -143,18 +133,12 @@ impl StepLoop<'_, '_> {
         Ok(())
     }
 
-    /// 让用户输入经过输入钩子，再记录它；宿主写明了发送者时带上 `actor`。原文保留以供审计：
+    /// 让来自 `origin` 的用户输入经过输入钩子，再记录它。原文保留以供审计：
     /// 改写或拒绝记录为它之后的一次修正。被取消的钩子什么也没决定，所以什么都不记录。
-    /// 来自队列的输入（`queued`：队列，以及它在队列中的样子）只在记录之后才离开队列，
-    /// 所以被取消或丢弃的运行会把它留给下一次运行。
+    /// 来自队列的输入只在记录之后才离开队列，所以被取消或丢弃的运行会把它留给下一次运行。
     ///
-    /// 从一条提示起，钩子与策略得知运行回应的是 `actor`。
-    pub(super) async fn record_user_input(
-        &mut self,
-        message: Message,
-        actor: Option<String>,
-        queued: Option<(Queue, Input)>,
-    ) -> Result<(), Halt> {
+    /// 从一条提示起，钩子与策略得知运行回应的是它的发送者。
+    pub(super) async fn record_user_input(&mut self, message: Message, origin: Origin) -> Result<(), Halt> {
         let Message::User(UserMessage {
             content,
             kind: UserMessageKind::Prompt,
@@ -163,7 +147,7 @@ impl StepLoop<'_, '_> {
         else {
             return self.append(message).await.map(drop);
         };
-        self.scope.trace.set_actor(actor.as_deref());
+        self.scope.trace.set_actor(origin.actor.as_deref());
         let text = content.clone();
         let transformed = match self
             .scope
@@ -177,11 +161,7 @@ impl StepLoop<'_, '_> {
             }
             transformed => transformed,
         };
-        let id = self
-            .scope
-            .append_from(message, actor, queued)
-            .await
-            .map_err(Halt::Unrecorded)?;
+        let id = self.scope.append(message, origin).await.map_err(Halt::Unrecorded)?;
         // 输入现在是投影的最后一条消息。
         let index = self.scope.transcript.messages().len() - 1;
         match transformed {
@@ -195,13 +175,12 @@ impl StepLoop<'_, '_> {
         }
     }
 
-    /// 记录任一种排队的消息：
+    /// 记录任一种输入，来自队列的带着它在那里的身份 `queued`：
     /// 见 [`StepLoop::record_user_input`] 与 [`StepLoop::record_custom_message`]。
-    pub(super) async fn record_input(&mut self, message: Input, queue: Option<Queue>) -> Result<(), Halt> {
-        let queued = queue.map(|queue| (queue, message.clone()));
+    pub(super) async fn record_input(&mut self, message: Input, queued: Option<QueuedId>) -> Result<(), Halt> {
         match message {
             Input::User { text, images, actor } => {
-                self.record_user_input(Message::user_with_images(text, images), actor, queued)
+                self.record_user_input(Message::user_with_images(text, images), Origin { actor, queued })
                     .await
             }
             Input::Custom(message) => self.record_custom_message(message, queued).await,
@@ -211,8 +190,8 @@ impl StepLoop<'_, '_> {
     /// 按顺序清空一个队列，在一次一条模式下只取最早的一条；输入只在记录之后才移除各项。
     pub(super) async fn drain_queue(&mut self, queue: Queue) -> Result<(), Halt> {
         let mode = self.scope.config.queues.mode();
-        while let Some(message) = self.scope.config.queues.front(queue) {
-            self.record_input(message, Some(queue)).await?;
+        while let Some((id, message)) = self.scope.config.queues.front(queue) {
+            self.record_input(message, Some(id)).await?;
             if mode == QueueMode::OneAtATime {
                 break;
             }

@@ -211,12 +211,11 @@ impl Tool for Counted {
     fn name(&self) -> &str {
         "counted"
     }
-    fn definition(&self) -> crate::ai::ToolDef {
-        crate::ai::ToolDef {
-            name: "counted".into(),
-            description: "Counts calls".into(),
-            parameters: serde_json::json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Counts calls".into()
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
     }
     async fn execute(
         &self,

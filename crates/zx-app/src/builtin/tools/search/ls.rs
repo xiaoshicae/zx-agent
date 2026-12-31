@@ -6,12 +6,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_ai::ToolDef;
-use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{Effects, ExecutionMode, ToolContext, ToolOutput, TypedTool};
 
 use super::{Wording, finish, first_lines, limit_or, quote, search, search_path};
 use crate::builtin::executor::{Executor, LocalExecutor};
-use crate::builtin::tools::parse_args;
 
 /// 默认显示的条目数（pi: ls 的 `DEFAULT_LIMIT`）。
 const DEFAULT_LIMIT: usize = 500;
@@ -33,7 +31,7 @@ impl Default for LsTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub struct Args {
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
@@ -50,27 +48,29 @@ impl Args {
 }
 
 #[async_trait]
-impl Tool for LsTool {
+impl TypedTool for LsTool {
+    type Args = Args;
+
     fn name(&self) -> &str {
         crate::builtin::tools::LS
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: crate::builtin::tools::LS.to_string(),
-            description: format!(
-                "List a directory: one entry per line, sorted, dotfiles included, directories ending in '/'. Lists the \
-                 working directory unless path is given. Shows at most {DEFAULT_LIMIT} entries by default. Read-only."
-            ),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Directory to list (default: working directory)" },
-                    "limit": { "type": "integer", "minimum": 1, "description": format!("Most entries to show (default: {DEFAULT_LIMIT})") }
-                },
-                "additionalProperties": false
-            }),
-        }
+    fn description(&self) -> String {
+        format!(
+            "List a directory: one entry per line, sorted, dotfiles included, directories ending in '/'. Lists the \
+             working directory unless path is given. Shows at most {DEFAULT_LIMIT} entries by default. Read-only."
+        )
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Directory to list (default: working directory)" },
+                "limit": { "type": "integer", "minimum": 1, "description": format!("Most entries to show (default: {DEFAULT_LIMIT})") }
+            },
+            "additionalProperties": false
+        })
     }
 
     fn execution_mode(&self) -> ExecutionMode {
@@ -81,12 +81,7 @@ impl Tool for LsTool {
         Effects::ReadOnly
     }
 
-    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        parse_args::<Args>(args).map(|_| ())
-    }
-
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args: Args = parse_args(&args)?;
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let limit = limit_or(args.limit, DEFAULT_LIMIT);
         let searched = search(self.executor.as_ref(), &args.script(limit), ctx).await?;
         finish(
@@ -105,12 +100,22 @@ impl Tool for LsTool {
 
 #[cfg(test)]
 mod tests {
+    use zx_core::tools::Tool;
+
     use super::*;
 
     #[test]
     fn the_limit_and_the_arguments_are_checked() {
-        assert!(parse_args::<Args>(&json!({"limit": 0})).is_err());
-        assert!(parse_args::<Args>(&json!({"path": "x", "extra": 1})).is_err());
-        assert!(parse_args::<Args>(&json!({"path": "x", "limit": 3})).is_ok());
+        assert!(LsTool::default().validate_arguments(&json!({"limit": 0})).is_err());
+        assert!(
+            LsTool::default()
+                .validate_arguments(&json!({"path": "x", "extra": 1}))
+                .is_err()
+        );
+        assert!(
+            LsTool::default()
+                .validate_arguments(&json!({"path": "x", "limit": 3}))
+                .is_ok()
+        );
     }
 }

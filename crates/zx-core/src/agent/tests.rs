@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::ai::faux::{FauxProvider, FauxStep};
-use crate::ai::{AssistantMessage, Deltas, Message, ModelCost, Request, ToolDef};
+use crate::ai::{AssistantMessage, Deltas, Message, ModelCost, Request};
 use crate::compaction::{Summarized, SummarySource};
 use crate::events::RunOutcome;
 use crate::hooks::{Hook, HookContext, HookResult};
@@ -46,12 +46,12 @@ impl Tool for Named {
         self.0
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: self.0.to_string(),
-            description: "Answers".to_string(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Answers".to_string()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {

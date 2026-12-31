@@ -209,6 +209,16 @@ impl EntryKind {
 }
 
 impl Entry {
+    /// 条目记录的消息。来自扩展的消息不算：它不按消息的样子记录，模型看到的样子由
+    /// [`projected`](Self::projected) 给出。
+    pub(crate) fn message(&self) -> Option<&Message> {
+        if let EntryKind::Message(entry) = &self.kind {
+            Some(&entry.message)
+        } else {
+            None
+        }
+    }
+
     /// 条目在上下文修正之前对模型上下文贡献的消息：存储的消息原样贡献，
     /// 扩展的消息作为用户消息贡献。不是消息的记录为 `None`。
     pub(crate) fn projected(&self) -> Option<Cow<'_, Message>> {

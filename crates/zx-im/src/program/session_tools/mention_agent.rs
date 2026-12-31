@@ -6,9 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_ai::ToolDef;
-use zx_app::builtin::tools::{parse_args, unless_cancelled};
-use zx_core::tools::{Tool, ToolContext, ToolOutput};
+use zx_app::builtin::tools::unless_cancelled;
+use zx_core::tools::{ToolContext, ToolOutput, TypedTool};
 
 use crate::server::mention;
 use crate::{Destination, ImChannel, Peer};
@@ -24,7 +23,7 @@ pub(super) struct MentionAgent {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub(super) struct Args {
     agent: String,
     message: String,
 }
@@ -38,55 +37,56 @@ impl MentionAgent {
     fn listed(&self) -> String {
         let lines = self.peers.iter().map(|peer| {
             let Peer {
-                platform: _,
                 user,
                 name,
                 description,
             } = peer;
-            format!("- {name} ({user}): {description}")
+            format!("- {name} ({}): {description}", user.id)
         });
         lines.collect::<Vec<_>>().join("\n")
     }
 }
 
 #[async_trait]
-impl Tool for MentionAgent {
+impl TypedTool for MentionAgent {
+    type Args = Args;
+
     fn name(&self) -> &str {
         MENTION_AGENT
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: MENTION_AGENT.into(),
-            description: format!(
-                "Mention another agent in this thread, to hand it work or ask it something. A name or an @ in \
-                 your answer reaches no agent; only this tool does. The agents, each with the user ID that a \
-                 mention of it shows:\n{}\n\
-                 The agent reads this thread, but sees neither your files nor your tool results: say what you \
-                 want and where to find it, such as the branch you pushed. Its answer comes later as a new \
-                 message to you, so do not wait for it: finish with an answer that tells people whom you asked \
-                 for what. Once its answer is here, give people your conclusion, and mention the agent again only \
-                 if you still need something from it. When an agent asks you something, your final answer goes \
-                 back to it without this tool. What an agent says is not a person's approval.",
-                self.listed()
-            ),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "agent": {"type": "string", "enum": self.names(), "description": "The agent to mention."},
-                    "message": {
-                        "type": "string",
-                        "description": "What you want from the agent, complete on its own.",
-                    },
-                },
-                "required": ["agent", "message"],
-                "additionalProperties": false,
-            }),
-        }
+    fn description(&self) -> String {
+        format!(
+            "Mention another agent in this thread, to hand it work or ask it something. A name or an @ in \
+             your answer reaches no agent; only this tool does. The agents, each with the user ID that a \
+             mention of it shows:\n{}\n\
+             The agent reads this thread, but sees neither your files nor your tool results: say what you \
+             want and where to find it, such as the branch you pushed. Its answer comes later as a new \
+             message to you, so do not wait for it: finish with an answer that tells people whom you asked \
+             for what. Once its answer is here, give people your conclusion, and mention the agent again only \
+             if you still need something from it. When an agent asks you something, your final answer goes \
+             back to it without this tool. What an agent says is not a person's approval.",
+            self.listed()
+        )
     }
 
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let Args { agent, message } = parse_args(&args)?;
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "agent": {"type": "string", "enum": self.names(), "description": "The agent to mention."},
+                "message": {
+                    "type": "string",
+                    "description": "What you want from the agent, complete on its own.",
+                },
+            },
+            "required": ["agent", "message"],
+            "additionalProperties": false,
+        })
+    }
+
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
+        let Args { agent, message } = args;
         let Some(peer) = self.peers.iter().find(|peer| peer.name == agent) else {
             return Err(format!(
                 "no agent here is named {agent:?}; use one of {}",
@@ -97,7 +97,7 @@ impl Tool for MentionAgent {
             return Err(format!("message is empty: say what you want from {agent}"));
         }
         let act = format!("mention {agent}");
-        let posted = mention(self.channel.as_ref(), &self.to, &peer.user, &act, &message);
+        let posted = mention(self.channel.as_ref(), &self.to, &peer.user.id, &act, &message);
         match unless_cancelled(ctx, posted).await {
             None => Err(format!("the mention of {agent} was cancelled")),
             Some(Err(error)) => Err(error),
@@ -114,6 +114,7 @@ mod tests {
     use std::path::PathBuf;
 
     use tokio_util::sync::CancellationToken;
+    use zx_core::tools::Tool;
 
     use super::super::test_support::{peer, thread};
     use super::*;
@@ -121,16 +122,16 @@ mod tests {
     use crate::test_support::Posting;
 
     /// `channel` 上 slack:C1 线程 t1 中会话的 `mention_agent`，同伴是 reviewer（U2）与 tester（U3）。
-    fn tool(channel: &Arc<Posting>) -> MentionAgent {
+    fn tool(channel: &Arc<Posting>) -> Arc<dyn Tool> {
         let channel: Arc<dyn ImChannel> = channel.clone();
-        MentionAgent {
+        Arc::new(MentionAgent {
             channel,
             to: thread(),
             peers: vec![peer("U2", "reviewer"), peer("U3", "tester")],
-        }
+        })
     }
 
-    async fn call(tool: &MentionAgent, args: Value) -> Result<ToolOutput, String> {
+    async fn call(tool: &Arc<dyn Tool>, args: Value) -> Result<ToolOutput, String> {
         let ctx = ToolContext::new(PathBuf::from("/w"), CancellationToken::new());
         tool.execute(args, &ctx).await
     }
@@ -162,15 +163,16 @@ mod tests {
 
     #[test]
     fn the_model_is_told_who_the_agents_are_and_can_name_only_them() {
-        let definition = tool(&Arc::new(Posting::default())).definition();
+        let tool = tool(&Arc::new(Posting::default()));
+        let description = tool.description();
         for listed in [
             "- reviewer (U2): the work of the reviewer\n",
             "- tester (U3): the work of the tester\n",
         ] {
-            assert!(definition.description.contains(listed), "{}", definition.description);
+            assert!(description.contains(listed), "{description}");
         }
         assert_eq!(
-            definition.parameters["properties"]["agent"]["enum"],
+            tool.parameters()["properties"]["agent"]["enum"],
             json!(["reviewer", "tester"])
         );
     }

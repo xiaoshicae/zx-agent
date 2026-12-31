@@ -4,36 +4,35 @@
 //! agent 文件在这里加载，宿主构建的每个 agent 加载一次，依赖它的一切也在这里决定，
 //! 例如它启用宿主的哪些工具、MCP 服务器的哪些工具要询问。属于单个会话的部分在 `setup` 中。
 //!
-//! - `approvals`：哪些调用在执行前询问，只决定一次，供策略和告知模型的提示词段落共用
+//! - `approvals`：哪些调用在执行前询问、由谁回答，只决定一次，供策略、告知模型的提示词段落与提示共用
 
 mod approvals;
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use zx_ai::{PREAMBLE, Provider, SystemPrompt};
-use zx_core::agent::MODEL_SECTION;
+use zx_ai::{Provider, SystemPrompt};
 use zx_core::hooks::HookChain;
-use zx_core::policy::{ApprovalMode, PolicyChain, PolicyDecision};
+use zx_core::policy::{ApprovalMode, PolicyChain};
 use zx_core::tools::Tool;
 use zx_core::{Agent, AgentConfig, Session, SessionOptions};
 
-use self::approvals::{APPROVALS, Asked, Offered};
+pub(super) use self::approvals::APPROVALS;
+use self::approvals::{ApprovalPlan, Offered};
 use super::execution::ExecutorFactory;
 use super::provider::ProviderInput;
-use super::setup::{self, PerSession, SPILL_OUTPUTS};
+use super::setup::{PerSession, SPILL_OUTPUTS};
 use super::skills::ReadSkillTool;
 use super::{Application, Asking, Overrides, SessionPlace, resolve_cwd};
 use crate::builtin::continuation::ContinueOnLength;
 use crate::builtin::output_store::OutputStore;
-use crate::builtin::policy::{CommandPolicy, Rule, RuleMatcher, RulePolicy};
+use crate::builtin::policy::CommandPolicy;
 use crate::builtin::redact::RedactSecrets;
 use crate::builtin::tools::READ_OUTPUT;
 use crate::config::{
     AgentDefinition, Config, Credentials, HOME_ENV, HostTools, ModelRequestLimit, Permissions, READ_SKILL, RawLimits,
-    Skill, env_value, known_tool,
+    Skill, env_value, lists,
 };
 
 /// 装配注册的钩子与策略的名字，显示在 `hook_failed` 事件、追踪与策略错误中。
@@ -43,13 +42,13 @@ const TRACE_EXPORT: &str = "trace_export";
 const COMMAND_POLICY: &str = "command_policy";
 const AGENT_PERMISSIONS: &str = "agent_permissions";
 /// 装配的钩子的名字，包括每个会话的长结果存储所用的那个：宿主的钩子不能使用这些名字。
-const BUILT_IN_HOOKS: [&str; 4] = [CONTINUE_ON_LENGTH, REDACT_SECRETS, TRACE_EXPORT, SPILL_OUTPUTS];
+pub(super) const BUILT_IN_HOOKS: [&str; 4] = [CONTINUE_ON_LENGTH, REDACT_SECRETS, TRACE_EXPORT, SPILL_OUTPUTS];
 /// 装配的策略的名字：宿主的策略不能使用这些名字。
-const BUILT_IN_POLICIES: [&str; 2] = [COMMAND_POLICY, AGENT_PERMISSIONS];
+pub(super) const BUILT_IN_POLICIES: [&str; 2] = [COMMAND_POLICY, AGENT_PERMISSIONS];
 
 /// agent 会话中的工具调用需要审批时由谁回答。
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Approvals {
+pub enum Approver {
     /// 没有人，用于无人值守的运行：策略要求询问的调用被拒绝。
     Nobody,
     /// 一个人，在 config.toml 的审批超时内回答。每条 bash 命令都先询问，agent 自动批准的除外；agent
@@ -97,16 +96,10 @@ impl Application {
     /// 也没有对应的文件；agent 文件或工具设置无法使用；有花费预算却没有单价；provider 设置无效；
     /// provider 或执行环境没有登记工厂；agent 启用 read_output、长结果的目录是相对路径，却不知道主目录；
     /// 在本机执行命令时 agent 批准所有调用；在本机以 root 身份跳过审批；宿主的部件与已有部件重名。
-    pub fn build(
-        &self,
-        name: &str,
-        model: &str,
-        place: &SessionPlace,
-        approvals: Approvals,
-    ) -> Result<ConfiguredAgent> {
+    pub fn build(&self, name: &str, model: &str, place: &SessionPlace, approver: Approver) -> Result<ConfiguredAgent> {
         let config = &self.config;
-        let host = host_tools(self);
-        check_names(self, &host)?;
+        self.host.check_names()?;
+        let host = self.host.tool_names();
         let AgentDefinition {
             name,
             instructions,
@@ -117,44 +110,46 @@ impl Application {
             context,
             skills,
             compaction,
-        } = load_agent(self, name, &host)?;
+        } = self.load_agent(name, &host)?;
         // 没有单价时每个回复的花费都是零，预算永远不会停止运行。
         anyhow::ensure!(
             limits.cost_budget.is_none() || self.has_prices(model),
             "a cost budget needs the prices of the model {model:?}: add them to [[models]] in config.toml"
         );
-        let executor_factory = executor_factory(self, &permissions)?;
-        let (provider, credentials) = provider(self)?;
+        let executor_factory = self.executor_factory(&permissions)?;
+        let (provider, credentials) = self.provider()?;
         let offered = Offered {
             enabled: &enabled,
             session: &host.session,
             mcp: &self.mcp_tools,
         };
-        let asked = Asked::new(self.overrides.asking, &permissions, &offered, approvals);
-        let approvals_section = asked.section(approvals, &permissions.allow.commands);
+        let approvals = ApprovalPlan::new(self.overrides.asking, approver, &permissions, &offered);
         let isolates_commands = executor_factory.isolates();
-        let notices = asked.notices(&enabled, &permissions, executor_factory.as_ref());
-        let policies = policies(self, &permissions, &asked);
-        let hooks = hooks(self, max_continuations, &credentials);
         let skills = skills_tool(skills, &enabled);
         let outputs = output_store(config, &enabled)?;
         let role = AgentConfig {
-            system_prompt: SystemPrompt::new(&instructions).with_section(APPROVALS, &approvals_section),
+            system_prompt: SystemPrompt::new(&instructions).with_section(APPROVALS, &approvals.section()),
             name_model: true,
-            tools: shared_tools(self, &enabled),
+            // 先是宿主的，再是每个 agent 都提供的 MCP 服务器的。
+            tools: self
+                .host
+                .enabled_tools(&enabled)
+                .chain(&self.mcp_tools)
+                .cloned()
+                .collect(),
             max_tokens: config.max_tokens,
             reasoning: config.reasoning,
-            hooks,
-            policies,
-            approval_mode: match approvals {
-                Approvals::Nobody => ApprovalMode::Deny,
-                Approvals::Person => ApprovalMode::Wait(config.approval_timeout),
+            hooks: self.hooks(max_continuations, &credentials),
+            policies: self.policies(&permissions, &approvals),
+            approval_mode: match approver {
+                Approver::Nobody => ApprovalMode::Deny,
+                Approver::Person => ApprovalMode::Wait(config.approval_timeout),
             },
             models: config.models.clone(),
             limits,
             retry: config.provider.retry.clone(),
             compaction,
-            summarizer: self.summarizer.clone(),
+            summarizer: self.host.summarizer.clone(),
             store: place.store(),
             session_setup: Some(Arc::new(PerSession {
                 enabled_tools: enabled,
@@ -166,8 +161,8 @@ impl Application {
                 outputs,
                 place: place.clone(),
                 file_queue: Arc::clone(&self.file_queue),
-                host_sections: self.host_sections.clone(),
-                session_tools: self.session_tools.clone(),
+                host_sections: self.host.sections.clone(),
+                session_tools: self.host.session_tools.clone(),
             })),
             ..AgentConfig::new(Arc::clone(&provider), model)
         };
@@ -175,16 +170,116 @@ impl Application {
             agent: Agent::new(role)?,
             provider,
             name,
-            auto_approve_commands: match asked {
-                Asked::Nothing => None,
-                Asked::Tools(_) => Some(permissions.allow.commands),
-            },
+            auto_approve_commands: approvals.auto_approved_commands().map(<[String]>::to_vec),
             isolates_commands,
             hidden_env: credentials.variables,
-            notices,
+            notices: approvals.notices(isolates_commands),
             place: place.clone(),
             cwd: self.overrides.cwd.clone(),
         })
+    }
+
+    /// config.toml 在 `execution` 中指名的执行环境的工厂。没有这个工厂时失败；agent 的 `permissions`
+    /// 批准所有调用而工厂不隔离命令时也失败。
+    fn executor_factory(&self, permissions: &Permissions) -> Result<Arc<dyn ExecutorFactory>> {
+        let name = &self.config.execution;
+        let factory = self
+            .host
+            .executors
+            .get(name)
+            .map_err(|error| anyhow::anyhow!("execution: {error}"))?;
+        anyhow::ensure!(
+            !permissions.approve_all || factory.isolates(),
+            "permissions.approveAll needs execution = \"container\" in config.toml, or another executor that isolates commands: without a sandbox, every command would run on this machine unasked"
+        );
+        unasked_as_root(self.overrides.asking, factory.as_ref(), current_user())?;
+        Ok(Arc::clone(factory))
+    }
+
+    /// config.toml 的 provider，由为其 `provider.api` 登记的工厂构建，以及 agent 的凭据：配置中的，
+    /// 没写 `provider.apiKey` 时还有 provider 自己的变量，key 取自它。
+    fn provider(&self) -> Result<(Arc<dyn Provider>, Credentials)> {
+        let config = &self.config;
+        let factory = self
+            .host
+            .providers
+            .get(&config.provider.api)
+            .map_err(|error| anyhow::anyhow!("provider.api: {error}"))?;
+        let mut credentials = config.credentials.clone();
+        let api_key = match &config.provider.api_key {
+            Some(key) => Some(key.clone()),
+            None => {
+                let variable = factory.api_key_env();
+                credentials.extend(Credentials {
+                    variables: vec![variable.to_string()],
+                    values: Vec::new(),
+                });
+                env_value(variable)
+            }
+        };
+        let built = factory.build(ProviderInput {
+            options: &config.provider.options,
+            api_key: api_key.filter(|key| !key.is_empty()),
+            reasoning: config.reasoning,
+            proxy: &config.proxy,
+        })?;
+        Ok((built, credentials))
+    }
+
+    /// 名为 `name` 的 agent，叠加宿主的工具与预算并经过校验：显式给出的值替换 agent 的值，
+    /// 它的工具可以是 `host` 的工具。
+    fn load_agent(&self, name: &str, host: &HostTools) -> Result<AgentDefinition> {
+        let config = &self.config;
+        let mut agent = AgentDefinition::load(name, config.home.as_deref(), config, host)?;
+        if let Some(tools) = &self.overrides.tools {
+            agent.tools = tools
+                .iter()
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+                .map(String::from)
+                .collect();
+        }
+        budgets(&self.overrides).apply(&mut agent.limits)?;
+        agent.validate(config, host)?;
+        Ok(agent)
+    }
+
+    /// agent 的每个会话依次征询的策略：命令策略、宿主自己的策略，以及 agent 的 `permissions`
+    /// 按 `approvals` 构成的策略。几个策略都要询问时，审批者看到第一个的理由：
+    /// 宿主说得出为什么问，agent 的只说要审批，所以宿主的在前。
+    fn policies(&self, permissions: &Permissions, approvals: &ApprovalPlan<'_>) -> PolicyChain {
+        let mut policies = PolicyChain::new();
+        let commands = CommandPolicy::new().deny_also(&permissions.deny.commands);
+        policies.push(COMMAND_POLICY, Arc::new(commands));
+        for (name, policy) in &self.host.policies {
+            policies.push(name.as_str(), Arc::clone(policy));
+        }
+        policies.push(AGENT_PERMISSIONS, Arc::new(approvals.policy()));
+        policies
+    }
+
+    /// agent 的所有会话共用的钩子：对最多 `max_continuations` 个被截断的回复续写、对 `credentials`、
+    /// 其变量的值与密钥文件脱敏、追踪导出，以及宿主自己的钩子。
+    ///
+    /// 每个钩子声明自己的层级，所以不论后来注册了什么，脱敏都在会话输出保存之前运行。
+    /// 内置钩子的名字（显示在 `hook_failed` 事件与 `[hook]` 行中）不会与其他钩子重名：
+    /// 宿主的钩子用这样的名字时由 [`HostParts::check_names`](super::host::HostParts::check_names) 拒绝。
+    fn hooks(&self, max_continuations: u32, credentials: &Credentials) -> HookChain {
+        let mut hooks = HookChain::new();
+        hooks.push(CONTINUE_ON_LENGTH, Arc::new(ContinueOnLength::new(max_continuations)));
+        // 未设置或为空的变量里没有要脱敏的内容。钩子每次使用前都会重新读取密钥文件。
+        let named = credentials.variables.iter().map(String::as_str).filter_map(env_value);
+        let values = named.chain(credentials.values.iter().cloned());
+        let redaction = RedactSecrets::new(values).with_secret_files(self.config.secret_files.clone());
+        hooks.push(REDACT_SECRETS, Arc::new(redaction));
+        // 观察每个会话的每次运行，不论谁读取它的事件。
+        if let Some(traces) = &self.host.traces {
+            hooks.push(TRACE_EXPORT, Arc::new(traces.clone()));
+        }
+        for (name, hook) in &self.host.hooks {
+            hooks.push(name.as_str(), Arc::clone(hook));
+        }
+        hooks
     }
 }
 
@@ -213,82 +308,6 @@ impl ConfiguredAgent {
         let options = SessionOptions::new(self.new_session_cwd(cwd)?);
         self.agent.create_session(options).await
     }
-}
-
-/// 宿主自己的工具与它给每个会话的工具的名字，agent 可以列出它们。
-fn host_tools(app: &Application) -> HostTools {
-    HostTools {
-        own: app.tools.iter().map(|tool| tool.name().to_string()).collect(),
-        session: app.session_tools.iter().flat_map(|tools| tools.names()).collect(),
-    }
-}
-
-/// agent 的所有会话共用的工具：先是 agent 的 `enabled` 工具列出的宿主工具
-/// （与列出内置工具的方式相同），再是每个 agent 都提供的 MCP 服务器工具。
-fn shared_tools(app: &Application, enabled: &[String]) -> Vec<Arc<dyn Tool>> {
-    app.tools
-        .iter()
-        .filter(|tool| enabled.iter().any(|name| name == tool.name()))
-        .chain(&app.mcp_tools)
-        .cloned()
-        .collect()
-}
-
-/// 拒绝与已有部件重名的宿主部件。provider 或执行环境不能以已被占用的名字登记。
-/// 宿主的工具不能与内置工具同名，因为会话到创建时才得到内置工具；其他同名的工具由内核在创建 agent
-/// 时拒绝。宿主的钩子不能与内置钩子或它的其他钩子同名，策略之间也一样：
-/// 内核的钩子链与策略链靠名字区分它们。宿主的提示词段落与装配的段落并列添加，所以不能与那些段落、
-/// agent 的说明或宿主的其他段落同名。
-fn check_names(app: &Application, host: &HostTools) -> Result<()> {
-    app.providers.check_names().map_err(anyhow::Error::msg)?;
-    app.executors.check_names().map_err(anyhow::Error::msg)?;
-    for name in host.own.iter().chain(&host.session) {
-        anyhow::ensure!(
-            !known_tool(name),
-            "the host's tool {name:?} has the name of a built-in tool"
-        );
-    }
-    let mut hooks: HashSet<&str> = BUILT_IN_HOOKS.into();
-    let mut policies: HashSet<&str> = BUILT_IN_POLICIES.into();
-    for (name, _) in &app.hooks {
-        anyhow::ensure!(
-            hooks.insert(name),
-            "the host's hook {name:?} has a name that a built-in hook or another of the host's hooks goes by"
-        );
-    }
-    for (name, _) in &app.policies {
-        anyhow::ensure!(
-            policies.insert(name),
-            "the host's policy {name:?} has a name that a built-in policy or another of the host's policies goes by"
-        );
-    }
-    let mut sections: HashSet<&str> = setup::SECTION_NAMES
-        .into_iter()
-        .chain([PREAMBLE, APPROVALS, MODEL_SECTION])
-        .collect();
-    for (name, _) in &app.host_sections {
-        anyhow::ensure!(
-            sections.insert(name),
-            "the host's prompt section {name:?} has a name that the agent's instructions, a section of the assembly or another of the host's goes by"
-        );
-    }
-    Ok(())
-}
-
-/// config.toml 在 `execution` 中指名的执行环境的工厂。没有这个工厂时失败；agent 的 `permissions`
-/// 批准所有调用而工厂不隔离命令时也失败。
-fn executor_factory(app: &Application, permissions: &Permissions) -> Result<Arc<dyn ExecutorFactory>> {
-    let name = &app.config.execution;
-    let factory = app
-        .executors
-        .get(name)
-        .map_err(|error| anyhow::anyhow!("execution: {error}"))?;
-    anyhow::ensure!(
-        !permissions.approve_all || factory.isolates(),
-        "permissions.approveAll needs execution = \"container\" in config.toml, or another executor that isolates commands: without a sandbox, every command would run on this machine unasked"
-    );
-    unasked_as_root(app.overrides.asking, factory.as_ref(), current_user())?;
-    Ok(Arc::clone(factory))
 }
 
 /// 本进程以谁的身份运行，关系到它的命令能改动什么。
@@ -321,53 +340,6 @@ fn unasked_as_root(asking: Asking, factory: &dyn ExecutorFactory, user: User) ->
     Ok(())
 }
 
-/// config.toml 的 provider，由为其 `provider.api` 登记的工厂构建，以及 agent 的凭据：配置中的，
-/// 没写 `provider.apiKey` 时还有 provider 自己的变量，key 取自它。
-fn provider(app: &Application) -> Result<(Arc<dyn Provider>, Credentials)> {
-    let config = &app.config;
-    let factory = app
-        .providers
-        .get(&config.provider.api)
-        .map_err(|error| anyhow::anyhow!("provider.api: {error}"))?;
-    let mut credentials = config.credentials.clone();
-    let api_key = match &config.provider.api_key {
-        Some(key) => Some(key.clone()),
-        None => {
-            let variable = factory.api_key_env();
-            credentials.extend(Credentials {
-                variables: vec![variable.to_string()],
-                values: Vec::new(),
-            });
-            env_value(variable)
-        }
-    };
-    let built = factory.build(ProviderInput {
-        options: &config.provider.options,
-        api_key: api_key.filter(|key| !key.is_empty()),
-        reasoning: config.reasoning,
-        proxy: &config.proxy,
-    })?;
-    Ok((built, credentials))
-}
-
-/// 名为 `name` 的 agent，叠加宿主的工具与预算并经过校验：显式给出的值替换 agent 的值，
-/// 它的工具可以是 `host` 的工具。
-fn load_agent(app: &Application, name: &str, host: &HostTools) -> Result<AgentDefinition> {
-    let config = &app.config;
-    let mut agent = AgentDefinition::load(name, app.config.home.as_deref(), config, host)?;
-    if let Some(tools) = &app.overrides.tools {
-        agent.tools = tools
-            .iter()
-            .map(|name| name.trim())
-            .filter(|name| !name.is_empty())
-            .map(String::from)
-            .collect();
-    }
-    budgets(&app.overrides).apply(&mut agent.limits)?;
-    agent.validate(config, host)?;
-    Ok(agent)
-}
-
 /// `overrides` 中的请求上限、时间上限以及 token 与花费预算，像 agent 文件的 `[limits]` 那样叠加在
 /// agent 的设置之上。
 fn budgets(overrides: &Overrides) -> RawLimits {
@@ -382,7 +354,7 @@ fn budgets(overrides: &Overrides) -> RawLimits {
 /// agent 有 skills 且其 `enabled` 工具包含 read_skill 时，返回 read_skill 及供提示词使用的 `skills`
 /// 目录：有 skills 的 agent 文件会启用它，但宿主代替给出的工具（[`Overrides::tools`]）可能不含它。
 fn skills_tool(skills: Vec<Skill>, enabled: &[String]) -> Option<(Arc<dyn Tool>, String)> {
-    if skills.is_empty() || !enabled.iter().any(|name| name == READ_SKILL) {
+    if skills.is_empty() || !lists(enabled, READ_SKILL) {
         return None;
     }
     let tool = ReadSkillTool::new(skills);
@@ -393,7 +365,7 @@ fn skills_tool(skills: Vec<Skill>, enabled: &[String]) -> Option<(Arc<dyn Tool>,
 /// agent 的 `enabled` 工具包含 read_output 时长工具结果的存储；相对的目录在 zx-agent 主目录下，
 /// 不知道主目录时失败。
 fn output_store(config: &Config, enabled: &[String]) -> Result<Option<OutputStore>> {
-    if !enabled.iter().any(|name| name == READ_OUTPUT) {
+    if !lists(enabled, READ_OUTPUT) {
         return Ok(None);
     }
     let mut settings = config.tool_output.clone();
@@ -408,113 +380,11 @@ fn output_store(config: &Config, enabled: &[String]) -> Result<Option<OutputStor
     Ok(Some(OutputStore::new(settings)?))
 }
 
-/// agent 的每个会话依次征询的策略：命令策略、宿主自己的策略，以及 agent 的 `permissions`
-/// 连同要询问的工具 `asked` 构成的策略。几个策略都要询问时，审批者看到第一个的理由：
-/// 宿主说得出为什么问，agent 的只说要审批，所以宿主的在前。
-fn policies(app: &Application, permissions: &Permissions, asked: &Asked) -> PolicyChain {
-    let mut policies = PolicyChain::new();
-    let commands = CommandPolicy::new().deny_also(&permissions.deny.commands);
-    policies.push(COMMAND_POLICY, Arc::new(commands));
-    for (name, policy) in &app.policies {
-        policies.push(name.as_str(), Arc::clone(policy));
-    }
-    policies.push(AGENT_PERMISSIONS, Arc::new(rules_policy(permissions, asked)));
-    policies
-}
-
-/// agent 的所有会话共用的钩子：对最多 `max_continuations` 个被截断的回复续写、对 `credentials`、
-/// 其变量的值与密钥文件脱敏、追踪导出，以及宿主自己的钩子。
-///
-/// 每个钩子声明自己的层级，所以不论后来注册了什么，脱敏都在会话输出保存之前运行。
-/// 内置钩子的名字（显示在 `hook_failed` 事件与 `[hook]` 行中）不会与其他钩子重名：
-/// 宿主的钩子用这样的名字时由 [`check_names`] 拒绝。
-fn hooks(app: &Application, max_continuations: u32, credentials: &Credentials) -> HookChain {
-    let mut hooks = HookChain::new();
-    hooks.push(CONTINUE_ON_LENGTH, Arc::new(ContinueOnLength::new(max_continuations)));
-    // 未设置或为空的变量里没有要脱敏的内容。钩子每次使用前都会重新读取密钥文件。
-    let named = credentials.variables.iter().map(String::as_str).filter_map(env_value);
-    let values = named.chain(credentials.values.iter().cloned());
-    let redaction = RedactSecrets::new(values).with_secret_files(app.config.secret_files.clone());
-    hooks.push(REDACT_SECRETS, Arc::new(redaction));
-    // 观察每个会话的每次运行，不论谁读取它的事件。
-    if let Some(traces) = &app.traces {
-        hooks.push(TRACE_EXPORT, Arc::new(traces.clone()));
-    }
-    for (name, hook) in &app.hooks {
-        hooks.push(name.as_str(), Arc::clone(hook));
-    }
-    hooks
-}
-
-/// 拒绝 agent 的 `permissions` 所拒绝的工具，询问 `asked` 中的工具，允许其余调用。
-fn rules_policy(permissions: &Permissions, asked: &Asked) -> RulePolicy {
-    let rule = |tool: &str, decision| Rule {
-        matcher: RuleMatcher::Tool(tool.into()),
-        decision,
-    };
-    let denied = permissions
-        .deny
-        .tools
-        .iter()
-        .map(|tool| rule(tool, PolicyDecision::Deny("tool denied by the agent".into())));
-    let asking = asked
-        .tools()
-        .iter()
-        .map(|(tool, reason)| rule(tool, PolicyDecision::Ask((*reason).into())));
-    let others = Rule {
-        matcher: RuleMatcher::Any,
-        decision: PolicyDecision::Allow,
-    };
-    RulePolicy::new(denied.chain(asking).chain([others]).collect()).auto_approve(permissions.auto_approval())
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-    use zx_ai::ToolCall;
-
     use super::super::execution::built_in;
     use super::*;
     use crate::config::{CONTAINER, ContainerSettings, LOCAL};
-
-    #[test]
-    fn the_policy_asks_about_the_tools_the_approvals_section_names_and_no_others() {
-        let permissions = Permissions {
-            ask: vec!["edit_file".into(), "send_file".into(), "write_file".into()],
-            ..Permissions::default()
-        };
-        // write_file 不在任何会话中：既没有启用，宿主也没有给每个会话。
-        let enabled = ["edit_file".to_string(), "read_file".to_string()];
-        let session = ["send_file".to_string()];
-        let offered = Offered {
-            enabled: &enabled,
-            session: &session,
-            mcp: &[],
-        };
-        let asked = Asked::new(Asking::AsConfigured, &permissions, &offered, Approvals::Nobody);
-
-        let policy = rules_policy(&permissions, &asked);
-
-        assert_eq!(
-            asked.section(Approvals::Nobody, &[]),
-            "No one answers approvals in this run, so calls of these tools are denied: edit_file, send_file. Other tools run without asking."
-        );
-        for (tool, asks) in [
-            ("edit_file", true),
-            ("send_file", true),
-            ("write_file", false),
-            ("read_file", false),
-        ] {
-            let call = ToolCall {
-                id: "call".into(),
-                name: tool.into(),
-                arguments: json!({}),
-                arguments_error: None,
-            };
-            let decision = policy.decision(&call, Path::new("/"));
-            assert_eq!(matches!(decision, PolicyDecision::Ask(_)), asks, "{tool}: {decision:?}");
-        }
-    }
 
     #[test]
     fn approvals_are_skipped_as_root_only_where_the_executor_isolates_commands() {

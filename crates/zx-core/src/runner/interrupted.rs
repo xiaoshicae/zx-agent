@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 
-use super::run_scope::RunScope;
+use super::run_scope::{Origin, RunScope};
 use super::{PERSIST_FAILED, Runner};
 use crate::ai::{Message, ToolResultMessage};
 use crate::events::{EventKind, Interruption};
@@ -16,7 +16,7 @@ impl RunScope<'_> {
     /// 遇到第一个会话无法记录的结果时停止。
     pub(super) async fn recover_interrupted_calls(&mut self) -> Result<()> {
         for (result, recovered) in recovered_results(self.transcript, &self.config.tools) {
-            self.append_from(result, None, None).await?;
+            self.append(result, Origin::default()).await?;
             // 记录之后才报告，所以事件从不声称有会话里没有的结果。
             self.trace.emit(recovered).await;
         }

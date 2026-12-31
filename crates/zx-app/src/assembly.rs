@@ -5,6 +5,7 @@
 //! - `mcp`：config.toml 中的 MCP 服务器，每个进程只连接一次，供所有会话使用
 //! - `provider`：agent 的 provider，由按 config.toml 所给名字登记的工厂构建
 //! - `agent`：宿主构建的 agent，以及用它创建或恢复的会话
+//! - `host`：宿主自己的部件，每个 agent 都用它们
 //! - `skills`：read_skill，agent 为自己的 skills 注册它
 //! - `setup`：每个会话自己得到的东西：执行环境、在其上工作的工具、长工具结果的存储，
 //!   以及描述其目录的提示词段落
@@ -14,6 +15,7 @@
 
 mod agent;
 mod execution;
+mod host;
 mod mcp;
 mod place;
 mod provider;
@@ -31,10 +33,10 @@ use zx_core::hooks::Hook;
 use zx_core::policy::ToolPolicy;
 use zx_core::tools::Tool;
 use zx_core::transcript::TranscriptHeader;
-use zx_util::registry::Registry;
 
-pub use self::agent::{Approvals, ConfiguredAgent};
+pub use self::agent::{Approver, ConfiguredAgent};
 pub use self::execution::{ExecutorFactory, ExecutorSession};
+use self::host::HostParts;
 pub use self::place::SessionPlace;
 pub use self::provider::{ProviderFactory, ProviderInput};
 use crate::builtin::redact::{MIN_SECRET_CHARS, check_secret_files};
@@ -64,23 +66,8 @@ pub struct Application {
     mcp_tools: Vec<Arc<dyn Tool>>,
     /// 启动时要告知的事，交给宿主显示：[`notices`](Self::notices)。
     notices: Vec<String>,
-    /// 宿主导出追踪时，把每个会话的运行导出为追踪的钩子。
-    traces: Option<TraceHook>,
-    /// 宿主加给每个会话的提示词段落，形式为 `(name, content)`。
-    host_sections: Vec<(String, String)>,
-    /// 宿主自己的工具，与内置工具一样，在 agent 启用的地方提供。
-    tools: Vec<Arc<dyn Tool>>,
-    /// 为每个会话做出宿主工具的部件，在每个会话中提供。
-    session_tools: Vec<Arc<dyn SessionTools>>,
-    /// 宿主自己的钩子与策略，按名字，排在装配自带的之后。
-    hooks: Vec<(String, Arc<dyn Hook>)>,
-    policies: Vec<(String, Arc<dyn ToolPolicy>)>,
-    /// 宿主给出时，代替 agent 的模型生成摘要的部件。
-    summarizer: Option<Arc<dyn Summarizer>>,
-    /// config.toml 可以在 `provider.api` 中指名的 provider，以及可以在 `execution`
-    /// 中指名的执行环境：先是内置的，再是宿主的。
-    providers: Registry<dyn ProviderFactory>,
-    executors: Registry<dyn ExecutorFactory>,
+    /// 宿主自己的部件。
+    host: HostParts,
     /// 每个文件的修改队列，所有会话的文件工具都在其中排队，这样两个会话永远不会覆盖对方的编辑。
     file_queue: Arc<FileMutationQueue>,
 }
@@ -113,7 +100,7 @@ impl Application {
         if overrides.asking == Asking::Never {
             notices.insert(0, SKIPPED_APPROVALS.to_string());
         }
-        let executors = execution::built_in(&config.container);
+        let host = HostParts::new(&config.container);
         notices.extend(execution::unused_container_notice(&config));
         notices.extend(short_secrets);
         Ok(Self {
@@ -122,15 +109,7 @@ impl Application {
             overrides,
             mcp_tools,
             notices,
-            traces: None,
-            host_sections: Vec::new(),
-            tools: Vec::new(),
-            session_tools: Vec::new(),
-            hooks: Vec::new(),
-            policies: Vec::new(),
-            summarizer: None,
-            providers: provider::built_in(),
-            executors,
+            host,
             file_queue: Arc::default(),
         })
     }
@@ -139,13 +118,13 @@ impl Application {
     /// 例如宿主没有可导出的收集器时。
     /// 导出由宿主开始和结束（[`with_telemetry`](crate::otel::with_telemetry)）；这里不安装它。
     pub fn set_traces(mut self, traces: Option<TraceHook>) -> Self {
-        self.traces = traces;
+        self.host.traces = traces;
         self
     }
 
     /// 用 `summarizer` 代替 agent 的模型生成摘要。
     pub fn set_summarizer(mut self, summarizer: Arc<dyn Summarizer>) -> Self {
-        self.summarizer = Some(summarizer);
+        self.host.summarizer = Some(summarizer);
         self
     }
 
@@ -159,7 +138,7 @@ impl Application {
     /// 把段落 `name` 加进每个会话的提示词，排在装配给出的段落之后：模型应当了解的宿主自身的情况，
     /// 例如它的回答怎样到达人。agent 的说明不提任何宿主，这样一个 agent 可以服务所有宿主。
     pub fn add_prompt_section(mut self, name: &str, content: &str) -> Self {
-        self.host_sections.push((name.into(), content.into()));
+        self.host.sections.push((name.into(), content.into()));
         self
     }
 
@@ -167,7 +146,7 @@ impl Application {
     /// 列出它的地方询问。它也必须像内置工具一样自己限制输出，并在调用被取消时停止；
     /// 它的返回值同样要经过脱敏，agent 启用 read_output 时也同样进入长结果的存储。
     pub fn add_tool(mut self, tool: Arc<dyn Tool>) -> Self {
-        self.tools.push(tool);
+        self.host.tools.push(tool);
         self
     }
 
@@ -176,35 +155,35 @@ impl Application {
     /// agent 的 `permissions.ask` 列出它们，否则直接运行；`permissions.deny` 拒绝它们。
     /// 与内置工具一样，每个工具自己限制输出，并在调用被取消时停止。
     pub fn add_session_tools(mut self, tools: Arc<dyn SessionTools>) -> Self {
-        self.session_tools.push(tools);
+        self.host.session_tools.push(tools);
         self
     }
 
     /// 以 `name` 添加 `hook`，排在装配在它声明的层级中的钩子之后。
     /// 脱敏在默认层级的所有钩子之后运行，所以钩子无法把密钥带回来。
     pub fn add_hook(mut self, name: &str, hook: Arc<dyn Hook>) -> Self {
-        self.hooks.push((name.into(), hook));
+        self.host.hooks.push((name.into(), hook));
         self
     }
 
     /// 以 `name` 添加 `policy`。所有策略中最严的结论成立，所以策略可以收紧 agent
     /// 的权限所允许的范围，但不能放宽。它与 agent 都要询问时，审批者看到的是它的理由。
     pub fn add_policy(mut self, name: &str, policy: Arc<dyn ToolPolicy>) -> Self {
-        self.policies.push((name.into(), policy));
+        self.host.policies.push((name.into(), policy));
         self
     }
 
     /// 以 `name` 登记 `factory`，`name` 即选用它的 `provider.api` 的值。`openai` 与 `anthropic`
     /// 是内置的；工厂用 `[provider]` 中 zx-app 自己不读的键构建 provider，并检查这些键。
     pub fn register_provider(mut self, name: &str, factory: Arc<dyn ProviderFactory>) -> Self {
-        self.providers.register(name, factory);
+        self.host.providers.register(name, factory);
         self
     }
 
     /// 以 `name` 登记 `factory`，`name` 即选用它的 `execution` 的值。`local` 与 `container`
     /// 是内置的；工厂为每个会话启动执行环境，agent 中执行命令和操作文件的工具都经由它工作。
     pub fn register_executor(mut self, name: &str, factory: Arc<dyn ExecutorFactory>) -> Self {
-        self.executors.register(name, factory);
+        self.host.executors.register(name, factory);
         self
     }
 

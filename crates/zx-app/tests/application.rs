@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{Provider, ToolCall, ToolDef};
+use zx_ai::{Provider, ToolCall};
 use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::config::{Config, ContainerSettings, Credentials, McpServerSettings};
 use zx_app::{
-    Application, Approvals, Asking, ExecutorFactory, ExecutorSession, NoModel, Overrides, ProviderFactory,
+    Application, Approver, Asking, ExecutorFactory, ExecutorSession, NoModel, Overrides, ProviderFactory,
     ProviderInput, SessionPlace, SessionTools,
 };
 use zx_core::compaction::{Summarized, Summarizer, SummarySource};
@@ -120,7 +120,7 @@ async fn calling(tool: &str) -> MockServer {
 /// 在存放于内存的会话中向 `app` 的 agent 提问一次，没有人审批。
 async fn ask(app: &Application) {
     let configured = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .unwrap();
     let session = configured.create(None).await.unwrap();
     session.send("go").unwrap().wait().await;
@@ -198,7 +198,7 @@ async fn an_explicit_host_builds_and_reopens_sessions_without_the_command_line()
     assert_eq!(app.model(), "host-model");
     assert!(app.notices().is_empty());
     let place = SessionPlace::directory(&dir.path().join("sessions"));
-    let configured = app.build(AGENT, app.model(), &place, Approvals::Nobody).unwrap();
+    let configured = app.build(AGENT, app.model(), &place, Approver::Nobody).unwrap();
     assert_eq!(configured.name, "unattended");
     let session = configured.create(None).await.unwrap();
     let id = session.id().to_string();
@@ -313,7 +313,7 @@ async fn invalid_model_and_budget_are_rejected_before_any_session_is_created() {
     .await
     .unwrap();
     let error = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .err()
         .unwrap();
     assert!(format!("{error:#}").contains("a cost budget needs the prices"));
@@ -459,7 +459,7 @@ async fn the_host_says_why_a_call_is_asked_about_when_the_agent_asks_too() {
         .add_tool(Arc::new(EchoTool::new("probe")))
         .add_policy("production", Arc::new(asks));
     let configured = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .unwrap();
     let session = configured.create(None).await.unwrap();
     let mut run = session.send("go").unwrap();
@@ -505,12 +505,12 @@ impl Tool for SaysWho {
         "probe"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "probe".into(),
-            description: "Whom the session is for.".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Whom the session is for.".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
@@ -535,7 +535,7 @@ impl SessionTools for Whom {
 /// 在为 `who` 开的、存放于内存的会话中向 `app` 的 agent 提问一次，没有人审批。
 async fn ask_for(app: &Application, who: &str, cwd: &Path) {
     let configured = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .unwrap();
     let options = SessionOptions {
         labels: BTreeMap::from([("who".to_string(), who.to_string())]),
@@ -576,7 +576,7 @@ async fn permissions_may_deny_a_tool_of_each_session_and_tools_may_not_enable_it
         .await
         .add_session_tools(Arc::new(Whom));
     let error = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .err()
         .unwrap();
     assert!(
@@ -657,7 +657,7 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
             .unwrap();
         let app = add(app);
         let error = app
-            .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+            .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains(expected), "{expected}: {error:#}");
@@ -672,7 +672,7 @@ async fn a_hook_and_a_policy_of_the_host_may_share_a_name() {
         .add_hook("audit", Arc::new(Leaky))
         .add_policy("audit", Arc::new(OnProbe(PolicyDecision::Allow)));
 
-    let built = app.build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody);
+    let built = app.build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody);
 
     assert!(built.is_ok(), "{:#}", built.err().unwrap());
 }
@@ -684,7 +684,7 @@ async fn the_summarizer_a_host_sets_is_the_agents() {
         .unwrap()
         .set_summarizer(Arc::new(Nameless));
     let error = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .err()
         .unwrap();
     // 内核在创建 agent 时拒绝它：说明 agent 得到的正是这个摘要器。
@@ -695,7 +695,7 @@ async fn the_summarizer_a_host_sets_is_the_agents() {
 async fn an_agent_that_reads_long_results_needs_a_directory_for_them() {
     let build = async |config: Config| {
         let app = Application::connect(config, Overrides::default()).await.unwrap();
-        app.build("assistant", app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        app.build("assistant", app.model(), &SessionPlace::memory(), Approver::Nobody)
     };
 
     let error = build(configured()).await.err().unwrap();
@@ -735,7 +735,7 @@ fn with_provider(api: &str, text: &str) -> Config {
 /// `app` 的 agent 对一个提示词的回答。
 async fn answer_of(app: Application) -> String {
     let agent = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .unwrap();
     let session = agent.create(None).await.unwrap();
     session.send("hi").unwrap().wait().await.final_text
@@ -808,7 +808,7 @@ async fn config_toml_names_the_executor_a_host_registers_and_it_starts_each_sess
         .unwrap()
         .register_executor("noting", noting.clone());
     let agent = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .unwrap();
     let session = agent.create(None).await.unwrap();
     let started = lock(&noting.started).clone();
@@ -845,7 +845,7 @@ async fn the_variables_of_the_credentials_a_host_names_are_hidden_beside_the_api
         .add_credentials(from_variables(&["ZX_APPLICATION_TEST_TOKEN"]))
         .add_credentials(from_variables(&["ZX_APPLICATION_TEST_SECRET"]));
     let agent = app
-        .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+        .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
         .unwrap();
     agent.create(None).await.unwrap();
     let started = lock(&noting.started).clone();
@@ -902,7 +902,7 @@ async fn approving_every_call_needs_an_executor_that_isolates_commands() {
                 }),
             );
         }
-        let result = app.build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody);
+        let result = app.build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody);
         match result {
             Ok(_) => assert!(built, "{name}"),
             Err(error) => {
@@ -944,7 +944,7 @@ async fn a_name_no_factory_is_registered_under_or_two_are_fails_the_build() {
         let app = Application::connect(config, Overrides::default()).await.unwrap();
         let app = register(app);
         let error = app
-            .build(AGENT, app.model(), &SessionPlace::memory(), Approvals::Nobody)
+            .build(AGENT, app.model(), &SessionPlace::memory(), Approver::Nobody)
             .err()
             .unwrap();
         assert!(format!("{error:#}").contains(expected), "{error:#}");

@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
@@ -111,6 +112,21 @@ pub enum QueueMode {
     OneAtATime,
 }
 
+/// 一条排队的消息在它的 [`InputQueues`] 中的身份：排队时得到，用它移除的就是那一条，
+/// 不论队列里有没有内容相同的别的消息。只对给出它的那组队列有意义。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuedId(u64);
+
+/// 队列中的一条消息，带着它的身份。
+#[derive(Debug)]
+struct Queued {
+    id: QueuedId,
+    pending: PendingInput,
+}
+
+/// 两个输入队列中的一个，最早的消息在前。
+type Lane = Mutex<VecDeque<Queued>>;
+
 /// 扩展在运行期间请求的一条记录，保存到循环能写入它时。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingEntry {
@@ -126,25 +142,32 @@ pub(crate) struct PendingEntry {
 /// - 自定义条目在下一步开始时，或运行结束时记录。
 #[derive(Debug, Default)]
 pub struct InputQueues {
-    steering: Mutex<VecDeque<PendingInput>>,
-    follow_up: Mutex<VecDeque<PendingInput>>,
+    steering: Lane,
+    follow_up: Lane,
+    /// 已给出的身份数，也就是下一条消息的身份。
+    queued: AtomicU64,
     mode: Mutex<QueueMode>,
     entries: Mutex<Vec<PendingEntry>>,
 }
 
 impl InputQueues {
     /// 为当前任务的下一步排队一条消息：人的文本、任意 [`Input`]，
-    /// 或带宿主占位的输入（[`PendingInput::held`]）。
-    pub fn steer(&self, message: impl Into<PendingInput>) {
+    /// 或带宿主占位的输入（[`PendingInput::held`]）。返回它的身份，供 [`remove`](Self::remove) 撤回它。
+    pub fn steer(&self, message: impl Into<PendingInput>) -> QueuedId {
         // 转换是宿主代码：它在锁住队列之前运行。
-        let message = message.into();
-        lock(&self.steering).push_back(message);
+        self.push(Queue::Steering, message.into())
     }
 
-    /// 排队一条消息，在当前任务完成之后取出，接受的参数与 [`steer`](Self::steer) 相同。
-    pub fn follow_up(&self, message: impl Into<PendingInput>) {
-        let message = message.into();
-        lock(&self.follow_up).push_back(message);
+    /// 排队一条消息，在当前任务完成之后取出，参数与返回值同 [`steer`](Self::steer)。
+    pub fn follow_up(&self, message: impl Into<PendingInput>) -> QueuedId {
+        self.push(Queue::FollowUp, message.into())
+    }
+
+    /// 把 `pending` 排在 `queue` 末尾，给它一个新的身份。
+    fn push(&self, queue: Queue, pending: PendingInput) -> QueuedId {
+        let id = QueuedId(self.queued.fetch_add(1, Ordering::Relaxed));
+        lock(self.lane(queue)).push_back(Queued { id, pending });
+        id
     }
 
     /// 请求循环在下一步开始时、或运行结束时记录扩展的状态（pi: `appendEntry`）。没有运行时，
@@ -163,17 +186,18 @@ impl InputQueues {
         *lock(&self.mode) = mode;
     }
 
-    /// 撤回与 `message` 相同的最早一条排队消息：插话队列中有就从插话队列撤回，
-    /// 否则从后续队列撤回（pi: 排队提交的 `abort`）。返回是否有这样一条排队的消息。
-    /// 运行期间也可以使用；循环已经取走的消息仍会被记录，因为它要记录之后才离开队列。
-    pub fn withdraw(&self, message: &Input) -> bool {
+    /// 把消息 `id` 移出队列，并结束它的占位：宿主这样撤回它（pi: 排队提交的 `abort`），
+    /// 循环在会话记录它之后也这样移除它。返回它是否还在队列中。运行期间也可以使用；
+    /// 循环已经取走的消息仍会被记录，因为它要记录之后才离开队列。
+    pub fn remove(&self, id: QueuedId) -> bool {
         [Queue::Steering, Queue::FollowUp].into_iter().any(|queue| {
-            let withdrawn = {
+            // 占位在释放队列锁之后结束。
+            let removed = {
                 let mut messages = lock(self.lane(queue));
-                let index = messages.iter().position(|queued| &queued.input == message);
+                let index = messages.iter().position(|queued| queued.id == id);
                 index.and_then(|index| messages.remove(index))
             };
-            withdrawn.is_some()
+            removed.is_some()
         })
     }
 
@@ -186,8 +210,8 @@ impl InputQueues {
     }
 
     /// `lane` 中的全部内容，在持有它的锁时取出，释放锁之后交出。
-    fn take(lane: &Mutex<VecDeque<PendingInput>>) -> Vec<PendingInput> {
-        lock(lane).drain(..).collect()
+    fn take(lane: &Lane) -> Vec<PendingInput> {
+        lock(lane).drain(..).map(|queued| queued.pending).collect()
     }
 
     /// 取出等待记录的条目，最早的在前。
@@ -195,31 +219,19 @@ impl InputQueues {
         std::mem::take(&mut *lock(&self.entries))
     }
 
-    /// `queue` 中最早的消息，留在原处：循环只在会话记录它之后才移除它，
+    /// `queue` 中最早的消息与它的身份，留在原处：循环只在会话记录它之后才移除它，
     /// 所以被取消或丢弃的运行没有记录的输入仍在队列中，留给下一次运行。
-    pub(crate) fn front(&self, queue: Queue) -> Option<Input> {
-        lock(self.lane(queue)).front().map(|pending| pending.input.clone())
-    }
-
-    /// 会话记录了 `queue` 中最早的消息之后移除它，除非前端在此期间清空了队列、
-    /// 队列现在以另一条消息开头。它的占位在这里、释放队列锁之后结束。
-    pub(crate) fn remove_front(&self, queue: Queue, message: &Input) {
-        let removed = {
-            let mut messages = lock(self.lane(queue));
-            if messages.front().is_some_and(|pending| &pending.input == message) {
-                messages.pop_front()
-            } else {
-                None
-            }
-        };
-        drop(removed);
+    pub(crate) fn front(&self, queue: Queue) -> Option<(QueuedId, Input)> {
+        lock(self.lane(queue))
+            .front()
+            .map(|queued| (queued.id, queued.pending.input.clone()))
     }
 
     pub(crate) fn has(&self, queue: Queue) -> bool {
         !lock(self.lane(queue)).is_empty()
     }
 
-    fn lane(&self, queue: Queue) -> &Mutex<VecDeque<PendingInput>> {
+    fn lane(&self, queue: Queue) -> &Lane {
         match queue {
             Queue::Steering => &self.steering,
             Queue::FollowUp => &self.follow_up,
@@ -237,7 +249,7 @@ pub(crate) enum Queue {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
@@ -276,55 +288,52 @@ mod tests {
     #[test]
     fn the_oldest_message_stays_queued_until_removed() {
         let queues = InputQueues::default();
-        queues.steer("a");
-        queues.steer("b");
+        let a = queues.steer("a");
+        let b = queues.steer("b");
 
-        assert_eq!(queues.front(Queue::Steering), Some("a".into()));
-        assert_eq!(queues.front(Queue::Steering), Some("a".into()));
-        queues.remove_front(Queue::Steering, &"a".into());
-        assert_eq!(queues.front(Queue::Steering), Some("b".into()));
+        assert_eq!(queues.front(Queue::Steering), Some((a, "a".into())));
+        assert_eq!(queues.front(Queue::Steering), Some((a, "a".into())));
+        assert!(queues.remove(a));
+        assert_eq!(queues.front(Queue::Steering), Some((b, "b".into())));
         assert!(!queues.has(Queue::FollowUp));
     }
 
     #[test]
-    fn withdrawing_removes_the_oldest_equal_message_from_the_steering_queue_first() {
+    fn removing_takes_the_named_message_and_not_an_equal_one() {
         let queues = InputQueues::default();
         queues.steer("a");
         queues.steer("b");
-        queues.steer("a");
-        queues.follow_up("a");
+        let later = queues.steer("a");
+        let follow_up = queues.follow_up("a");
 
-        assert!(queues.withdraw(&"a".into()));
-        assert_eq!(texts(drain(&queues, Queue::Steering)), ["b", "a"]);
-        assert!(queues.withdraw(&"a".into()));
+        assert!(queues.remove(later));
+        assert_eq!(texts(drain(&queues, Queue::Steering)), ["a", "b"]);
+        assert!(queues.remove(follow_up));
         assert!(!queues.has(Queue::FollowUp));
     }
 
     #[test]
-    fn withdrawing_a_message_that_is_not_queued_changes_nothing() {
+    fn removing_a_message_again_leaves_newer_equal_input_queued() {
         let queues = InputQueues::default();
-        queues.follow_up("a");
+        let recording = queues.steer("a");
+        queues.steer("a");
+        // 循环记录第一条时，前端撤回了它。
+        assert!(queues.remove(recording));
 
-        assert!(!queues.withdraw(&"b".into()));
-        let custom = CustomMessage {
-            custom_type: CustomType::new("note").unwrap(),
-            content: "a".into(),
-            display: false,
-            details: None,
-        };
-        assert!(!queues.withdraw(&Input::Custom(custom)));
-        assert_eq!(texts(drain(&queues, Queue::FollowUp)), ["a"]);
+        assert!(!queues.remove(recording));
+
+        assert_eq!(texts(drain(&queues, Queue::Steering)), ["a"]);
     }
 
     #[test]
     fn removing_after_a_drain_leaves_newer_input_queued() {
         let queues = InputQueues::default();
-        queues.follow_up("a");
+        let recording = queues.follow_up("a");
         // 循环记录 "a" 时，前端清空了队列，又排入了别的输入。
         drain(&queues, Queue::FollowUp);
         queues.follow_up("b");
 
-        queues.remove_front(Queue::FollowUp, &"a".into());
+        assert!(!queues.remove(recording));
 
         assert_eq!(texts(drain(&queues, Queue::FollowUp)), ["b"]);
     }
@@ -379,13 +388,11 @@ mod tests {
 
         let taken = queues.take_all();
         assert_eq!(alive.load(Ordering::SeqCst), 2, "taking keeps the holds");
-        for pending in taken {
-            queues.steer(pending);
-        }
-        queues.remove_front(Queue::Steering, &"a".into());
-        assert_eq!(alive.load(Ordering::SeqCst), 1, "recorded input lets go of its hold");
-        assert!(queues.withdraw(&"b".into()));
-        assert_eq!(alive.load(Ordering::SeqCst), 0, "so does withdrawn input");
+        let again: Vec<QueuedId> = taken.into_iter().map(|pending| queues.steer(pending)).collect();
+        assert!(queues.remove(again[0]));
+        assert_eq!(alive.load(Ordering::SeqCst), 1, "removed input lets go of its hold");
+        assert!(queues.remove(again[1]));
+        assert_eq!(alive.load(Ordering::SeqCst), 0);
 
         queues.steer(PendingInput::held("c", Hold::new(&alive)));
         assert_eq!(texts(drain(&queues, Queue::Steering)), ["c"]);

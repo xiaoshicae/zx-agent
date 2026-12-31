@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{Image, Message, ModelMeta, ToolDef, UserMessage};
+use zx_ai::{Image, Message, ModelMeta, UserMessage};
 use zx_core::AgentConfig;
 use zx_core::events::RunOutcome;
 use zx_core::input::Input;
@@ -31,12 +31,12 @@ impl Tool for Screenshot {
         "screenshot"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "screenshot".into(),
-            description: "Take a screenshot.".into(),
-            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
-        }
+    fn description(&self) -> String {
+        "Take a screenshot.".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {}, "additionalProperties": false})
     }
 
     fn effects(&self) -> Effects {

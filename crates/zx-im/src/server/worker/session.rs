@@ -54,7 +54,9 @@ impl Opened {
                     message: None,
                     peer: None,
                 }),
-                Input::Custom(_) => queues.steer(input),
+                Input::Custom(_) => {
+                    queues.steer(input);
+                }
             }
         }
         asked

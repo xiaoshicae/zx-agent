@@ -1,10 +1,10 @@
 //! 一次运行在各次尝试中花费了什么，以及据以计算的预算。运行持有这份账目，并借给每次尝试的循环：
 //! 循环在每个请求、响应与工具调用发生时计数，并在每次请求之前检查预算；运行读取总数写进报告。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use super::RunLimits;
-use crate::ai::{ModelMeta, Usage};
+use crate::ai::Usage;
 use crate::events::Budget;
 use crate::text::amount;
 
@@ -32,21 +32,6 @@ pub(crate) struct RunAccounting {
     /// 请求之前的一次自动摘要是否让上下文仍高于触发条件、是否失败或没有可摘要的内容：出现一次之后，
     /// 运行按原样继续它的上下文，之后的请求之前不再摘要。
     pub(crate) automatic_compaction_failed: bool,
-}
-
-/// 拒绝对 `model` 的、`cost_budget` 无法计费的请求：设置了预算时，运行请求的每个模型，
-/// 无论用于任务还是摘要，在 `models` 中都要有价格。
-pub(super) fn check_priced(
-    models: &HashMap<String, ModelMeta>,
-    model: &str,
-    cost_budget: Option<f64>,
-) -> Result<(), String> {
-    if cost_budget.is_some() && !models.get(model).is_some_and(|meta| meta.cost.is_some()) {
-        return Err(format!(
-            "a cost budget needs prices for model {model:?}; configure its model metadata before making requests"
-        ));
-    }
-    Ok(())
 }
 
 impl RunAccounting {

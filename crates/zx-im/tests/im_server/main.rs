@@ -61,7 +61,7 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inbound, Inlet, MemoryBacklog, MessageId,
-    MessageRef, Peer, Received, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
+    MessageRef, On, Peer, Received, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
     ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
@@ -688,10 +688,10 @@ impl Default for Setup {
             config: ServerConfig {
                 access: Access::new(
                     vec![
-                        (PLATFORM.into(), ChatId(CHAT.into())),
-                        (PLATFORM.into(), ChatId(DIRECT.into())),
+                        On::new(PLATFORM, ChatId(CHAT.into())),
+                        On::new(PLATFORM, ChatId(DIRECT.into())),
                     ],
-                    vec![(PLATFORM.into(), UserId(APPROVER.into()))],
+                    vec![On::new(PLATFORM, UserId(APPROVER.into()))],
                 ),
                 ..ServerConfig::default()
             },

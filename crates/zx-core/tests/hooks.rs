@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{Message, ProviderErrorKind, SectionChange, StopReason, SystemMessage, ToolCall, ToolDef, UserMessage};
+use zx_ai::{Message, ProviderErrorKind, SectionChange, StopReason, SystemMessage, ToolCall, UserMessage};
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_core::hooks::{ContextEdit, FinishedStep, Hook, HookContext, HookResult, HookStage, StepDecision};
@@ -170,12 +170,12 @@ async fn failed_output_hooks_withhold_raw_results_from_events_and_persistence() 
             "echo"
         }
 
-        fn definition(&self) -> ToolDef {
-            ToolDef {
-                name: "echo".into(),
-                description: "secret".into(),
-                parameters: json!({}),
-            }
+        fn description(&self) -> String {
+            "secret".into()
+        }
+
+        fn parameters(&self) -> Value {
+            json!({})
         }
 
         async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {

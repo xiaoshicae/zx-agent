@@ -1,6 +1,6 @@
 //! zx-agent 的应用层：由 `config.toml` 与 agent 文件配置的 agent，供共用这些设置的每个宿主使用，
 //! 例如程序 zx-agent、zx-im 或 Web 服务；以及每个这样的程序都需要的收尾。这里的代码不知道命令行、
-//! 终端与协议：启动与收尾要说的话返回给宿主，从不打印，任何消息都不提程序的选项。
+//! 终端与协议：启动与收尾要说的话交给宿主，从不打印，任何消息都不提程序的选项。
 //!
 //! - [`builtin`]：随 zx-agent 发布的内核接口实现：内置工具、执行环境、策略、钩子、JSONL 会话文件与
 //!   MCP 客户端
@@ -21,6 +21,6 @@ pub mod otel;
 pub mod shutdown;
 
 pub use self::assembly::{
-    Application, Approvals, Asking, ConfiguredAgent, ExecutorFactory, ExecutorSession, NoModel, Overrides,
+    Application, Approver, Asking, ConfiguredAgent, ExecutorFactory, ExecutorSession, NoModel, Overrides,
     ProviderFactory, ProviderInput, SessionPlace, SessionTools, resolve_cwd,
 };

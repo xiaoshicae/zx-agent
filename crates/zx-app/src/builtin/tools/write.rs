@@ -6,13 +6,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use zx_ai::ToolDef;
-use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{ExecutionMode, ToolContext, ToolOutput, TypedTool};
 
 use super::edit_text::split_bom;
 use super::mutation::{CHANGE_CANCELLED, FileMutationQueue, write_locked};
 use super::patch::add_patch;
-use super::{DEFAULT_MAX_FILE_BYTES, ToolPath, looks_binary, parse_args, unless_cancelled};
+use super::{DEFAULT_MAX_FILE_BYTES, ToolPath, looks_binary, unless_cancelled};
 use crate::builtin::executor::{Executor, LocalExecutor};
 
 /// 创建或覆盖文件，并创建缺少的上级目录。替换文本文件时，结果详情中存放改动的补丁，与
@@ -35,47 +34,43 @@ impl Default for WriteFileTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub struct Args {
     path: ToolPath,
     content: String,
 }
 
 #[async_trait]
-impl Tool for WriteFileTool {
+impl TypedTool for WriteFileTool {
+    type Args = Args;
+
     fn name(&self) -> &str {
         super::WRITE_FILE
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: super::WRITE_FILE.to_string(),
-            description:
-                "Write content to a file. Creates the file if it does not exist and overwrites it if it does; \
-                          creates missing parent directories. Use it for new files or complete rewrites, and edit_file \
-                          for changes to part of a file. Relative paths resolve against the working directory."
-                    .to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "File path" },
-                    "content": { "type": "string", "description": "The whole new content of the file" }
-                },
-                "required": ["path", "content"],
-                "additionalProperties": false
-            }),
-        }
+    fn description(&self) -> String {
+        "Write content to a file. Creates the file if it does not exist and overwrites it if it does; \
+         creates missing parent directories. Use it for new files or complete rewrites, and edit_file \
+         for changes to part of a file. Relative paths resolve against the working directory."
+            .to_string()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "File path" },
+                "content": { "type": "string", "description": "The whole new content of the file" }
+            },
+            "required": ["path", "content"],
+            "additionalProperties": false
+        })
     }
 
     fn execution_mode(&self) -> ExecutionMode {
         self.executor.execution_mode()
     }
 
-    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        parse_args::<Args>(args).map(|_| ())
-    }
-
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args: Args = parse_args(&args)?;
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let shown = &args.path.0;
         let path = ctx.cwd.join(shown);
         let turn = unless_cancelled(ctx, self.queue.turn(&path))

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use tokio_postgres::Row;
 
 use super::{Database, Failure, bigint};
-use crate::{ChatId, ChatUsage, UsageStore};
+use crate::{ChatId, ChatUsage, On, UsageStore};
 
 #[async_trait]
 impl UsageStore for Database {
@@ -25,7 +25,7 @@ impl UsageStore for Database {
              SELECT $1::bigint, $2::text, $3::text, $4::bigint, $5::float8 WHERE zx_im_fence($6) \
              ON CONFLICT (day, platform, chat) DO UPDATE \
              SET tokens = zx_im_usage.tokens + EXCLUDED.tokens, cost = zx_im_usage.cost + EXCLUDED.cost",
-            &[&day, &used.platform, &used.chat.0, &tokens, &used.cost],
+            &[&day, &used.chat.platform, &used.chat.id.0, &tokens, &used.cost],
         )
         .await?;
         Ok(())
@@ -36,8 +36,10 @@ impl UsageStore for Database {
 fn used(row: &Row) -> Result<ChatUsage, Failure> {
     let tokens: i64 = row.try_get(2)?;
     Ok(ChatUsage {
-        platform: row.try_get(0)?,
-        chat: ChatId(row.try_get(1)?),
+        chat: On {
+            platform: row.try_get(0)?,
+            id: ChatId(row.try_get(1)?),
+        },
         tokens: u64::try_from(tokens).map_err(|_| Failure::Other(format!("{tokens} tokens is no count")))?,
         cost: row.try_get(3)?,
     })
@@ -50,8 +52,7 @@ mod tests {
 
     fn used(chat: &str, tokens: u64, cost: f64) -> ChatUsage {
         ChatUsage {
-            platform: "slack".into(),
-            chat: ChatId(chat.into()),
+            chat: On::new("slack", ChatId(chat.into())),
             tokens,
             cost,
         }

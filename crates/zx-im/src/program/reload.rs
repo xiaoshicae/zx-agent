@@ -11,7 +11,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use super::config_file::{OwnChat, ServerSections, read_file};
 use super::log;
-use crate::{Access, ChatId, UserId};
+use crate::{Access, ChatId, On, UserId};
 
 /// 重读 im.toml 所依据的东西。
 pub(super) struct Reload {
@@ -56,7 +56,7 @@ impl Reload {
                 ));
             }
         };
-        let was_served = |platform: &str, chat: &ChatId| self.access.serves(platform, chat);
+        let was_served = |chat: &On<ChatId>| self.access.serves(chat);
         let Plan {
             served_chats,
             approvers,
@@ -64,8 +64,8 @@ impl Reload {
         } = plan(was_served, &self.own_chats, sections);
         log::reloaded(served_chats.len(), approvers.len());
         self.access.replace(served_chats, approvers);
-        for (platform, chat, change) in &deferred {
-            log::deferred(platform, chat, change);
+        for (chat, change) in &deferred {
+            log::deferred(chat, change);
         }
     }
 }
@@ -79,11 +79,11 @@ const SETTINGS_WAIT: &str =
 
 /// 一次重读如何处理读到的文件：交给服务端的名单，以及告知运维人员的、留到重启的内容。
 struct Plan {
-    served_chats: Vec<(String, ChatId)>,
-    approvers: Vec<(String, UserId)>,
+    served_chats: Vec<On<ChatId>>,
+    approvers: Vec<On<UserId>>,
     /// 文件给的自己的设置与生效中的不同的聊天，各带留到重启的内容
     /// （[`SERVICE_WAITS`] 或 [`SETTINGS_WAIT`]）。
-    deferred: Vec<(String, ChatId, &'static str)>,
+    deferred: Vec<(On<ChatId>, &'static str)>,
 }
 
 /// 在按 `was_served` 回答、各聊天自己的设置为 `in_effect`（即启动时的设置）的服务端里，重读 `file`
@@ -93,7 +93,7 @@ struct Plan {
 /// 若此前未服务，就不放进名单，等重启后服务；若此前已服务，就继续按生效中的设置服务；
 /// 计划会指明这两种情况。文件给该聊天的 `[[chats]]` 条目与启动时读到的相同，
 /// 或像启动时一样没有给出时，设置就算相同（[`OwnChat`]）。
-fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file: ServerSections) -> Plan {
+fn plan(was_served: impl Fn(&On<ChatId>) -> bool, in_effect: &[OwnChat], file: ServerSections) -> Plan {
     let ServerSections {
         served_chats: listed,
         approvers,
@@ -109,23 +109,23 @@ fn plan(was_served: impl Fn(&str, &ChatId) -> bool, in_effect: &[OwnChat], file:
         approvers,
         deferred: Vec::new(),
     };
-    for (platform, chat) in listed {
-        if own(&chats, &platform, &chat) == own(in_effect, &platform, &chat) {
-            plan.served_chats.push((platform, chat));
-        } else if was_served(&platform, &chat) {
+    for chat in listed {
+        if own(&chats, &chat) == own(in_effect, &chat) {
+            plan.served_chats.push(chat);
+        } else if was_served(&chat) {
             // 既要指明也要服务：两个名单各一份。
-            plan.deferred.push((platform.clone(), chat.clone(), SETTINGS_WAIT));
-            plan.served_chats.push((platform, chat));
+            plan.deferred.push((chat.clone(), SETTINGS_WAIT));
+            plan.served_chats.push(chat);
         } else {
-            plan.deferred.push((platform, chat, SERVICE_WAITS));
+            plan.deferred.push((chat, SERVICE_WAITS));
         }
     }
     plan
 }
 
-/// `chats` 给 `platform` 上聊天 `chat` 的自己的设置，如果有的话。
-fn own<'a>(chats: &'a [OwnChat], platform: &str, chat: &ChatId) -> Option<&'a OwnChat> {
-    chats.iter().find(|own| own.platform == platform && own.chat == *chat)
+/// `chats` 给 `chat` 的自己的设置，如果有的话。
+fn own<'a>(chats: &'a [OwnChat], chat: &On<ChatId>) -> Option<&'a OwnChat> {
+    chats.iter().find(|own| own.chat == *chat)
 }
 
 #[cfg(test)]
@@ -148,17 +148,17 @@ mod tests {
 
     /// 在 slack 上服务 `served`、以 `start` 启动的服务端里，重读 `file` 会做什么。
     fn planned(served: &[&str], start: &ServerSections, file: ServerSections) -> Plan {
-        let was_served = |platform: &str, chat: &ChatId| platform == "slack" && served.contains(&chat.0.as_str());
+        let was_served = |chat: &On<ChatId>| chat.platform == "slack" && served.contains(&chat.id.0.as_str());
         plan(was_served, &start.chats, file)
     }
 
-    fn slack(chat: &str) -> (String, ChatId) {
-        ("slack".into(), ChatId(chat.into()))
+    fn slack(chat: &str) -> On<ChatId> {
+        On::new("slack", ChatId(chat.into()))
     }
 
     /// slack 的聊天 `chat` 把 `change` 留到重启。
-    fn waits(chat: &str, change: &'static str) -> (String, ChatId, &'static str) {
-        ("slack".into(), ChatId(chat.into()), change)
+    fn waits(chat: &str, change: &'static str) -> (On<ChatId>, &'static str) {
+        (slack(chat), change)
     }
 
     #[test]
@@ -225,6 +225,6 @@ mod tests {
     fn the_approvers_are_those_of_the_file_whatever_is_held_back() {
         let start = file(&["C1"], "");
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], PROD));
-        assert_eq!(plan.approvers, [("slack".to_string(), UserId("U1".into()))]);
+        assert_eq!(plan.approvers, [On::new("slack", UserId("U1".into()))]);
     }
 }

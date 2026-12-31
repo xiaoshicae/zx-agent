@@ -173,19 +173,78 @@ impl Phase {
     }
 }
 
-enum Step {
+/// 进行中的工作的下一次进展。
+enum Progress {
+    Update(RunUpdate),
+    /// 工作结束了：结果如何，或它为什么没有给出结果。
+    Ended(Result<Finished, String>),
+}
+
+impl Running {
+    /// 工作的下一次进展。被打断的等待不丢东西；结束之后不再等。
+    async fn next(&mut self) -> Progress {
+        // 更新到任务结束时才结束：全部处理完，才轮到任务的结果。
+        if let Some(update) = self.updates.recv().await {
+            return Progress::Update(update);
+        }
+        Progress::Ended(match (&mut self.task).await {
+            // 会话拒绝了这次工作：只有这个 worker 向它提问，且一次一个运行，所以不会是因为忙。
+            Ok(ended) => ended.map_err(|error| error.to_string()),
+            // 工作 panic 了。
+            Err(error) => Err(error.to_string()),
+        })
+    }
+
+    /// 处理工作的 `update`。
+    async fn update(&mut self, out: &Outlet, update: RunUpdate) {
+        match update {
+            RunUpdate::ApprovalRequested { id, card } => self.post_card(out, id, card).await,
+            RunUpdate::ApprovalResolved {
+                id,
+                tool_call_id,
+                tool,
+                result,
+                ended_ms,
+            } => {
+                let (approval_id, user) = match id {
+                    Some(id) => self.close_card(out, &id, result).await,
+                    // 没有询问任何人。
+                    None => (None, None),
+                };
+                out.shared.sink.emit(&ServerEvent::Approval(ApprovalRecord {
+                    key: out.key.clone(),
+                    tool_call_id,
+                    tool,
+                    approval_id,
+                    user,
+                    result,
+                    ended_ms,
+                }));
+            }
+            // 它替换状态消息，再为接下来的工作发一条新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
+            RunUpdate::Answered(answer) => {
+                let status = std::mem::replace(&mut self.status, Status::Missing);
+                out.end(Ending::Answer(answer), status, None).await;
+                self.status = out.post_status().await;
+            }
+        }
+    }
+}
+
+/// 当前阶段等到的事。
+enum Step<'p> {
     /// 等待中的对话拿到了运行名额，连同它保留的会话。
     Slot(OwnedSemaphorePermit, Option<Opened>),
     /// 进行中的工作有更新。
-    Update(RunUpdate),
-    /// 工作结束了：结果如何，或它为什么没有给出结果。装箱：运行持有的比等待名额时多得多。
-    Ended(Result<Finished, String>, Box<Running>),
+    Update(&'p mut Running, RunUpdate),
+    /// 进行中的工作结束了（[`Progress::Ended`]）；它还留在阶段里。
+    Ended(Result<Finished, String>),
     Idle,
 }
 
 /// 当前阶段在等什么。这些 future 完成之前一直留在 `phase` 里，所以被另一个分支打断的步骤不会丢东西。
-/// 拿到名额或工作结束时，阶段随步骤一起取出：在处理代码设置接下来的阶段之前，对话处于空闲且没有会话。
-async fn step(phase: &mut Phase, idle: Duration) -> Step {
+/// 拿到名额时，阶段随步骤一起取出：在处理代码设置接下来的阶段之前，对话处于空闲且没有会话。
+async fn step(phase: &mut Phase, idle: Duration) -> Step<'_> {
     match phase {
         Phase::Idle { since, .. } => {
             match since.checked_add(idle) {
@@ -202,22 +261,10 @@ async fn step(phase: &mut Phase, idle: Duration) -> Step {
             *phase = Phase::idle(None);
             Step::Slot(slot, open)
         }
-        Phase::Running(running) => {
-            // 更新到任务结束时才结束：全部处理完，才轮到任务的结果。
-            if let Some(update) = running.updates.recv().await {
-                return Step::Update(update);
-            }
-            let ended = match (&mut running.task).await {
-                // 会话拒绝了这次工作：只有这个 worker 向它提问，且一次一个运行，所以不会是因为忙。
-                Ok(ended) => ended.map_err(|error| error.to_string()),
-                // 工作 panic 了。
-                Err(error) => Err(error.to_string()),
-            };
-            let Phase::Running(running) = phase.take() else {
-                unreachable!("the phase that ran the work is still there");
-            };
-            Step::Ended(ended, Box::new(running))
-        }
+        Phase::Running(running) => match running.next().await {
+            Progress::Update(update) => Step::Update(running, update),
+            Progress::Ended(ended) => Step::Ended(ended),
+        },
     }
 }
 
@@ -267,8 +314,13 @@ impl Worker {
                 input = self.inbox.recv() => return input,
                 step = step(&mut self.phase, self.out.shared.config.idle) => match step {
                     Step::Slot(slot, open) => self.open_and_start(open, slot).await,
-                    Step::Update(update) => self.update(update).await,
-                    Step::Ended(ended, running) => self.ended(ended, *running).await,
+                    Step::Update(running, update) => running.update(&self.out, update).await,
+                    Step::Ended(ended) => {
+                        let Phase::Running(running) = self.phase.take() else {
+                            unreachable!("the work that ended is still in the phase");
+                        };
+                        self.ended(ended, running).await;
+                    }
                     Step::Idle => return self.retire().await,
                 },
             }
@@ -277,11 +329,17 @@ impl Worker {
 
     /// 等进行中的运行结束，并发出它的结束方式；等待名额的输入不再运行。
     async fn wind_up(&mut self) {
-        while matches!(self.phase, Phase::Running(_)) {
-            match step(&mut self.phase, self.out.shared.config.idle).await {
-                Step::Update(update) => self.update(update).await,
-                Step::Ended(ended, running) => self.ended(ended, *running).await,
-                Step::Slot(..) | Step::Idle => unreachable!("the work goes on until it ends"),
+        let mut running = match self.phase.take() {
+            Phase::Running(running) => running,
+            phase @ (Phase::Idle { .. } | Phase::Waiting { .. }) => {
+                self.phase = phase;
+                return;
+            }
+        };
+        loop {
+            match running.next().await {
+                Progress::Update(update) => running.update(&self.out, update).await,
+                Progress::Ended(ended) => return self.ended(ended, running).await,
             }
         }
     }
@@ -375,44 +433,6 @@ impl Worker {
             asker,
             started: Instant::now(),
         });
-    }
-
-    /// 处理进行中的运行的 `update`。
-    async fn update(&mut self, update: RunUpdate) {
-        let Phase::Running(running) = &mut self.phase else {
-            unreachable!("the run that sent the update is still there");
-        };
-        match update {
-            RunUpdate::ApprovalRequested { id, card } => running.post_card(&self.out, id, card).await,
-            RunUpdate::ApprovalResolved {
-                id,
-                tool_call_id,
-                tool,
-                result,
-                ended_ms,
-            } => {
-                let (approval_id, user) = match id {
-                    Some(id) => running.close_card(&self.out, &id, result).await,
-                    // 没有询问任何人。
-                    None => (None, None),
-                };
-                self.out.shared.sink.emit(&ServerEvent::Approval(ApprovalRecord {
-                    key: self.out.key.clone(),
-                    tool_call_id,
-                    tool,
-                    approval_id,
-                    user,
-                    result,
-                    ended_ms,
-                }));
-            }
-            // 它替换状态消息，再为接下来的工作发一条新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
-            RunUpdate::Answered(answer) => {
-                let status = std::mem::replace(&mut running.status, Status::Missing);
-                self.out.end(Ending::Answer(answer), status, None).await;
-                running.status = self.out.post_status().await;
-            }
-        }
     }
 
     /// 发出 `running` 所做工作的回答，先把期间听到的内容写入，再运行运行结束时的提问。

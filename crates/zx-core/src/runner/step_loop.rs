@@ -25,7 +25,7 @@ use crate::events::EventKind;
 use crate::hooks::{HookError, StepDisposition};
 use crate::input::Queue;
 use crate::runner::final_answer::is_truncated;
-use crate::runner::run_scope::{FirstInput, RunScope};
+use crate::runner::run_scope::{FirstInput, Origin, RunScope};
 use crate::runner::{Ending, RunOutcome};
 use crate::time::now_ms;
 
@@ -206,7 +206,7 @@ impl<'s, 'a> StepLoop<'s, 'a> {
                 NextInput::None => {}
                 NextInput::FollowUps => self.drain_queue(Queue::FollowUp).await?,
                 // 由钩子要求：没有人发送它。
-                NextInput::Requested(message) => self.record_user_input(*message, None, None).await?,
+                NextInput::Requested(message) => self.record_user_input(*message, Origin::default()).await?,
             }
             self.ensure_can_request()?;
             let (target_ids, messages): (Vec<String>, Vec<Message>) = self

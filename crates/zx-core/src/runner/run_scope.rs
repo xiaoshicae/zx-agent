@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use super::compactor::CompactionPause;
 use super::{RunAccounting, RunTimer, RunTrace, RunnerConfig, Start};
 use crate::ai::{Message, StopReason};
-use crate::events::EventKind;
-use crate::input::{Input, PendingInput, Queue};
+use crate::events::{CustomMessageInfo, EventKind};
+use crate::input::{PendingInput, Queue, QueuedId};
 use crate::policy::ApprovalGate;
 use crate::transcript::{ProjectedMessage, Transcript};
 
@@ -25,6 +25,15 @@ pub(super) enum FirstInput {
     /// 队列中等待的后续消息，像在步骤之间那样取出：每次取队列所说的条数，
     /// 且每条只在会话记录它之后才取走。
     QueuedFollowUps,
+}
+
+/// 一条消息从哪里来。默认是运行自己产生的：没有人发送它，它也没有排过队。
+#[derive(Default)]
+pub(super) struct Origin {
+    /// 消息是人的输入时由谁发送；宿主没有写明时为 `None`。
+    pub(super) actor: Option<String>,
+    /// 消息来自队列时它在那里的身份：会话一记录它，它就离开队列。
+    pub(super) queued: Option<QueuedId>,
 }
 
 /// 一次运行用到的一切：它从运行器借来的东西（会话、配置、审批的关口与暂停状态），
@@ -76,43 +85,44 @@ impl RunScope<'_> {
     }
 
     /// 追加一条整条到达的 `message`：报告它的开始，再像 [`record`](Self::record) 那样记录它并报告它的结束。
-    pub(super) async fn append_from(
-        &mut self,
-        message: Message,
-        actor: Option<String>,
-        queued: Option<(Queue, Input)>,
-    ) -> anyhow::Result<String> {
+    pub(super) async fn append(&mut self, message: Message, origin: Origin) -> anyhow::Result<String> {
         self.trace.emit(EventKind::MessageStart { role: message.role() }).await;
-        self.record(message, actor, queued).await
+        self.record(message, origin).await
     }
 
-    /// 记录 `message`，再报告它的结束：它是人的输入时由 `actor` 发送；`queued` 指明某个队列时，
-    /// 它就是该队列队首的那条消息，与队列中保存的一样。
-    /// 它一记录就离开队列，早于观察者看到它：在观察者运行期间被丢弃的运行，不会再次取走同一条输入。
-    /// 返回它的条目 ID。
-    pub(super) async fn record(
-        &mut self,
-        message: Message,
-        actor: Option<String>,
-        queued: Option<(Queue, Input)>,
-    ) -> anyhow::Result<String> {
+    /// 记录来自 `origin` 的 `message`，再报告它的结束。返回它的条目 ID。
+    pub(super) async fn record(&mut self, message: Message, origin: Origin) -> anyhow::Result<String> {
+        let Origin { actor, queued } = origin;
         // 报告消息的事件持有它，所以会话存一份副本。
         let entry_id = self
             .transcript
             .append_message_from(message.clone(), actor)
             .await
             .context(PERSIST_FAILED)?;
-        if let Some((queue, original)) = queued {
-            self.config.queues.remove_front(queue, &original);
+        self.recorded(message, entry_id.clone(), None, queued).await;
+        Ok(entry_id)
+    }
+
+    /// 会话把 `message` 记录为条目 `entry_id` 之后：让它离开它排过的队列，再报告它的结束；
+    /// 来自扩展的消息带着 `custom`。先离开队列，观察者才看到它：
+    /// 在观察者运行期间被丢弃的运行，不会再次取走同一条输入。
+    pub(super) async fn recorded(
+        &self,
+        message: Message,
+        entry_id: String,
+        custom: Option<CustomMessageInfo>,
+        queued: Option<QueuedId>,
+    ) {
+        if let Some(id) = queued {
+            self.config.queues.remove(id);
         }
         self.trace
             .emit(EventKind::MessageEnd {
                 message,
-                entry_id: entry_id.clone(),
-                custom: None,
+                entry_id,
+                custom,
             })
             .await;
-        Ok(entry_id)
     }
 
     /// 开启运行：发布它，为中断的运行留下的、没有结果的每个调用记录结果，并找到运行开始时的输入。

@@ -18,7 +18,7 @@ use zx_util::sync::lock;
 use super::usage::{ChatUsage, DayUsage, today};
 use super::{ChatConfig, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore};
 use crate::platform::RATE_LIMIT_BUDGET;
-use crate::{ChatId, ImChannel, ImError, MessageRef, UserId};
+use crate::{ChatId, ImChannel, ImError, MessageRef, On, UserId};
 
 /// 服务端等待的每次调用的时限（[`timed`]）：足够容纳平台的限频排队，
 /// 又短到停止响应的平台不会把一个对话拖住好几分钟。
@@ -42,7 +42,7 @@ pub(super) struct Shared {
     used: Mutex<DayUsage>,
     /// 同伴的名字，以及到目前为止查到的用户名字，按平台区分；平台没给名字时用用户的 ID 代替。
     /// 数量与同伴和给机器人写消息的人数相同。
-    names: Mutex<HashMap<(String, UserId), String>>,
+    names: Mutex<HashMap<On<UserId>, String>>,
     /// 机器人参与过的每个对话继续所在的会话：它最新的会话。启动时从存储的头部读一次，
     /// 之后随服务端创建会话更新；只有本进程为这些对话创建会话。数量与机器人参与过的对话数相同。
     sessions: Mutex<HashMap<SessionKey, LatestSession>>,
@@ -61,7 +61,7 @@ impl Shared {
         let names = config
             .peers
             .iter()
-            .map(|peer| ((peer.platform.clone(), peer.user.clone()), peer.name.clone()))
+            .map(|peer| (peer.user.clone(), peer.name.clone()))
             .collect();
         Self {
             agent,
@@ -117,7 +117,7 @@ impl Shared {
     /// `channel` 上的 `user` 给人看的名字，只问一次，之后记住。平台不给名字时用用户的 ID；
     /// 查询失败会针对 `key` 报告一次。
     pub(super) async fn name_of(&self, channel: &dyn ImChannel, key: &SessionKey, user: &UserId) -> String {
-        let known = (channel.platform().to_string(), user.clone());
+        let known = On::new(channel.platform(), user.clone());
         if let Some(name) = lock(&self.names).get(&known) {
             return name.clone();
         }
@@ -134,17 +134,17 @@ impl Shared {
 
     /// 对话 `key` 的会话所属的 agent：其聊天自己的，否则是服务端的。
     pub(super) fn agent_of(&self, key: &SessionKey) -> &Agent {
-        let own = self.own(&key.platform, &key.at.chat);
+        let own = self.own(&key.chat());
         own.and_then(|own| own.agent.as_ref()).unwrap_or(&self.agent)
     }
 
     /// `user` 的点击能否决定对话 `key` 中的审批：用户是否在其聊天的审批人中，
     /// 或者对没有自己审批人的聊天，是否在服务端该平台的审批人中。
     pub(super) fn is_approver(&self, key: &SessionKey, user: &UserId) -> bool {
-        let own = self.own(&key.platform, &key.at.chat);
+        let own = self.own(&key.chat());
         match own.and_then(|own| own.approvers.as_ref()) {
             Some(approvers) => approvers.contains(user),
-            None => self.config.access.approves(&key.platform, user),
+            None => self.config.access.approves(&On::new(&key.platform, user.clone())),
         }
     }
 
@@ -153,27 +153,26 @@ impl Shared {
         self.config
             .peers
             .iter()
-            .any(|peer| peer.platform == platform && peer.user.0 == user)
+            .any(|peer| peer.user.platform == platform && peer.user.id.0 == user)
     }
 
     /// `platform` 上有没有同伴。
     pub(super) fn has_peers(&self, platform: &str) -> bool {
-        self.config.peers.iter().any(|peer| peer.platform == platform)
+        self.config.peers.iter().any(|peer| peer.user.platform == platform)
     }
 
     /// `platform` 上聊天 `chat` 自己的设置，如果有的话。
-    fn own(&self, platform: &str, chat: &ChatId) -> Option<&ChatConfig> {
-        let mut chats = self.config.chats.iter();
-        chats.find(|own| own.platform == platform && own.chat == *chat)
+    fn own(&self, chat: &On<ChatId>) -> Option<&ChatConfig> {
+        self.config.chats.iter().find(|own| own.chat == *chat)
     }
 
     /// 今天的工作是否已用完所有聊天的工作、或 `platform` 上聊天 `chat` 的工作一天可用的量：
     /// 是的话那里不再开始工作。
-    pub(super) fn daily_limit_reached(&self, platform: &str, chat: &ChatId) -> bool {
+    pub(super) fn daily_limit_reached(&self, chat: &On<ChatId>) -> bool {
         let mut used = lock(&self.used);
         let used = used.on(today());
-        let own = self.own(platform, chat).map(|own| own.daily);
-        let in_chat = used.iter().filter(|used| used.is_in(platform, chat));
+        let own = self.own(chat).map(|own| own.daily);
+        let in_chat = used.iter().filter(|used| used.chat == *chat);
         self.config.daily.reached_by(used.iter()) || own.is_some_and(|daily| daily.reached_by(in_chat))
     }
 
@@ -181,7 +180,7 @@ impl Shared {
     /// 这里照样计入当天。
     pub(super) async fn spend(&self, key: &SessionKey, usage: &Usage) {
         let day = today();
-        let used = ChatUsage::of(&key.platform, &key.at.chat, usage);
+        let used = ChatUsage::of(key.chat(), usage);
         lock(&self.used).add(day, used.clone());
         if let Some(store) = &self.config.usage_store {
             self.bounded(Some(key), "keep the day's usage", store.add(day, &used))

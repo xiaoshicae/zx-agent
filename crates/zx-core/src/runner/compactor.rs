@@ -14,7 +14,6 @@ use futures::{FutureExt, StreamExt};
 use self::answer::{ResponseBytes, parse_answer};
 use self::candidate::Candidate;
 pub(super) use self::pause::CompactionPause;
-use super::accounting::check_priced;
 use super::run_scope::RunScope;
 use crate::ai::provider::ask;
 use crate::ai::{AssistantMessage, Request, StopReason, Usage};
@@ -48,7 +47,7 @@ impl RunScope<'_> {
     pub(super) async fn compact(&mut self, initiative: Initiative) -> Compacted {
         // 只有宿主没有摘要器时，内核才请求模型。
         if self.config.summarizer.is_none()
-            && let Err(error) = check_priced(&self.config.models, &self.config.model, self.config.limits.cost_budget)
+            && let Err(error) = self.config.check_priced(&self.config.model)
         {
             return Compacted::without_request(0, End::Failed(error));
         }
@@ -267,10 +266,11 @@ impl Compactor<'_, '_> {
     /// 自动摘要要让上下文降到的估算 token 数：所请求模型的触发点。手动摘要没有这个要求，为 `None`；
     /// 模型没有触发点时也是。
     fn trigger(&self) -> Option<u64> {
-        let config = self.scope.config;
-        self.automatic()
-            .then(|| config.compaction.trigger_tokens_for(&config.models, &config.model))
-            .flatten()
+        if self.automatic() {
+            self.scope.config.compaction_trigger()
+        } else {
+            None
+        }
     }
 
     /// 在会话中记录开始，由模型做摘要时还记录给它的请求，发出它们的事件，然后请求摘要。

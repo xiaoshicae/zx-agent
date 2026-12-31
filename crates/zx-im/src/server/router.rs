@@ -186,7 +186,7 @@ impl Router {
                 let Some(key) = conversation(platform, &message) else {
                     return;
                 };
-                if self.shared.config.access.serves(&key.platform, &key.at.chat) {
+                if self.shared.config.access.serves(&key.chat()) {
                     self.message(&key, message, receipt);
                 } else if message.addressee == Addressee::Bot {
                     // 只有发给机器人的消息才会听到它为什么得不到回答；群里其他的谈话与它无关。
@@ -279,15 +279,18 @@ impl Router {
     /// 不发任何东西。
     fn trigger(&mut self, trigger: Trigger) {
         let source = &trigger.source;
-        let Some(channel) = self.channels.get(&trigger.platform).cloned() else {
+        let Some(channel) = self.channels.get(&trigger.chat.platform).cloned() else {
             let error = format!(
                 "a trigger of {source} names {:?}, which no channel serves",
-                trigger.platform
+                trigger.chat.platform
             );
             return self.shared.failed(None, error);
         };
-        if !self.shared.config.access.serves(&trigger.platform, &trigger.chat) {
-            let error = format!("a trigger of {source} names chat {}, which is not served", trigger.chat);
+        if !self.shared.config.access.serves(&trigger.chat) {
+            let error = format!(
+                "a trigger of {source} names chat {}, which is not served",
+                trigger.chat.id
+            );
             return self.shared.failed(None, error);
         }
         // 每次开启都成为一个对话。
@@ -295,17 +298,17 @@ impl Router {
             let error = format!("a trigger of {source} was not started: max_conversations conversations are served");
             return self.shared.failed(None, error);
         }
-        if self.shared.daily_limit_reached(&trigger.platform, &trigger.chat) {
+        if self.shared.daily_limit_reached(&trigger.chat) {
             let error = format!("a trigger of {source} was not started: the day's usage limit is reached");
             return self.shared.failed(None, error);
         }
         let shared = Arc::clone(&self.shared);
         self.openings.spawn(async move {
             let to = Destination {
-                chat: trigger.chat.clone(),
+                chat: trigger.chat.id.clone(),
                 thread: None,
             };
-            let act = format!("open a thread in {} for {}", trigger.chat, trigger.source);
+            let act = format!("open a thread in {} for {}", trigger.chat.id, trigger.source);
             // 失败已报告；丢弃这个触发。
             let root = shared.bounded(None, &act, channel.send(&to, &trigger.title)).await?;
             Some(Opening { trigger, root })
@@ -324,14 +327,13 @@ impl Router {
             }
         };
         let Trigger {
-            platform,
-            chat: _,
+            chat,
             title: _,
             prompt,
             source,
         } = trigger;
         let key = SessionKey {
-            platform,
+            platform: chat.platform,
             at: root.thread(),
         };
         self.shared.sink.emit(&ServerEvent::Triggered {

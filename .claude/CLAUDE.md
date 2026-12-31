@@ -15,7 +15,7 @@
 | `zx-util` | 几个 crate 共用、没有业务含义的小工具，不属于 API；准入条件见它的 `lib.rs` |
 | `zx-ai` | 模型层：消息类型、流式增量、`Provider` 契约，两个 provider 与它们共用的 `http`，以及程序的其他 HTTP 客户端也用的 `http_client`（代理）。协议的写法与失败的归类留在各 provider。工作区以 `default-features = false` 引用它，内核不打开 provider |
 | `zx-core` | 内核：入口 `Agent`、`Session`、`Run`，循环，会话记录与存储接口，摘要，工具、策略、钩子的接口 |
-| `zx-app` | 应用层，各程序与别的宿主共用：附带的实现（`builtin`）、`config.toml` 与 agent 文件（`config`）、装配 agent 的 `Application`、追踪导出、进程收尾。不知道命令行、终端与协议，不打印，要说的返回给宿主 |
+| `zx-app` | 应用层，各程序与别的宿主共用：附带的实现（`builtin`）、`config.toml` 与 agent 文件（`config`）、装配 agent 的 `Application`、追踪导出、进程收尾。不知道命令行、终端与协议，不打印，要说的交给宿主 |
 | `zx-cli` | 程序 `zx-agent`（代码都在库里，`main.rs` 只调用它）：参数、输出与退出码 |
 | `zx-im` | 程序 `zx-im`（同上）：`im.toml`、各平台、按会话分派的服务、Postgres 存储；宿主自己的程序经 `Program` 加平台与部件 |
 | `zx-testing` | 集成测试共用的设施，只作 `[dev-dependencies]`，单元测试不用它；`zx-core` 的测试不打开它的 feature `jsonl`，否则经 `zx-app` 重新打开内核关掉的 feature |
@@ -86,7 +86,7 @@
 | 新能力 | 本仓库的做法 | 参照 |
 |---|---|---|
 | provider | 遵守不变量 1；每个失败归入 `ProviderErrorKind`，解析与归类写单元测试；用 `ai::provider` 的 `Deltas` 与 `end`，走 HTTP 的写在 `zx-ai` 里，用它的 `http`。由 `provider.api` 按名字选用的再实现 `zx_app::ProviderFactory` | `crates/zx-app/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
-| 工具 | 遵守不变量 8；参数是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-app/src/builtin/tools/` |
+| 工具 | 遵守不变量 8；实现 `TypedTool`，`Args` 是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-app/src/builtin/tools/` |
 | 策略 | 无法判断时返回 `Deny`；钩子不做放行判断 | `crates/zx-app/src/builtin/policy/` |
 | 钩子 | 运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-core/tests/hooks.rs` |
 | 会话存储 | 契约都在 `TranscriptStore` 的 rustdoc；接口里不出现文件路径 | `crates/zx-core/src/transcript/memory.rs`；数据库式的 `crates/zx-core/tests/session_storage.rs` 的 `TableStore` |

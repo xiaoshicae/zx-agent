@@ -6,15 +6,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_ai::ToolDef;
-use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{Effects, ExecutionMode, ToolContext, ToolOutput, TypedTool};
 
 use super::{
     VCS_DIRECTORIES, WITHOUT_DOT_SLASH, Wording, alternatives, bracket_len, choose_engine, finish, first_lines,
     glob_of, limit_or, quote, ripgrep_excludes, search, search_path,
 };
 use crate::builtin::executor::{Executor, LocalExecutor};
-use crate::builtin::tools::parse_args;
 
 /// 默认显示的路径数（pi: find 的 `DEFAULT_LIMIT`）。
 const DEFAULT_LIMIT: usize = 1000;
@@ -40,7 +38,7 @@ impl Default for FindTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub struct Args {
     pattern: String,
     #[serde(default)]
     path: Option<String>,
@@ -49,15 +47,6 @@ struct Args {
 }
 
 impl Args {
-    /// 检查过的调用参数。
-    fn parse(args: &Value) -> Result<Self, String> {
-        let args: Self = parse_args(args)?;
-        if glob_of(&args.pattern).is_empty() {
-            return Err("pattern is empty".into());
-        }
-        Ok(args)
-    }
-
     /// 在搜索目录中运行的 shell 脚本：装有 `rg` 时用它列出文件，否则用 `find`，排序，最多 `limit + 1` 个路径。
     /// 环境中的 `CDPATH` 会让带相对路径的 `cd` 跳到别处，并打印出跳到了哪里。
     fn script(&self, limit: usize) -> Result<String, String> {
@@ -150,31 +139,33 @@ fn plain(character: char) -> String {
 }
 
 #[async_trait]
-impl Tool for FindTool {
+impl TypedTool for FindTool {
+    type Args = Args;
+
     fn name(&self) -> &str {
         crate::builtin::tools::FIND
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: crate::builtin::tools::FIND.to_string(),
-            description: format!(
-                "Find files by glob, such as '*.rs', '**/*.json' or 'src/**/*.spec.ts'; returns paths relative to the \
-                 searched directory, sorted. A pattern without '/' matches file names at any depth. Respects .gitignore \
-                 when ripgrep is installed; to look inside an ignored directory, give it as path. Shows at most \
-                 {DEFAULT_LIMIT} paths by default. Read-only."
-            ),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "pattern": { "type": "string", "description": "Glob for the file paths" },
-                    "path": { "type": "string", "description": "Directory to search (default: working directory)" },
-                    "limit": { "type": "integer", "minimum": 1, "description": format!("Most paths to show (default: {DEFAULT_LIMIT})") }
-                },
-                "required": ["pattern"],
-                "additionalProperties": false
-            }),
-        }
+    fn description(&self) -> String {
+        format!(
+            "Find files by glob, such as '*.rs', '**/*.json' or 'src/**/*.spec.ts'; returns paths relative to the \
+             searched directory, sorted. A pattern without '/' matches file names at any depth. Respects .gitignore \
+             when ripgrep is installed; to look inside an ignored directory, give it as path. Shows at most \
+             {DEFAULT_LIMIT} paths by default. Read-only."
+        )
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "pattern": { "type": "string", "description": "Glob for the file paths" },
+                "path": { "type": "string", "description": "Directory to search (default: working directory)" },
+                "limit": { "type": "integer", "minimum": 1, "description": format!("Most paths to show (default: {DEFAULT_LIMIT})") }
+            },
+            "required": ["pattern"],
+            "additionalProperties": false
+        })
     }
 
     fn execution_mode(&self) -> ExecutionMode {
@@ -185,12 +176,14 @@ impl Tool for FindTool {
         Effects::ReadOnly
     }
 
-    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        Args::parse(args).map(|_| ())
+    fn check(&self, args: &Args) -> Result<(), String> {
+        if glob_of(&args.pattern).is_empty() {
+            return Err("pattern is empty".into());
+        }
+        Ok(())
     }
 
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args = Args::parse(&args)?;
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let limit = limit_or(args.limit, DEFAULT_LIMIT);
         let searched = search(self.executor.as_ref(), &args.script(limit)?, ctx).await?;
         let empty = if searched.by_ripgrep() {
@@ -214,12 +207,19 @@ impl Tool for FindTool {
 
 #[cfg(test)]
 mod tests {
+    use zx_core::tools::Tool;
+
     use super::*;
+
+    /// 一次调用的参数，已读成它们的类型。
+    fn args(json: Value) -> Args {
+        serde_json::from_value(json).unwrap()
+    }
 
     #[test]
     fn find_matches_a_glob_with_a_slash_against_the_whole_path() {
         let script = |pattern: &str| {
-            let args = Args::parse(&json!({"pattern": pattern})).unwrap();
+            let args = args(json!({"pattern": pattern}));
             args.script(10).unwrap()
         };
         assert!(script("*.rs").contains(r"grep -E '^(.*/)?[^/]*\.rs$'"));
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_glob_that_starts_at_the_search_directory_is_matched_without_the_dot() {
-        let args = Args::parse(&json!({"pattern": "./a/*.txt"})).unwrap();
+        let args = args(json!({"pattern": "./a/*.txt"}));
         let script = args.script(10).unwrap();
         assert!(script.contains(r"grep -E '^a/[^/]*\.txt$'"), "{script}");
     }
@@ -318,9 +318,21 @@ mod tests {
 
     #[test]
     fn a_blank_pattern_is_refused() {
-        assert!(Args::parse(&json!({"pattern": " "})).is_err());
-        assert!(Args::parse(&json!({"pattern": "./"})).is_err());
-        assert!(Args::parse(&json!({"pattern": "*.rs", "limit": 0})).is_err());
+        assert!(
+            FindTool::default()
+                .validate_arguments(&json!({"pattern": " "}))
+                .is_err()
+        );
+        assert!(
+            FindTool::default()
+                .validate_arguments(&json!({"pattern": "./"}))
+                .is_err()
+        );
+        assert!(
+            FindTool::default()
+                .validate_arguments(&json!({"pattern": "*.rs", "limit": 0}))
+                .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -331,7 +343,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
-        let args = Args::parse(&json!({"pattern": "*.rs", "path": "src"})).unwrap();
+        let args = args(json!({"pattern": "*.rs", "path": "src"}));
         let output = std::process::Command::new("sh")
             .args(["-c", &args.script(10).unwrap()])
             .current_dir(work.path())

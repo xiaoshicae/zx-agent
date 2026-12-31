@@ -4,12 +4,11 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_ai::ToolDef;
-use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{Effects, ToolContext, ToolOutput, TypedTool};
 
 use crate::builtin::tools::paging::{Pager, read_text};
 use crate::builtin::tools::truncate::MAX_BYTES;
-use crate::builtin::tools::{READ_CANCELLED, parse_args, unless_cancelled};
+use crate::builtin::tools::{READ_CANCELLED, unless_cancelled};
 use crate::config::{MAX_CONFIG_FILE_BYTES, READ_SKILL, Skill};
 
 /// read_skill 工具：读取 agent 某个 skill 的正文。它不执行任何东西，也不改变任何工具或策略。
@@ -53,52 +52,52 @@ impl ReadSkillTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub(super) struct Args {
     name: String,
     #[serde(default)]
     offset: usize,
 }
 
 #[async_trait]
-impl Tool for ReadSkillTool {
+impl TypedTool for ReadSkillTool {
+    type Args = Args;
+
     fn name(&self) -> &str {
         READ_SKILL
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: READ_SKILL.into(),
-            description: "Read registered skill instructions on demand. Large output is paginated; use the returned byte offset to continue. Does not execute scripts.".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "enum": self.skills.iter().map(|skill| &skill.name).collect::<Vec<_>>(),
-                    },
-                    "offset": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "UTF-8 byte offset, supplied by a previous page",
-                    },
+    fn description(&self) -> String {
+        "Read registered skill instructions on demand. Large output is paginated; use the returned byte offset to continue. Does not execute scripts.".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "enum": self.skills.iter().map(|skill| &skill.name).collect::<Vec<_>>(),
                 },
-                "required": ["name"],
-                "additionalProperties": false,
-            }),
-        }
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "UTF-8 byte offset, supplied by a previous page",
+                },
+            },
+            "required": ["name"],
+            "additionalProperties": false,
+        })
     }
 
     fn effects(&self) -> Effects {
         Effects::ReadOnly
     }
 
-    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        let args: Args = parse_args(args)?;
+    fn check(&self, args: &Args) -> Result<(), String> {
         self.find(&args.name).map(|_| ())
     }
 
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args: Args = parse_args(&args)?;
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let skill = self.find(&args.name)?;
         // 不论命令在哪里执行，skills 都是本机上登记的文件；登记它的 agent 文件可以经链接指向它。
         let text = unless_cancelled(ctx, read_text(&skill.path, MAX_CONFIG_FILE_BYTES))
@@ -119,6 +118,7 @@ mod tests {
     use std::path::PathBuf;
 
     use tokio_util::sync::CancellationToken;
+    use zx_core::tools::Tool;
 
     use super::*;
 
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn reading_a_skill_has_no_side_effects() {
         // 对它的调用在执行前不记录开始，崩溃后也不报告为可能已执行。
-        let tool = ReadSkillTool::new(Vec::new());
+        let tool: &dyn Tool = &ReadSkillTool::new(Vec::new());
         assert_eq!((tool.name(), tool.effects()), ("read_skill", Effects::ReadOnly));
     }
 

@@ -84,6 +84,29 @@ impl RunnerConfig {
         prompt.with_section(MODEL_SECTION, &format!("You are powered by the model {}.", self.model))
     }
 
+    /// 拒绝对 `model` 的、费用预算无法计费的请求：设置了预算时，运行请求的每个模型，无论用于任务还是摘要，
+    /// 在 `models` 中都要有价格。
+    pub(crate) fn check_priced(&self, model: &str) -> Result<(), String> {
+        let priced = self.models.get(model).is_some_and(|meta| meta.cost.is_some());
+        if self.limits.cost_budget.is_some() && !priced {
+            return Err(format!(
+                "a cost budget needs prices for model {model:?}; configure its model metadata before making requests"
+            ));
+        }
+        Ok(())
+    }
+
+    /// 自动摘要的触发点，按现在的模型（[`compaction::Config::trigger_tokens_for`]）。
+    pub(crate) fn compaction_trigger(&self) -> Option<u64> {
+        self.compaction.trigger_tokens_for(&self.models, &self.model)
+    }
+
+    /// 上下文现在有 `now` 个估算 token 时，失败的自动摘要再试的触发点，按现在的模型
+    /// （[`compaction::Config::retry_tokens_for`]）。
+    pub(crate) fn compaction_retry_trigger(&self, now: u64) -> Option<u64> {
+        self.compaction.retry_tokens_for(&self.models, &self.model, now)
+    }
+
     /// `transcript` 的运行 `link` 的追踪：
     /// 它的钩子与策略得知会话的标签与最近输入的发送者，它的钩子能访问这份配置的队列与工具集。
     pub(crate) fn trace<'a>(&'a self, transcript: &Transcript, link: &'a RunLink) -> RunTrace<'a> {
