@@ -16,8 +16,8 @@ use crate::ai::{ModelMeta, Provider, Reasoning, SystemPrompt};
 use crate::compaction::{self, Summarizer};
 use crate::hooks::HookChain;
 use crate::policy::{ApprovalMode, PolicyChain};
-pub use crate::runner::RunLimits;
 use crate::runner::RunnerConfig;
+pub use crate::runner::{MODEL_SECTION, RunLimits};
 use crate::session::{Session, SessionError, SessionOptions};
 use crate::sync::lock;
 use crate::tools::{Tool, Toolbox};
@@ -33,6 +33,9 @@ pub struct AgentConfig {
     pub model: String,
     /// 变化在下一次请求之前记录为 system 消息。默认为空。
     pub system_prompt: SystemPrompt,
+    /// 是否在系统提示词末尾加上段落 [`MODEL_SECTION`]，写明会话的模型 ID；它随
+    /// [`Session::set_model`] 变化，钩子为单个请求换的模型不算。它替换提示词中同名的段落。默认不加。
+    pub name_model: bool,
     /// 每个会话提供的工具。默认没有工具。
     pub tools: Vec<Arc<dyn Tool>>,
     pub max_tokens: Option<u32>,
@@ -69,6 +72,7 @@ impl AgentConfig {
             provider,
             model: model.into(),
             system_prompt: SystemPrompt::default(),
+            name_model: false,
             tools: Vec::new(),
             max_tokens: None,
             reasoning: None,
@@ -302,6 +306,7 @@ impl Agent {
             provider,
             model,
             system_prompt,
+            name_model,
             tools,
             max_tokens,
             reasoning,
@@ -330,6 +335,7 @@ impl Agent {
             provider: Arc::clone(provider),
             model: model.clone(),
             system_prompt,
+            name_model: *name_model,
             // 工具集自己的检查涵盖名字、声明与 panic。
             tools: Toolbox::new(tools).map_err(anyhow::Error::msg)?,
             cwd: PathBuf::from(&header.cwd),

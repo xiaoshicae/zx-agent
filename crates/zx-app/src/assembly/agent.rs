@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use zx_ai::{PREAMBLE, Provider, SystemPrompt};
+use zx_core::agent::MODEL_SECTION;
 use zx_core::hooks::HookChain;
 use zx_core::policy::{ApprovalMode, PolicyChain, PolicyDecision};
 use zx_core::tools::Tool;
@@ -122,7 +123,6 @@ impl Application {
             limits.cost_budget.is_none() || self.has_prices(model),
             "a cost budget needs the prices of the model {model:?}: add them to [[models]] in config.toml"
         );
-        let models = config.models.clone();
         let executor_factory = executor_factory(self, &permissions)?;
         let (provider, credentials) = provider(self)?;
         let offered = Offered {
@@ -140,6 +140,7 @@ impl Application {
         let outputs = output_store(config, &enabled)?;
         let role = AgentConfig {
             system_prompt: SystemPrompt::new(&instructions).with_section(APPROVALS, &approvals_section),
+            name_model: true,
             tools: shared_tools(self, &enabled),
             max_tokens: config.max_tokens,
             reasoning: config.reasoning,
@@ -149,7 +150,7 @@ impl Application {
                 Approvals::Nobody => ApprovalMode::Deny,
                 Approvals::Person => ApprovalMode::Wait(config.approval_timeout),
             },
-            models,
+            models: config.models.clone(),
             limits,
             retry: config.provider.retry.clone(),
             compaction,
@@ -261,7 +262,10 @@ fn check_names(app: &Application, host: &HostTools) -> Result<()> {
             "the host's policy {name:?} has a name that a built-in policy or another of the host's policies goes by"
         );
     }
-    let mut sections: HashSet<&str> = setup::SECTION_NAMES.into_iter().chain([PREAMBLE, APPROVALS]).collect();
+    let mut sections: HashSet<&str> = setup::SECTION_NAMES
+        .into_iter()
+        .chain([PREAMBLE, APPROVALS, MODEL_SECTION])
+        .collect();
     for (name, _) in &app.host_sections {
         anyhow::ensure!(
             sections.insert(name),
