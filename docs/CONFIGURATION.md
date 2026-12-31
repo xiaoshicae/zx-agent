@@ -330,7 +330,7 @@ trustReadOnly = true
 |---|---|
 | `compaction.triggerTokens` | 上下文超过多少 token 时自动摘要，0 关闭；非零须高于 `keepRecentBytes / 4` |
 | `compaction.keepRecentBytes` | 保留的近期消息字节数，大于零，默认 65536；最新输入与全部 system 总是完整保留 |
-| `compaction.maxSummaryTokens` | 摘要输出 token 上限，1–16384，默认 8192；推理计入输出的模型（如 deepseek-flash）先推理再写摘要，上限太小时摘要被截断 |
+| `compaction.maxSummaryTokens` | 摘要输出 token 上限，1–32768，默认 8192；推理计入输出的模型（如 deepseek-flash）先推理再写摘要，上限太小时摘要被截断。调高时，窗口小于 128000 的模型可能装不下摘要请求，也可能要调高 `timeoutSecs` |
 | `compaction.timeoutSecs` | 摘要的总超时，秒，至少 1，默认 300 |
 
 - 一次摘要占一次模型请求预算；配置了花费预算时，摘要前同样校验模型单价。

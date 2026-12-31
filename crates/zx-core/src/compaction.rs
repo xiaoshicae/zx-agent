@@ -19,8 +19,9 @@ use crate::transcript::{CompactionSummary, ProjectedMessage, Transcript, as_text
 /// 真实会话里一个 token 占 2.3 到 4.5 字节。
 pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
-/// [`Config::max_summary_tokens`] 最多可以设置的输出 token 数，它限制了一份摘要的费用。
-pub const MAX_SUMMARY_TOKENS: u32 = 16_384;
+/// [`Config::max_summary_tokens`] 最多可以设置的输出 token 数，它限制了一份摘要的费用。推理强度高的模型
+/// 可能要用掉默认值的几倍；再大，在触发点做的摘要请求就装不进 [`DEFAULT_CONTEXT_WINDOW`] 的窗口。
+pub const MAX_SUMMARY_TOKENS: u32 = 32_768;
 
 /// 自动触发与摘要请求的预算。SDK 的默认配置没有自动触发；手动摘要仍使用其余的有界设置。
 #[derive(Clone, Debug)]
@@ -358,6 +359,15 @@ mod tests {
             let request = (trigger - kept) * 130 / 100 + u64::from(config.max_summary_tokens);
             assert!(request < tokens, "{tokens}: {request} tokens at a trigger of {trigger}");
         }
+    }
+
+    #[test]
+    fn the_largest_summary_budget_still_fits_the_default_window() {
+        let config = trigger_above(u64::MAX);
+        let trigger = config.trigger_tokens_for(&HashMap::new(), "m").unwrap();
+        let request =
+            (trigger - estimated_tokens(config.keep_recent_bytes)) * 130 / 100 + u64::from(MAX_SUMMARY_TOKENS);
+        assert!(request < DEFAULT_CONTEXT_WINDOW, "{request} tokens");
     }
 
     #[test]
