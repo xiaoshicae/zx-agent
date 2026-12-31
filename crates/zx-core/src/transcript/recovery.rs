@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, EntryKind, MessageEntry, Transcript};
+use super::{Entry, EntryKind, Transcript};
 use crate::ai::{Message, StopReason, ToolCall};
 
 /// 一个即将运行的有副作用的工具调用。
@@ -77,11 +77,7 @@ impl Transcript {
             return Vec::new();
         };
         let issuer = path[position];
-        let EntryKind::Message(MessageEntry {
-            message: Message::Assistant(answer),
-            ..
-        }) = &issuer.kind
-        else {
+        let Some(Message::Assistant(answer)) = issuer.message() else {
             return Vec::new();
         };
         let never_ran = matches!(answer.stop_reason, StopReason::Error | StopReason::Aborted);
@@ -92,9 +88,7 @@ impl Transcript {
         let mut results = HashSet::new();
         let mut started = HashSet::new();
         for entry in &path[position + 1..] {
-            if let EntryKind::Message(entry) = &entry.kind
-                && let Message::ToolResult(result) = &entry.message
-            {
+            if let Some(Message::ToolResult(result)) = entry.message() {
                 results.insert(result.tool_call_id.as_str());
             }
             if let EntryKind::ToolCallStarted(start) = &entry.kind {
@@ -147,8 +141,7 @@ impl Transcript {
                 );
                 return Ok(());
             }
-            if let EntryKind::Message(entry) = &entry.kind
-                && let Message::ToolResult(result) = &entry.message
+            if let Some(Message::ToolResult(result)) = entry.message()
                 && result.tool_call_id == *id
             {
                 bail!("tool call {id:?} already has a result");
@@ -165,9 +158,7 @@ impl Transcript {
 
 /// `entry` 是发出调用 `id` 的助手消息时，返回这个调用。
 fn issued_call<'a>(entry: &'a Entry, id: &str) -> Option<&'a ToolCall> {
-    if let EntryKind::Message(entry) = &entry.kind
-        && let Message::Assistant(answer) = &entry.message
-    {
+    if let Some(Message::Assistant(answer)) = entry.message() {
         answer.tool_calls().find(|call| call.id == id)
     } else {
         None

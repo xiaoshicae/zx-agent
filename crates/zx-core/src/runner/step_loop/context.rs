@@ -66,8 +66,7 @@ impl StepLoop<'_, '_> {
     /// 上下文无法度量、摘要被取消或会话无法记录时停止循环。
     pub(super) async fn prepare_context(&mut self) -> Result<bool, Halt> {
         let RunScope { config, pause, .. } = &*self.scope;
-        let configured = || config.compaction.trigger_tokens_for(&config.models, &config.model);
-        let Some(trigger) = pause.resume_above().or_else(configured) else {
+        let Some(trigger) = pause.resume_above().or_else(|| config.compaction_trigger()) else {
             return Ok(false);
         };
         let tokens = compaction::context_tokens(self.scope.transcript)

@@ -10,7 +10,6 @@ use crate::ai::provider::ask;
 use crate::ai::{AssistantMessage, Request, Role, StopReason};
 use crate::events::{EventKind, RequestKind};
 use crate::hooks::RequestSettings;
-use crate::runner::accounting::check_priced;
 use crate::transcript::RequestSource;
 
 impl StepLoop<'_, '_> {
@@ -27,7 +26,7 @@ impl StepLoop<'_, '_> {
             .prepare_request(&messages, step, configured, self.scope.trace.hook_context())
             .await;
         let settings = self.hooked(prepared).await?;
-        check_priced(&config.models, &settings.model, config.limits.cost_budget).map_err(Halt::failed)?;
+        config.check_priced(&settings.model).map_err(Halt::failed)?;
         let takes_images = config.models.get(&settings.model).is_some_and(|meta| meta.takes_images);
         let request = Request {
             model: settings.model,

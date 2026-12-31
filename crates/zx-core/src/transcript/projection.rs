@@ -180,8 +180,7 @@ impl Transcript {
         let mut projected: Vec<_> = path[..cut]
             .iter()
             .filter(|entry| {
-                Some(entry.id.as_str()) == kept_input_id
-                    || matches!(&entry.kind, EntryKind::Message(message) if matches!(message.message, Message::System(_)))
+                Some(entry.id.as_str()) == kept_input_id || matches!(entry.message(), Some(Message::System(_)))
             })
             .filter_map(|entry| project(entry, &edits))
             .collect();
