@@ -29,21 +29,14 @@ where
 {
     let config = Config::from_environment()?;
     let proxy = config.proxy.clone();
-    let (code, exported) = otel::with_telemetry(SERVICE_NAME, &proxy, async move |telemetry: Option<&Telemetry>| {
-        if telemetry.is_some() {
-            eprint_line(otel::EXPORT_NOTICE);
-        }
+    otel::with_telemetry(SERVICE_NAME, &proxy, eprint_line, async move |telemetry| {
         let app = Application::connect(config, overrides).await.map_err(with_model_hint)?;
         for notice in app.notices() {
             eprint_line(notice);
         }
         body(app.set_traces(telemetry.map(traces))).await
     })
-    .await?;
-    if let Err(error) = exported {
-        eprint_line(&format!("[otel] {error:#}"));
-    }
-    code
+    .await
 }
 
 /// `error`；没有给出模型时，改为列出给出模型的方式：`--model` 优先于应用读取的 `ZX_MODEL`，

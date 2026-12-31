@@ -78,7 +78,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - 宿主的部件只用三个动词：`add_*` 在自带的旁边加一个（`add_tool`、`add_hook`、`add_policy`、`add_prompt_section`、`add_credentials`、`add_session_tools`），`set_*` 换掉唯一的那个（`set_summarizer`、`set_traces`），`register_*` 登记由配置按名字选用的实现（`register_provider` 对应 `provider.api`，`register_executor` 对应 `execution`）。它们与自带的同等对待：工具由 agent 文件的 `tools` 启用、受 `[permissions]` 约束，脱敏总在宿主的钩子之后，宿主的策略只能收紧；名字重复时 `build` 报错。
 - 只有 `ExecutorFactory::isolates` 返回 `true` 的执行环境允许 agent 设 `permissions.approveAll`。`Overrides::asking` 为 `Asking::Never` 时不询问任何审批，也不要求隔离；以 root 运行且执行环境不隔离时 `build` 报错。
 - 收尾用 `zx_app::shutdown`：`spawn_signal_handler` 让 SIGINT 与 SIGTERM 取消一个 `CancellationToken`；`next_event` 读运行的下一个事件，取消后让运行停下。
-- 追踪导出用 `zx_app::otel::with_telemetry`：环境变量给出 OTLP 地址时启动，结束时导出剩下的部分，并给出有多少个 span 没有送达与原因。
+- 追踪导出用 `zx_app::otel::with_telemetry`：环境变量给出 OTLP 地址时启动，结束时导出剩下的部分；开始导出、有多少个 span 没有送达与原因经宿主给的 `tell` 告知。
 
 ## IM 平台
 
@@ -105,4 +105,4 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ---
 
-LIBRARY.md · v0.65 · 2026年12月
+LIBRARY.md · v0.66 · 2026年12月

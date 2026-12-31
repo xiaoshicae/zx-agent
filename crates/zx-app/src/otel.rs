@@ -35,9 +35,6 @@ use self::spans::Spans;
 pub use self::spans::TraceHook;
 use crate::config::env_value;
 
-/// 开启追踪导出时宿主在工作开始时说的话：[`with_telemetry`] 为这项工作提供了导出。
-pub const EXPORT_NOTICE: &str = "[otel] exporting traces over OTLP/HTTP";
-
 /// 两个变量中任何一个都会开启追踪导出。按 OTLP 规范，第一个按原样使用，第二个在后面加上
 /// `/v1/traces`。
 const ENDPOINT_ENVS: [&str; 2] = ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT"];
@@ -254,25 +251,32 @@ impl<E: trace::SpanExporter> trace::SpanExporter for Counting<E> {
     }
 }
 
-/// 在启动了追踪导出的情况下运行 `body`：环境变量指定了 OTLP 端点时，以服务名 `service_name`
-/// （宿主的名字）导出，经 config.toml 的 `proxy` 发送（[`Telemetry::from_env`]）；`body` 返回后，
-/// 不论返回什么，本函数都在返回前把剩下要导出的内容发送出去。`body` 得到这个导出，没有导出时为
-/// `None`，用它的钩子观察各 agent 的运行
+/// 在启动了追踪导出的情况下运行 `body`，返回它的结果：环境变量指定了 OTLP 端点时，以服务名
+/// `service_name`（宿主的名字）导出，经 config.toml 的 `proxy` 发送（[`Telemetry::from_env`]）；
+/// `body` 返回后，不论返回什么，本函数都在返回前把剩下要导出的内容发送出去。`body` 得到这个导出，
+/// 没有导出时为 `None`，用它的钩子观察各 agent 的运行
 /// （[`Application::set_traces`](crate::Application::set_traces)）。
 ///
-/// 导出器拒绝其配置（例如端点无效）时，在 `body` 开始之前失败。导出从不改变 `body` 的返回值：
-/// 有 span 没有送达时，原因与它一并给出（[`Telemetry::shutdown`]）。
-pub async fn with_telemetry<B, T>(service_name: &str, proxy: &Proxy, body: B) -> Result<(T, Result<()>)>
-where
-    B: AsyncFnOnce(Option<&Telemetry>) -> T,
-{
+/// 导出器拒绝其配置（例如端点无效）时，在 `body` 开始之前失败。导出从不改变 `body` 的结果。
+/// 要让用户知道的事经 `tell` 交给宿主：开始导出时，以及有 span 没有送达时，后者连同原因
+/// （[`Telemetry::shutdown`]）。
+pub async fn with_telemetry<T>(
+    service_name: &str,
+    proxy: &Proxy,
+    tell: impl Fn(&str),
+    body: impl AsyncFnOnce(Option<&Telemetry>) -> Result<T>,
+) -> Result<T> {
     let telemetry = Telemetry::from_env(service_name, proxy)?;
-    let value = body(telemetry.as_ref()).await;
-    let exported = match telemetry {
-        Some(telemetry) => telemetry.shutdown().await,
-        None => Ok(()),
-    };
-    Ok((value, exported))
+    if telemetry.is_some() {
+        tell("[otel] exporting traces over OTLP/HTTP");
+    }
+    let result = body(telemetry.as_ref()).await;
+    if let Some(telemetry) = telemetry
+        && let Err(error) = telemetry.shutdown().await
+    {
+        tell(&format!("[otel] {error:#}"));
+    }
+    result
 }
 
 /// 发往标准变量所指端点的 span 导出器，经 `proxy` 发送。

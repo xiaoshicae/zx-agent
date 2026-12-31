@@ -161,13 +161,12 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         schedules,
         sessions,
     } = file.server_sections()?;
-    let (code, exported) = otel::with_telemetry(
+    let proxy = config.proxy.clone();
+    otel::with_telemetry(
         SERVICE_NAME,
-        &config.proxy.clone(),
+        &proxy,
+        eprint_line,
         async move |telemetry: Option<&Telemetry>| -> Result<u8> {
-            if telemetry.is_some() {
-                eprint_line(otel::EXPORT_NOTICE);
-            }
             let Stores {
                 place,
                 statuses,
@@ -217,11 +216,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
             Ok(serve(service).await)
         },
     )
-    .await?;
-    if let Err(error) = exported {
-        eprint_line(&format!("[otel] {error:#}"));
-    }
-    code
+    .await
 }
 
 /// 进程共用的部分，以环境的配置 `config` 只连接一次，启动提示写到 stderr。没有模型时，
