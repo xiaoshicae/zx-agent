@@ -25,7 +25,7 @@ use zx_ai::Reasoning;
 use zx_app::config::Builtin;
 use zx_app::otel::Telemetry;
 use zx_app::shutdown::Interrupt;
-use zx_app::{Application, Approvals, ConfiguredAgent, SessionPlace};
+use zx_app::{Application, Approver, ConfiguredAgent, SessionPlace};
 use zx_core::input::Input;
 use zx_core::{Run, Session};
 
@@ -76,8 +76,8 @@ impl Conversation {
         resume: Option<&str>,
     ) -> Result<Self> {
         // 由终端前的用户回答；`drive` 把回答传下去。
-        let approvals = Approvals::Person;
-        let agent = app.build(Builtin::Assistant.name(), model, place, approvals)?;
+        let approver = Approver::Person;
+        let agent = app.build(Builtin::Assistant.name(), model, place, approver)?;
         let session = open_or_create(&agent, resume).await?;
         session.set_reasoning(reasoning)?;
         let file = place.path_of(session.id()).await?;

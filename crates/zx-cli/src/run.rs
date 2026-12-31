@@ -11,7 +11,7 @@ use zx_app::builtin::tools::DEFAULT_MAX_FILE_BYTES;
 use zx_app::config::Builtin;
 use zx_app::otel::{Telemetry, TraceHook, TraceParent};
 use zx_app::shutdown::next_event;
-use zx_app::{Application, Approvals, SessionPlace};
+use zx_app::{Application, Approver, SessionPlace};
 use zx_core::events::{RunOutcome, RunReport};
 use zx_core::input::Input;
 use zx_core::{Run, Session};
@@ -164,7 +164,7 @@ async fn build_session(app: &Application, file: Option<&Path>) -> Result<Session
         Some(path) => session_file::open(path, app.cwd()).await?,
         None => (SessionPlace::memory(), None),
     };
-    let agent = app.build(Builtin::Unattended.name(), app.model(), &place, Approvals::Nobody)?;
+    let agent = app.build(Builtin::Unattended.name(), app.model(), &place, Approver::Nobody)?;
     // 在运行之前输出，就像应用连接时输出它的提示一样。
     for notice in &agent.notices {
         eprint_line(notice);

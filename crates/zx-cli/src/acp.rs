@@ -47,7 +47,7 @@ use zx_ai::ModelMeta;
 use zx_app::builtin::tools::{BASH, EDIT_FILE, FIND, GREP, LS, READ_FILE, READ_OUTPUT, WRITE_FILE};
 use zx_app::config::{Builtin, READ_SKILL};
 use zx_app::otel::Telemetry;
-use zx_app::{Application, Approvals, ConfiguredAgent, SessionPlace};
+use zx_app::{Application, Approver, ConfiguredAgent, SessionPlace};
 use zx_core::Session;
 use zx_core::input::Input;
 use zx_util::stdio::eprint_line;
@@ -288,8 +288,8 @@ pub(crate) async fn run(args: AcpArgs) -> Result<u8> {
 /// 不等待客户端是否还在读取回答。退出时丢弃连接与 agent，会话随之关闭，之后才导出剩余的追踪数据。
 async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
     // 由客户端回答：每个审批请求变成一个 `session/request_permission`。
-    let approvals = Approvals::Person;
-    let configured = app.build(Builtin::Assistant.name(), app.model(), place, approvals)?;
+    let approver = Approver::Person;
+    let configured = app.build(Builtin::Assistant.name(), app.model(), place, approver)?;
     let models = Arc::new(app.models().clone());
     let stop = CancellationToken::new();
     cancel_on_signals(stop.clone());

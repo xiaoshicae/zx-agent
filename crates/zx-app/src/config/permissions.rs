@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
 
+use super::lists;
 use crate::builtin::policy::{AutoApprove, ProgramOptions};
 
 /// `allow` 或 `deny` 中的条目。
@@ -141,7 +142,7 @@ impl Permissions {
             !self.approve_all || self.ask.is_empty(),
             "permissions.approveAll asks for no approval, so permissions.ask must be empty"
         );
-        let registered = |tool: &str| known(tool) || mcp_tools.iter().any(|name| name == tool);
+        let registered = |tool: &str| known(tool) || lists(mcp_tools, tool);
         for tool in &self.ask {
             ensure!(registered(tool), "permissions.ask: unknown tool {tool:?}");
         }
