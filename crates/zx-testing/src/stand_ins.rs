@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use zx_ai::{AssistantMessage, Deltas, Provider, Request, ToolDef};
 use zx_core::RunContext;
 use zx_core::hooks::HookContext;
-use zx_core::input::{Input, InputQueues};
+use zx_core::input::InputQueues;
 use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
 
 /// 请求开始时发出通知的 provider，用于需要运行已在进行、又不想等待固定时长的测试。
@@ -87,9 +87,8 @@ impl Provider for EditingProvider {
     }
 }
 
-/// 睡眠 `ms` 后回显 `text`。运行期间可以注入排队的消息（`steer`、`follow_up`）
-/// 或撤回一条排队的用户消息（`withdraw`），把 `progress` 中的每个字符串作为进度更新报告，并原样返回
-/// `details` 与 `usage`。`panic` 让它 panic，`fail` 让它以该文本失败，`terminate`
+/// 睡眠 `ms` 后回显 `text`。运行期间可以注入排队的消息（`steer`、`follow_up`），
+/// 把 `progress` 中的每个字符串作为进度更新报告，并原样返回 `details` 与 `usage`。`panic` 让它 panic，`fail` 让它以该文本失败，`terminate`
 /// 让它在执行后要求运行结束。
 pub struct EchoTool {
     /// 模型调用它时用的名字。
@@ -113,7 +112,7 @@ impl EchoTool {
         }
     }
 
-    /// 让要求这样做的调用（`steer`、`follow_up`、`withdraw`）修改 `queues`，即工具所在会话的队列。
+    /// 让要求这样做的调用（`steer`、`follow_up`）修改 `queues`，即工具所在会话的队列。
     /// 会话自己创建队列，所以测试要在会话存在之后才调用这里。
     pub fn feeds(&self, queues: &Arc<InputQueues>) {
         assert!(self.queues.set(queues.clone()).is_ok(), "a tool feeds one session");
@@ -151,9 +150,6 @@ impl Tool for EchoTool {
         }
         if let (Some(queues), Some(text)) = (self.queues.get(), args.get("follow_up").and_then(Value::as_str)) {
             queues.follow_up(text);
-        }
-        if let (Some(queues), Some(text)) = (self.queues.get(), args.get("withdraw").and_then(Value::as_str)) {
-            assert!(queues.withdraw(&Input::from(text)), "{text:?} is not queued");
         }
         if args.get("panic").is_some() {
             panic!("tool bug");

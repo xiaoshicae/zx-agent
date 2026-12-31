@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -14,9 +14,9 @@ use zx_ai::{
     ToolCall, ToolDef, Usage,
 };
 use zx_core::agent::RunLimits;
-use zx_core::events::{Budget, EventKind, RunOutcome};
+use zx_core::events::{Budget, Event, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult, RequestPlan, RequestSettings};
-use zx_core::input::Input;
+use zx_core::input::{Input, QueuedId};
 use zx_core::policy::{PolicyDecision, ToolPolicy};
 use zx_core::tools::{Effects, ExecutionMode, MAX_DETAILS_BYTES, Tool, ToolContext, ToolOutput};
 use zx_core::{AgentConfig, RunContext};
@@ -498,15 +498,31 @@ async fn steering_enters_after_the_step_and_follow_ups_after_the_answer() {
     );
 }
 
+/// 在工具运行时撤回一条排队的消息，像改了主意的用户那样。
+struct Withdraws(Arc<OnceLock<QueuedId>>);
+
+#[async_trait]
+impl Hook for Withdraws {
+    async fn on_event(&self, event: &Event, ctx: &HookContext) -> HookResult<()> {
+        if let EventKind::ToolExecutionStart { .. } = event.event {
+            assert!(ctx.queues.remove(*self.0.get().unwrap()), "the message is not queued");
+        }
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn a_withdrawn_follow_up_is_never_taken() {
     let provider = provider([
-        FauxStep::tool_call("c1", "echo", json!({"text": "ok", "withdraw": "then summarize"})),
+        FauxStep::tool_call("c1", "echo", json!({"text": "ok"})),
         FauxStep::text("done"),
         FauxStep::text("stopped"),
     ]);
-    let runner = fed(provider, 10).await;
-    runner.queues().follow_up("then summarize");
+    let withdrawn = Arc::new(OnceLock::new());
+    let mut config = config(provider, vec![echo()]);
+    config.hooks.push("withdraws", Arc::new(Withdraws(withdrawn.clone())));
+    let runner = driven(config).await;
+    withdrawn.set(runner.queues().follow_up("then summarize")).unwrap();
     runner.queues().follow_up("and then stop");
 
     let result = runner.run("go").await;
