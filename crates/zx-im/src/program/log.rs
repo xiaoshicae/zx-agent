@@ -25,28 +25,10 @@ pub(super) fn reloaded(served_chats: usize, approvers: usize) {
     print_line(&line.to_string());
 }
 
-/// `deferred` 行对重读时未放进名单的聊天的说明。
-const SERVICE_WAITS: &str =
-    "serving the chat waits for a restart: its settings in [[chats]] are not the ones in effect";
-/// `deferred` 行对文件改了其自己设置的已服务聊天的说明。
-const SETTINGS_WAIT: &str =
-    "its settings in [[chats]] change at a restart: the chat is served with the ones in effect until then";
-
-/// 记录一次 im.toml 重读没有把 `platform` 上的聊天 `chat` 放进名单：文件新加了对它的服务，
-/// 但给它的自己的设置与生效中的不同，所以重启后才服务。
-pub(super) fn held_back(platform: &str, chat: &ChatId) {
-    print_line(&deferred_line(platform, chat, SERVICE_WAITS).to_string());
-}
-
-/// 记录一次 im.toml 重读继续按生效中的自己的设置服务 `platform` 上的聊天 `chat`：文件改了这些设置，
-/// 重启时才生效。
-pub(super) fn settings_wait(platform: &str, chat: &ChatId) {
-    print_line(&deferred_line(platform, chat, SETTINGS_WAIT).to_string());
-}
-
-/// `platform` 上聊天 `chat` 的 `deferred` 行：`change` 是一次 im.toml 重读在那里留到重启的内容。
-fn deferred_line(platform: &str, chat: &ChatId, change: &str) -> Value {
-    json!({"type": "deferred", "platform": platform, "chat": chat.0, "change": change, "timeMs": now_ms()})
+/// 记录一次 im.toml 重读在 `platform` 的聊天 `chat` 上留到重启的内容 `change`。
+pub(super) fn deferred(platform: &str, chat: &ChatId, change: &str) {
+    let line = json!({"type": "deferred", "platform": platform, "chat": chat.0, "change": change, "timeMs": now_ms()});
+    print_line(&line.to_string());
 }
 
 /// 记录程序自身的失败，不属于任何平台或对话。
@@ -211,17 +193,6 @@ mod tests {
         assert_eq!(
             (&summary["work"], &summary["outcome"], summary.get("budget")),
             (&json!("compaction"), &json!("noop"), None)
-        );
-    }
-
-    #[test]
-    fn a_deferred_line_names_the_chat_and_says_what_waits_for_a_restart() {
-        let mut line = deferred_line("slack", &ChatId("C2".into()), SERVICE_WAITS);
-        let time = line.as_object_mut().unwrap().remove("timeMs").unwrap();
-        assert!(time.as_u64().unwrap() > 0);
-        assert_eq!(
-            line,
-            json!({"type": "deferred", "platform": "slack", "chat": "C2", "change": SERVICE_WAITS})
         );
     }
 }

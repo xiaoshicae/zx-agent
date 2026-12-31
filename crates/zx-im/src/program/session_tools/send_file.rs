@@ -164,8 +164,9 @@ fn within_size(bytes: usize) -> Result<(), String> {
 mod tests {
     use tokio_util::sync::CancellationToken;
 
-    use super::super::test_support::{Posting, thread};
+    use super::super::test_support::thread;
     use super::*;
+    use crate::test_support::Posting;
 
     /// `channel` 上 slack:C1 线程 t1 中会话的 `send_file`。
     fn tool(channel: &Arc<Posting>) -> SendFile {

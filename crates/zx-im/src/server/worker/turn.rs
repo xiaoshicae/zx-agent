@@ -54,5 +54,5 @@ async fn pause(out: &Outlet, session: &Session, asked: Vec<Asked>) {
         }
         drop(hold);
     }
-    out.post(out.replies().peer_limit.clone()).await;
+    out.post(&out.replies().peer_limit).await;
 }

@@ -1,8 +1,15 @@
-//! 几个模块的单元测试共用的东西：存储写出的文件名，以及 backlog 中称呼一条消息的方式。
+//! 几个模块的单元测试共用的东西：存储写出的文件名，backlog 中称呼一条消息的方式，以及一个假通道。
 
 use std::path::Path;
+use std::sync::Mutex;
 
-use crate::{ChatId, MessageId, MessageKey};
+use async_trait::async_trait;
+use zx_core::events::ApprovalResult;
+
+use crate::{
+    ApprovalCard, ApprovalId, Attachment, ChatId, Destination, ImChannel, ImError, Inlet, MessageId, MessageKey,
+    MessageRef, UserId,
+};
 
 /// `dir` 中的文件名，已排序。
 pub(crate) fn names(dir: &Path) -> Vec<String> {
@@ -20,5 +27,88 @@ pub(crate) fn message_key(message: &str) -> MessageKey {
         platform: "slack".into(),
         chat: ChatId("C1".into()),
         message: MessageId(message.into()),
+    }
+}
+
+/// `platform` 的通道，保存发来的文件与 @，或以 `refusal` 拒绝它们；文本与卡片一概不发。
+pub(crate) struct Posting {
+    pub(crate) platform: String,
+    pub(crate) files: Mutex<Vec<(Destination, Attachment)>>,
+    /// 发到哪里、@ 了谁、写了什么。
+    pub(crate) mentions: Mutex<Vec<(Destination, UserId, String)>>,
+    pub(crate) refusal: Option<String>,
+}
+
+/// Slack 的通道，什么都不拒绝。
+impl Default for Posting {
+    fn default() -> Self {
+        Self {
+            platform: "slack".into(),
+            files: Mutex::default(),
+            mentions: Mutex::default(),
+            refusal: None,
+        }
+    }
+}
+
+impl Posting {
+    fn refused(&self) -> Result<(), ImError> {
+        match &self.refusal {
+            Some(refusal) => Err(ImError::Transport(refusal.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl ImChannel for Posting {
+    fn platform(&self) -> &str {
+        &self.platform
+    }
+
+    async fn run(&self, _inlet: Inlet) -> ImError {
+        std::future::pending().await
+    }
+
+    async fn send(&self, _to: &Destination, _text: &str) -> Result<MessageRef, ImError> {
+        Err(ImError::Transport("no text here".into()))
+    }
+
+    async fn update(&self, _posted: &MessageRef, _text: &str) -> Result<(), ImError> {
+        Err(ImError::Transport("no text here".into()))
+    }
+
+    async fn send_card(
+        &self,
+        _to: &Destination,
+        _id: &ApprovalId,
+        _card: &ApprovalCard,
+    ) -> Result<MessageRef, ImError> {
+        Err(ImError::Transport("no card here".into()))
+    }
+
+    async fn close_card(
+        &self,
+        _posted: &MessageRef,
+        _card: &ApprovalCard,
+        _user: Option<&UserId>,
+        _result: ApprovalResult,
+    ) -> Result<(), ImError> {
+        Err(ImError::Transport("no card here".into()))
+    }
+
+    async fn send_file(&self, to: &Destination, file: &Attachment) -> Result<(), ImError> {
+        self.refused()?;
+        self.files.lock().unwrap().push((to.clone(), file.clone()));
+        Ok(())
+    }
+
+    async fn mention(&self, to: &Destination, user: &UserId, text: &str) -> Result<(), ImError> {
+        self.refused()?;
+        self.mentions
+            .lock()
+            .unwrap()
+            .push((to.clone(), user.clone(), text.to_string()));
+        Ok(())
     }
 }

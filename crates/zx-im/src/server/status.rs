@@ -7,9 +7,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use zx_util::fs::create_private_dir;
 
+use super::worker::Outlet;
 use super::{Channels, SessionKey, Shared};
+use crate::MessageRef;
 use crate::files::{RECORD, blocking, message_name, read_record, record_paths, remove_record, write_record};
-use crate::{MessageRef, Replacement};
 
 /// [`blocking`] 在其错误中所用的名称。
 const FILES: &str = "status files";
@@ -93,7 +94,6 @@ pub(super) async fn left_behind(shared: &Shared) -> Vec<(String, MessageRef)> {
 /// 每个只试一次，这样平台不再允许机器人编辑的消息不会在每次启动时都去试。停机时放弃剩下的，
 /// 它们仍保存着。
 pub(super) async fn replace_left_behind(left: Vec<(String, MessageRef)>, channels: Channels, shared: Arc<Shared>) {
-    let text = Replacement::Text(shared.config.replies.interrupted.clone());
     for (platform, status) in left {
         let key = SessionKey {
             platform,
@@ -101,11 +101,11 @@ pub(super) async fn replace_left_behind(left: Vec<(String, MessageRef)>, channel
         };
         match channels.get(&key.platform) {
             Some(channel) => {
-                let act = format!("replace status {} that an earlier process left", status.id);
+                let out = Outlet::new(key.clone(), Arc::clone(channel), Arc::clone(&shared));
                 tokio::select! {
                     biased;
                     () = shared.stop.cancelled() => return,
-                    _ = shared.bounded(Some(&key), &act, channel.update(&status, &text)) => {}
+                    () = out.replace(&status, &shared.config.replies.interrupted) => {}
                 }
             }
             None => shared.failed(

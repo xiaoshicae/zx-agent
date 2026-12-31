@@ -5,10 +5,15 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
+use zx_core::events::ApprovalResult;
 use zx_util::sync::lock;
 
 use crate::backlog::{self, Backlog, Kept, MessageKey};
-use crate::{Attachment, Destination, ImageRef, Inbound, MessageRef, Post, Replacement, Said, UserId};
+use crate::{ApprovalCard, ApprovalId, Attachment, Destination, ImageRef, Inbound, MessageRef, Said, UserId};
+
+/// 每条发出消息的字符数，超过时拆成几条。Slack 建议消息文本不超过 4,000
+/// 个字符（chat.postMessage，“Truncating content”）；其他平台允许更多，但消息太长在哪里都不好读。
+pub(crate) const MAX_TEXT_CHARS: usize = 4000;
 
 /// 一个聊天平台，例如 Slack。
 ///
@@ -35,14 +40,31 @@ pub trait ImChannel: Send + Sync {
     /// 服务随之停止；服务因别的原因停止时，直接丢弃这个 future。
     async fn run(&self, inlet: Inlet) -> ImError;
 
-    /// 把 `message` 发到 `to`，设了 `to.thread` 时作为其中的回复。超过一条平台消息长度的文本拆成多条，
-    /// 第一条之外的发到它的线程里（[`MessageRef::thread`]）；返回的引用指向第一条。
-    async fn send(&self, to: &Destination, message: &Post) -> Result<MessageRef, ImError>;
+    /// `text` 中一条消息放得下的开头，以及其余：服务把长文本逐条发出。`text` 不为空时开头也不为空。
+    /// 默认按字符数拆。
+    fn split<'a>(&self, text: &'a str) -> (&'a str, &'a str) {
+        split_text(text, MAX_TEXT_CHARS, |_| 1)
+    }
 
-    /// 用 `replacement` 替换消息 `posted`，例如用审批结果替换它的卡片。
-    /// 超过一条平台消息长度的文本用第一部分替换，其余作为回复发出。
-    /// 平台拒绝替换的文本（例如原消息已被删除）改为作为回复发出，不会丢失。
-    async fn update(&self, posted: &MessageRef, replacement: &Replacement) -> Result<(), ImError>;
+    /// 把 `text`（一条消息放得下，可以含代码块）发到 `to`，设了 `to.thread` 时作为其中的回复。
+    async fn send(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError>;
+
+    /// 把消息 `posted` 的文本换成 `text`（一条消息放得下）。平台不让换时失败，不改为另发：那由服务决定。
+    async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError>;
+
+    /// 把审批请求 `id` 的卡片发到 `to`，与 [`send`](Self::send) 一样：显示 `card`，带“允许一次”与“拒绝”两个按钮，
+    /// 点击以带这个 `id` 的 [`Inbound::Decision`] 传回。
+    async fn send_card(&self, to: &Destination, id: &ApprovalId, card: &ApprovalCard) -> Result<MessageRef, ImError>;
+
+    /// 把卡片 `posted` 的按钮换成审批的结局（文案见 [`CardLabels::outcome`](crate::CardLabels::outcome)），
+    /// 仍显示 `card`；`user` 是点击的人，没有人决定时（超时、取消、失败）为 `None`。
+    async fn close_card(
+        &self,
+        posted: &MessageRef,
+        card: &ApprovalCard,
+        user: Option<&UserId>,
+        result: ApprovalResult,
+    ) -> Result<(), ImError>;
 
     /// 把 `file` 作为大家能打开或下载的附件发到 `to`，设了 `to.thread` 时作为其中的回复。
     /// 默认实现什么也不发，并说明平台做不到：服务随后把长回答作为文本发出。
@@ -62,8 +84,7 @@ pub trait ImChannel: Send + Sync {
     }
 
     /// 把 `text` 发到 `to`，并 @ `user`，使对方收到它。`text` 与 [`send`](Self::send) 的一样是文本，
-    /// 其中写的 @ 不生效。超过一条平台消息长度的文本拆成多条，@ 在最后一条里：对方被叫到时，
-    /// 全文都已经在那里。默认实现什么也不发，并说明平台做不到。
+    /// 其中写的 @ 不生效。默认实现什么也不发，并说明平台做不到。
     async fn mention(&self, _to: &Destination, user: &UserId, _text: &str) -> Result<(), ImError> {
         Err(ImError::Transport(format!(
             "cannot mention {user}: {} mentions nobody",
@@ -100,6 +121,22 @@ pub trait ImChannel: Send + Sync {
             image.name
         )))
     }
+}
+
+/// `text` 中一条消息放得下的开头，以及其余：开头最多 `max` 个字符，但至少有一个，`width`
+/// 是平台把一个字符写成几个。开头的后一半里有换行时，断在最后一个换行之后。
+pub(crate) fn split_text(text: &str, max: usize, width: fn(char) -> usize) -> (&str, &str) {
+    let (mut count, mut line) = (0, None);
+    for (at, c) in text.char_indices() {
+        if count > 0 && count + width(c) > max {
+            return text.split_at(line.unwrap_or(at));
+        }
+        count += width(c);
+        if c == '\n' && count > max / 2 {
+            line = Some(at + 1);
+        }
+    }
+    (text, "")
 }
 
 /// 通道放置收到内容的地方（[`ImChannel::run`]）。
@@ -260,6 +297,29 @@ mod tests {
         async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
             self.0.pending().await
         }
+    }
+
+    /// 每条消息最多 `max` 个字符时，`text` 拆成的各条。
+    fn parts(mut text: &str, max: usize) -> Vec<&str> {
+        let mut parts = Vec::new();
+        while !text.is_empty() {
+            let (part, rest) = split_text(text, max, |_| 1);
+            parts.push(part);
+            text = rest;
+        }
+        parts
+    }
+
+    #[test]
+    fn a_split_prefers_the_last_line_break_of_the_part() {
+        assert_eq!(parts("aaaa\nbbbb", 7), ["aaaa\n", "bbbb"]);
+        // 在前一半里换行会让一段太短；硬切。
+        assert_eq!(parts("a\nbbbbbbb", 6), ["a\nbbbb", "bbb"]);
+    }
+
+    #[test]
+    fn a_split_counts_characters_not_bytes() {
+        assert_eq!(parts("界界界", 2), ["界界", "界"]);
     }
 
     #[tokio::test]

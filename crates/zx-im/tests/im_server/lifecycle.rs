@@ -37,9 +37,9 @@ async fn an_idle_conversation_releases_its_session_and_reopens_it() {
 async fn a_run_cancelled_by_the_stop_says_the_server_is_stopping() {
     let mut h = start(answering(vec![FauxStep::Hang]));
     h.say("m1", None, "wait forever").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.cancel.cancel();
-    h.updated(&status, text(&h.replies.stopped)).await;
+    h.updated(&status, h.replies.stopped.clone()).await;
     h.server.await.unwrap().unwrap();
 }
 
@@ -55,16 +55,16 @@ async fn stopping_leaves_a_message_waiting_for_a_run_slot_in_the_backlog() {
     let replies = h.replies.clone();
     let backlog = h.backlog.clone();
     h.say("a", None, "task a").await;
-    let status_a = h.posted(&thread("a"), text(&replies.working)).await;
+    let status_a = h.posted(&thread("a"), &replies.working).await;
     h.say("b", None, "task b").await;
-    h.posted(&thread("b"), text(&replies.queued)).await;
+    h.posted(&thread("b"), &replies.queued).await;
     let (sent, events) = h.stop_and_take().await;
     // 运行已收下全部输入，所以它的线程只得知停机取消了它。线程 b 从未运行：它的消息等下次启动。
     assert_eq!(
         sent,
         [Sent::Update {
             posted: status_a,
-            message: text(&replies.stopped)
+            text: replies.stopped
         }]
     );
     assert!(events.is_empty(), "{events:?}");
@@ -77,30 +77,21 @@ async fn stopping_leaves_steering_its_run_did_not_take_in_in_the_backlog() {
     let replies = h.replies.clone();
     let backlog = h.backlog.clone();
     h.say("m1", None, "run echo").await;
-    let status = h.posted(&thread("m1"), text(&replies.working)).await;
+    let status = h.posted(&thread("m1"), &replies.working).await;
     let (id, card) = h.card(&thread("m1")).await;
     h.say("m2", Some("m1"), "also check the logs").await;
     h.acknowledged(&thread("m1"), "m2").await;
     // worker 先把这次点击之前的消息插进运行，才回应这次点击。
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
-    h.posted(&thread("m1"), text(&replies.not_approver)).await;
+    h.posted(&thread("m1"), &replies.not_approver).await;
     let (sent, events) = h.stop_and_take().await;
-    let closed = Replacement::ApprovalResolved {
-        card: echo_card(),
-        id,
-        user: None,
-        result: ApprovalResult::Cancelled,
-    };
     assert_eq!(
         sent,
         [
-            Sent::Update {
-                posted: card,
-                message: closed
-            },
+            closing(&card, None, ApprovalResult::Cancelled),
             Sent::Update {
                 posted: status,
-                message: text(&replies.stopped)
+                text: replies.stopped
             }
         ]
     );
@@ -146,8 +137,8 @@ async fn a_message_an_earlier_server_left_in_the_backlog_is_answered() {
     // 两个线程可以同时运行。
     let mut answers = 0;
     while answers < 2 {
-        if let Sent::Update { message, .. } = h.next().await {
-            assert_eq!(message, text("answer"));
+        if let Sent::Update { text, .. } = h.next().await {
+            assert_eq!(text, "answer");
             answers += 1;
         }
     }
@@ -204,13 +195,13 @@ async fn messages_answered_without_a_run_leave_the_backlog() {
     let mut h = start(Setup::default());
     let replies = h.replies.clone();
     h.say("m1", None, "/cancel").await;
-    h.posted(&thread("m1"), text(&replies.nothing_to_cancel)).await;
+    h.posted(&thread("m1"), &replies.nothing_to_cancel).await;
     h.say_in("C-other", "m2", None, "hello").await;
     let elsewhere = Destination {
         chat: ChatId("C-other".into()),
         thread: Some(ThreadId("m2".into())),
     };
-    h.posted(&elsewhere, text(&replies.unauthorized)).await;
+    h.posted(&elsewhere, &replies.unauthorized).await;
     let backlog = h.backlog.clone();
     h.stop().await.unwrap();
     assert!(pending(&backlog).await.is_empty());
@@ -260,12 +251,9 @@ async fn a_session_that_cannot_be_opened_is_reported_and_tried_again() {
         fail_open: Some("disk full".into()),
         ..Setup::default()
     });
-    let refused: Post = text(&format!(
-        "{}cannot set up the session: disk full",
-        h.replies.cannot_open
-    ));
+    let refused = format!("{}cannot set up the session: disk full", h.replies.cannot_open);
     h.say("m1", None, "hello").await;
-    h.posted(&thread("m1"), refused.clone()).await;
+    h.posted(&thread("m1"), &refused).await;
     match h.event().await {
         ServerEvent::Failed { key: Some(key), error } => {
             assert_eq!(key.at.thread, Some(ThreadId("m1".into())));
@@ -274,7 +262,7 @@ async fn a_session_that_cannot_be_opened_is_reported_and_tried_again() {
         other => panic!("expected a failure, got {other:?}"),
     }
     h.say("m2", Some("m1"), "again").await;
-    h.posted(&thread("m1"), refused).await;
+    h.posted(&thread("m1"), &refused).await;
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
 }
@@ -291,21 +279,18 @@ async fn a_conversation_whose_session_cannot_be_opened_after_waiting_goes_on() {
         fail_open: Some("disk full".into()),
         ..Setup::default()
     });
-    let refused: Post = text(&format!(
-        "{}cannot set up the session: disk full",
-        h.replies.cannot_open
-    ));
+    let refused = format!("{}cannot set up the session: disk full", h.replies.cannot_open);
     // 第一个对话打开会话时占着唯一的名额，第二个等着它。
     h.say("m1", Some("slow-thread"), "hello").await;
     gate.reached().await;
     h.say("b", None, "task b").await;
-    h.posted(&thread("b"), text(&h.replies.queued)).await;
+    h.posted(&thread("b"), h.replies.queued.clone()).await;
     gate.release.cancel();
-    h.posted(&thread("slow-thread"), refused.clone()).await;
-    h.posted(&thread("b"), refused.clone()).await;
+    h.posted(&thread("slow-thread"), &refused).await;
+    h.posted(&thread("b"), &refused).await;
 
     h.say("b2", Some("b"), "again").await;
-    h.posted(&thread("b"), refused).await;
+    h.posted(&thread("b"), &refused).await;
 
     for _ in 0..3 {
         match h.event().await {
@@ -352,9 +337,9 @@ async fn two_channels_with_one_name_are_a_configuration_error() {
             next: AtomicUsize::new(0),
             fail: None,
             updates: Updates::default(),
-            refused_post: None,
-            refused_file: None,
-            mentions: Mentions::default(),
+            refused: None,
+            pace: None,
+            talks_to_bots: true,
             history: Vec::new(),
             history_gate: None,
             chat: Vec::new(),
@@ -391,18 +376,18 @@ async fn a_session_closed_during_its_run_is_let_go_and_opened_again_for_the_next
     let mut h = start(answering(vec![echo_call(), FauxStep::text("two")]));
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
+    let status = h.posted(&direct(), &replies.working).await;
     // 运行在等审批，所以会话被关闭时它还在进行。
-    let (id, card) = h.card(&direct()).await;
+    let (_, card) = h.card(&direct()).await;
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
-    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, text(&replies.cancelled)).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
+    h.updated(&status, &replies.cancelled).await;
     // 被关闭取消的审批在释放之前报告。
     while h.event().await != (ServerEvent::Released { key: direct_key() }) {}
     h.say_directly("d2", "again").await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    h.updated(&status, text("two")).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    h.updated(&status, "two").await;
     assert_eq!(h.requests()[1].last().map(String::as_str), Some("user:again"));
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
@@ -413,8 +398,8 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
     let mut h = start(answering(vec![echo_call(), FauxStep::text("two")]));
     let replies = h.replies.clone();
     h.say_directly("d1", "run echo").await;
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    let (id, card) = h.card(&direct()).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    let (_, card) = h.card(&direct()).await;
     // 在运行等审批时提问：已确认，并为运行排队。
     h.say_directly("d2", "meanwhile").await;
     h.acknowledged(&direct(), "d2").await;
@@ -422,11 +407,11 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
     // 没有取走排队的消息。
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
-    h.closed(&card, id, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, text(&replies.cancelled)).await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
+    h.updated(&status, &replies.cancelled).await;
 
-    let status = h.posted(&direct(), text(&replies.working)).await;
-    h.updated(&status, text("two")).await;
+    let status = h.posted(&direct(), &replies.working).await;
+    h.updated(&status, "two").await;
     assert_eq!(h.requests()[1].last().map(String::as_str), Some("user:meanwhile"));
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
@@ -448,7 +433,7 @@ async fn a_stop_while_the_status_is_posted_cancels_the_run_and_leaves_nothing_pe
     let (sent, _) = h.stop_and_take().await;
     let told = sent
         .iter()
-        .any(|sent| matches!(sent, Sent::Update { message: Replacement::Text(text), .. } if *text == stopped));
+        .any(|sent| matches!(sent, Sent::Update { text, .. } if *text == stopped));
     assert!(told, "{sent:?}");
     // 对话已被告知重发，所以这条消息不再待处理。
     assert!(pending(&backlog).await.is_empty(), "{:?}", pending(&backlog).await);

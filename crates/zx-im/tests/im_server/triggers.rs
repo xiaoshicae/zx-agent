@@ -26,7 +26,7 @@ fn hourly() -> Trigger {
 async fn a_trigger_opens_a_thread_with_its_title_and_answers_its_prompt_there() {
     let mut h = start(answering(vec![FauxStep::text("all is well")]));
     assert!(h.triggers.start(hourly()).await);
-    let root = h.posted(&the_chat(), text("Hourly check")).await;
+    let root = h.posted(&the_chat(), "Hourly check").await;
     h.answered(&thread(&root.id.0), "all is well").await;
     assert_eq!(
         h.event().await,
@@ -47,7 +47,7 @@ async fn a_mention_in_a_triggered_thread_goes_on_in_its_session() {
         FauxStep::text("nothing new"),
     ]));
     h.triggers.start(hourly()).await;
-    let root = h.posted(&the_chat(), text("Hourly check")).await;
+    let root = h.posted(&the_chat(), "Hourly check").await;
     h.answered(&thread(&root.id.0), "all is well").await;
     h.say("m2", Some(&root.id.0), "anything else?").await;
     h.answered(&thread(&root.id.0), "nothing new").await;
@@ -120,18 +120,17 @@ async fn a_trigger_beyond_the_conversation_limit_opens_no_thread_and_is_reported
         ..answering(vec![FauxStep::Hang])
     });
     h.say("m1", None, "run").await;
-    h.posted(&thread("m1"), text(&h.replies.working)).await;
+    h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.triggers.start(hourly()).await;
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("max_conversations"), "{error}"),
         other => panic!("expected a failure, got {other:?}"),
     }
     let (sent, _) = h.stop_and_take().await;
-    let title = text("Hourly check");
     assert!(
         !sent
             .iter()
-            .any(|sent| matches!(sent, Sent::Post { message, .. } if *message == title)),
+            .any(|sent| matches!(sent, Sent::Post { text, .. } if text == "Hourly check")),
         "{sent:?}"
     );
 }
@@ -139,11 +138,11 @@ async fn a_trigger_beyond_the_conversation_limit_opens_no_thread_and_is_reported
 #[tokio::test]
 async fn a_trigger_whose_title_cannot_be_posted_is_reported_and_dropped() {
     let mut h = start(Setup {
-        refused_post: Some("Hourly check".into()),
+        refused: Some("Hourly check".into()),
         ..Setup::default()
     });
     h.triggers.start(hourly()).await;
-    h.posted(&the_chat(), text("Hourly check")).await;
+    h.posted(&the_chat(), "Hourly check").await;
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("open a thread in C1"), "{error}"),
         other => panic!("expected a failure, got {other:?}"),
@@ -180,15 +179,15 @@ async fn talk_heard_while_a_trigger_waits_for_a_slot_is_recorded_once() {
         ..Setup::default()
     });
     h.say_directly("d1", "hold the slot").await;
-    let held = h.posted(&direct(), text(&h.replies.working)).await;
+    let held = h.posted(&direct(), h.replies.working.clone()).await;
     assert!(h.triggers.start(hourly()).await);
-    let root = h.posted(&the_chat(), text("Hourly check")).await;
-    h.posted(&thread(&root.id.0), text(&h.replies.queued)).await;
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    h.posted(&thread(&root.id.0), h.replies.queued.clone()).await;
     h.say_as(OTHER, "m9", &root.id.0, Addressee::Nobody, "looking").await;
     h.say_directly("d2", "/cancel").await;
-    h.updated(&held, text(&h.replies.cancelled)).await;
-    let status = h.posted(&thread(&root.id.0), text(&h.replies.working)).await;
-    h.updated(&status, text("all is well")).await;
+    h.updated(&held, h.replies.cancelled.clone()).await;
+    let status = h.posted(&thread(&root.id.0), h.replies.working.clone()).await;
+    h.updated(&status, "all is well").await;
     assert_eq!(
         h.requests()[1],
         ["user:U-other: looking", "user:schedule:hourly: look around"]

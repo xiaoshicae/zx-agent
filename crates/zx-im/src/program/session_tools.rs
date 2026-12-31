@@ -72,8 +72,9 @@ impl SessionTools for ConversationTools {
 mod tests {
     use std::path::Path;
 
-    use super::test_support::{Posting, peer};
+    use super::test_support::peer;
     use super::*;
+    use crate::test_support::Posting;
     use crate::{ChatId, Destination, ThreadId};
 
     /// `platform` 上 C1 中 `thread` 的会话得到的工具的名字；slack 上的同伴为 `peers`。

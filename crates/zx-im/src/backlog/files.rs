@@ -13,10 +13,7 @@ use zx_util::sync::lock;
 use zx_util::time::now_ms;
 
 use super::{Backlog, HANDLED_FOR, Kept, MessageKey};
-use crate::files::{
-    RECORD, blocking, create_private_file, message_name, read_record, record_paths, remove_record, write_record,
-};
-use crate::{ChatId, MessageId};
+use crate::files::{RECORD, blocking, create_private_file, message_name, read_record, record_paths, write_record};
 
 /// 除了服务启动时，每隔多久删除一次处理时间早于那个时长的标记：标记多留一会儿，
 /// 只是让它的消息被多认一会儿。
@@ -31,8 +28,8 @@ const FILES: &str = "backlog files";
 /// 两者都命名为 `<platform>.<chat>.<message>`，每部分都经过编码，使任何 ID 都不能指向别的文件。在
 /// Unix 上只有所有者能读，与会话文件一样。
 ///
-/// 完成一条消息时先标记它已处理，再删除它的记录：进程在两步之间结束会留下两者，
-/// 下次启动时视为已处理。
+/// 完成一条消息就是把它的记录改名成标记，再清空：改名只有一步，所以无论进程何时结束，
+/// 消息要么仍待处理，要么已处理。
 pub(crate) struct BacklogFiles {
     pending: PathBuf,
     handled: PathBuf,
@@ -94,13 +91,12 @@ impl Backlog for BacklogFiles {
         let path = self.record_path(key);
         let mark = mark_path(&self.handled, key);
         let stored = Stored {
-            platform: key.platform.clone(),
-            chat: key.chat.0.clone(),
-            message: key.message.0.clone(),
+            key: key.clone(),
             order: self.next_order(),
             record: record.to_string(),
         };
         blocking(FILES, move || {
+            // 标记后看：同时完成这条消息的调用把记录改名成标记，反过来看可能两头都看不到。
             if exists(&path)? || exists(&mark)? {
                 return Ok(Kept::Again);
             }
@@ -116,8 +112,7 @@ impl Backlog for BacklogFiles {
         let mark = mark_path(&handled, key);
         let prune = self.prune_due();
         blocking(FILES, move || {
-            write_mark(&mark)?;
-            remove_record(&path)?;
+            mark_handled(&path, &mark)?;
             if prune {
                 prune_marks(&handled);
             }
@@ -129,11 +124,8 @@ impl Backlog for BacklogFiles {
     async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
         let (pending, handled) = (self.pending.clone(), self.handled.clone());
         let kept = blocking(FILES, move || {
-            // 先读：进程在 `complete` 的两步之间结束时会在标记旁留下记录，无论它多旧，
-            // 都凭标记认作已处理。
-            let kept = read_pending(&pending, &handled)?;
             prune_marks(&handled);
-            Ok(kept)
+            read_pending(&pending)
         })
         .await?;
         *lock(&self.pruned) = Instant::now();
@@ -141,7 +133,7 @@ impl Backlog for BacklogFiles {
             let mut last = lock(&self.last);
             *last = (*last).max(latest);
         }
-        Ok(kept.into_iter().map(Stored::into_parts).collect())
+        Ok(kept.into_iter().map(|stored| (stored.key, stored.record)).collect())
     }
 }
 
@@ -151,11 +143,13 @@ fn exists(path: &Path) -> Result<bool, String> {
         .map_err(|error| format!("cannot look for {}: {error}", path.display()))
 }
 
-/// 在 `path` 写一个只有所有者能读的空文件，标记消息已处理。
-fn write_mark(path: &Path) -> Result<(), String> {
-    create_private_file(path)
-        .map(drop)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+/// 把待处理消息的 `record` 变成它已处理的标记 `mark`：改名，再清空内容。没有记录的消息只留下标记。
+fn mark_handled(record: &Path, mark: &Path) -> Result<(), String> {
+    match std::fs::rename(record, mark) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => create_private_file(mark).map(drop),
+    }
+    .map_err(|error| format!("cannot write {}: {error}", mark.display()))
 }
 
 /// 按写入时间删除 `handled` 中早于 [`HANDLED_FOR`] 的标记。此刻无法读取或删除的标记先留着，
@@ -176,48 +170,25 @@ fn prune_marks(handled: &Path) {
     }
 }
 
-/// `pending` 中的记录，按存入顺序排列。若某条记录的消息在 `handled` 中已标记处理，
-/// 说明有进程完成它时还没来得及删除记录：现在删除。
-fn read_pending(pending: &Path, handled: &Path) -> Result<Vec<Stored>, String> {
-    let mut kept = Vec::new();
-    for path in record_paths(pending)? {
-        let stored: Stored = read_record(&path, "backlog")?;
-        if exists(&mark_path(handled, &stored.key()))? {
-            remove_record(&path)?;
-            continue;
-        }
-        kept.push(stored);
-    }
+/// `pending` 中的记录，按存入顺序排列。
+fn read_pending(pending: &Path) -> Result<Vec<Stored>, String> {
+    let paths = record_paths(pending)?;
+    let records = paths.iter().map(|path| read_record(path, "backlog"));
+    let mut kept: Vec<Stored> = records.collect::<Result<_, _>>()?;
     kept.sort_by_key(|stored| stored.order);
     Ok(kept)
 }
 
 /// 一条待处理消息的存储形式。
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 struct Stored {
-    platform: String,
-    chat: String,
-    message: String,
+    #[serde(flatten)]
+    key: MessageKey,
     /// 排在序号更小的每条消息之后。
     order: u64,
     /// 服务为这条消息保存的内容。
     record: String,
-}
-
-impl Stored {
-    fn key(&self) -> MessageKey {
-        MessageKey {
-            platform: self.platform.clone(),
-            chat: ChatId(self.chat.clone()),
-            message: MessageId(self.message.clone()),
-        }
-    }
-
-    fn into_parts(self) -> (MessageKey, String) {
-        let key = self.key();
-        (key, self.record)
-    }
 }
 
 #[cfg(test)]
@@ -225,6 +196,7 @@ mod tests {
     use std::fs::File;
 
     use super::*;
+    use crate::MessageId;
     use crate::test_support::{message_key as key, names};
 
     #[tokio::test]
@@ -284,38 +256,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_message_marked_handled_but_still_recorded_is_handled() {
+    async fn a_message_whose_mark_is_not_emptied_yet_is_handled() {
         let dir = tempfile::tempdir().unwrap();
         let backlog = BacklogFiles::open(dir.path()).unwrap();
         backlog.keep(&key("m1"), "one").await.unwrap();
-        // 进程在标记消息与删除其记录之间结束了。
-        write_mark(&mark_path(&dir.path().join("handled"), &key("m1"))).unwrap();
+        // 进程在改名与清空之间结束了。
+        let mark = mark_path(&dir.path().join("handled"), &key("m1"));
+        std::fs::rename(backlog.record_path(&key("m1")), mark).unwrap();
 
         let restarted = BacklogFiles::open(dir.path()).unwrap();
         assert!(restarted.pending().await.unwrap().is_empty());
-        assert!(names(&dir.path().join("pending")).is_empty());
         assert_eq!(restarted.keep(&key("m1"), "one").await, Ok(Kept::Again));
     }
 
     #[tokio::test]
-    async fn a_message_marked_handled_a_day_ago_but_still_recorded_is_handled() {
+    async fn the_mark_of_a_handled_message_keeps_nothing_that_was_said() {
         let dir = tempfile::tempdir().unwrap();
         let backlog = BacklogFiles::open(dir.path()).unwrap();
         backlog.keep(&key("m1"), "one").await.unwrap();
-        // 进程在标记消息与删除其记录之间结束了，下次启动在一天多以后。
-        let mark = mark_path(&dir.path().join("handled"), &key("m1"));
-        write_mark(&mark).unwrap();
-        let marked = SystemTime::now() - HANDLED_FOR - Duration::from_secs(60);
-        File::options()
-            .write(true)
-            .open(&mark)
-            .unwrap()
-            .set_modified(marked)
-            .unwrap();
+        backlog.complete(&key("m1")).await.unwrap();
 
-        let restarted = BacklogFiles::open(dir.path()).unwrap();
-        assert!(restarted.pending().await.unwrap().is_empty());
-        assert!(names(&dir.path().join("pending")).is_empty());
+        let mark = mark_path(&dir.path().join("handled"), &key("m1"));
+        assert_eq!(std::fs::read_to_string(mark).unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn a_message_whose_record_cannot_be_moved_is_not_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let backlog = BacklogFiles::open(dir.path()).unwrap();
+        // 一个文件占了目录的位置：改名失败，却不是因为没有这条记录。
+        std::fs::remove_dir(dir.path().join("pending")).unwrap();
+        std::fs::write(dir.path().join("pending"), "").unwrap();
+
+        let error = backlog.complete(&key("m1")).await.unwrap_err();
+        assert!(error.contains("slack.C1.m1.handled"), "{error}");
+        assert!(names(&dir.path().join("handled")).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_record_of_an_earlier_version_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let backlog = BacklogFiles::open(dir.path()).unwrap();
+        let record = r#"{"platform":"slack","chat":"C1","message":"m1","order":7,"record":"one"}"#;
+        std::fs::write(backlog.record_path(&key("m1")), record).unwrap();
+
+        assert_eq!(backlog.pending().await.unwrap(), [(key("m1"), "one".to_string())]);
     }
 
     #[tokio::test]

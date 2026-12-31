@@ -24,10 +24,10 @@ async fn a_running_status_is_kept_and_forgotten_before_the_answer_replaces_it() 
         ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     assert_eq!(h.next().await, Sent::Kept(status.clone()));
     assert_eq!(h.next().await, Sent::Forgot(status.clone()));
-    h.updated(&status, text("answer")).await;
+    h.updated(&status, "answer").await;
     let statuses = h.statuses.clone().unwrap();
     h.stop().await.unwrap();
     assert!(statuses.kept().is_empty());
@@ -42,18 +42,18 @@ async fn the_status_posted_as_a_run_goes_on_after_an_answer_is_kept_in_its_turn(
         ..answering(vec![FauxStep::text("first answer"), FauxStep::text("second answer")])
     });
     h.say("m1", None, "write it").await;
-    let first = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let first = h.posted(&thread("m1"), h.replies.working.clone()).await;
     assert_eq!(h.next().await, Sent::Kept(first.clone()));
     gate.reached().await;
     h.say("m2", Some("m1"), "and one more thing").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
     assert_eq!(h.next().await, Sent::Forgot(first.clone()));
-    h.updated(&first, text("first answer")).await;
-    let second = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    h.updated(&first, "first answer").await;
+    let second = h.posted(&thread("m1"), h.replies.working.clone()).await;
     assert_eq!(h.next().await, Sent::Kept(second.clone()));
     assert_eq!(h.next().await, Sent::Forgot(second.clone()));
-    h.updated(&second, text("second answer")).await;
+    h.updated(&second, "second answer").await;
     let statuses = h.statuses.clone().unwrap();
     h.stop().await.unwrap();
     assert!(statuses.kept().is_empty());
@@ -66,7 +66,7 @@ async fn a_status_left_by_an_earlier_process_is_replaced_and_forgotten() {
         statuses: Some(vec![(PLATFORM.into(), left.clone())]),
         ..Setup::default()
     });
-    h.updated(&left, text(&h.replies.interrupted)).await;
+    h.updated(&left, h.replies.interrupted.clone()).await;
     assert_eq!(h.next().await, Sent::Forgot(left));
     let statuses = h.statuses.clone().unwrap();
     h.stop().await.unwrap();
@@ -74,20 +74,21 @@ async fn a_status_left_by_an_earlier_process_is_replaced_and_forgotten() {
 }
 
 #[tokio::test]
-async fn a_left_status_the_platform_does_not_replace_is_reported_and_forgotten() {
+async fn a_left_status_the_platform_does_not_replace_is_reported_and_its_text_posted() {
     let left = left_in("m0", "s0");
     let mut h = start(Setup {
         statuses: Some(vec![(PLATFORM.into(), left.clone())]),
         updates: Updates::Refused,
         ..Setup::default()
     });
-    h.updated(&left, text(&h.replies.interrupted)).await;
+    h.updated(&left, h.replies.interrupted.clone()).await;
+    h.posted(&left.at, h.replies.interrupted.clone()).await;
     assert_eq!(h.next().await, Sent::Forgot(left));
     assert_eq!(
         h.event().await,
         ServerEvent::Failed {
             key: Some(key("m0")),
-            error: "cannot replace status s0 that an earlier process left: update refused".into(),
+            error: "cannot update message s0: update refused".into(),
         }
     );
     h.stop().await.unwrap();
@@ -124,7 +125,7 @@ async fn the_stop_gives_up_replacing_left_statuses_and_keeps_them() {
         ..Setup::default()
     });
     // 平台从不应答这次更新。
-    h.updated(&left, text(&h.replies.interrupted)).await;
+    h.updated(&left, h.replies.interrupted.clone()).await;
     let statuses = h.statuses.clone().unwrap();
     h.stop().await.unwrap();
     assert_eq!(statuses.kept(), [(PLATFORM.to_string(), left)]);
@@ -138,14 +139,14 @@ async fn a_status_that_cannot_be_kept_is_reported_and_the_run_goes_on() {
         ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     assert_eq!(h.next().await, Sent::Kept(status.clone()));
     assert_eq!(
         h.event().await,
         store_failed("m1", &format!("keep status {}", status.id))
     );
     assert_eq!(h.next().await, Sent::Forgot(status.clone()));
-    h.updated(&status, text("answer")).await;
+    h.updated(&status, "answer").await;
     h.stop().await.unwrap();
 }
 
@@ -157,14 +158,14 @@ async fn a_status_that_cannot_be_forgotten_is_reported_and_still_replaced() {
         ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     assert_eq!(h.next().await, Sent::Kept(status.clone()));
     assert_eq!(h.next().await, Sent::Forgot(status.clone()));
     assert_eq!(
         h.event().await,
         store_failed("m1", &format!("forget status {}", status.id))
     );
-    h.updated(&status, text("answer")).await;
+    h.updated(&status, "answer").await;
     h.stop().await.unwrap();
 }
 
@@ -176,11 +177,11 @@ async fn an_answer_that_cannot_replace_its_status_is_posted_instead() {
         ..answering(vec![FauxStep::text("answer")])
     });
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     assert_eq!(h.next().await, Sent::Kept(status.clone()));
     assert_eq!(h.next().await, Sent::Forgot(status.clone()));
-    h.updated(&status, text("answer")).await;
-    h.posted(&thread("m1"), text("answer")).await;
+    h.updated(&status, "answer").await;
+    h.posted(&thread("m1"), "answer").await;
     assert_eq!(
         h.event().await,
         ServerEvent::Failed {
@@ -206,9 +207,9 @@ async fn statuses_that_cannot_be_read_are_reported_and_the_server_serves() {
         }
     );
     h.say("m1", None, "hello").await;
-    let status = h.posted(&thread("m1"), text(&h.replies.working)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     assert_eq!(h.next().await, Sent::Kept(status.clone()));
     assert_eq!(h.next().await, Sent::Forgot(status.clone()));
-    h.updated(&status, text("answer")).await;
+    h.updated(&status, "answer").await;
     h.stop().await.unwrap();
 }

@@ -14,7 +14,7 @@ use zx_ai::{Proxies, Proxy};
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, ImChannel, ImError, ImageRef,
-    Inbound, MessageId, MessageRef, Post, Received, Replacement, Said, SenderKind, SlackChannel, SlackConfig, UserId,
+    Inbound, MessageId, MessageRef, Received, Said, SenderKind, SlackChannel, SlackConfig, UserId,
 };
 use zx_testing::WAIT;
 use zx_testing::fake_proxy::FakeProxy;
@@ -266,7 +266,7 @@ async fn a_button_click_becomes_a_decision_in_the_cards_thread() {
             "channel": {"id": "C1"},
             "container": {"type": "message", "message_ts": "4.2", "channel_id": "C1", "thread_ts": "4.1"},
             "message": {"ts": "4.2", "thread_ts": "4.1"},
-            "actions": [{"action_id": action, "value": "A1", "type": "button"}],
+            "actions": [{"action_id": action, "value": "4.1/A1", "type": "button"}],
         })
     };
     socket
@@ -306,6 +306,32 @@ async fn a_click_finds_its_thread_in_the_button_value() {
             at: at("C1", Some("4.1")),
             user: UserId("U2".into()),
             approval: ApprovalId("A2".into()),
+            choice: Choice::AllowOnce,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_click_on_a_direct_message_card_that_was_replied_to_is_of_the_direct_message() {
+    let mut slack = FakeSlack::start().await;
+    let mut running = run_channel(channel(&slack));
+    let mut socket = slack.socket().await;
+    // 有人回复了卡片，所以它现在是一个线程的第一条消息；卡片属于私聊，值里没有线程。
+    let click = json!({
+        "type": "block_actions",
+        "user": {"id": "U1"},
+        "channel": {"id": "D1"},
+        "container": {"type": "message", "message_ts": "4.2", "channel_id": "D1", "thread_ts": "4.2"},
+        "message": {"ts": "4.2", "thread_ts": "4.2"},
+        "actions": [{"action_id": "zx_allow_once", "value": "A3", "type": "button"}],
+    });
+    socket.send(envelope("i1", "interactive", &click)).await;
+    assert_eq!(
+        running.next().await,
+        Inbound::Decision {
+            at: at("D1", None),
+            user: UserId("U1".into()),
+            approval: ApprovalId("A3".into()),
             choice: Choice::AllowOnce,
         }
     );
@@ -386,7 +412,7 @@ async fn text_is_posted_in_the_thread_with_entities_escaped() {
     let slack = FakeSlack::start().await;
     let channel = channel(&slack);
     let to = at("C1", Some("6.1"));
-    let posted = channel.send(&to, &Post::Text("a < b & c > d".into())).await.unwrap();
+    let posted = channel.send(&to, "a < b & c > d").await.unwrap();
     let call = &slack.calls("chat.postMessage")[0];
     assert_eq!(call.authorization, format!("Bearer {BOT_TOKEN}"));
     assert_eq!(
@@ -398,20 +424,14 @@ async fn text_is_posted_in_the_thread_with_entities_escaped() {
 }
 
 #[tokio::test]
-async fn long_text_continues_in_the_thread_of_its_first_part() {
+async fn a_message_holds_the_text_that_fits_once_it_is_escaped() {
     let slack = FakeSlack::start().await;
     let channel = channel(&slack);
-    let text = "x".repeat(4000 * 2 + 10);
-    let posted = channel.send(&at("C1", None), &Post::Text(text)).await.unwrap();
-    let calls = slack.calls("chat.postMessage");
-    let lengths: Vec<usize> = calls
-        .iter()
-        .map(|call| call.body["text"].as_str().unwrap().len())
-        .collect();
-    assert_eq!(lengths, [4000, 4000, 10]);
-    assert_eq!(calls[0].body.get("thread_ts"), None);
-    for call in &calls[1..] {
-        assert_eq!(call.body["thread_ts"], json!(posted.id.0));
+    // 转义后 `&` 是五个字符，`<` 与 `>` 是四个。
+    for (c, fits) in [("&", 800), ("<", 1000), (">", 1000), ("界", 4000)] {
+        let text = c.repeat(fits + 1);
+        let (first, rest) = channel.split(&text);
+        assert_eq!((first.chars().count(), rest), (fits, c));
     }
 }
 
@@ -432,35 +452,18 @@ async fn a_mentioned_user_is_named_first_and_the_text_mentions_nobody_else() {
 }
 
 #[tokio::test]
-async fn a_long_text_mentions_the_user_only_in_its_last_message() {
-    let slack = FakeSlack::start().await;
-    let channel = channel(&slack);
-    channel
-        .mention(&at("C1", Some("6.1")), &UserId("U2".into()), &"x".repeat(4000 + 10))
-        .await
-        .unwrap();
-    let posts = slack.calls("chat.postMessage");
-    let texts: Vec<&str> = posts.iter().map(|call| call.body["text"].as_str().unwrap()).collect();
-    assert_eq!(texts.len(), 2);
-    let last = texts[1].strip_prefix("<@U2> ").expect(texts[1]);
-    assert_eq!(texts[0].len() + last.len(), 4000 + 10);
-    assert!(!texts[0].contains('@') && texts.iter().all(|text| text.len() <= 4000));
-    assert!(posts.iter().all(|call| call.body["thread_ts"] == json!("6.1")));
-}
-
-#[tokio::test]
 async fn an_approval_card_has_two_buttons_that_carry_the_approval_id() {
     let slack = FakeSlack::start().await;
     let channel = channel(&slack);
-    let card = Post::ApprovalRequest {
-        id: ApprovalId("A1".into()),
-        card: ApprovalCard {
-            tool: "bash".into(),
-            summary: "kubectl delete pod x".into(),
-            reason: "needs approval".into(),
-        },
+    let card = ApprovalCard {
+        tool: "bash".into(),
+        summary: "kubectl delete pod x".into(),
+        reason: "needs approval".into(),
     };
-    channel.send(&at("C1", Some("7.1")), &card).await.unwrap();
+    channel
+        .send_card(&at("C1", Some("7.1")), &ApprovalId("A1".into()), &card)
+        .await
+        .unwrap();
     let body = &slack.calls("chat.postMessage")[0].body;
     let request = body["blocks"][0]["text"]["text"].as_str().unwrap();
     assert!(
@@ -481,27 +484,21 @@ async fn an_approval_card_has_two_buttons_that_carry_the_approval_id() {
 async fn a_closed_card_keeps_its_request_and_shows_who_decided() {
     let slack = FakeSlack::start().await;
     let channel = channel(&slack);
-    let card = Post::ApprovalRequest {
-        id: ApprovalId("A1".into()),
-        card: ApprovalCard {
-            tool: "bash".into(),
-            summary: "kubectl delete pod x".into(),
-            reason: "needs approval".into(),
-        },
+    let card = ApprovalCard {
+        tool: "bash".into(),
+        summary: "kubectl delete pod x".into(),
+        reason: "needs approval".into(),
     };
-    let posted = channel.send(&at("C1", Some("8.1")), &card).await.unwrap();
+    let posted = channel
+        .send_card(&at("C1", Some("8.1")), &ApprovalId("A1".into()), &card)
+        .await
+        .unwrap();
     let request = slack.calls("chat.postMessage")[0].body["blocks"][0].clone();
-    let closed = Replacement::ApprovalResolved {
-        card: ApprovalCard {
-            tool: "bash".into(),
-            summary: "kubectl delete pod x".into(),
-            reason: "needs approval".into(),
-        },
-        id: ApprovalId("A1".into()),
-        user: Some(UserId("U2".into())),
-        result: ApprovalResult::AllowOnce,
-    };
-    channel.update(&posted, &closed).await.unwrap();
+    let user = UserId("U2".into());
+    channel
+        .close_card(&posted, &card, Some(&user), ApprovalResult::AllowOnce)
+        .await
+        .unwrap();
     let body = &slack.calls("chat.update")[0].body;
     assert_eq!((&body["channel"], &body["ts"]), (&json!("C1"), &json!(posted.id.0)));
     let blocks = body["blocks"].as_array().unwrap();
@@ -514,14 +511,8 @@ async fn a_closed_card_keeps_its_request_and_shows_who_decided() {
 async fn a_status_update_replaces_the_text_and_leaves_out_blocks() {
     let slack = FakeSlack::start().await;
     let channel = channel(&slack);
-    let posted = channel
-        .send(&at("C1", Some("9.1")), &Post::Text("working".into()))
-        .await
-        .unwrap();
-    channel
-        .update(&posted, &Replacement::Text("done".into()))
-        .await
-        .unwrap();
+    let posted = channel.send(&at("C1", Some("9.1")), "working").await.unwrap();
+    channel.update(&posted, "done").await.unwrap();
     assert_eq!(
         slack.calls("chat.update")[0].body,
         json!({"channel": "C1", "ts": posted.id.0, "text": "done"})
@@ -529,26 +520,14 @@ async fn a_status_update_replaces_the_text_and_leaves_out_blocks() {
 }
 
 #[tokio::test]
-async fn a_refused_edit_posts_the_text_instead() {
+async fn a_refused_edit_fails_and_posts_nothing() {
     let slack = FakeSlack::start().await;
     slack.script("chat.update", vec![Answer::Error("message_not_found")]);
     let channel = channel(&slack);
-    let posted = channel
-        .send(&at("C1", Some("9.1")), &Post::Text("working".into()))
-        .await
-        .unwrap();
-
-    channel
-        .update(&posted, &Replacement::Text("done".into()))
-        .await
-        .unwrap();
-
-    let posts = slack.calls("chat.postMessage");
-    assert_eq!(posts.len(), 2, "{posts:?}");
-    assert_eq!(
-        posts[1].body,
-        json!({"channel": "C1", "thread_ts": "9.1", "text": "done"})
-    );
+    let posted = channel.send(&at("C1", Some("9.1")), "working").await.unwrap();
+    let error = channel.update(&posted, "done").await.unwrap_err();
+    assert_eq!(error.to_string(), "slack chat.update: message_not_found");
+    assert_eq!(slack.calls("chat.postMessage").len(), 1);
 }
 
 #[tokio::test]
@@ -556,10 +535,7 @@ async fn a_rate_limited_post_waits_and_is_retried() {
     let slack = FakeSlack::start().await;
     slack.script("chat.postMessage", vec![Answer::RateLimited { retry_after_secs: 0 }]);
     let channel = channel(&slack);
-    channel
-        .send(&at("C1", Some("10.1")), &Post::Text("hello".into()))
-        .await
-        .unwrap();
+    channel.send(&at("C1", Some("10.1")), "hello").await.unwrap();
     assert_eq!(slack.calls("chat.postMessage").len(), 2);
 }
 
@@ -568,7 +544,7 @@ async fn a_post_rate_limited_for_longer_than_a_call_waits_fails_at_once_as_rate_
     let slack = FakeSlack::start().await;
     slack.script("chat.postMessage", vec![Answer::RateLimited { retry_after_secs: 45 }]);
     let channel = channel(&slack);
-    let error = tokio::time::timeout(WAIT, channel.send(&at("C1", Some("10.1")), &Post::Text("hello".into())))
+    let error = tokio::time::timeout(WAIT, channel.send(&at("C1", Some("10.1")), "hello"))
         .await
         .expect("the post waited out a rate limit longer than a call waits")
         .unwrap_err();
@@ -586,8 +562,8 @@ async fn posts_to_one_chat_are_spaced_out() {
     let channel = channel_with(&slack, interval);
     let to = at("C1", Some("11.1"));
     let started = tokio::time::Instant::now();
-    channel.send(&to, &Post::Text("one".into())).await.unwrap();
-    channel.send(&to, &Post::Text("two".into())).await.unwrap();
+    channel.send(&to, "one").await.unwrap();
+    channel.send(&to, "two").await.unwrap();
     assert!(started.elapsed() >= interval, "{:?}", started.elapsed());
 }
 

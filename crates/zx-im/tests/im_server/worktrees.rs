@@ -55,8 +55,8 @@ impl Harness {
     /// 提问者以消息 `id` 在 `root` 开始的线程里提问，得到 `answer`；`id` 就是 `root` 时开始这个线程。
     async fn answers(&mut self, root: &str, id: &str, answer: &str) {
         self.say(id, (id != root).then_some(root), "go on").await;
-        let status = self.posted(&thread(root), text(&self.replies.working)).await;
-        self.updated(&status, text(answer)).await;
+        let status = self.posted(&thread(root), self.replies.working.clone()).await;
+        self.updated(&status, answer).await;
     }
 
     /// 线程 `root` 的各会话在哪里工作，最近开始的在前。
@@ -78,7 +78,7 @@ async fn each_thread_works_in_a_worktree_of_its_own_and_keeps_it_after_new() {
     h.answers("m1", "m1", "one").await;
     h.answers("m2", "m2", "two").await;
     h.say("m3", Some("m1"), "/new").await;
-    h.posted(&thread("m1"), text(&h.replies.new_session)).await;
+    h.posted(&thread("m1"), h.replies.new_session.clone()).await;
     h.answers("m1", "m4", "three").await;
     let (one, two) = (fixture.worktree("m1"), fixture.worktree("m2"));
     assert_eq!(h.directories("m1").await, [one.clone(), one.clone()]);
@@ -125,7 +125,7 @@ async fn a_thread_begun_in_the_shared_directory_goes_on_there_until_new() {
     assert_eq!(h.directories("m1").await, slice::from_ref(&shared));
     assert!(!fixture.worktree("m1").exists());
     h.say("m3", Some("m1"), "/new").await;
-    h.posted(&thread("m1"), text(&h.replies.new_session)).await;
+    h.posted(&thread("m1"), h.replies.new_session.clone()).await;
     h.answers("m1", "m4", "three").await;
     assert_eq!(h.directories("m1").await, [fixture.worktree("m1"), shared]);
     h.stop().await.unwrap();
@@ -139,12 +139,9 @@ async fn a_worktree_that_cannot_be_made_is_reported_and_tried_again() {
     std::fs::rename(&fixture.repository, &away).unwrap();
     h.say("m1", None, "hello").await;
     match h.next().await {
-        Sent::Post {
-            message: Post::Text(said),
-            ..
-        } => {
-            assert!(said.starts_with(&h.replies.cannot_open), "{said}");
-            assert!(said.contains("cannot make the worktree"), "{said}");
+        Sent::Post { text, .. } => {
+            assert!(text.starts_with(&h.replies.cannot_open), "{text}");
+            assert!(text.contains("cannot make the worktree"), "{text}");
         }
         other => panic!("expected the failure to be posted, got {other:?}"),
     }

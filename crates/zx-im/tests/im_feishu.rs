@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, FeishuChannel, FeishuConfig,
-    ImChannel, ImError, ImageRef, Inbound, MessageId, MessageRef, Post, Received, Replacement, SenderKind, UserId,
+    ImChannel, ImError, ImageRef, Inbound, MessageId, MessageRef, Received, SenderKind, UserId,
 };
 use zx_testing::WAIT;
 use zx_testing::fake_feishu::{Answer, FakeFeishu, TestFrame};
@@ -388,7 +388,7 @@ async fn text_in_a_thread_is_a_reply_in_its_topic() {
     let fake = FakeFeishu::start(120).await;
     let channel = channel(&fake);
     let to = at("oc_1", Some("om_root"));
-    let posted = channel.send(&to, &Post::Text("hi".into())).await.unwrap();
+    let posted = channel.send(&to, "hi").await.unwrap();
     let call = &fake.calls("reply")[0];
     assert_eq!(call.path, "/open-apis/im/v1/messages/om_root/reply");
     assert_eq!(call.authorization, "Bearer t-1");
@@ -410,7 +410,7 @@ async fn text_without_a_thread_starts_a_message_and_the_token_is_reused() {
     let fake = FakeFeishu::start(120).await;
     let channel = channel(&fake);
     for text in ["one", "two"] {
-        channel.send(&at("oc_1", None), &Post::Text(text.into())).await.unwrap();
+        channel.send(&at("oc_1", None), text).await.unwrap();
     }
     let creates = fake.calls("create");
     assert_eq!(creates.len(), 2);
@@ -436,10 +436,7 @@ async fn replies_in_a_direct_chat_stay_out_of_topics() {
     let event = text_message("om_d1", "oc_d", "p2p", None, "hi", &json!([]));
     socket.send(&TestFrame::event("f1", 1, 0, &received(&event))).await;
     running.next().await;
-    channel
-        .send(&at("oc_d", Some("om_d1")), &Post::Text("answer".into()))
-        .await
-        .unwrap();
+    channel.send(&at("oc_d", Some("om_d1")), "answer").await.unwrap();
     assert_eq!(fake.calls("reply")[0].body["reply_in_thread"], json!(false));
 }
 
@@ -447,7 +444,7 @@ async fn replies_in_a_direct_chat_stay_out_of_topics() {
 async fn a_refused_secret_is_a_configuration_error() {
     let fake = FakeFeishu::start(120).await;
     fake.script("token", vec![Answer::Status(400, 20002)]);
-    let result = channel(&fake).send(&at("oc_1", None), &Post::Text("hi".into())).await;
+    let result = channel(&fake).send(&at("oc_1", None), "hi").await;
     assert!(matches!(result, Err(ImError::Config(error)) if error.contains("20002")));
 }
 
@@ -455,36 +452,22 @@ async fn a_refused_secret_is_a_configuration_error() {
 async fn a_status_update_edits_the_message() {
     let fake = FakeFeishu::start(120).await;
     let channel = channel(&fake);
-    let posted = channel
-        .send(&at("oc_1", Some("om_root")), &Post::Text("working".into()))
-        .await
-        .unwrap();
-    channel
-        .update(&posted, &Replacement::Text("done".into()))
-        .await
-        .unwrap();
+    let posted = channel.send(&at("oc_1", Some("om_root")), "working").await.unwrap();
+    channel.update(&posted, "done").await.unwrap();
     let edit = &fake.calls("edit")[0];
     assert_eq!(edit.path, "/open-apis/im/v1/messages/om_out1");
     assert_eq!(edit.body, json!({"msg_type": "text", "content": "{\"text\":\"done\"}"}));
 }
 
 #[tokio::test]
-async fn a_refused_edit_posts_the_text_instead() {
+async fn a_refused_edit_fails_and_posts_nothing() {
     let fake = FakeFeishu::start(120).await;
     fake.script("edit", vec![Answer::Code(230_075)]);
     let channel = channel(&fake);
-    let posted = channel
-        .send(&at("oc_1", Some("om_root")), &Post::Text("working".into()))
-        .await
-        .unwrap();
-    channel
-        .update(&posted, &Replacement::Text("done".into()))
-        .await
-        .unwrap();
-    let replies = fake.calls("reply");
-    assert_eq!(replies.len(), 2);
-    assert_eq!(replies[1].path, "/open-apis/im/v1/messages/om_root/reply");
-    assert_eq!(content(&replies[1].body), json!({"text": "done"}));
+    let posted = channel.send(&at("oc_1", Some("om_root")), "working").await.unwrap();
+    let error = channel.update(&posted, "done").await.unwrap_err().to_string();
+    assert!(error.contains("code 230075"), "{error}");
+    assert_eq!(fake.calls("reply").len(), 1);
 }
 
 #[tokio::test]
@@ -493,10 +476,7 @@ async fn sent_text_mentions_nobody() {
     let channel = channel(&fake);
     let said = "ping <at user_id=\"all\"></at>";
 
-    channel
-        .send(&at("oc_1", Some("om_root")), &Post::Text(said.into()))
-        .await
-        .unwrap();
+    channel.send(&at("oc_1", Some("om_root")), said).await.unwrap();
 
     let sent = content(&fake.calls("reply")[0].body);
     let text = sent["text"].as_str().unwrap();
@@ -508,16 +488,16 @@ async fn sent_text_mentions_nobody() {
 async fn a_card_mentions_nobody_and_keeps_its_command_in_the_code_block() {
     let fake = FakeFeishu::start(120).await;
     let channel = channel(&fake);
-    let card = Post::ApprovalRequest {
-        id: ApprovalId("A1".into()),
-        card: ApprovalCard {
-            tool: "bash".into(),
-            summary: "echo ```\n<at user_id=\"all\"></at>".into(),
-            reason: "asks <at user_id=\"ou_x\"></at>".into(),
-        },
+    let card = ApprovalCard {
+        tool: "bash".into(),
+        summary: "echo ```\n<at user_id=\"all\"></at>".into(),
+        reason: "asks <at user_id=\"ou_x\"></at>".into(),
     };
 
-    channel.send(&at("oc_1", Some("om_root")), &card).await.unwrap();
+    channel
+        .send_card(&at("oc_1", Some("om_root")), &ApprovalId("A1".into()), &card)
+        .await
+        .unwrap();
 
     let sent = content(&fake.calls("reply")[0].body);
     let request = sent["body"]["elements"][0]["content"].as_str().unwrap();
@@ -529,15 +509,15 @@ async fn a_card_mentions_nobody_and_keeps_its_command_in_the_code_block() {
 async fn a_card_carries_its_click_value_and_closing_it_keeps_the_request() {
     let fake = FakeFeishu::start(120).await;
     let channel = channel(&fake);
-    let card = Post::ApprovalRequest {
-        id: ApprovalId("A1".into()),
-        card: ApprovalCard {
-            tool: "bash".into(),
-            summary: "kubectl delete pod x".into(),
-            reason: "needs approval".into(),
-        },
+    let card = ApprovalCard {
+        tool: "bash".into(),
+        summary: "kubectl delete pod x".into(),
+        reason: "needs approval".into(),
     };
-    let posted = channel.send(&at("oc_1", Some("om_root")), &card).await.unwrap();
+    let posted = channel
+        .send_card(&at("oc_1", Some("om_root")), &ApprovalId("A1".into()), &card)
+        .await
+        .unwrap();
     let call = &fake.calls("reply")[0];
     assert_eq!(call.body["msg_type"], json!("interactive"));
     let sent = content(&call.body);
@@ -554,17 +534,11 @@ async fn a_card_carries_its_click_value_and_closing_it_keeps_the_request() {
     );
     assert_eq!(elements[2]["behaviors"][0]["value"]["zx"], json!("deny"));
 
-    let closed = Replacement::ApprovalResolved {
-        card: ApprovalCard {
-            tool: "bash".into(),
-            summary: "kubectl delete pod x".into(),
-            reason: "needs approval".into(),
-        },
-        id: ApprovalId("A1".into()),
-        user: Some(UserId("ou_u2".into())),
-        result: ApprovalResult::AllowOnce,
-    };
-    channel.update(&posted, &closed).await.unwrap();
+    let user = UserId("ou_u2".into());
+    channel
+        .close_card(&posted, &card, Some(&user), ApprovalResult::AllowOnce)
+        .await
+        .unwrap();
     let patch = &fake.calls("patch")[0];
     assert_eq!(patch.path, format!("/open-apis/im/v1/messages/{}", posted.id.0));
     let elements = content(&patch.body)["body"]["elements"].clone();
@@ -578,10 +552,7 @@ async fn a_card_carries_its_click_value_and_closing_it_keeps_the_request() {
 async fn a_rate_limited_call_waits_and_is_retried() {
     let fake = FakeFeishu::start(120).await;
     fake.script("create", vec![Answer::RateLimited { reset_secs: 0 }]);
-    channel(&fake)
-        .send(&at("oc_1", None), &Post::Text("hi".into()))
-        .await
-        .unwrap();
+    channel(&fake).send(&at("oc_1", None), "hi").await.unwrap();
     assert_eq!(fake.calls("create").len(), 2);
 }
 
@@ -589,7 +560,7 @@ async fn a_rate_limited_call_waits_and_is_retried() {
 async fn a_call_rate_limited_for_longer_than_a_call_waits_fails_at_once_as_rate_limited() {
     let fake = FakeFeishu::start(120).await;
     fake.script("create", vec![Answer::RateLimited { reset_secs: 45 }]);
-    let sent = tokio::time::timeout(WAIT, channel(&fake).send(&at("oc_1", None), &Post::Text("hi".into())))
+    let sent = tokio::time::timeout(WAIT, channel(&fake).send(&at("oc_1", None), "hi"))
         .await
         .expect("the call waited out a rate limit longer than a call waits");
     let error = sent.unwrap_err().to_string();
