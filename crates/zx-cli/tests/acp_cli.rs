@@ -1547,7 +1547,10 @@ async fn an_image_a_tool_reads_shows_in_its_call() {
         .find(|update| update["sessionUpdate"] == "tool_call_update" && update["status"] == "completed")
         .unwrap_or_else(|| panic!("{updates:?}"));
     let content = ended["content"].as_array().unwrap();
-    assert_eq!(content[0]["content"]["text"], "Read image file [image/png]", "{ended}");
+    assert_eq!(
+        content[0]["content"]["text"], "Read image file dot.png [image/png]",
+        "{ended}"
+    );
     assert_eq!(
         content[1]["content"],
         json!({"type": "image", "data": ONE_PIXEL_PNG, "mimeType": "image/png"}),

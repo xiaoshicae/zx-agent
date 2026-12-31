@@ -279,7 +279,7 @@ async fn an_image_is_returned_as_an_image() {
         .await
         .unwrap();
 
-    assert_eq!(read.content, "Read image file [image/png]");
+    assert_eq!(read.content, "Read image file shot.png [image/png]");
     assert_eq!(read.images.len(), 1);
     assert_eq!(read.images[0].mime_type, "image/png");
     assert_eq!(
@@ -300,7 +300,7 @@ async fn a_large_image_is_scaled_and_the_model_told_by_how_much() {
 
     assert_eq!(
         read.content,
-        "Read image file [image/png]\n[Image: original 3000x100, displayed at 2000x67. Multiply coordinates by 1.50 to \
+        "Read image file wide.png [image/png]\n[Image: original 3000x100, displayed at 2000x67. Multiply coordinates by 1.50 to \
          map to original image.]"
     );
     assert_eq!(read.images.len(), 1);

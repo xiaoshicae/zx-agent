@@ -243,7 +243,7 @@ provider 判断每次失败的种类，记在失败回答的 `providerError` 里
 | `kind` | 失败 | 之后 |
 |---|---|---|
 | `rate_limited` | 限频：HTTP 429 或限频的错误码、措辞 | 重试 |
-| `unavailable` | 服务过载、出错或暂时不可用：HTTP 5xx 或相应的错误码、措辞 | 重试 |
+| `unavailable` | 服务过载、出错或暂时不可用：HTTP 5xx 或相应的错误码、措辞，或 OpenAI 兼容服务以 `finish_reason: "error"` 结束回答 | 重试 |
 | `transport` | 连接失败或中途断开，包括流结束时没有结束原因（如网关截断了流） | 重试 |
 | `timeout` | 连接、等待响应头或流中下一段数据超时（后两者为 `provider.idleTimeoutSecs`），或 HTTP 408 | 重试 |
 | `context_overflow` | 上下文过长：HTTP 413、相应的错误码、通用措辞，或指明上下文过长的结束原因 | 开启自动摘要时摘要一次再试，否则失败 |
