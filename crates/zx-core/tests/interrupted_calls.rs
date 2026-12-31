@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{AssistantMessage, Message, Role, StopReason, ToolCall, ToolDef, ToolResultMessage};
+use zx_ai::{AssistantMessage, Message, Role, StopReason, ToolCall, ToolResultMessage};
 use zx_core::RunContext;
 use zx_core::events::{EventKind, Interruption, RunOutcome};
 use zx_core::hooks::Hook;
@@ -17,14 +17,6 @@ use zx_core::policy::{ApprovalMode, PolicyDecision, ToolPolicy};
 use zx_core::tools::{Effects, ExecutionMode, Tool, ToolContext, ToolOutput};
 use zx_core::transcript::EntryKind;
 use zx_testing::{Driven, EchoTool, Seed, Start, config, driven, driven_in, header, tool_call_block};
-
-fn definition(name: &str) -> ToolDef {
-    ToolDef {
-        name: name.into(),
-        description: "Test tool".into(),
-        parameters: json!({"type": "object"}),
-    }
-}
 
 /// 报告它执行时会话的存储里有多少条开始记录。
 struct StartProbe {
@@ -40,8 +32,12 @@ impl Tool for StartProbe {
         self.name
     }
 
-    fn definition(&self) -> ToolDef {
-        definition(self.name)
+    fn description(&self) -> String {
+        "Test tool".to_string()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     fn effects(&self) -> Effects {
@@ -123,8 +119,12 @@ impl Tool for Counted {
         self.name
     }
 
-    fn definition(&self) -> ToolDef {
-        definition(self.name)
+    fn description(&self) -> String {
+        "Test tool".to_string()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     fn effects(&self) -> Effects {
@@ -158,8 +158,12 @@ impl Tool for Hang {
         "hang"
     }
 
-    fn definition(&self) -> ToolDef {
-        definition("hang")
+    fn description(&self) -> String {
+        "Test tool".to_string()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     fn effects(&self) -> Effects {

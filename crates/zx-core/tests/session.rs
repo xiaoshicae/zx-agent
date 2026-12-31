@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{AssistantMessage, Deltas, Provider, ProviderErrorKind, Reasoning, Request, SystemPrompt, ToolDef};
+use zx_ai::{AssistantMessage, Deltas, Provider, ProviderErrorKind, Reasoning, Request, SystemPrompt};
 use zx_core::events::{ApprovalRequest, Event, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, PendingInput};
@@ -469,12 +469,12 @@ impl Tool for GatedTool {
         "gate"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "gate".into(),
-            description: "test gate".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "test gate".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, _args: Value, context: &ToolContext) -> Result<ToolOutput, String> {

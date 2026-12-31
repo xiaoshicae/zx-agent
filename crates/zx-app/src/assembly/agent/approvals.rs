@@ -145,7 +145,6 @@ impl Asked {
 mod tests {
     use async_trait::async_trait;
     use serde_json::{Value, json};
-    use zx_ai::ToolDef;
     use zx_core::tools::{ToolContext, ToolOutput};
 
     use super::*;
@@ -165,12 +164,12 @@ mod tests {
             self.0
         }
 
-        fn definition(&self) -> ToolDef {
-            ToolDef {
-                name: self.0.into(),
-                description: String::new(),
-                parameters: json!({"type": "object"}),
-            }
+        fn description(&self) -> String {
+            String::new()
+        }
+
+        fn parameters(&self) -> Value {
+            json!({"type": "object"})
         }
 
         fn effects(&self) -> Effects {

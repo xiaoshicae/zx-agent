@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
 use zx_ai::{
     AssistantMessage, Deltas, Message, PREAMBLE, Provider, ProviderErrorKind, Request, StopReason, SystemPrompt,
-    ToolCall, ToolDef, Usage,
+    ToolCall, Usage,
 };
 use zx_core::agent::RunLimits;
 use zx_core::events::{Budget, Event, EventKind, RunOutcome};
@@ -63,12 +63,12 @@ impl Tool for Described {
         "inspect"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "inspect".into(),
-            description: "Inspects".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Inspects".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     fn execution_mode(&self) -> ExecutionMode {
@@ -225,12 +225,12 @@ impl Tool for Rendezvous {
         "meet"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "meet".into(),
-            description: "Waits for its other call".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Waits for its other call".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
@@ -706,16 +706,16 @@ impl Tool for Renaming {
         "renaming"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "renaming".into(),
-            description: "Echo text".into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
-            }),
-        }
+    fn description(&self) -> String {
+        "Echo text".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        })
     }
 
     fn prepare_arguments(&self, args: &Value) -> Option<Value> {
@@ -860,12 +860,12 @@ impl Tool for KeepsContext {
         "keep"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "keep".into(),
-            description: "Keep the context".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Keep the context".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, _args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
@@ -897,12 +897,12 @@ impl Tool for CancelsItself {
         "stop"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "stop".into(),
-            description: "Test tool".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Test tool".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, _args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {

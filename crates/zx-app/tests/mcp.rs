@@ -55,11 +55,10 @@ async fn a_current_server_is_discovered_and_only_the_configured_tools_are_offere
     let fake = FakeMcp::start(Era::Modern, three_tools()).await;
     let server = connect(&fake, &["query", "range"]).await;
     assert_eq!(server.protocol_version, "2026-07-28");
-    let definitions: Vec<_> = server.tools.iter().map(|tool| tool.definition()).collect();
-    let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
+    let names: Vec<&str> = server.tools.iter().map(|tool| tool.name()).collect();
     assert_eq!(names, ["prom__query", "prom__range"]);
-    assert_eq!(definitions[0].description, "Run an instant query.");
-    assert_eq!(definitions[0].parameters, tool("query", "")["inputSchema"]);
+    assert_eq!(server.tools[0].description(), "Run an instant query.");
+    assert_eq!(server.tools[0].parameters(), tool("query", "")["inputSchema"]);
     assert!(fake.requests("initialize").is_empty());
     // 每页一个工具：每一页都读过了。
     assert_eq!(fake.requests("tools/list").len(), 3);

@@ -30,8 +30,8 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{ClientHandler, ClientLifecycleMode, RoleClient, serve_client_with_lifecycle};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
+use zx_ai::Proxy;
 use zx_ai::provider::api_identifier;
-use zx_ai::{Proxy, ToolDef};
 use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
 use zx_util::sync::lock;
 use zx_util::text::prefix_noted;
@@ -278,11 +278,9 @@ impl Server {
                 .as_ref()
                 .and_then(|annotations| annotations.read_only_hint);
             tools.push(Arc::new(McpTool {
-                definition: ToolDef {
-                    name: name.clone(),
-                    description: description(offered.description.as_deref()),
-                    parameters: Value::Object(offered.input_schema.as_ref().clone()),
-                },
+                name: name.clone(),
+                description: description(offered.description.as_deref()),
+                parameters: Value::Object(offered.input_schema.as_ref().clone()),
                 remote: remote.clone(),
                 server: server.to_string(),
                 address: checked.address.clone(),
@@ -444,7 +442,10 @@ impl Drop for ProgressUpdates<'_> {
 
 /// 服务器的一个工具，按模型看到的样子。
 struct McpTool {
-    definition: ToolDef,
+    name: String,
+    description: String,
+    /// 参数的 schema，与服务器给出的一致。
+    parameters: Value,
     /// 服务器给这个工具起的名字。
     remote: String,
     server: String,
@@ -616,11 +617,15 @@ fn progress_text(update: &ProgressNotificationParam) -> String {
 #[async_trait]
 impl Tool for McpTool {
     fn name(&self) -> &str {
-        &self.definition.name
+        &self.name
     }
 
-    fn definition(&self) -> ToolDef {
-        self.definition.clone()
+    fn description(&self) -> String {
+        self.description.clone()
+    }
+
+    fn parameters(&self) -> Value {
+        self.parameters.clone()
     }
 
     /// 有副作用，这样被打断的调用会报告为可能已改变状态；除非宿主信任服务器对这个工具只读的标注。

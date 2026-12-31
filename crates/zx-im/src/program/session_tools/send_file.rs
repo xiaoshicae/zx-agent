@@ -6,9 +6,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_ai::ToolDef;
-use zx_app::builtin::tools::{parse_args, unless_cancelled};
-use zx_core::tools::{Tool, ToolContext, ToolOutput};
+use zx_app::builtin::tools::unless_cancelled;
+use zx_core::tools::{ToolContext, ToolOutput, TypedTool};
 
 use crate::platform::UPLOAD_TIMEOUT;
 use crate::{Attachment, Destination, ImChannel};
@@ -25,46 +24,47 @@ pub(super) struct SendFile {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub(super) struct Args {
     name: Option<String>,
     content: Option<String>,
     path: Option<String>,
 }
 
 #[async_trait]
-impl Tool for SendFile {
+impl TypedTool for SendFile {
+    type Args = Args;
+
     fn name(&self) -> &str {
         SEND_FILE
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: SEND_FILE.into(),
-            description: "Post a file in this conversation, where people can open or download it: text you \
-                write (content, with name), or a file under the working directory (path) as it is. Use it \
-                for a long report, a table or an image; your final answer still goes in your reply. A file \
-                from the working directory is posted unchanged: do not post one that may hold credentials."
-                .into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "The file's name as people see it, with its extension, such as report.md. Required with content; the file's own name with path.",
-                    },
-                    "content": {"type": "string", "description": "The text of the file."},
-                    "path": {
-                        "type": "string",
-                        "description": "A file under the working directory, relative to it or absolute.",
-                    },
-                },
-                "additionalProperties": false,
-            }),
-        }
+    fn description(&self) -> String {
+        "Post a file in this conversation, where people can open or download it: text you \
+         write (content, with name), or a file under the working directory (path) as it is. Use it \
+         for a long report, a table or an image; your final answer still goes in your reply. A file \
+         from the working directory is posted unchanged: do not post one that may hold credentials."
+            .into()
     }
 
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args: Args = parse_args(&args)?;
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "The file's name as people see it, with its extension, such as report.md. Required with content; the file's own name with path.",
+                },
+                "content": {"type": "string", "description": "The text of the file."},
+                "path": {
+                    "type": "string",
+                    "description": "A file under the working directory, relative to it or absolute.",
+                },
+            },
+            "additionalProperties": false,
+        })
+    }
+
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let file = match (args.content, args.path) {
             (Some(content), None) => written(args.name, content)?,
             (None, Some(path)) => from_disk(args.name, &path, &ctx.cwd).await?,
@@ -163,6 +163,7 @@ fn within_size(bytes: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use tokio_util::sync::CancellationToken;
+    use zx_core::tools::Tool;
 
     use super::super::test_support::thread;
     use super::*;

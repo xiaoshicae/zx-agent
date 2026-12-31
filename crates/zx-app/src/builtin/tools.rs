@@ -1,6 +1,5 @@
-//! 内置工具（pi: coding-agent/src/core/tools）。每个工具把参数读进自己的 `Args`，类型表达不了的检查写在
-//! `Args::parse` 中：在策略与审批之前于 `validate_arguments` 中检查一次，在宿主可能直接调用的
-//! `execute` 中再检查一次。
+//! 内置工具（pi: coding-agent/src/core/tools）。每个工具实现
+//! [`TypedTool`](zx_core::tools::TypedTool)：参数读进自己的 `Args`，类型表达不了的检查写在 `check` 中。
 //!
 //! - `bash`：运行 shell 命令
 //! - `read`、`write` 与 `edit`：分页读取文件、写入整个文件、替换确切文本；`edit_text` 负责替换，
@@ -26,7 +25,6 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
-use serde_json::Value;
 use zx_core::tools::{Tool, ToolContext};
 
 pub use self::bash::BashTool;
@@ -117,13 +115,6 @@ pub fn executor_tools(
         tools.push(tool);
     }
     Ok(tools)
-}
-
-/// 把 `args` 解析为工具的参数类型；错误会告诉模型哪里不对。公开但不属于 API：装配的 read_skill
-/// 与 zx-im 的会话工具用到它。
-#[doc(hidden)]
-pub fn parse_args<'de, T: Deserialize<'de>>(args: &'de Value) -> Result<T, String> {
-    T::deserialize(args).map_err(|e| e.to_string())
 }
 
 /// 模型写的路径，已按 [`path_text`] 读取。
@@ -228,7 +219,7 @@ mod tests {
     #[test]
     fn bash_gets_the_default_timeout_and_keeps_the_larger_maximum() {
         let tools = executor_tools(&["bash".to_string()], Duration::from_secs(7), &local(), &Arc::default()).unwrap();
-        let description = tools[0].definition().description;
+        let description = tools[0].description();
         assert!(
             description.contains("after 7s unless timeoutSecs is set (max 600s)"),
             "{description}"

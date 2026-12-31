@@ -86,7 +86,7 @@
 | 新能力 | 本仓库的做法 | 参照 |
 |---|---|---|
 | provider | 遵守不变量 1；每个失败归入 `ProviderErrorKind`，解析与归类写单元测试；用 `ai::provider` 的 `Deltas` 与 `end`，走 HTTP 的写在 `zx-ai` 里，用它的 `http`。由 `provider.api` 按名字选用的再实现 `zx_app::ProviderFactory` | `crates/zx-app/tests/openai_mock.rs`、`anthropic_mock.rs`；`crates/zx-app/src/assembly/provider.rs` |
-| 工具 | 遵守不变量 8；参数是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-app/src/builtin/tools/` |
+| 工具 | 遵守不变量 8；实现 `TypedTool`，`Args` 是带 `#[serde(deny_unknown_fields)]` 的结构体，不改状态的 `effects()` 返回 `Effects::ReadOnly` | `crates/zx-app/src/builtin/tools/` |
 | 策略 | 无法判断时返回 `Deny`；钩子不做放行判断 | `crates/zx-app/src/builtin/policy/` |
 | 钩子 | 运行中发消息、记状态或改工具集经 `HookContext` 的 `queues` 与 `active_tools` | `crates/zx-core/tests/hooks.rs` |
 | 会话存储 | 契约都在 `TranscriptStore` 的 rustdoc；接口里不出现文件路径 | `crates/zx-core/src/transcript/memory.rs`；数据库式的 `crates/zx-core/tests/session_storage.rs` 的 `TableStore` |

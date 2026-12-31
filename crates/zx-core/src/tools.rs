@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -34,31 +35,25 @@ pub(crate) struct Declared {
 }
 
 impl Toolbox {
-    /// 检查循环所依赖的条件：模型按工具声明的名字调用它们，所以每个工具必须声明它被调用时的名字，
-    /// 且不能有两个重名；开启 `json-schema` feature 时，每个声明的参数 schema 都必须是 JSON
-    /// Schema。工具的 `name`、`definition`、`execution_mode` 与 `effects` 不能 panic；
+    /// 检查循环所依赖的条件：模型按名字调用工具，所以不能有两个重名；开启 `json-schema` feature 时，
+    /// 每个声明的参数 schema 都必须是 JSON Schema。工具描述自己的方法（[`Tool`]）不能 panic；
     /// 这里会试调它们，这样 panic 会拒绝这个工具，而不是在运行中逃逸。
     pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Result<Self, String> {
         let mut declared: Vec<Declared> = Vec::with_capacity(tools.len());
         for (index, tool) in tools.into_iter().enumerate() {
             let described = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                (
-                    tool.name().to_string(),
-                    tool.definition(),
-                    tool.execution_mode(),
-                    tool.effects(),
-                )
+                let definition = ToolDef {
+                    name: tool.name().to_string(),
+                    description: tool.description(),
+                    parameters: tool.parameters(),
+                };
+                (definition, tool.execution_mode(), tool.effects())
             }));
-            let Ok((name, definition, execution_mode, effects)) = described else {
+            let Ok((definition, execution_mode, effects)) = described else {
                 return Err(format!("tool {index} panicked while describing itself"));
             };
-            if definition.name != name {
-                return Err(format!(
-                    "tool {name:?} declares itself as {:?}; the model calls a tool by the name it declares",
-                    definition.name
-                ));
-            }
-            if declared.iter().any(|other| other.definition.name == name) {
+            let name = &definition.name;
+            if declared.iter().any(|other| other.definition.name == *name) {
                 return Err(format!("more than one tool is named {name:?}"));
             }
             #[cfg(feature = "json-schema")]
@@ -302,11 +297,12 @@ impl ToolOutput {
 
 /// 模型可以调用的工具。
 ///
-/// 参数以原始 JSON 到达；工具通过反序列化成自己的参数类型来校验它们。`Err` 变成模型看到的错误结果，
+/// 参数以原始 JSON 到达。参数有固定形状的工具改为实现 [`TypedTool`]，由它读进自己的类型；
+/// 直接实现这个接口的是形状在编译时未知的工具，例如 MCP 服务器的。`Err` 变成模型看到的错误结果，
 /// 循环继续。
 ///
-/// `name`、`definition`、`execution_mode` 与 `effects` 不能 panic：
-/// 创建 agent 与 agent 创建会话时都会试调它们，panic 会让 agent 或会话被拒绝。
+/// `name`、`description`、`parameters`、`execution_mode` 与 `effects` 描述工具自己，不能 panic：
+/// 会话在创建时各请求一次并保留得到的结果，panic 会让 agent 或会话被拒绝。
 ///
 /// # 示例
 ///
@@ -319,9 +315,8 @@ impl ToolOutput {
 /// use serde::Deserialize;
 /// use serde_json::{Value, json};
 /// use tokio_util::sync::CancellationToken;
-/// use zx_ai::ToolDef;
 /// use zx_core::AgentConfig;
-/// use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
+/// use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput, TypedTool};
 ///
 /// #[derive(Deserialize)]
 /// #[serde(deny_unknown_fields)]
@@ -332,30 +327,31 @@ impl ToolOutput {
 /// struct WordCount;
 ///
 /// #[async_trait]
-/// impl Tool for WordCount {
+/// impl TypedTool for WordCount {
+///     type Args = Args;
+///
 ///     fn name(&self) -> &str {
 ///         "word_count"
 ///     }
 ///
-///     fn definition(&self) -> ToolDef {
-///         ToolDef {
-///             name: self.name().to_string(),
-///             description: "Count the words of a text.".to_string(),
-///             parameters: json!({
-///                 "type": "object",
-///                 "properties": { "text": { "type": "string" } },
-///                 "required": ["text"],
-///                 "additionalProperties": false
-///             }),
-///         }
+///     fn description(&self) -> String {
+///         "Count the words of a text.".to_string()
+///     }
+///
+///     fn parameters(&self) -> Value {
+///         json!({
+///             "type": "object",
+///             "properties": { "text": { "type": "string" } },
+///             "required": ["text"],
+///             "additionalProperties": false
+///         })
 ///     }
 ///
 ///     fn effects(&self) -> Effects {
 ///         Effects::ReadOnly
 ///     }
 ///
-///     async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
-///         let args: Args = serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+///     async fn run(&self, args: Args, _ctx: &ToolContext) -> Result<ToolOutput, String> {
 ///         Ok(ToolOutput::ok(args.text.split_whitespace().count().to_string()))
 ///     }
 /// }
@@ -376,12 +372,14 @@ impl ToolOutput {
 /// ```
 #[async_trait]
 pub trait Tool: Send + Sync {
-    /// 模型调用工具时用的名字。必须与 `definition().name` 一致。
+    /// 模型调用工具时用的名字。
     fn name(&self) -> &str;
 
-    /// 随每个请求发给模型的声明，调用的参数按其中的参数 schema 检查。会话在创建时请求它，
-    /// 并保留得到的结果。
-    fn definition(&self) -> ToolDef;
+    /// 告诉模型工具做什么、什么时候用，随每个请求发送。
+    fn description(&self) -> String;
+
+    /// 参数的 JSON Schema，随每个请求发给模型；调用的参数按它检查。
+    fn parameters(&self) -> Value;
 
     /// 默认为 `Parallel`。
     fn execution_mode(&self) -> ExecutionMode {
@@ -418,6 +416,92 @@ pub trait Tool: Send + Sync {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String>;
 }
 
+/// 参数有自己类型的工具；实现它就实现了 [`Tool`]。
+///
+/// 参数在两处读成 `Args` 并经过 [`check`](Self::check)：策略与审批之前，以及运行之前，
+/// 因为宿主可能不经循环直接调用 [`Tool::execute`]。读不成的参数是模型看到的错误结果，工具不运行。
+///
+/// 与 [`Tool`] 同名的方法含义相同。
+#[async_trait]
+pub trait TypedTool: Send + Sync {
+    /// 一次调用的参数。
+    type Args: DeserializeOwned + Send;
+
+    /// 见 [`Tool::name`]。
+    fn name(&self) -> &str;
+
+    /// 见 [`Tool::description`]。
+    fn description(&self) -> String;
+
+    /// 见 [`Tool::parameters`]；它描述的就是 `Args`。
+    fn parameters(&self) -> Value;
+
+    /// 见 [`Tool::execution_mode`]。
+    fn execution_mode(&self) -> ExecutionMode {
+        ExecutionMode::Parallel
+    }
+
+    /// 见 [`Tool::effects`]。
+    fn effects(&self) -> Effects {
+        Effects::SideEffects
+    }
+
+    /// 见 [`Tool::prepare_arguments`]。
+    fn prepare_arguments(&self, _args: &Value) -> Option<Value> {
+        None
+    }
+
+    /// `Args` 的类型表达不了的检查；错误说明参数为什么不能用。默认不增加任何检查。
+    fn check(&self, _args: &Self::Args) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// 以检查过的 `args` 运行工具；其余同 [`Tool::execute`]。
+    async fn run(&self, args: Self::Args, ctx: &ToolContext) -> Result<ToolOutput, String>;
+}
+
+/// `args` 读成 `tool` 的参数类型并经过它的检查。
+fn checked_args<T: TypedTool>(tool: &T, args: &Value) -> Result<T::Args, String> {
+    let args = T::Args::deserialize(args).map_err(|error| error.to_string())?;
+    tool.check(&args)?;
+    Ok(args)
+}
+
+#[async_trait]
+impl<T: TypedTool> Tool for T {
+    fn name(&self) -> &str {
+        TypedTool::name(self)
+    }
+
+    fn description(&self) -> String {
+        TypedTool::description(self)
+    }
+
+    fn parameters(&self) -> Value {
+        TypedTool::parameters(self)
+    }
+
+    fn execution_mode(&self) -> ExecutionMode {
+        TypedTool::execution_mode(self)
+    }
+
+    fn effects(&self) -> Effects {
+        TypedTool::effects(self)
+    }
+
+    fn prepare_arguments(&self, args: &Value) -> Option<Value> {
+        TypedTool::prepare_arguments(self, args)
+    }
+
+    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
+        checked_args(self, args).map(drop)
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
+        self.run(checked_args(self, &args)?, ctx).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -435,13 +519,13 @@ mod tests {
             "shift"
         }
 
-        fn definition(&self) -> ToolDef {
+        fn description(&self) -> String {
+            "Shifts".to_string()
+        }
+
+        fn parameters(&self) -> Value {
             let asked = self.0.fetch_add(1, Ordering::SeqCst);
-            ToolDef {
-                name: "shift".to_string(),
-                description: "Shifts".to_string(),
-                parameters: json!({"type": "object", "required": [format!("v{asked}")]}),
-            }
+            json!({"type": "object", "required": [format!("v{asked}")]})
         }
 
         async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {
@@ -493,8 +577,8 @@ mod tests {
         assert!(toolbox.declared("another").is_none());
     }
 
-    /// 被称为 "tool" 的工具，它的声明由函数给出。
-    struct Declaring(fn() -> ToolDef);
+    /// 被称为 "tool" 的工具，它的参数 schema 由函数给出。
+    struct Declaring(fn() -> Value);
 
     #[async_trait]
     impl Tool for Declaring {
@@ -502,7 +586,11 @@ mod tests {
             "tool"
         }
 
-        fn definition(&self) -> ToolDef {
+        fn description(&self) -> String {
+            "Test tool".to_string()
+        }
+
+        fn parameters(&self) -> Value {
             (self.0)()
         }
 
@@ -511,27 +599,15 @@ mod tests {
         }
     }
 
-    fn definition(name: &str, parameters: Value) -> ToolDef {
-        ToolDef {
-            name: name.to_string(),
-            description: "Test tool".to_string(),
-            parameters,
-        }
-    }
-
-    /// 工具箱为什么不收以 `declare` 声明自己的工具。
-    fn refused(declare: fn() -> ToolDef) -> String {
-        Toolbox::new(vec![Arc::new(Declaring(declare))]).err().unwrap()
+    /// 工具箱为什么不收参数 schema 为 `parameters` 的工具。
+    fn refused(parameters: fn() -> Value) -> String {
+        Toolbox::new(vec![Arc::new(Declaring(parameters))]).err().unwrap()
     }
 
     #[test]
-    fn a_tool_that_cannot_describe_itself_under_its_name_is_refused() {
+    fn a_tool_that_cannot_describe_itself_is_refused() {
         assert_eq!(
-            refused(|| definition("other", json!({"type": "object"}))),
-            "tool \"tool\" declares itself as \"other\"; the model calls a tool by the name it declares"
-        );
-        assert_eq!(
-            refused(|| panic!("definition is broken")),
+            refused(|| panic!("the schema is broken")),
             "tool 0 panicked while describing itself"
         );
     }
@@ -539,12 +615,65 @@ mod tests {
     #[cfg(feature = "json-schema")]
     #[test]
     fn a_tool_whose_parameters_are_not_a_json_schema_is_refused() {
-        let error = refused(|| definition("tool", json!({"type": "no such type"})));
+        let error = refused(|| json!({"type": "no such type"}));
 
         assert!(
             error.starts_with("tool \"tool\" has an invalid parameter schema: "),
             "{error}"
         );
+    }
+
+    /// 参数是一个偶数的工具，返回它的一半。
+    struct Halve;
+
+    #[derive(Deserialize)]
+    struct Even {
+        number: u32,
+    }
+
+    #[async_trait]
+    impl TypedTool for Halve {
+        type Args = Even;
+
+        fn name(&self) -> &str {
+            "halve"
+        }
+
+        fn description(&self) -> String {
+            "Halves".to_string()
+        }
+
+        fn parameters(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        fn check(&self, args: &Even) -> Result<(), String> {
+            if args.number.is_multiple_of(2) {
+                Ok(())
+            } else {
+                Err(format!("{} is odd", args.number))
+            }
+        }
+
+        async fn run(&self, args: Even, _ctx: &ToolContext) -> Result<ToolOutput, String> {
+            Ok(ToolOutput::ok((args.number / 2).to_string()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_typed_tool_reads_and_checks_its_arguments_before_and_when_it_runs() {
+        let tool: Arc<dyn Tool> = Arc::new(Halve);
+        let ctx = ToolContext::new(PathBuf::from("."), CancellationToken::new());
+
+        assert_eq!(tool.validate_arguments(&json!({"number": 6})), Ok(()));
+        assert_eq!(tool.execute(json!({"number": 6}), &ctx).await.unwrap().content, "3");
+        for (args, reason) in [
+            (json!({"number": 7}), "7 is odd"),
+            (json!({}), "missing field `number`"),
+        ] {
+            assert_eq!(tool.validate_arguments(&args), Err(reason.to_string()));
+            assert_eq!(tool.execute(args, &ctx).await, Err(reason.to_string()));
+        }
     }
 
     fn observed(capacity: usize) -> (ToolContext, tokio::sync::mpsc::Receiver<String>) {

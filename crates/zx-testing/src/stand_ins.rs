@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
-use zx_ai::{AssistantMessage, Deltas, Provider, Request, ToolDef};
+use zx_ai::{AssistantMessage, Deltas, Provider, Request};
 use zx_core::RunContext;
 use zx_core::hooks::HookContext;
 use zx_core::input::InputQueues;
@@ -125,12 +125,12 @@ impl Tool for EchoTool {
         self.name
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: self.name.to_string(),
-            description: "Echo text".to_string(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Echo text".to_string()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     fn execution_mode(&self) -> ExecutionMode {

@@ -18,13 +18,13 @@ use anyhow::ensure;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_ai::{ToolCall, ToolDef};
+use zx_ai::ToolCall;
 use zx_core::hooks::{Hook, HookContext, HookResult, HookStage};
-use zx_core::tools::{Effects, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{Effects, ToolContext, ToolOutput, TypedTool};
 use zx_util::fs::create_private_dir;
 
 use crate::builtin::tools::paging::{Pager, read_text};
-use crate::builtin::tools::{READ_CANCELLED, READ_OUTPUT, parse_args, unless_cancelled};
+use crate::builtin::tools::{READ_CANCELLED, READ_OUTPUT, unless_cancelled};
 
 /// 保存的结果的最大大小，因此也是 [`OutputStoreConfig::max_file_bytes`] 的最大值。
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
@@ -315,52 +315,52 @@ impl ReadOutputTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Args {
+pub struct Args {
     id: String,
     #[serde(default)]
     offset: usize,
 }
 
 #[async_trait]
-impl Tool for ReadOutputTool {
+impl TypedTool for ReadOutputTool {
+    type Args = Args;
+
     fn name(&self) -> &str {
         READ_OUTPUT
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: READ_OUTPUT.into(),
-            description: "Read on in a tool result that was too long to show whole. Such a result ends with a \
-                          footer that names its id and the UTF-8 byte offset of the next page; pass both. Only \
-                          results this agent stored are readable. Read-only."
-                .into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "The id in the footer of the tool result" },
-                    "offset": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "The offset in the footer; 0, the default, reads from the start"
-                    }
-                },
-                "required": ["id"],
-                "additionalProperties": false
-            }),
-        }
+    fn description(&self) -> String {
+        "Read on in a tool result that was too long to show whole. Such a result ends with a \
+         footer that names its id and the UTF-8 byte offset of the next page; pass both. Only \
+         results this agent stored are readable. Read-only."
+            .into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "The id in the footer of the tool result" },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The offset in the footer; 0, the default, reads from the start"
+                }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+        })
     }
 
     fn effects(&self) -> Effects {
         Effects::ReadOnly
     }
 
-    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        let args: Args = parse_args(args)?;
+    fn check(&self, args: &Args) -> Result<(), String> {
         self.store.path(&args.id).map(|_| ())
     }
 
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args: Args = parse_args(&args)?;
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let path = self.store.path(&args.id)?;
         let read = unless_cancelled(ctx, self.store.read(&path)).await;
         let text = read
@@ -375,6 +375,7 @@ mod tests {
     use std::os::unix::fs::OpenOptionsExt;
 
     use tokio_util::sync::CancellationToken;
+    use zx_core::tools::Tool;
 
     use super::*;
     use crate::builtin::test_support::make_fifo;

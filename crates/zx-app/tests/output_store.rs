@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use zx_ai::Message;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{Message, ToolDef};
 use zx_app::builtin::output_store::{OutputStore, OutputStoreConfig, ReadOutputTool, SpillOutputs};
 use zx_app::builtin::redact::RedactSecrets;
 use zx_app::builtin::tools::{READ_OUTPUT, ReadFileTool};
@@ -341,12 +341,12 @@ impl Tool for AnswersAsItsRunIsCancelled {
         "bash"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "bash".into(),
-            description: "Answers at length".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Answers at length".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {

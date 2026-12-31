@@ -41,7 +41,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 | 部件 | 实现 | 放进 | 参照 |
 |---|---|---|---|
-| 工具 | `tools::Tool` | `AgentConfig::tools`；一个会话的工具放 `SessionParts::tools` | rustdoc 示例；`builtin::tools` |
+| 工具 | `tools::TypedTool`（参数有自己的类型）；形状在编译时未知的用 `tools::Tool` | `AgentConfig::tools`；一个会话的工具放 `SessionParts::tools` | rustdoc 示例；`builtin::tools` |
 | 是否放行工具调用 | `policy::ToolPolicy` | `AgentConfig::policies.push(名字, …)`；所有策略取最严的结论 | rustdoc 示例；`builtin::policy` |
 | 循环各处的观察与改写 | `hooks::Hook` | `AgentConfig::hooks.push(名字, …)`；按会话保存状态的钩子放 `SessionParts::hooks` | rustdoc 示例；`builtin::redact`、`builtin::continuation` |
 | 模型服务 | `ai::Provider` | `AgentConfig::new(provider, model)` | rustdoc 示例；`ai::openai`、`ai::anthropic` |

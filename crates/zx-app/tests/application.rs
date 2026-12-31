@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{Provider, ToolCall, ToolDef};
+use zx_ai::{Provider, ToolCall};
 use zx_app::builtin::executor::{Executor, LocalExecutor};
 use zx_app::config::{Config, ContainerSettings, Credentials, McpServerSettings};
 use zx_app::{
@@ -505,12 +505,12 @@ impl Tool for SaysWho {
         "probe"
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "probe".into(),
-            description: "Whom the session is for.".into(),
-            parameters: json!({"type": "object"}),
-        }
+    fn description(&self) -> String {
+        "Whom the session is for.".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
     }
 
     async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, String> {

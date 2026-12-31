@@ -7,10 +7,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zx_ai::ToolDef;
-use zx_core::tools::{ExecutionMode, Tool, ToolContext, ToolOutput};
+use zx_core::tools::{ExecutionMode, ToolContext, ToolOutput, TypedTool};
 
-use super::parse_args;
 use super::truncate::{MAX_BYTES, MAX_LINES, tail_within};
 use crate::builtin::executor::{Captured, CommandEnd, Executor, LocalExecutor, ShellCommand};
 
@@ -42,21 +40,10 @@ impl Default for BashTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Args {
+pub struct Args {
     command: String,
     #[serde(default)]
     timeout_secs: Option<NonZeroU64>,
-}
-
-impl Args {
-    /// 检查过的调用参数。
-    fn parse(args: &Value) -> Result<Self, String> {
-        let args: Self = parse_args(args)?;
-        if args.command.trim().is_empty() {
-            return Err("command is empty".to_string());
-        }
-        Ok(args)
-    }
 }
 
 impl BashTool {
@@ -120,45 +107,49 @@ fn status(end: &CommandEnd, limit: Duration) -> (String, bool) {
 }
 
 #[async_trait]
-impl Tool for BashTool {
+impl TypedTool for BashTool {
+    type Args = Args;
+
     fn name(&self) -> &str {
         super::BASH
     }
 
-    fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: super::BASH.to_string(),
-            description: format!(
-                "Run a shell command in the working directory. Returns stdout, then stderr under a [stderr] marker, \
-                 then the exit code. Output is truncated to the last {MAX_LINES} lines or {}KB. Commands time out \
-                 after {}s unless timeoutSecs is set (max {}s); avoid commands that never exit, such as `tail -f`. \
-                 Background processes started by the command are killed when it finishes.",
-                MAX_BYTES / 1024,
-                self.default_timeout.as_secs(),
-                self.max_timeout.as_secs()
-            ),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "Shell command to run" },
-                    "timeoutSecs": { "type": "integer", "minimum": 1, "description": "Timeout in seconds" }
-                },
-                "required": ["command"],
-                "additionalProperties": false
-            }),
-        }
+    fn description(&self) -> String {
+        format!(
+            "Run a shell command in the working directory. Returns stdout, then stderr under a [stderr] marker, \
+             then the exit code. Output is truncated to the last {MAX_LINES} lines or {}KB. Commands time out \
+             after {}s unless timeoutSecs is set (max {}s); avoid commands that never exit, such as `tail -f`. \
+             Background processes started by the command are killed when it finishes.",
+            MAX_BYTES / 1024,
+            self.default_timeout.as_secs(),
+            self.max_timeout.as_secs()
+        )
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string", "description": "Shell command to run" },
+                "timeoutSecs": { "type": "integer", "minimum": 1, "description": "Timeout in seconds" }
+            },
+            "required": ["command"],
+            "additionalProperties": false
+        })
     }
 
     fn execution_mode(&self) -> ExecutionMode {
         self.executor.execution_mode()
     }
 
-    fn validate_arguments(&self, args: &Value) -> Result<(), String> {
-        Args::parse(args).map(|_| ())
+    fn check(&self, args: &Args) -> Result<(), String> {
+        if args.command.trim().is_empty() {
+            return Err("command is empty".to_string());
+        }
+        Ok(())
     }
 
-    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let args = Args::parse(&args)?;
+    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let limit = self.timeout_for(args.timeout_secs);
         let request = ShellCommand {
             command: &args.command,
@@ -186,6 +177,7 @@ mod tests {
 
     use tokio::process::Command;
     use tokio_util::sync::CancellationToken;
+    use zx_core::tools::Tool;
 
     use super::*;
     use crate::builtin::tools::search::quote;
