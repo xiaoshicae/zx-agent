@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{AssistantMessage, Deltas, Provider, ProviderErrorKind, Reasoning, Request, ToolDef};
+use zx_ai::{AssistantMessage, Deltas, Provider, ProviderErrorKind, Reasoning, Request, SystemPrompt, ToolDef};
 use zx_core::events::{ApprovalRequest, Event, EventKind, RunOutcome};
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, PendingInput};
@@ -291,6 +291,41 @@ async fn switching_models_preserves_history_and_uses_the_new_provider() {
         summarize(&requests[0].messages),
         ["user:first", "assistant:one", "user:second"]
     );
+}
+
+#[tokio::test]
+async fn a_prompt_that_names_the_model_follows_the_switch_with_that_section_alone() {
+    let first = Arc::new(FauxProvider::new([FauxStep::text("one"), FauxStep::text("two")]));
+    let mut agent_config = config(first.clone(), vec![]);
+    agent_config.system_prompt = SystemPrompt::new("Do the task.");
+    agent_config.name_model = true;
+    let session = driven(agent_config).await;
+    session.prompt("first").await.unwrap();
+    session.prompt("second").await.unwrap();
+    let next = Arc::new(FauxProvider::new([FauxStep::text("three")]));
+    session.set_model(next.clone(), "next-model").unwrap();
+    session.prompt("third").await.unwrap();
+
+    let before = SystemPrompt::from_transcript(&first.requests()[1].messages).render();
+    assert_eq!(
+        before,
+        "Do the task.\n\n<model>\nYou are powered by the model test-model.\n</model>"
+    );
+    let messages = &next.requests()[0].messages;
+    assert_eq!(
+        summarize(messages),
+        [
+            "system:preamble,model",
+            "user:first",
+            "assistant:one",
+            "user:second",
+            "assistant:two",
+            "system:model",
+            "user:third"
+        ]
+    );
+    let after = SystemPrompt::from_transcript(messages).render();
+    assert_eq!(after, before.replace("test-model", "next-model"));
 }
 
 #[tokio::test]

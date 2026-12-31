@@ -558,7 +558,7 @@ fn an_agent_file_is_refused_with_the_reason() {
         ),
         (
             "[compaction]\nmaxSummaryTokens = 0",
-            "compaction.maxSummaryTokens must be 1..=16384",
+            "compaction.maxSummaryTokens must be 1..=32768",
         ),
         (
             "[compaction]\ntimeoutSecs = 0",

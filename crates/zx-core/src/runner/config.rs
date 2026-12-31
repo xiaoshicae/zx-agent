@@ -15,6 +15,9 @@ use crate::runner::{RunLimits, RunLink, RunTrace};
 use crate::tools::{ActiveTools, Toolbox};
 use crate::transcript::Transcript;
 
+/// [`AgentConfig::name_model`](crate::AgentConfig::name_model) 写进系统提示词的段落的名字（pi: `model`）。
+pub const MODEL_SECTION: &str = "model";
+
 /// 一个会话的运行所用的内容，由 agent 为该会话装配。除 `cwd`、
 /// `queues` 与 `active_tools` 之外的每个字段，都是 [`AgentConfig`](crate::AgentConfig)
 /// 中同名的字段，加上会话自己的工具、
@@ -25,6 +28,7 @@ pub(crate) struct RunnerConfig {
     pub(crate) provider: Arc<dyn Provider>,
     pub(crate) model: String,
     pub(crate) system_prompt: SystemPrompt,
+    pub(crate) name_model: bool,
     pub(crate) tools: Toolbox,
     /// 工具与钩子的工作目录：会话的工作目录。
     pub(crate) cwd: PathBuf,
@@ -53,6 +57,7 @@ impl RunnerConfig {
             provider,
             model: model.into(),
             system_prompt: SystemPrompt::default(),
+            name_model: false,
             tools: Toolbox::default(),
             cwd: PathBuf::from("."),
             max_tokens: None,
@@ -68,6 +73,15 @@ impl RunnerConfig {
             limits: RunLimits::default(),
             compaction: compaction::Config::default(),
         }
+    }
+
+    /// 现在的系统提示词：`system_prompt`，`name_model` 时末尾写明现在的模型。
+    pub(crate) fn current_prompt(&self) -> SystemPrompt {
+        let prompt = self.system_prompt.clone();
+        if !self.name_model {
+            return prompt;
+        }
+        prompt.with_section(MODEL_SECTION, &format!("You are powered by the model {}.", self.model))
     }
 
     /// `transcript` 的运行 `link` 的追踪：

@@ -369,6 +369,10 @@ async fn the_system_prompt_states_the_environment() {
 
     let system = sent_messages(&server, 0)[0]["content"].as_str().unwrap().to_string();
     assert!(system.contains("<environment>\nOS: "), "{system}");
+    assert!(
+        system.ends_with("<model>\nYou are powered by the model mock-model.\n</model>"),
+        "{system}"
+    );
     // 权限是被强制执行的，而不是写在提示词里：提示词里没有命令策略段落，也没有审批段落，因为 agent
     // 拥有的工具都不会询问。
     assert!(!system.contains("<command_policy>"), "{system}");

@@ -316,6 +316,28 @@ async fn a_stream_cut_off_inside_a_line_broke_off_and_is_tried_again() {
 }
 
 #[tokio::test]
+async fn a_stream_that_the_service_ends_as_an_error_is_tried_again() {
+    let failed = Reply::Sse(vec![json!({"choices":[{
+        "index": 0, "delta": {"content": "partial"}, "finish_reason": "error"
+    }]})]);
+    let server = MockServer::start(vec![failed, Reply::text("whole")]).await;
+    let runner = driven(AgentConfig {
+        retry: fast_retry(3),
+        ..setup(&server)
+    })
+    .await;
+
+    let report = runner.run("check").await;
+
+    assert_eq!(
+        (report.outcome, report.retries),
+        (RunOutcome::Completed, 1),
+        "{report:?}"
+    );
+    assert_eq!(report.final_text, "whole");
+}
+
+#[tokio::test]
 async fn an_unknown_finish_reason_is_a_provider_error_not_a_completed_answer() {
     let server = MockServer::start(vec![Reply::Sse(vec![json!({"choices":[{
         "index": 0, "delta": {"content": "partial"}, "finish_reason": "server_interrupted"

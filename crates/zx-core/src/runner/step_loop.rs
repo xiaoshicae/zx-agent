@@ -169,7 +169,7 @@ impl<'s, 'a> StepLoop<'s, 'a> {
     async fn initialize(&mut self, first: FirstInput) -> Result<NextInput, Halt> {
         let config = self.scope.config;
         self.start_step().await;
-        let changes = SystemPrompt::from_transcript(&self.scope.transcript.messages()).diff(&config.system_prompt);
+        let changes = SystemPrompt::from_transcript(&self.scope.transcript.messages()).diff(&config.current_prompt());
         if !changes.is_empty() {
             self.append(Message::System(SystemMessage {
                 sections: changes,

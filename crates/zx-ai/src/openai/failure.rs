@@ -17,9 +17,12 @@ const OVERFLOW_TEXT: &[&str] = &[
     "context size",
     "prompt is too long",
     "prompt too long",
-    "request_too_large",
     "too many tokens",
 ];
+
+/// 说明请求过长的错误码，出现在措辞里时也算。它不是任何更长的错误码的一部分，所以只认独立出现的：
+/// `my_request_too_large_flag` 这样的参数名说明不了请求的大小（pi: `OVERFLOW_PATTERNS`）。
+const OVERFLOW_CODE: &str = "request_too_large";
 
 /// 需要有人处理的拒绝的措辞：凭据、权限与配额。
 const ACCESS_TEXT: &[&str] = &[
@@ -103,10 +106,13 @@ fn of_error(code: Option<&str>, text: &str) -> ProviderErrorKind {
 
 /// 服务以 `reason`（不是回答应有的结束原因）结束的响应属于哪一种失败。指明溢出的原因就是溢出，
 /// 因为有些服务这样结束对放不下的请求的响应（`model_context_window_exceeded`）；
-/// 其他任何原因都是拒绝，不论叫什么，这样它们都不会被重试。
+/// `error` 只说明服务自己中途出错（如网关背后的服务断开），与请求无关，所以可以重试（pi:
+/// `RETRYABLE_PROVIDER_ERROR_PATTERN`）；其他任何原因都是拒绝，不论叫什么，这样它们都不会被重试。
 pub(crate) fn of_finish_reason(reason: &str) -> ProviderErrorKind {
     if says_overflow(&reason.to_lowercase()) {
         ProviderErrorKind::ContextOverflow
+    } else if reason == "error" {
+        ProviderErrorKind::Unavailable
     } else {
         ProviderErrorKind::Refused
     }
@@ -150,9 +156,11 @@ fn of_wording(text: &str) -> ProviderErrorKind {
     }
 }
 
-/// 小写的 `text` 是否说明请求对模型过长：含有某个溢出短语，且没有限频的措辞。
+/// 小写的 `text` 是否说明请求对模型过长：含有某个溢出短语或 [`OVERFLOW_CODE`]，且没有限频的措辞。
 fn says_overflow(text: &str) -> bool {
-    !mentions_any(text, RATE_LIMIT_TEXT) && mentions_any(text, OVERFLOW_TEXT)
+    let in_identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    !mentions_any(text, RATE_LIMIT_TEXT)
+        && (mentions_any(text, OVERFLOW_TEXT) || stands_alone(text, OVERFLOW_CODE, in_identifier))
 }
 
 /// 小写的 `text` 是否提到 `patterns` 之一，由 [`mentions`] 判断。
@@ -166,10 +174,15 @@ fn mentions(text: &str, pattern: &str) -> bool {
     if !pattern.bytes().all(|byte| byte.is_ascii_digit()) {
         return text.contains(pattern);
     }
+    stands_alone(text, pattern, |c| c.is_ascii_alphanumeric())
+}
+
+/// `text` 是否有一处 `pattern`，紧挨的前后都不是 `joins` 认作同一个词的字符。
+fn stands_alone(text: &str, pattern: &str, joins: impl Fn(char) -> bool) -> bool {
     text.match_indices(pattern).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + pattern.len()..].chars().next();
-        ![before, after].into_iter().flatten().any(|c| c.is_ascii_alphanumeric())
+        ![before, after].into_iter().flatten().any(&joins)
     })
 }
 
@@ -352,6 +365,24 @@ mod tests {
     }
 
     #[test]
+    fn an_overflow_code_inside_a_longer_identifier_says_nothing() {
+        for text in [
+            "unknown parameter: my_plugin_request_too_large_flag",
+            "unknown parameter: request_too_large_2",
+            "unknown parameter: xrequest_too_large",
+        ] {
+            assert_eq!(of_status(400, None, text), ProviderErrorKind::Other, "{text}");
+        }
+        for text in [
+            "request_too_large",
+            r#"{"type":"request_too_large"}"#,
+            "error: request_too_large.",
+        ] {
+            assert_eq!(of_status(400, None, text), ProviderErrorKind::ContextOverflow, "{text}");
+        }
+    }
+
+    #[test]
     fn an_overflow_is_never_taken_for_a_transient_failure_whatever_else_the_error_says() {
         // 每个溢出短语与错误码都算溢出，包括只有溢出表才认识的那些：
         // 旁边出现的暂时性短语不会让它变成暂时性失败。
@@ -372,7 +403,8 @@ mod tests {
     }
 
     #[test]
-    fn a_finish_reason_is_a_refusal_unless_it_names_an_overflow() {
+    fn a_finish_reason_is_a_refusal_unless_it_names_an_overflow_or_a_broken_upstream() {
+        assert_eq!(of_finish_reason("error"), ProviderErrorKind::Unavailable);
         for reason in [
             "content_filter",
             "network_error",

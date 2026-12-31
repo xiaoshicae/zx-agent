@@ -1,7 +1,6 @@
 //! `read_file` 工具：分页读取文本文件，或整体读取图片。
 
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -86,11 +85,11 @@ impl Tool for ReadFileTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
         let args: Args = parse_args(&args)?;
-        let path = ctx.cwd.join(args.path.0);
+        let path = ctx.cwd.join(&args.path.0);
         let read = unless_cancelled(ctx, self.executor.read_file(&path, self.max_file_bytes)).await;
         let bytes = read.ok_or(READ_CANCELLED)??;
         if images::is_image(&bytes) {
-            return read_image(&path, bytes, ctx).await;
+            return read_image(&args.path.0, bytes, ctx).await;
         }
         if looks_binary(&bytes) {
             return Err(format!(
@@ -149,19 +148,16 @@ impl Tool for ReadFileTool {
     }
 }
 
-/// 从 `path` 读到的图片文件 `bytes`，按模型 API 的限制调整，附一行写明其类型与缩放方式（pi:
-/// `Read image file [<type>]`）。
-async fn read_image(path: &Path, bytes: Vec<u8>, ctx: &ToolContext) -> Result<ToolOutput, String> {
+/// 从模型写作 `path` 的文件读到的图片 `bytes`，按模型 API 的限制调整，附一行写明路径（一次读几张图时，
+/// 模型靠它分清哪张来自哪个文件）、类型与缩放方式（pi: `Read image file <path> [<type>]`）。
+async fn read_image(path: &str, bytes: Vec<u8>, ctx: &ToolContext) -> Result<ToolOutput, String> {
     let fitted = unless_cancelled(ctx, images::fit(bytes))
         .await
         .ok_or(READ_CANCELLED)?
         .map_err(|reason| {
-            format!(
-                "{} is an image that cannot be shown: {reason}; use bash to convert it or to make it smaller",
-                path.display()
-            )
+            format!("{path} is an image that cannot be shown: {reason}; use bash to convert it or to make it smaller")
         })?;
-    let mut text = format!("Read image file [{}]", fitted.image.mime_type);
+    let mut text = format!("Read image file {path} [{}]", fitted.image.mime_type);
     if let Some(note) = fitted.scaling_note() {
         text.push('\n');
         text.push_str(&note);

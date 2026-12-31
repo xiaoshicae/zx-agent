@@ -71,17 +71,19 @@ pub enum Reasoning {
     Medium,
     High,
     Xhigh,
+    Max,
 }
 
 impl Reasoning {
     /// 所有级别，按推理从少到多排列。
-    pub const ALL: [Reasoning; 6] = [
+    pub const ALL: [Reasoning; 7] = [
         Reasoning::Off,
         Reasoning::Minimal,
         Reasoning::Low,
         Reasoning::Medium,
         Reasoning::High,
         Reasoning::Xhigh,
+        Reasoning::Max,
     ];
 
     /// 级别的名字，与配置文件和命令中的写法一致。
@@ -93,6 +95,7 @@ impl Reasoning {
             Reasoning::Medium => "medium",
             Reasoning::High => "high",
             Reasoning::Xhigh => "xhigh",
+            Reasoning::Max => "max",
         }
     }
 }
@@ -135,7 +138,7 @@ mod tests {
 
     #[test]
     fn an_unknown_reasoning_level_is_refused_with_the_levels_there_are() {
-        let error = "max".parse::<Reasoning>().unwrap_err();
-        assert!(error.contains("off, minimal, low, medium, high, xhigh"), "{error}");
+        let error = "ultra".parse::<Reasoning>().unwrap_err();
+        assert!(error.contains("off, minimal, low, medium, high, xhigh, max"), "{error}");
     }
 }

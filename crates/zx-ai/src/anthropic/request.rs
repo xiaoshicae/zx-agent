@@ -119,6 +119,7 @@ fn apply_reasoning(body: &mut Value, reasoning: Reasoning) {
         Reasoning::Medium => "medium",
         Reasoning::High => "high",
         Reasoning::Xhigh => "xhigh",
+        Reasoning::Max => "max",
     };
     let thinking = object(body, "thinking");
     thinking.insert("type".into(), json!("adaptive"));

@@ -611,7 +611,7 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     agent_in(&home, "tools = [\"probe\"]");
-    let cases: [(Adding, &str); 7] = [
+    let cases: [(Adding, &str); 8] = [
         (
             |app| app.add_tool(Arc::new(EchoTool::new("bash"))),
             "the host's tool \"bash\" has the name of a built-in tool",
@@ -634,6 +634,10 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
         (
             |app| app.add_prompt_section("environment", "Elsewhere."),
             "the host's prompt section \"environment\" has a name",
+        ),
+        (
+            |app| app.add_prompt_section("model", "Another model."),
+            "the host's prompt section \"model\" has a name",
         ),
         (
             |app| app.add_prompt_section("preamble", "Other instructions."),

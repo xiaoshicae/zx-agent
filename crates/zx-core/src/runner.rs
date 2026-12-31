@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) use self::accounting::RunAccounting;
 use self::compactor::{CompactionPause, Initiative};
+pub use self::config::MODEL_SECTION;
 pub(crate) use self::config::RunnerConfig;
 use self::final_answer::final_answer;
 use self::run_scope::{FirstInput, PERSIST_FAILED, RunScope};

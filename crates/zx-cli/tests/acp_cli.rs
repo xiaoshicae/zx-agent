@@ -1547,7 +1547,10 @@ async fn an_image_a_tool_reads_shows_in_its_call() {
         .find(|update| update["sessionUpdate"] == "tool_call_update" && update["status"] == "completed")
         .unwrap_or_else(|| panic!("{updates:?}"));
     let content = ended["content"].as_array().unwrap();
-    assert_eq!(content[0]["content"]["text"], "Read image file [image/png]", "{ended}");
+    assert_eq!(
+        content[0]["content"]["text"], "Read image file dot.png [image/png]",
+        "{ended}"
+    );
     assert_eq!(
         content[1]["content"],
         json!({"type": "image", "data": ONE_PIXEL_PNG, "mimeType": "image/png"}),
@@ -1568,7 +1571,7 @@ const TWO_MODELS: &str =
     "idleTimeoutSecs = 10\n[[models]]\nid = \"mock-model\"\n[[models]]\nid = \"next-model\"\ncontextWindow = 2000";
 
 /// 推理选项提供的推理等级。
-const LEVELS: [&str; 7] = ["default", "off", "minimal", "low", "medium", "high", "xhigh"];
+const LEVELS: [&str; 8] = ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// `options` 中每个配置选项的 ID、当前值与可选值。
 fn options_of(options: &Value) -> Vec<(String, String, Vec<String>)> {

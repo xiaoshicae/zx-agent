@@ -50,7 +50,7 @@
 |---|---|
 | `/help` | 查看命令 |
 | `/model`、`/model <id>` | 查看模型，或空闲时切换同一 provider 的模型，保留历史 |
-| `/reasoning`、`/reasoning <级别>` | 查看或空闲时修改推理强度（`off`、`minimal`、`low`、`medium`、`high`、`xhigh`；`default` 交给服务端） |
+| `/reasoning`、`/reasoning <级别>` | 查看或空闲时修改推理强度（`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`；`default` 交给服务端） |
 | `/new` | 开新会话，清空历史和授权，重新加载 agent 与项目说明；运行中先取消任务。旧会话文件保留 |
 | `/compact` | 请模型压缩旧上下文，原始记录保留；没有可压缩的部分时不发请求 |
 | `/continue` | 不加新输入，让模型接着回答，规则同 `run --continue` |
@@ -85,7 +85,7 @@
 - 能力：`initialize` 声明 `promptCapabilities.image` 与 `sessionCapabilities.close`；保存会话文件时另声明 `loadSession` 与 `sessionCapabilities` 的 `list`、`resume`。
 - 命令：以 `available_commands_update` 声明 `/name` 与 `/compact`。`/name <名称>` 给会话起名，不发给模型，以 `session_info_update` 通知新标题；`/compact` 摘要较早的对话，自成一个回合，可以用 `session/cancel` 取消，进度以 `compaction_update` 通知（客户端声明了 `session.compaction` 时）。没给名称、`/compact` 带了输入或图片时以 `-32602` 应答。其他文本是普通提问。
 - 回合：`session/prompt` 结束时应答 `stopReason`：完成为 `end_turn`，截断与 token、成本预算用尽为 `max_tokens`，请求次数用尽为 `max_turn_requests`，取消为 `cancelled`；出错或超时以 JSON-RPC 错误应答。提问取文本与图片，`resource_link` 以一行 `[resource <URI> (<名称>)]` 交给模型，音频与内嵌资源略去；图片适配不了、提问既没有文本也没有图片时以 `-32602` 应答，不记入会话。
-- 配置项：建会话、载入与续接的应答带两个单选的 `configOptions`：`model`（`[[models]]` 列出的与会话正在用的模型）与 `reasoning`（`default` 与 `off` 到 `xhigh`）。`session/set_config_option` 在空闲时修改，与 chat 的 `/model`、`/reasoning` 相同；回合进行中或值无效时以 `-32602` 应答。
+- 配置项：建会话、载入与续接的应答带两个单选的 `configOptions`：`model`（`[[models]]` 列出的与会话正在用的模型）与 `reasoning`（`default` 与 `off` 到 `max`）。`session/set_config_option` 在空闲时修改，与 chat 的 `/model`、`/reasoning` 相同；回合进行中或值无效时以 `-32602` 应答。
 - 更新：回答与推理流式发送；工具调用发 `tool_call` 及其状态，`read_file`、`edit_file`、`write_file` 带文件的位置，`edit_file` 与 `write_file` 附 diff；内置工具的输出与失败结果放进代码块，运行中的进度显示在调用里。重试、上下文过长与钩子失败以 `notice` 告知（客户端没有声明 `session.notices` 时只写进 stderr）。审批经 `session/request_permission`（允许一次、本会话允许相同调用、拒绝），以要审批的原因为内容，等待时间同 chat。
 - 用量：会话的模型在 `[[models]]` 有 `contextWindow` 时，以 `usage_update` 报告上下文的 token 数与窗口大小；不带花费，因为协议要求写明币种，而单价不记币种。
 - 退出：客户端关闭 stdin 时退出；收到 SIGINT 或 SIGTERM 时先取消进行中的回合，等它们结束再退出，这时回合的应答不保证送达。退出码都是 0；开始服务之前（连接 MCP、建 agent）收到信号，或等待期间再收到时，进程立即被它结束。
@@ -243,7 +243,7 @@ provider 判断每次失败的种类，记在失败回答的 `providerError` 里
 | `kind` | 失败 | 之后 |
 |---|---|---|
 | `rate_limited` | 限频：HTTP 429 或限频的错误码、措辞 | 重试 |
-| `unavailable` | 服务过载、出错或暂时不可用：HTTP 5xx 或相应的错误码、措辞 | 重试 |
+| `unavailable` | 服务过载、出错或暂时不可用：HTTP 5xx 或相应的错误码、措辞，或 OpenAI 兼容服务以 `finish_reason: "error"` 结束回答 | 重试 |
 | `transport` | 连接失败或中途断开，包括流结束时没有结束原因（如网关截断了流） | 重试 |
 | `timeout` | 连接、等待响应头或流中下一段数据超时（后两者为 `provider.idleTimeoutSecs`），或 HTTP 408 | 重试 |
 | `context_overflow` | 上下文过长：HTTP 413、相应的错误码、通用措辞，或指明上下文过长的结束原因 | 开启自动摘要时摘要一次再试，否则失败 |
@@ -267,6 +267,7 @@ HTTP 错误按状态归类，错误码表明上下文过长或凭据、配额问
 | `<available_skills>` | skill 的名称、描述与正文文件路径 | 启用 `read_skill` 且登记了 skill 时 |
 | `<conversation>` | 对话经聊天平台进行：群聊中每条消息前有发言人的名字；一次任务只发出最终回答，所以最终回答要自成一体 | `zx-im` 的会话 |
 | `<worktree>` | 工作目录在 `[worktrees]` 的目录下时怎么用它：先拉取与建分支、不用 `git stash`、多少天后删掉、重建后先看在哪个分支上 | `im.toml` 有 `[worktrees]` 时 |
+| `<model>` | 会话的模型 ID，切换模型时只追加这一段；钩子为单个请求换的模型不算 | 总是 |
 
 环境信息通过读文件获得，不执行命令；主机名和用户名不写入，因为提示词会发给模型服务方。恢复会话时只追加有变化的段落，发送方式见 `provider.systemUpdates`。
 

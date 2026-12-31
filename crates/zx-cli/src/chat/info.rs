@@ -98,7 +98,7 @@ pub(super) fn help(output: &mut Output) {
         "/new                  start a fresh conversation; approvals granted so far are dropped",
         "/model [id]           show or change the model while idle",
         "/reasoning [level]    show or change the reasoning level while idle: off, minimal,",
-        "                      low, medium, high, xhigh, or default to leave it to the server",
+        "                      low, medium, high, xhigh, max, or default to leave it to the server",
         "/compact              summarize old context while retaining raw history",
         "/continue             continue without new input, such as after a failed answer",
         "/status               show the model, session file and what this conversation has used",

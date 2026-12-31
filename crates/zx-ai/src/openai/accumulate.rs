@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(finished("stop").outcome().unwrap(), StopReason::Stop);
         assert_eq!(finished("end").outcome().unwrap(), StopReason::Stop);
         assert_eq!(finished("length").outcome().unwrap(), StopReason::Length);
-        // 不论叫什么，都不算可以重试的种类。
+        // 除了 "error"，不论叫什么，都不算可以重试的种类。
         for reason in [
             "content_filter",
             "network_error",
