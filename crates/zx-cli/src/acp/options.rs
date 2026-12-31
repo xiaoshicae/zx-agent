@@ -149,7 +149,10 @@ mod tests {
         assert_eq!(option.category, Some(SessionConfigOptionCategory::ThoughtLevel));
         let (current, choices) = select(&option);
         assert_eq!(current, "default");
-        assert_eq!(choices, ["default", "off", "minimal", "low", "medium", "high", "xhigh"]);
+        assert_eq!(
+            choices,
+            ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        );
         assert_eq!(select(&reasoning_option(Some(Reasoning::High))).0, "high");
     }
 }

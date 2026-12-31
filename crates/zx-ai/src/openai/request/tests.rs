@@ -462,6 +462,11 @@ fn each_reasoning_format_writes_its_own_fields() {
             Reasoning::High,
             json!({"reasoning_effort": "high"}),
         ),
+        (
+            ReasoningFormat::Effort,
+            Reasoning::Max,
+            json!({"reasoning_effort": "max"}),
+        ),
         (ReasoningFormat::Effort, Reasoning::Off, json!({})),
         (
             ReasoningFormat::Thinking,

@@ -305,6 +305,7 @@ fn a_reasoning_level_sets_adaptive_thinking_at_an_effort_or_turns_thinking_off()
     );
     assert_eq!(with(Reasoning::Minimal)["output_config"]["effort"], json!("low"));
     assert_eq!(with(Reasoning::Xhigh)["output_config"]["effort"], json!("xhigh"));
+    assert_eq!(with(Reasoning::Max)["output_config"]["effort"], json!("max"));
     let off = with(Reasoning::Off);
     assert_eq!(off["thinking"], json!({"type": "disabled"}));
     assert!(off["output_config"].get("effort").is_none());

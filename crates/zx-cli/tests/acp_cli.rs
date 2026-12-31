@@ -1571,7 +1571,7 @@ const TWO_MODELS: &str =
     "idleTimeoutSecs = 10\n[[models]]\nid = \"mock-model\"\n[[models]]\nid = \"next-model\"\ncontextWindow = 2000";
 
 /// 推理选项提供的推理等级。
-const LEVELS: [&str; 7] = ["default", "off", "minimal", "low", "medium", "high", "xhigh"];
+const LEVELS: [&str; 8] = ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// `options` 中每个配置选项的 ID、当前值与可选值。
 fn options_of(options: &Value) -> Vec<(String, String, Vec<String>)> {

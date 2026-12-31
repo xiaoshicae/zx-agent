@@ -45,7 +45,7 @@ input = ["text", "image"]                                  # 这个模型能看�
 | 键 | 语义 |
 |---|---|
 | `model` | 模型 ID |
-| `reasoning` | 推理强度：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`。不设时请求不带推理设置；chat 的 `/reasoning` 与 ACP 的 `reasoning` 选项可以改 |
+| `reasoning` | 推理强度：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`；模型不支持的级别由服务端拒绝。不设时请求不带推理设置；chat 的 `/reasoning` 与 ACP 的 `reasoning` 选项可以改 |
 | `maxTokens` | 每次回复的输出 token 上限，大于零；不设时不限。推理计入输出的模型在上限太小时可能回答为空 |
 | `approvalTimeoutSecs` | chat、acp 与 zx-im 等待审批的秒数，至少 1，默认 600，超时视为拒绝。等待的时间也计入运行的时间上限 |
 | `toolTimeoutSecs` | bash 命令与 MCP 调用的默认超时，秒，至少 1，默认 120。模型可以为单条 bash 命令申请更长时间，上限为该值与 600 秒中较大的一个 |
