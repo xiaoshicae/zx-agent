@@ -51,12 +51,10 @@ pub(crate) use self::shared::timed;
 pub(crate) use self::status::StatusFiles;
 pub use self::status::StatusStore;
 use self::status::{left_behind, replace_left_behind};
-pub use self::trigger::{Trigger, Triggers};
+pub use self::trigger::{Trigger, TriggerError, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
-use crate::{
-    ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, Inbound, MemoryBacklog, On, ThreadId, UserId,
-};
+use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, On, ThreadId, UserId};
 
 const DEFAULT_MAX_RUNNING: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
 const DEFAULT_MAX_CONVERSATIONS: NonZeroUsize = NonZeroUsize::new(128).expect("128 is not zero");
@@ -230,7 +228,7 @@ pub struct ServerConfig {
     /// 下次启动时把这些状态替换为 [`Replies::interrupted`]。默认为 `None`，什么也不保存；程序
     /// `zx-im` 把它们存在存放会话的地方：会话目录下的文件，或 Postgres。
     pub statuses: Option<Arc<dyn StatusStore>>,
-    /// 从每条消息到达起保存它直到处理完，并识别出重复投递的消息（[`Backlog`]）。默认为
+    /// 从每个事件（消息与触发）到来起保存它直到处理完，并识别出重复给出的（[`Backlog`]）。默认为
     /// [`MemoryBacklog`]，重启后什么也不保留；程序 `zx-im` 把 backlog 存在存放会话的地方。
     pub backlog: Arc<dyn Backlog>,
 }
@@ -298,7 +296,7 @@ pub struct ChatConfig {
 /// - 审批请求变成卡片；审批人点击即做出决定，不管审批如何结束，卡片都显示结果。
 /// - [`Trigger`] 不经消息开始一个对话（[`Server::triggers`]）：
 ///   它在服务端所服务的聊天里发的消息开出一个线程，在其中提出它的提示词。它与一次 @ 一样计入
-///   [`ServerConfig::max_conversations`]，不存进 backlog：停机前没有开始的触发会丢失。
+///   [`ServerConfig::max_conversations`]，也一样先存进 backlog：停机或崩溃前没有开始的，下次启动时开始。
 /// - 所有聊天或某个聊天当天的用量用完后（[`ServerConfig::daily`]、[`ChatConfig::daily`]），
 ///   那里不再开始工作：消息或 `/compact` 得到 [`Replies::daily_limit`]，触发则被报告。
 ///   进行中的工作会完成。
@@ -340,7 +338,7 @@ impl Server {
             )));
         }
         check_peers(&config.peers).map_err(ImError::Config)?;
-        let (triggers, triggered) = Triggers::channel();
+        let (triggers, triggered) = Triggers::channel(Arc::clone(&config.backlog));
         served_once(&config)?;
         Ok(Self {
             config,
@@ -352,7 +350,7 @@ impl Server {
     }
 
     /// 宿主在这里请求本服务端不经消息开始对话，例如定时或为一条告警（[`Trigger`]）。在
-    /// [`run`](Self::run) 之前请求的会等它开始；服务端停止后，[`Triggers::start`] 返回 false。
+    /// [`run`](Self::run) 之前请求的会等它开始；服务端停止后，[`Triggers::start`] 报错。
     pub fn triggers(&self) -> Triggers {
         self.triggers.clone()
     }
@@ -378,13 +376,14 @@ impl Server {
         let left = left_behind(&shared).await;
         // 在任何通道运行之前读取，这样其中不会有本进程存的内容。
         let pending = left_pending(&shared).await;
+        self.triggers.open();
         let replacing = tokio::spawn(replace_left_behind(left, channels.clone(), Arc::clone(&shared)));
         let (receipts, completing) = complete_handled(Arc::clone(&shared));
         let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
         let mut router = Router::new(channels, Arc::clone(&shared), receipts, self.triggered);
         // 就像它们现在才到达，先于本进程收到的任何内容。
-        for (platform, message) in pending {
-            router.route(platform, Inbound::Message(message));
+        for left in pending {
+            router.resume(left);
         }
         let result = router.run().await;
         sweeping.abort();

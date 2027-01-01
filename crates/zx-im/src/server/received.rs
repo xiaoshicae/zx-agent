@@ -1,5 +1,5 @@
-//! 经过服务端与 backlog 的消息：每条消息在处理完之前携带的回执、在 backlog
-//! 中把已处理消息标为完成的任务，以及服务端启动时读取的早先进程留下的待处理内容。
+//! 经过服务端与 backlog 的事件：每个事件在处理完之前携带的回执、在 backlog
+//! 中把已处理事件标为完成的任务，以及服务端启动时读取的早先进程留下的待处理内容（[`Left`]）。
 
 use std::sync::Arc;
 
@@ -8,11 +8,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::Shared;
+use super::trigger::TriggerRecord;
 use crate::backlog;
 use crate::{EventKey, Received};
 
-/// 消息在 backlog 中的位置，消息一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
-/// 丢弃回执会把消息标为完成（[`Backlog::complete`](crate::Backlog::complete)），除非 `left` 已取消或持有它的任务 panic 了：
+/// 事件在 backlog 中的位置，事件一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
+/// 丢弃回执会把事件标为完成（[`Backlog::complete`](crate::Backlog::complete)），除非 `left` 已取消或持有它的任务 panic 了：
 /// 那时还没处理的留作待处理，等下次启动，与崩溃留下的一样。
 pub(super) struct Receipt {
     key: EventKey,
@@ -33,7 +34,7 @@ impl Drop for Receipt {
     }
 }
 
-/// 为 router 接收的消息制作回执（[`Receipt`]）。
+/// 为 router 接收的事件制作回执（[`Receipt`]）。
 pub(super) struct Receipts {
     handled: mpsc::UnboundedSender<EventKey>,
     stop: CancellationToken,
@@ -59,29 +60,48 @@ pub(super) fn complete_handled(shared: Arc<Shared>) -> (Receipts, JoinHandle<()>
     let (handled, mut keys) = mpsc::unbounded_channel::<EventKey>();
     let stop = shared.stop.clone();
     let task = tokio::spawn(async move {
-        while let Some(message_key) = keys.recv().await {
-            let act = format!("complete message {} in the backlog", message_key.event);
-            let complete = shared.config.backlog.complete(&message_key);
+        while let Some(key) = keys.recv().await {
+            let act = format!("complete event {} in the backlog", key.event);
+            let complete = shared.config.backlog.complete(&key);
             shared.bounded(None, &act, complete).await;
         }
     });
     (Receipts { handled, stop }, task)
 }
 
-/// 早先的进程留在 backlog 中的待处理内容，按保存的顺序：每条消息连同它到达的平台。
-/// 读不出或不是消息的记录会报告并留作待处理；整个 backlog 读不出时为空，并报告。
-pub(super) async fn left_pending(shared: &Shared) -> Vec<(String, Received)> {
+/// 早先的进程留在 backlog 中的一个事件。
+pub(super) enum Left {
+    Message { platform: String, message: Received },
+    Trigger(TriggerRecord),
+}
+
+impl Left {
+    /// backlog 中事件 `key` 的 `record` 所描述的。只有触发的记录能读成触发。
+    fn read(key: EventKey, record: &str) -> Result<Self, String> {
+        if let Ok(trigger) = serde_json::from_str(record) {
+            return Ok(Self::Trigger(trigger));
+        }
+        let message = backlog::message(&key, record)?;
+        Ok(Self::Message {
+            platform: key.platform,
+            message,
+        })
+    }
+}
+
+/// 早先的进程留在 backlog 中的待处理内容，按保存的顺序。
+/// 读不出或认不出的记录会报告并留作待处理；整个 backlog 读不出时为空，并报告。
+pub(super) async fn left_pending(shared: &Shared) -> Vec<Left> {
     // 失败已报告；待处理的内容留到下次启动。
     let pending = shared
         .bounded(None, "read the backlog", shared.config.backlog.pending())
         .await
         .unwrap_or_default();
-    let messages = pending.into_iter().map(|kept| {
+    let left = pending.into_iter().map(|kept| {
         let (key, record) = kept?;
-        let message = backlog::message(&key, &record)?;
-        Ok((key.platform, message))
+        Left::read(key, &record)
     });
-    shared.readable(messages)
+    shared.readable(left)
 }
 
 #[cfg(test)]

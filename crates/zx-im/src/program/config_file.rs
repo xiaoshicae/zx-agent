@@ -9,10 +9,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use zx_app::config::{Credentials, Holds, expand_table, parse_toml, read_text, read_value};
 
+use super::scheduler::Schedule;
 use crate::server::check_peers;
-use crate::{
-    Access, CardLabels, ChatId, DailyLimit, InvalidDailyLimit, On, Peer, Replies, ServerConfig, Trigger, UserId,
-};
+use crate::{Access, CardLabels, ChatId, DailyLimit, InvalidDailyLimit, On, Peer, Replies, ServerConfig, UserId};
 
 /// im.toml 中属于服务端的段；其余每段配置以其名字登记的平台。
 const SERVER_SECTIONS: [&str; 9] = [
@@ -73,7 +72,7 @@ pub(super) struct ServerSections {
     pub(super) chats: Vec<OwnChat>,
     pub(super) peers: Vec<Peer>,
     pub(super) daily: DailyLimit,
-    pub(super) schedules: Vec<(Duration, Trigger)>,
+    pub(super) schedules: Vec<Schedule>,
     pub(super) sessions: SessionsIn,
 }
 
@@ -328,9 +327,8 @@ fn approvers_on(listed: &[String], platform: &str, field: &str) -> Result<Vec<Us
     Ok(users)
 }
 
-/// 文件中的定时任务，已检查：每项带着它的间隔和它请求的触发。每项指定 `served_chats` 中的一个聊天，
-/// 并有唯一的名字、提示词和至少一分钟的间隔。
-fn schedules(sections: &[ScheduleSection], served_chats: &[On<ChatId>]) -> Result<Vec<(Duration, Trigger)>> {
+/// 文件中的定时任务，已检查：每项指定 `served_chats` 中的一个聊天，并有唯一的名字、提示词和至少一分钟的间隔。
+fn schedules(sections: &[ScheduleSection], served_chats: &[On<ChatId>]) -> Result<Vec<Schedule>> {
     let mut names = HashSet::new();
     let mut schedules = Vec::with_capacity(sections.len());
     for section in sections {
@@ -347,13 +345,13 @@ fn schedules(sections: &[ScheduleSection], served_chats: &[On<ChatId>]) -> Resul
             "{field}.everySecs: at least {MIN_SCHEDULE_SECS}"
         );
         ensure!(!section.prompt.trim().is_empty(), "{field}.prompt is empty");
-        let trigger = Trigger {
+        schedules.push(Schedule {
+            every: Duration::from_secs(section.every_secs),
             chat,
             title: section.title.clone().unwrap_or_else(|| name.to_string()),
             prompt: section.prompt.clone(),
             source: format!("schedule:{name}"),
-        };
-        schedules.push((Duration::from_secs(section.every_secs), trigger));
+        });
     }
     Ok(schedules)
 }
@@ -494,7 +492,7 @@ mod tests {
     }
 
     /// 服务 slack:C1 的文件中的定时任务，`schedules` 跟在服务端各段之后。
-    fn checked_schedules(schedules: &str) -> Result<Vec<(Duration, Trigger)>> {
+    fn checked_schedules(schedules: &str) -> Result<Vec<Schedule>> {
         let config = format!("[slack]\n[access]\nchats = [\"slack:C1\"]\n[sessions]\ndir = \"d\"\n{schedules}");
         Ok(ConfigFile::parse(&config)?.server_sections()?.schedules)
     }
@@ -505,15 +503,16 @@ mod tests {
     #[test]
     fn a_schedule_asks_for_its_prompt_in_its_chat_with_its_name_as_title_and_source() {
         let schedules = checked_schedules(HOURLY).unwrap();
-        let trigger = Trigger {
+        let hourly = Schedule {
+            every: Duration::from_secs(3600),
             chat: On::new("slack", ChatId("C1".into())),
             title: "hourly".into(),
             prompt: "look around".into(),
             source: "schedule:hourly".into(),
         };
-        assert_eq!(schedules, [(Duration::from_secs(3600), trigger)]);
+        assert_eq!(schedules, [hourly]);
         let titled = checked_schedules(&format!("{HOURLY}title = \"Hourly check\"\n")).unwrap();
-        assert_eq!(titled[0].1.title, "Hourly check");
+        assert_eq!(titled[0].title, "Hourly check");
     }
 
     #[test]
