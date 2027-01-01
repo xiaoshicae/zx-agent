@@ -13,7 +13,7 @@ use crate::{ApiKey, Proxy};
 /// 服务端回应的快慢随模型与请求而变，建立连接的快慢则不会。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// 一个 HTTP provider 怎样连接它的服务：这些设置都不随请求记录。Debug 输出隐去 key 与头部的值。
+/// 一个 HTTP provider 怎样连接它的服务：这些设置都不随请求记录。Debug 输出隐去 key、头部的值与地址的路径。
 #[derive(Clone)]
 pub struct HttpSettings {
     /// 记录在 assistant 消息上以及随每个请求记录的名字；不能为空白。thinking 只发回给同名、
@@ -110,11 +110,12 @@ impl HttpSettings {
 
 impl fmt::Debug for HttpSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Debug 输出可能进入日志与 panic 消息；key 与头部的值不能。
+        // Debug 输出可能进入日志与 panic 消息；key 与头部的值不能，地址的路径也可能含有凭据，例如网关的 token。
+        let origin = reqwest::Url::parse(&self.base_url).map(|url| url.origin().ascii_serialization());
         let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("HttpSettings")
             .field("provider_name", &self.provider_name)
-            .field("base_url", &self.base_url)
+            .field("base_url", &origin.as_deref().unwrap_or("not a URL"))
             .field("api_key", &self.api_key)
             .field("headers", &headers)
             .field("idle_timeout", &self.idle_timeout)
@@ -210,12 +211,13 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_shows_neither_the_key_nor_the_values_of_headers() {
-        let mut settings = HttpSettings::new("p", "https://api.example.com/v1");
+    fn debug_output_shows_neither_the_key_nor_the_values_of_headers_nor_the_path_of_the_address() {
+        let mut settings = HttpSettings::new("p", "https://api.example.com/secret-route/v1");
         settings.api_key = ApiKey::fixed("sk-debug-secret");
         settings.headers = vec![("X-Route".into(), "route-secret".into())];
         let shown = format!("{settings:?}");
         assert!(!shown.contains("secret") && shown.contains("[REDACTED]"), "{shown}");
+        assert!(shown.contains("\"https://api.example.com\""), "{shown}");
         let client = format!("{:?}", built(&settings).unwrap());
         assert!(!client.contains("secret") && client.contains("x-route"), "{client}");
     }

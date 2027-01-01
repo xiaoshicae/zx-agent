@@ -79,10 +79,15 @@ impl Accumulator {
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             self.apply_tool_call(call, &mut deltas);
         }
-        if let Some(reason) = choice["finish_reason"].as_str() {
+        if let Some(reason) = text_in(choice, "finish_reason") {
             self.finish_reason = Some(reason.to_string());
         }
         deltas
+    }
+
+    /// 结束原因是否已到：此后只可能再来用量，回答已经完整。
+    pub(crate) fn finished(&self) -> bool {
+        self.finish_reason.is_some()
     }
 
     /// 添加文本或 thinking 块：最后一个块同类时并入它，否则作为新块。
@@ -310,6 +315,18 @@ mod tests {
     #[test]
     fn a_stream_without_a_finish_reason_broke_off() {
         assert_eq!(failed(&cut_off_call()), ProviderErrorKind::Transport.into());
+    }
+
+    #[test]
+    fn an_empty_finish_reason_says_that_the_answer_goes_on() {
+        let mut broken_off = finished("");
+        assert!(!broken_off.finished());
+        assert_eq!(failed(&broken_off), ProviderErrorKind::Transport.into());
+
+        // 之后的分块（例如只带用量的）也不会抹掉已到的原因。
+        broken_off.apply(&json!({"choices":[{"delta":{},"finish_reason":"stop"}]}));
+        broken_off.apply(&json!({"choices":[{"delta":{},"finish_reason":""}],"usage":{"prompt_tokens":1}}));
+        assert_eq!(broken_off.outcome().unwrap(), StopReason::Stop);
     }
 
     #[test]

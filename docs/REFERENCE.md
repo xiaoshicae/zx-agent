@@ -244,7 +244,7 @@ provider 判断每次失败的种类，记在失败回答的 `providerError` 里
 |---|---|---|
 | `rate_limited` | 限频：HTTP 429 或限频的错误码、措辞 | 重试 |
 | `unavailable` | 服务过载、出错或暂时不可用：HTTP 5xx 或相应的错误码、措辞，或 OpenAI 兼容服务以 `finish_reason: "error"` 结束回答 | 重试 |
-| `transport` | 连接失败或中途断开，包括流结束时没有结束原因（如网关截断了流） | 重试 |
+| `transport` | 连接失败或中途断开，包括流结束时没有结束原因（如网关截断了流）；结束原因已到之后的断开或超时不算失败，回答照常使用 | 重试 |
 | `timeout` | 连接、等待响应头或流中下一段数据超时（后两者为 `provider.idleTimeoutSecs`），或 HTTP 408 | 重试 |
 | `context_overflow` | 上下文过长：HTTP 413、相应的错误码、通用措辞，或指明上下文过长的结束原因 | 开启自动摘要时摘要一次再试，否则失败 |
 | `access_denied` | 凭据、权限或配额被拒：HTTP 401、403 或相应的错误码；Anthropic 的 402 与月度花费上限（429，`enforced_spend_limit_reached`）也算 | 失败 |
@@ -254,7 +254,7 @@ provider 判断每次失败的种类，记在失败回答的 `providerError` 里
 | `resource_limit` | 超出流式响应的上限：每次请求 16 MiB、每个 SSE 事件 1 MiB | 失败 |
 | `other` | 其他失败，如 HTTP 400 | 失败 |
 
-HTTP 错误按状态归类，错误码表明上下文过长或凭据、配额问题时以错误码为准；状态不能说明时（如 400），措辞表明上下文过长也算 `context_overflow`。重试至多 `provider.maxRetries` 次，遵守服务端的 `Retry-After`，它要求等的超过 60 秒时不再重试。失败原因里的服务地址只写到 origin（协议、主机与端口）。
+HTTP 错误按状态归类，错误码表明上下文过长或凭据、配额问题时以错误码为准；OpenAI 兼容服务在 200 的响应或流中报告错误、以 HTTP 状态作错误码时（如网关转述的 502），按那个状态归类；状态不能说明时（如 400），措辞表明上下文过长也算 `context_overflow`。重试至多 `provider.maxRetries` 次，遵守服务端的 `Retry-After`，它要求等的超过 60 秒时不再重试。失败原因里的服务地址只写到 origin（协议、主机与端口）。
 
 ### 系统提示词的组成
 
@@ -314,4 +314,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.69 · 2026年12月
+REFERENCE.md · v0.70 · 2027年1月

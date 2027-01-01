@@ -412,6 +412,28 @@ async fn an_error_object_under_a_success_status_is_reported() {
 }
 
 #[tokio::test]
+async fn a_status_relayed_as_the_error_code_is_retried_like_the_status_itself() {
+    // 网关在成功状态下转述它背后服务的 502。
+    let relayed = json!({"error": {"code": 502, "message": "Provider returned error"}});
+    for reply in [json_ok(&relayed), Reply::Sse(vec![relayed.clone()])] {
+        let server = MockServer::start(vec![reply, Reply::text("whole")]).await;
+        let runner = driven(AgentConfig {
+            retry: fast_retry(3),
+            ..setup(&server)
+        })
+        .await;
+
+        let report = runner.run("check").await;
+
+        assert_eq!(
+            (report.outcome, report.retries),
+            (RunOutcome::Completed, 1),
+            "{report:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_whole_answer_instead_of_a_stream_is_named_in_the_error() {
     // 忽略 `stream: true` 的服务器。
     let server = MockServer::start(vec![json_ok(&json!({
@@ -519,6 +541,23 @@ async fn a_stalled_stream_fails_after_the_idle_timeout() {
     assert_eq!(report.outcome, RunOutcome::Failed);
     let error = report.error.unwrap_or_default();
     assert!(error.starts_with("stream stalled"), "{error}");
+}
+
+#[tokio::test]
+async fn a_finished_answer_is_kept_when_the_stream_is_never_closed() {
+    let whole = json!({"choices":[{"index":0,"delta":{"content":"whole"},"finish_reason":"stop"}]});
+    let server = MockServer::start(vec![Reply::Stall(vec![whole])]).await;
+    let runner = driven(AgentConfig {
+        retry: fast_retry(3),
+        ..setup_with_http(&server, |http| http.idle_timeout = Duration::from_millis(200))
+    })
+    .await;
+
+    let report = runner.run("check").await;
+
+    assert_eq!(report.outcome, RunOutcome::Completed, "{report:?}");
+    assert_eq!(report.final_text, "whole");
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
