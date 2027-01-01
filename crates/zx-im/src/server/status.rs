@@ -30,8 +30,9 @@ pub trait StatusStore: Send + Sync {
     /// 忘掉 `status`。忘掉没有保存的状态也算成功。
     async fn remove(&self, platform: &str, status: &MessageRef) -> Result<(), String>;
 
-    /// 保存的状态，各连同它的平台。服务端只调用一次，在接收任何内容之前。
-    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String>;
+    /// 保存的状态，各连同它的平台。读不出的一条只以自己的错误代替，不影响其余的。
+    /// 服务端只调用一次，在接收任何内容之前。
+    async fn list(&self) -> Result<Vec<Result<(String, MessageRef), String>>, String>;
 }
 
 /// 在一个目录中每个状态一个 JSON 文件的 [`StatusStore`]。
@@ -68,25 +69,26 @@ impl StatusStore for StatusFiles {
         blocking(FILES, move || remove_record(&path)).await
     }
 
-    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String> {
+    async fn list(&self) -> Result<Vec<Result<(String, MessageRef), String>>, String> {
         let dir = self.dir.clone();
         blocking(FILES, move || {
             let paths = record_paths(&dir)?;
-            paths.iter().map(|path| read_record(path, "status")).collect()
+            Ok(paths.iter().map(|path| read_record(path, "status")).collect())
         })
         .await
     }
 }
 
-/// 早先进程留下的状态；没有东西保存状态或读不出时为空，后者会报告。
+/// 早先进程留下的状态；没有东西保存状态时为空。读不出的会报告。
 pub(super) async fn left_behind(shared: &Shared) -> Vec<(String, MessageRef)> {
     let Some(statuses) = shared.statuses() else {
         return Vec::new();
     };
-    shared
+    let listed = shared
         .bounded(None, "read the statuses an earlier process left", statuses.list())
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+    shared.readable(listed)
 }
 
 /// 把 `left` 中的每个状态替换为 [`Replies::interrupted`](super::Replies::interrupted)，然后忘掉它。
@@ -143,7 +145,7 @@ mod tests {
         let store = StatusFiles::open(dir.path()).unwrap();
         let posted = status("C1", "1700000000.000100", "1700000000.000200");
         store.insert("slack", &posted).await.unwrap();
-        assert_eq!(store.list().await.unwrap(), [("slack".to_string(), posted.clone())]);
+        assert_eq!(store.list().await.unwrap(), [Ok(("slack".to_string(), posted.clone()))]);
         store.remove("slack", &posted).await.unwrap();
         assert!(store.list().await.unwrap().is_empty());
         // 再删除一次不改变任何东西。
@@ -192,12 +194,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_broken_record_is_an_error() {
+    async fn a_broken_record_does_not_hide_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let store = StatusFiles::open(dir.path()).unwrap();
-        std::fs::write(dir.path().join("slack.C1.m2.json"), r#"["slack","#).unwrap();
-        let error = store.list().await.unwrap_err();
-        assert!(error.contains("slack.C1.m2.json is not a status record"), "{error}");
+        let posted = status("C1", "t", "m1");
+        store.insert("slack", &posted).await.unwrap();
+        std::fs::write(dir.path().join("slack.C1.m0.json"), r#"["slack","#).unwrap();
+
+        let listed = store.list().await.unwrap();
+
+        let [Err(error), Ok(read)] = &listed[..] else {
+            panic!("expected an error and a status, got {listed:?}")
+        };
+        assert!(error.contains("slack.C1.m0.json is not a status record"), "{error}");
+        assert_eq!(*read, ("slack".to_string(), posted));
     }
 
     #[cfg(unix)]

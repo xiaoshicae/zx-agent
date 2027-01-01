@@ -69,21 +69,19 @@ pub(super) fn complete_handled(shared: Arc<Shared>) -> (Receipts, JoinHandle<()>
 }
 
 /// 早先的进程留在 backlog 中的待处理内容，按保存的顺序：每条消息连同它到达的平台。
-/// 不是消息的记录会报告并留作待处理；backlog 读不出时为空，并报告。
+/// 读不出或不是消息的记录会报告并留作待处理；整个 backlog 读不出时为空，并报告。
 pub(super) async fn left_pending(shared: &Shared) -> Vec<(String, Received)> {
     // 失败已报告；待处理的内容留到下次启动。
     let pending = shared
         .bounded(None, "read the backlog", shared.config.backlog.pending())
         .await
         .unwrap_or_default();
-    let mut left = Vec::with_capacity(pending.len());
-    for (key, record) in pending {
-        match backlog::message(&key, &record) {
-            Ok(message) => left.push((key.platform, message)),
-            Err(error) => shared.failed(None, error),
-        }
-    }
-    left
+    let messages = pending.into_iter().map(|kept| {
+        let (key, record) = kept?;
+        let message = backlog::message(&key, &record)?;
+        Ok((key.platform, message))
+    });
+    shared.readable(messages)
 }
 
 #[cfg(test)]

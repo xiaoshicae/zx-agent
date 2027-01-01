@@ -393,10 +393,10 @@ impl StatusStore for Statuses {
         }
     }
 
-    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String> {
+    async fn list(&self) -> Result<Vec<Result<(String, MessageRef), String>>, String> {
         match self.broken {
             Some(Broken::List) => Err(STORE_ERROR.into()),
-            _ => Ok(self.kept()),
+            _ => Ok(self.kept().into_iter().map(Ok).collect()),
         }
     }
 }
@@ -1062,7 +1062,7 @@ fn direct_key() -> SessionKey {
 /// `backlog` 中待处理消息的 ID，按保存顺序。
 async fn pending(backlog: &MemoryBacklog) -> Vec<String> {
     let pending = backlog.pending().await.unwrap();
-    pending.into_iter().map(|(key, _)| key.message.0).collect()
+    pending.into_iter().map(|kept| kept.unwrap().0.message.0).collect()
 }
 
 /// `echo` 调用的卡片显示的内容。

@@ -121,9 +121,9 @@ impl Backlog for BacklogFiles {
         .await
     }
 
-    async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
+    async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
         let (pending, handled) = (self.pending.clone(), self.handled.clone());
-        let kept = blocking(FILES, move || {
+        let (kept, unreadable) = blocking(FILES, move || {
             prune_marks(&handled);
             read_pending(&pending)
         })
@@ -133,7 +133,8 @@ impl Backlog for BacklogFiles {
             let mut last = lock(&self.last);
             *last = (*last).max(latest);
         }
-        Ok(kept.into_iter().map(|stored| (stored.key, stored.record)).collect())
+        let kept = kept.into_iter().map(|stored| Ok((stored.key, stored.record)));
+        Ok(kept.chain(unreadable.into_iter().map(Err)).collect())
     }
 }
 
@@ -170,13 +171,17 @@ fn prune_marks(handled: &Path) {
     }
 }
 
-/// `pending` 中的记录，按存入顺序排列。
-fn read_pending(pending: &Path) -> Result<Vec<Stored>, String> {
-    let paths = record_paths(pending)?;
-    let records = paths.iter().map(|path| read_record(path, "backlog"));
-    let mut kept: Vec<Stored> = records.collect::<Result<_, _>>()?;
+/// `pending` 中的记录，按存入顺序排列，以及读不出的各条的错误。
+fn read_pending(pending: &Path) -> Result<(Vec<Stored>, Vec<String>), String> {
+    let (mut kept, mut unreadable) = (Vec::<Stored>::new(), Vec::new());
+    for path in record_paths(pending)? {
+        match read_record(&path, "backlog") {
+            Ok(stored) => kept.push(stored),
+            Err(error) => unreadable.push(error),
+        }
+    }
     kept.sort_by_key(|stored| stored.order);
-    Ok(kept)
+    Ok((kept, unreadable))
 }
 
 /// 一条待处理消息的存储形式。
@@ -212,7 +217,7 @@ mod tests {
         let pending = restarted.pending().await.unwrap();
         assert_eq!(
             pending,
-            [(key("m2"), "two".to_string()), (key("m3"), "three".to_string())]
+            [Ok((key("m2"), "two".to_string())), Ok((key("m3"), "three".to_string()))]
         );
         // 现在存入的排在之前的进程存入的之后。
         restarted.keep(&key("m0"), "zero").await.unwrap();
@@ -221,7 +226,7 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .map(|(key, _)| key.message)
+            .map(|kept| kept.unwrap().0.message)
             .collect();
         assert_eq!(
             order,
@@ -300,7 +305,7 @@ mod tests {
         let record = r#"{"platform":"slack","chat":"C1","message":"m1","order":7,"record":"one"}"#;
         std::fs::write(backlog.record_path(&key("m1")), record).unwrap();
 
-        assert_eq!(backlog.pending().await.unwrap(), [(key("m1"), "one".to_string())]);
+        assert_eq!(backlog.pending().await.unwrap(), [Ok((key("m1"), "one".to_string()))]);
     }
 
     #[tokio::test]
@@ -313,13 +318,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_broken_record_is_an_error() {
+    async fn a_broken_record_does_not_hide_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let backlog = BacklogFiles::open(dir.path()).unwrap();
-        let pending = dir.path().join("pending");
-        std::fs::write(pending.join("slack.C1.m2.json"), "{\"platform\":").unwrap();
-        let error = backlog.pending().await.unwrap_err();
-        assert!(error.contains("slack.C1.m2.json is not a backlog record"), "{error}");
+        backlog.keep(&key("m1"), "one").await.unwrap();
+        let broken = dir.path().join("pending/slack.C1.m0.json");
+        std::fs::write(&broken, "{\"platform\":").unwrap();
+
+        let pending = backlog.pending().await.unwrap();
+
+        let [Ok(read), Err(error)] = &pending[..] else {
+            panic!("expected a message and an error, got {pending:?}")
+        };
+        assert_eq!(*read, (key("m1"), "one".to_string()));
+        assert!(error.contains("slack.C1.m0.json is not a backlog record"), "{error}");
+        // 留给运维人员查看。
+        assert!(broken.is_file());
     }
 
     #[cfg(unix)]

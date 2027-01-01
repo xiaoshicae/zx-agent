@@ -102,7 +102,7 @@ impl Backlog for FullBacklog {
         Ok(())
     }
 
-    async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
+    async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
         Ok(Vec::new())
     }
 }
