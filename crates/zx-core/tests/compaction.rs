@@ -878,6 +878,33 @@ async fn one_prompt_whose_tool_calls_pass_the_trigger_is_compacted_within_its_tu
 }
 
 #[tokio::test]
+async fn a_run_that_had_nothing_to_summarize_at_first_summarizes_once_it_has() {
+    let provider = Arc::new(FauxProvider::new([
+        // 单独这一个结果就超过触发值，而此时除了提示词与最近一轮交互，没有更旧的内容。
+        FauxStep::tool_call("c1", "echo", json!({"text": "x".repeat(4000)})),
+        FauxStep::tool_call("c2", "echo", json!({"text": "small"})),
+        FauxStep::compute(|request| FauxStep::text(zx_testing::summary_of_the_source(request))),
+        FauxStep::text("done"),
+    ]));
+    let runner = driven(AgentConfig {
+        compaction: Config {
+            trigger_tokens: Some(450),
+            ..budget()
+        },
+        ..config(unmetered(&provider), vec![Arc::new(EchoTool::new("echo"))])
+    })
+    .await;
+
+    let report = runner.run("go").await;
+
+    assert_eq!(report.final_text, "done", "{report:?}");
+    let context = summarize(&provider.requests()[3].messages);
+    assert_eq!(context[0], "user:go", "{context:?}");
+    assert!(context[1].starts_with("user:<context_summary>"), "{}", context[1]);
+    assert_eq!(context[2..], ["assistant:calls[c2]", "tool:c2=small"]);
+}
+
+#[tokio::test]
 async fn a_summary_after_a_continued_answer_keeps_the_prompt_and_not_the_request_to_go_on() {
     let mut seed = Seed::in_memory(header()).await;
     let prompt = seed.append_message(Message::user("fix the bug")).await.unwrap();

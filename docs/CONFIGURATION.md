@@ -324,7 +324,7 @@ trustReadOnly = true
 
 ## 上下文管理
 
-自动摘要由 `compaction.triggerTokens` 开启；手动 `/compact` 不需要它。每次请求前估算上下文的 token 数，超过触发点就先摘要。触发点是 `triggerTokens` 与模型窗口的 70% 中较小的一个：窗口是 `[[models]]` 给会话当时所用模型的 `contextWindow`，没写按 128000 算。窗口小到触发点不高于 `keepRecentBytes / 4` 时不提前摘要，只在模型以上下文过长拒绝请求之后摘要。一次提问之内的工具调用超过触发点时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前。
+自动摘要由 `compaction.triggerTokens` 开启；手动 `/compact` 不需要它。每次请求前估算上下文的 token 数，超过触发点就先摘要。触发点是 `triggerTokens` 与模型窗口的 70% 中较小的一个：窗口是 `[[models]]` 给会话当时所用模型的 `contextWindow`，没写按 128000 算。窗口小到触发点不高于 `keepRecentBytes / 4` 时不提前摘要，只在模型以上下文过长拒绝请求之后摘要。一次提问之内的工具调用超过触发点时同样摘要：较早的调用与结果进入摘要，这条提问原样保留在摘要之前；此时还没有足够旧的内容时先照常请求，之后每次请求前再看。
 
 | 键 | 语义 |
 |---|---|
@@ -434,4 +434,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.70 · 2026年12月
+CONFIGURATION.md · v0.71 · 2027年1月

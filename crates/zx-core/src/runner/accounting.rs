@@ -29,8 +29,8 @@ pub(crate) struct RunAccounting {
     pub(crate) tool_usage: BTreeMap<String, Usage>,
     /// 被策略或审批拒绝的工具调用。
     pub(crate) denied_calls: u32,
-    /// 请求之前的一次自动摘要是否让上下文仍高于触发条件、是否失败或没有可摘要的内容：出现一次之后，
-    /// 运行按原样继续它的上下文，之后的请求之前不再摘要。
+    /// 运行最近发出的摘要请求是否没有换来摘要：是的话，运行按原样继续它的上下文，之后的请求之前不再摘要，
+    /// 免得每一步都为同样的失败再等一次、再付一次费。
     pub(crate) automatic_compaction_failed: bool,
 }
 

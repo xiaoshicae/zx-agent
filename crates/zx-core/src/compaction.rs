@@ -80,9 +80,13 @@ impl Config {
 
     /// 自动摘要得到了回答却失败时，上下文（现在有 `now` 个估算 token）超过多少再试：再增长两次成功摘要之间的那段，
     /// 即触发点减去摘要保留的近期消息，这样重复的失败不会比摘要本身更频繁地花钱；
-    /// 但还没到窗口的 [`RETRY_WINDOW_PERCENT`]% 时，最晚在那里再试一次。没有触发点时为 `None`。
+    /// 但还没到窗口的 [`RETRY_WINDOW_PERCENT`]% 时，最晚在那里再试一次。没有触发点时为 `None`，
+    /// 上下文还没超过触发点时也是：手动摘要可能在那时失败，自动摘要照常等原来的触发点。
     pub(crate) fn retry_tokens_for(&self, models: &HashMap<String, ModelMeta>, model: &str, now: u64) -> Option<u64> {
         let trigger = self.trigger_tokens_for(models, model)?;
+        if now <= trigger {
+            return None;
+        }
         let interval = trigger.saturating_sub(estimated_tokens(self.keep_recent_bytes));
         let later = now.saturating_add(interval);
         let latest = window_share(models, model, RETRY_WINDOW_PERCENT);
@@ -386,6 +390,11 @@ mod tests {
             retry(400_000, 750_000),
             Some(1_150_000 - kept),
             "the last try is not repeated before every request"
+        );
+        assert_eq!(
+            retry(400_000, 300_000),
+            None,
+            "a manual summary that failed below the trigger does not move it"
         );
     }
 

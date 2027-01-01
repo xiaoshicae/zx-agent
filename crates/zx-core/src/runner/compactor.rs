@@ -60,11 +60,15 @@ impl RunScope<'_> {
         compacted
     }
 
-    /// 由运行发起摘要，在请求之前或为了从上下文溢出中恢复，把摘要的请求与用量计入运行的花费。
+    /// 由运行发起摘要，在请求之前或为了从上下文溢出中恢复，把摘要的请求与用量计入运行的花费，
+    /// 并记下请求是否换来了摘要。
     pub(super) async fn compact_for_run(&mut self) -> Compacted {
         let compacted = self.compact(Initiative::Automatic).await;
-        self.accounting
-            .count_requests(compacted.reply.requests(), &compacted.usage);
+        let requests = compacted.reply.requests();
+        self.accounting.count_requests(requests, &compacted.usage);
+        if requests > 0 {
+            self.accounting.automatic_compaction_failed = !matches!(compacted.end, End::Completed { .. });
+        }
         compacted
     }
 }
