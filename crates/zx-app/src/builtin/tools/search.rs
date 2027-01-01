@@ -63,11 +63,11 @@ const _: () = assert!((MAX_LINES + 1) * (MAX_LINE_BYTES + 2) <= CAPTURE_MAX_BYTE
 const WITHOUT_DOT_SLASH: &str = "LC_ALL=C sed 's|^\\./||'";
 
 /// 搜索脚本：装有 ripgrep 时用 `rg` 搜索，否则用名为 `name` 的程序 `fallback`；
-/// 两者都在标准错误上用引擎标记表明自己的身份。
+/// 两者都在标准错误的最后用引擎标记表明自己的身份，因为执行环境保留的是末尾。
 fn choose_engine(rg: &str, name: &str, fallback: &str) -> String {
     format!(
-        "if command -v rg >/dev/null 2>&1; then echo {ENGINE_MARKER}{RIPGREP} >&2; {rg}; \
-         else echo {ENGINE_MARKER}{name} >&2; {fallback}; fi"
+        "if command -v rg >/dev/null 2>&1; then {rg}; echo {ENGINE_MARKER}{RIPGREP} >&2; \
+         else {fallback}; echo {ENGINE_MARKER}{name} >&2; fi"
     )
 }
 
@@ -308,7 +308,7 @@ mod tests {
     use zx_core::tools::Tool;
 
     use super::*;
-    use crate::builtin::executor::{Captured, CommandOutput};
+    use crate::builtin::executor::{Captured, CommandOutput, LocalExecutor};
 
     /// 一个执行环境，其搜索原样输出 `stdout` 与 `stderr` 并以 0 退出。
     struct Scripted {
@@ -367,6 +367,16 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn the_engine_marker_survives_more_errors_than_an_executor_keeps() {
+        let errors = "seq 300000 >&2";
+        let ctx = ToolContext::new(std::env::temp_dir(), CancellationToken::new());
+        let searched = search(&LocalExecutor::default(), &choose_engine(errors, "grep", errors), &ctx)
+            .await
+            .unwrap();
+        assert!(searched.engine.is_some());
+    }
+
     #[test]
     fn the_line_filter_keeps_the_lines_after_one_that_is_not_utf8() {
         // 若 `cut` 按字符计数，除非让它按字节计数，否则它会在这样的行处停下。
@@ -468,7 +478,7 @@ mod tests {
         assert!(error.starts_with(line), "{}", &error[..line.len()]);
         assert!(error.len() <= MAX_BYTES + 100, "{} bytes", error.len());
         assert!(
-            error.ends_with(&format!("of {count} lines]")),
+            error.ends_with(&format!("of {} bytes]", (line.len() * count).saturating_sub(1))),
             "{}",
             &error[error.len() - 60..]
         );

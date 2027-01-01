@@ -15,8 +15,8 @@ const CONTEXT_LINES: usize = 3;
 /// 搜索花费的时间与内存随这个数的平方增长。
 const MAX_DIFF_EDITS: usize = 500;
 
-/// 结果详情中补丁的最大字节数：超过循环上限的详情会被整个丢弃，所以长补丁要截短，
-/// 给其他字段留出空间。
+/// 结果详情中补丁按 JSON 计的最大字节数，与循环对详情的上限一样计：超过那个上限的详情会被整个丢弃，
+/// 所以长补丁要截短，给其他字段留出空间。
 const MAX_PATCH_BYTES: usize = MAX_DETAILS_BYTES - 4 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,9 +126,24 @@ pub(super) fn add_patch(details: &mut Map<String, Value>, path: &str, old: &str,
 
 /// 不超过 [`MAX_PATCH_BYTES`] 的 `patch`，截短时附上说明。
 fn bounded_patch(patch: &str) -> String {
-    prefix_noted(patch, MAX_PATCH_BYTES, |kept, total| {
+    let mut json_bytes = 0;
+    let over = patch.char_indices().find(|(_, character)| {
+        json_bytes += json_len(*character);
+        json_bytes > MAX_PATCH_BYTES
+    });
+    let fits = over.map_or(patch.len(), |(at, _)| at);
+    prefix_noted(patch, fits, |kept, total| {
         format!("\n[patch truncated at {kept} of {total} bytes]\n")
     })
+}
+
+/// `character` 在 JSON 字符串里占多少字节：引号、反斜杠与控制字符要转义。
+fn json_len(character: char) -> usize {
+    match character {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => r"\n".len(),
+        control if control < ' ' => r"\u0000".len(),
+        other => other.len_utf8(),
+    }
 }
 
 /// 从 `old` 到 `new`、带 [`CONTEXT_LINES`] 行上下文、以 `path` 为标题的统一格式补丁，以及 `new`
@@ -284,6 +299,22 @@ mod tests {
             .map(|(_, l)| *l)
             .collect();
         assert_eq!(original, old);
+    }
+
+    #[test]
+    fn a_patch_full_of_escaped_characters_leaves_the_details_within_their_limit() {
+        for cell in ["\"1\",\t\\\n", "\u{1}\n"] {
+            let mut details = Map::new();
+            add_patch(&mut details, "f.csv", "", &cell.repeat(MAX_DETAILS_BYTES));
+            let json = Value::Object(details).to_string();
+            assert!(json.contains("[patch truncated at "), "{cell:?}");
+            assert!(json.len() <= MAX_DETAILS_BYTES, "{cell:?}: {} bytes", json.len());
+        }
+        // 每个字符都按它在 JSON 里的长度计。
+        for character in ('\0'..='\u{a0}').chain(['界', '🙂']) {
+            let quoted = Value::String(character.to_string()).to_string();
+            assert_eq!(json_len(character), quoted.len() - 2, "{character:?}");
+        }
     }
 
     #[test]

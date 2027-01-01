@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::truncate::{MAX_LINES, head_within};
+use super::truncate::{MAX_LINES, head_within, tail_within};
 use crate::builtin::files::{Unreadable, read_regular};
 
 /// 工具怎样一次一页地返回长文本。
@@ -44,10 +44,34 @@ impl Pager<'_> {
         Ok(format!("{page}{}", self.footer(offset + page.len())))
     }
 
+    /// 放得下时是整个 `text`，否则是它的开头与末尾，各约占一半，中间的说明写明略去了多少、从哪里接着读。
+    /// 末尾往往最要紧：命令的报错与退出码，或结果被截短的说明。
+    pub(crate) fn ends(&self, text: &str) -> String {
+        if head_within(text, MAX_LINES, self.max_bytes) == text {
+            return text.to_string();
+        }
+        // 说明在写出最大的偏移量与字节数时最长。
+        let budget = self.max_bytes.saturating_sub(self.gap(text.len(), text.len()).len());
+        let head = head_within(text, MAX_LINES / 2, budget / 2);
+        let tail = tail_within(&text[head.len()..], MAX_LINES / 2, budget - head.len());
+        let left_out = text.len() - head.len() - tail.len();
+        format!("{head}{}{tail}", self.gap(head.len(), left_out))
+    }
+
     /// 告诉模型从字节 `next` 接着读的页脚。
     fn footer(&self, next: usize) -> String {
+        format!("\n[{} to continue]", self.call(next))
+    }
+
+    /// 代替从字节 `next` 起略去的 `left_out` 个字节的说明。
+    fn gap(&self, next: usize, left_out: usize) -> String {
+        format!("\n[{} to read the {left_out} bytes left out here]\n", self.call(next))
+    }
+
+    /// 从字节 `next` 读起的调用。
+    fn call(&self, next: usize) -> String {
         let (name, value) = self.argument;
-        format!("\n[use {} with {name}={value:?}, offset={next} to continue]", self.tool)
+        format!("use {} with {name}={value:?}, offset={next}", self.tool)
     }
 }
 
@@ -127,6 +151,36 @@ mod tests {
         let text = "\n".repeat(MAX_LINES + 1);
         let page = pager(usize::MAX).page(&text, 0).unwrap();
         assert_eq!(split(&page), ("\n".repeat(MAX_LINES).as_str(), Some(MAX_LINES)));
+    }
+
+    #[test]
+    fn the_ends_of_a_long_text_fit_and_say_what_is_left_out_between_them() {
+        let text: String = (0..40).map(|line| format!("line {line}\n")).collect();
+
+        let ends = pager(160).ends(&text);
+
+        assert!(ends.len() <= 160, "{} bytes: {ends}", ends.len());
+        let (head, rest) = ends.split_once("\n[").unwrap();
+        let (note, tail) = rest.split_once("]\n").unwrap();
+        assert!(head.starts_with("line 0\n") && head.ends_with('\n'), "{head:?}");
+        assert!(tail.starts_with("line ") && tail.ends_with("line 39\n"), "{tail:?}");
+        let left_out = text.len() - head.len() - tail.len();
+        assert_eq!(
+            note,
+            format!(
+                "use read_text with name=\"notes\", offset={} to read the {left_out} bytes left out here",
+                head.len()
+            )
+        );
+        assert_eq!(pager(text.len()).ends(&text), text);
+    }
+
+    #[test]
+    fn the_ends_of_one_long_line_are_cut_at_character_boundaries() {
+        let text = "界".repeat(100);
+        let ends = pager(160).ends(&text);
+        assert!(ends.len() <= 160, "{} bytes", ends.len());
+        assert!(ends.starts_with('界') && ends.ends_with('界'), "{ends}");
     }
 
     #[test]

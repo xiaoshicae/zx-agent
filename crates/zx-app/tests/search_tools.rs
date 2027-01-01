@@ -4,9 +4,12 @@
 #![cfg(unix)]
 
 use std::path::Path;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use zx_app::builtin::executor::{CommandOutput, Executor, LocalExecutor, ShellCommand};
 use zx_app::builtin::tools::{FindTool, GrepTool, LsTool};
 use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_testing::tool_context;
@@ -23,6 +26,29 @@ fn project() -> tempfile::TempDir {
     std::fs::write(root.join(".env.example"), "KEY=hello\n").unwrap();
     std::fs::write(root.join(".git/config"), "hello from git\n").unwrap();
     dir
+}
+
+/// 没有装 ripgrep 的本机：脚本找不到它，改用系统的程序。
+struct WithoutRipgrep;
+
+#[async_trait]
+impl Executor for WithoutRipgrep {
+    async fn run(&self, command: &ShellCommand<'_>, cancel: &CancellationToken) -> Result<CommandOutput, String> {
+        let script = format!("command() {{ return 1; }}; {}", command.command);
+        let command = ShellCommand {
+            command: &script,
+            ..*command
+        };
+        LocalExecutor::default().run(&command, cancel).await
+    }
+
+    async fn read_file(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+        LocalExecutor::default().read_file(path, max_bytes).await
+    }
+
+    async fn write_file(&self, path: &Path, contents: Vec<u8>) -> Result<(), String> {
+        LocalExecutor::default().write_file(path, contents).await
+    }
 }
 
 async fn grep(dir: &Path, args: Value) -> Result<ToolOutput, String> {
@@ -204,6 +230,57 @@ async fn find_matches_a_name_below_any_number_of_directories() {
 
     assert_eq!(lines(&anywhere), ["src/nested/util.rs"]);
     assert_eq!(lines(&below), ["src/nested/util.rs"]);
+}
+
+#[tokio::test]
+async fn a_glob_with_directories_may_start_at_the_path_it_is_given_with() {
+    let dir = project();
+    for (path, glob) in [
+        ("src", "nested/*.rs"),
+        ("./src", "/nested/*.rs"),
+        ("src", "src/nested/*.rs"),
+    ] {
+        let args = json!({"pattern": "hello", "path": path, "glob": glob});
+        let matched = grep(dir.path(), args).await.unwrap();
+        assert_eq!(
+            lines(&matched),
+            ["src/nested/util.rs:1:pub fn hello() {}"],
+            "{path} {glob}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn grep_finds_the_same_without_ripgrep_and_says_who_searched() {
+    let dir = project();
+    let tool = GrepTool {
+        executor: Arc::new(WithoutRipgrep),
+    };
+    for (args, expected) in [
+        (
+            json!({"pattern": "hello", "path": "src"}),
+            ["src/nested/util.rs:1:pub fn hello() {}"].as_slice(),
+        ),
+        (
+            json!({"pattern": "HELLO", "ignoreCase": true, "glob": "*.{rs,toml}"}),
+            &[
+                "src/main.rs:2:    println!(\"Hello\");",
+                "src/nested/util.rs:1:pub fn hello() {}",
+            ],
+        ),
+        (
+            json!({"pattern": "a.b", "literal": true}),
+            &["src/nested/util.rs:2:// a.b and axb"],
+        ),
+        (json!({"pattern": "from git"}), &["No matches found."]),
+    ] {
+        let found = tool.execute(args.clone(), &tool_context(dir.path())).await.unwrap();
+        let mut found_lines = lines(&found);
+        found_lines.sort_unstable();
+        assert_eq!(found_lines, expected, "{args}");
+        assert_eq!(found.details.as_ref().unwrap()["engine"], "grep");
+        assert!(found.content.contains("ripgrep is not installed"), "{}", found.content);
+    }
 }
 
 #[tokio::test]

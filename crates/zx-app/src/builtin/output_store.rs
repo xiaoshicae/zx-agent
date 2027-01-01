@@ -154,9 +154,9 @@ impl OutputStore {
 
     fn path(&self, id: &str) -> Result<PathBuf, String> {
         let parsed = uuid::Uuid::parse_str(id)
-            .map_err(|error| format!("invalid output ID: {error}; use the id from the footer of a tool result"))?;
+            .map_err(|error| format!("invalid output ID: {error}; use the id from the note in a tool result"))?;
         if parsed.to_string() != id {
-            return Err("output ID must be a canonical UUID from the footer of a tool result".into());
+            return Err("output ID must be a canonical UUID from the note in a tool result".into());
         }
         Ok(self.config.directory.join(format!("{id}.txt")))
     }
@@ -168,7 +168,7 @@ impl OutputStore {
         read_text(path, max).await
     }
 
-    /// 保存的结果 `id` 怎样翻页：一页连同页脚不超过阈值。
+    /// 保存的结果 `id` 怎样翻页：一页连同页脚，或两端连同其间的说明，不超过阈值。
     fn pager<'a>(&self, id: &'a str) -> Pager<'a> {
         Pager {
             tool: READ_OUTPUT,
@@ -235,8 +235,8 @@ fn is_output_file_name(name: &OsStr) -> bool {
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id))
 }
 
-/// 把过长的工具结果保存为文件、在原处留下其第一页的钩子；这一页与 [`ReadOutputTool`] 返回的一样，
-/// 带有说明如何接着读的页脚。
+/// 把过长的工具结果保存为文件、在原处留下其开头与末尾的钩子；两者之间说明怎样用 [`ReadOutputTool`]
+/// 读略去的部分。
 ///
 /// 自己给输出翻页的工具要豁免，以免把一页再保存一次。钩子链对它的 I/O 设有上限并负责取消；
 /// 它何时运行、删除什么，见[模块文档](crate::builtin::output_store)。
@@ -249,7 +249,7 @@ pub struct SpillOutputs {
 
 impl SpillOutputs {
     /// 保存到 `store` 的钩子，以及为它保存的内容翻页的 [`ReadOutputTool`]：宿主两者都要注册，
-    /// 因为已保存结果的第一页会让模型用那个工具接着读。`exempt_tools` 是结果永不保存的工具。
+    /// 因为留在原处的内容会让模型用那个工具接着读。`exempt_tools` 是结果永不保存的工具。
     pub fn with_reader(store: OutputStore, exempt_tools: Vec<String>) -> (Self, ReadOutputTool) {
         let hook = Self {
             store: store.clone(),
@@ -286,9 +286,9 @@ impl Hook for SpillOutputs {
                 Err(_) => Err(format!("storing took longer than {timeout:?}")),
             };
             match stored {
-                // 给出第一页，而不只是一个引用：模型不必再发请求就能看到结果的开头，
+                // 给出开头与末尾，而不只是一个引用：模型不必再发请求就能看到命令怎样结束，
                 // 只在需要其余部分时才接着读。
-                Ok(id) => output.content = self.store.pager(&id).page(&output.content, 0)?,
+                Ok(id) => output.content = self.store.pager(&id).ends(&output.content),
                 // 留在原处，如模块文档所述。
                 Err(reason) => output
                     .content
@@ -330,9 +330,9 @@ impl TypedTool for ReadOutputTool {
     }
 
     fn description(&self) -> String {
-        "Read on in a tool result that was too long to show whole. Such a result ends with a \
-         footer that names its id and the UTF-8 byte offset of the next page; pass both. Only \
-         results this agent stored are readable. Read-only."
+        "Read on in a tool result that was too long to show whole. Such a result has a note in \
+         place of what was left out, which names its id and the UTF-8 byte offset to read from; \
+         pass both. Only results this agent stored are readable. Read-only."
             .into()
     }
 
@@ -340,11 +340,11 @@ impl TypedTool for ReadOutputTool {
         json!({
             "type": "object",
             "properties": {
-                "id": { "type": "string", "description": "The id in the footer of the tool result" },
+                "id": { "type": "string", "description": "The id in the note of the tool result" },
                 "offset": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "The offset in the footer; 0, the default, reads from the start"
+                    "description": "The offset in the note; 0, the default, reads from the start"
                 }
             },
             "required": ["id"],
