@@ -241,7 +241,7 @@ async fn a_long_protocol_error_is_cut_like_a_result() {
     assert!(error.starts_with("MCP server prom: query failed: "), "{}", &error[..60]);
     assert!(error.len() <= MAX_BYTES + 200, "{} bytes", error.len());
     assert!(
-        error.ends_with("[error truncated; showing 2000 of 3000 lines]"),
+        error.ends_with("[error truncated; showing the first 18909 of 28909 bytes]"),
         "{}",
         &error[error.len() - 60..]
     );
@@ -334,7 +334,7 @@ async fn long_results_are_truncated() {
     let output = call(&server, "prom__query", json!({})).await.unwrap().content;
     assert!(output.starts_with("line 0\n"), "{}", &output[..20]);
     assert!(
-        output.ends_with("[result truncated; showing 2000 of 3000 lines]"),
+        output.ends_with("[result truncated; showing the first 18890 of 28890 bytes]"),
         "{}",
         &output[output.len() - 60..]
     );

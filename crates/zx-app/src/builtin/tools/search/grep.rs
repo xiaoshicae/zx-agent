@@ -61,6 +61,19 @@ impl Args {
         self.glob.as_deref().map(glob_of).filter(|glob| !everything(glob))
     }
 
+    /// ripgrep 用的 `glob`。带斜杠的 glob 在它那里从工作目录起匹配，而模型给出 `path` 时多半从那里写起，
+    /// 所以让它从任意层目录起匹配，两种写法都算。
+    fn ripgrep_glob(&self, glob: &str) -> String {
+        let (not, glob) = match glob.strip_prefix('!') {
+            Some(excluded) => ("!", excluded),
+            None => ("", glob),
+        };
+        if search_path(self.path.as_deref()) == "." || !glob.contains('/') {
+            return format!("{not}{glob}");
+        }
+        format!("{not}**/{}", glob.trim_start_matches('/'))
+    }
+
     /// shell 脚本：装有 ripgrep 时用它，否则用系统的 grep；路径不带 `./`，每行截短，最多 `lines`
     /// 行。
     fn script(&self, lines: usize) -> Result<String, String> {
@@ -80,7 +93,7 @@ impl Args {
             grep.push("-E".into());
         }
         if let Some(glob) = self.glob() {
-            rg.push(format!("--glob {}", quote(glob)));
+            rg.push(format!("--glob {}", quote(&self.ripgrep_glob(glob))));
             for glob in alternatives(glob)? {
                 // grep 的 --include 只与文件名匹配。
                 let name = glob.rsplit('/').next().unwrap_or(&glob);
@@ -210,6 +223,22 @@ mod tests {
         let args = args(json!({"pattern": "x", "glob": "./src/*.rs"}));
         let script = args.script(10).unwrap();
         assert!(script.contains("--glob 'src/*.rs'"), "{script}");
+    }
+
+    #[test]
+    fn a_glob_with_directories_matches_below_the_path_it_is_given_with() {
+        for (path, glob, expected) in [
+            (json!("packages/app"), "src/*.rs", "--glob '**/src/*.rs'"),
+            (json!("packages/app"), "/src/*.rs", "--glob '**/src/*.rs'"),
+            (json!("packages/app"), "!src/*.rs", "--glob '!**/src/*.rs'"),
+            (json!("packages/app"), "*.rs", "--glob '*.rs'"),
+            (json!("."), "src/*.rs", "--glob 'src/*.rs'"),
+            (json!(null), "src/*.rs", "--glob 'src/*.rs'"),
+        ] {
+            let args = args(json!({"pattern": "x", "path": path, "glob": glob}));
+            let script = args.script(10).unwrap();
+            assert!(script.contains(expected), "{path} {glob}: {script}");
+        }
     }
 
     #[test]

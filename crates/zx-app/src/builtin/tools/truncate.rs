@@ -24,16 +24,17 @@ pub(super) fn head_within(text: &str, max_lines: usize, max_bytes: usize) -> &st
     &text[..end]
 }
 
-/// 在工具输出的上限内保留开头；有内容被截掉时附上说明，写明截掉的是 `what`，以及显示了其中多少行。
+/// 在工具输出的上限内保留开头；有内容被截掉时附上说明，写明截掉的是 `what`，以及显示了其中多少字节：
+/// 可能只有很长的一行，行数说明不了什么。
 pub(crate) fn truncate_head_noted(text: &str, what: &str) -> String {
     let kept = head_within(text, MAX_LINES, MAX_BYTES);
     if kept.len() == text.len() {
         return kept.to_string();
     }
     format!(
-        "{kept}\n[{what} truncated; showing {} of {} lines]",
-        kept.lines().count(),
-        text.lines().count()
+        "{kept}\n[{what} truncated; showing the first {} of {} bytes]",
+        kept.len(),
+        text.len()
     )
 }
 
@@ -71,6 +72,16 @@ mod tests {
         assert_eq!(head_within(text, 2, 100), "1\n2\n");
         assert_eq!(tail_within(text, 2, 100), "3\n4\n");
         assert_eq!(head_within(text, 10, 100), text);
+    }
+
+    #[test]
+    fn the_note_of_one_long_line_says_how_much_of_it_is_shown() {
+        let shown = truncate_head_noted(&"x".repeat(MAX_BYTES + 1), "result");
+        let note = format!(
+            "\n[result truncated; showing the first {MAX_BYTES} of {} bytes]",
+            MAX_BYTES + 1
+        );
+        assert!(shown.ends_with(&note), "{}", &shown[MAX_BYTES..]);
     }
 
     #[test]
