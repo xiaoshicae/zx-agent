@@ -107,8 +107,6 @@ pub(super) async fn run(out: Outlet, inbox: mpsc::Receiver<WorkerInput>, retire_
         worker.input(input).await;
     }
     worker.wind_up().await;
-    // 手里剩下的没有处理。
-    worker.left.cancel();
 }
 
 type Slot = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
@@ -279,7 +277,7 @@ enum OpenFailure {
 struct Worker {
     out: Outlet,
     inbox: mpsc::Receiver<WorkerInput>,
-    /// 收尾之后取消：此后随 worker 丢弃的消息没有处理（[`Receipt`]）。
+    /// 随 worker 结束取消：此后丢弃的消息没有处理（[`Receipt`]）。
     left: CancellationToken,
     /// 从收件箱取出的输入数，用于 [`Retire::received`]。
     received: u64,
@@ -293,6 +291,14 @@ struct Worker {
     asked: Vec<Asked>,
     /// 没有回答、也还没写进会话的消息。
     heard: Vec<Heard>,
+}
+
+impl Drop for Worker {
+    /// 手里剩下的没有处理：worker 收尾之后如此，它 panic 时也一样，那时插进运行的消息在运行的任务里丢弃，
+    /// 只有这个 token 能说明它们没有处理。在各字段丢弃之前运行。
+    fn drop(&mut self) {
+        self.left.cancel();
+    }
 }
 
 /// 有人说了而机器人不回答的话，直到会话记下它。
@@ -407,10 +413,18 @@ impl Worker {
     async fn opened(&mut self, open: Option<Opened>, mention: Option<&MessageRef>) -> Result<Opened, OpenFailure> {
         let open = match open.filter(Opened::still_open) {
             Some(open) => open,
-            None => tokio::select! {
-                () = self.out.shared.stop.cancelled() => return Err(OpenFailure::Stopped),
-                opened = self.out.open(mention) => opened.map_err(OpenFailure::Failed)?,
-            },
+            None => {
+                let (open, earlier) = tokio::select! {
+                    () = self.out.shared.stop.cancelled() => return Err(OpenFailure::Stopped),
+                    opened = self.out.open(mention) => opened.map_err(OpenFailure::Failed)?,
+                };
+                self.out.record_earlier(&open.session, earlier).await;
+                // 写入期间停机：会话已经完整，提问等下次启动时在其中回答。
+                if self.out.shared.stop.is_cancelled() {
+                    return Err(OpenFailure::Stopped);
+                }
+                open
+            }
         };
         self.record_in(&open.session).await;
         Ok(open)

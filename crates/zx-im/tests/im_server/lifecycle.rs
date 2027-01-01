@@ -438,3 +438,25 @@ async fn a_stop_while_the_status_is_posted_cancels_the_run_and_leaves_nothing_pe
     // 对话已被告知重发，所以这条消息不再待处理。
     assert!(pending(&backlog).await.is_empty(), "{:?}", pending(&backlog).await);
 }
+
+#[tokio::test]
+async fn a_message_steered_into_a_run_stays_pending_when_its_worker_panics() {
+    let mut h = start(Setup {
+        refused: Some("d2".into()),
+        ..answering(vec![FauxStep::Hang])
+    });
+    h.say_directly("d1", "run").await;
+    h.posted(&direct(), h.replies.working.clone()).await;
+    // 插进运行之后、确认它时 worker panic：运行在它自己的任务里，这条消息随队列丢弃。
+    h.say_directly("d2", "also this").await;
+    h.acknowledged(&direct(), "d2").await;
+    match h.event().await {
+        ServerEvent::Failed { error, .. } => assert!(error.contains("panicked"), "{error}"),
+        other => panic!("expected a failure, got {other:?}"),
+    }
+
+    let backlog = h.backlog.clone();
+    h.stop().await.unwrap();
+
+    assert_eq!(pending(&backlog).await, ["d2"]);
+}

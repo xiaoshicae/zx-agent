@@ -53,16 +53,23 @@ impl Worker {
         {
             return self.obey(command).await;
         }
-        receipt.left = self.left.clone();
         let posted = message.reference();
-        // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
-        let (images, notes) = if answer {
-            self.out.images(&posted, &message.images).await
-        } else {
-            (Vec::new(), message.images.iter().map(unshown).collect())
+        let read = async {
+            // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
+            let (images, notes) = if answer {
+                self.out.images(&posted, &message.images).await
+            } else {
+                (Vec::new(), message.images.iter().map(unshown).collect())
+            };
+            let text = with_notes(&message.text, &notes);
+            (images, self.out.attributed(&message.sender, &text).await)
         };
-        let text = with_notes(&message.text, &notes);
-        let content = self.out.attributed(&message.sender, &text).await;
+        let (images, content) = tokio::select! {
+            // 慢的平台可能让几张图片各等满时限；停机时不等，消息随回执留在 backlog 里，下次启动再读。
+            () = self.out.shared.stop.cancelled() => return,
+            read = read => read,
+        };
+        receipt.left = self.left.clone();
         // 同伴说了什么，都不改变人的下一条消息是不是说给机器人的。
         if peer.is_none() {
             self.answering = answer.then(|| message.sender.clone());
