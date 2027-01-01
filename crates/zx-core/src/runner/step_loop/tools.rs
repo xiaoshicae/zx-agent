@@ -332,6 +332,7 @@ impl StepLoop<'_, '_> {
             // 不会停止运行。
             cancel: cancel.child_token(),
             tool_call_id: Some(call.id.clone()),
+            actor: self.scope.trace.policy_context().actor.clone(),
             progress: Some(progress),
         };
         let started = Instant::now();
