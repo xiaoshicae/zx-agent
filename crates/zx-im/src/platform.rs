@@ -17,7 +17,8 @@ mod socket;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::Url;
+use reqwest::redirect::Policy;
+use reqwest::{StatusCode, Url};
 use zx_ai::Proxy;
 use zx_ai::http_client::with_proxy;
 use zx_app::config::{Credentials, Holds, expand_table};
@@ -93,13 +94,34 @@ const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// 发送一个文件的时限，上传的请求以它代替通道的请求时限：大文件走慢速链路的情况。
 pub(crate) const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 经 `proxy` 发送、每次调用在 `timeout` 后放弃的 HTTP 客户端。无法构建时失败，例如代理不是
-/// `http://` 形式的代理 URL。
+/// 经 `proxy` 发送、每次调用在 `timeout` 后放弃的 HTTP 客户端，不把请求体带到别的源
+/// （[`keeping_bodies`]）。无法构建时失败，例如代理不是 `http://` 形式的代理 URL。
 fn http_client(timeout: Duration, proxy: &Proxy) -> Result<reqwest::Client, ImError> {
-    let builder = reqwest::Client::builder().timeout(timeout);
+    let builder = reqwest::Client::builder().timeout(timeout).redirect(keeping_bodies());
     with_proxy(builder, proxy)
         .and_then(|builder| builder.build().map_err(|error| error.to_string()))
         .map_err(|error| ImError::Config(format!("cannot build the HTTP client: {error}")))
+}
+
+/// 与 reqwest 的默认一样跟随重定向，但指向另一个源的 307 与 308 原样作为回应返回：它们会重发请求体，
+/// 而里面是应用的密钥或消息。其余的重定向不带请求体，去往另一个源时也不带凭据，照常跟随：
+/// 平台可能这样给出文件。
+fn keeping_bodies() -> Policy {
+    Policy::custom(|attempt| {
+        let resends_body = matches!(
+            attempt.status(),
+            StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT
+        );
+        let same_origin = attempt
+            .previous()
+            .first()
+            .is_some_and(|original| original.origin() == attempt.url().origin());
+        if resends_body && !same_origin {
+            attempt.stop()
+        } else {
+            Policy::default().redirect(attempt)
+        }
+    })
 }
 
 /// 设置 `name` 以 `value` 给出的地址：`http://` 或 `https://` URL。其他值是配置错误，
@@ -209,7 +231,50 @@ fn expanded_section(
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
+
     use super::*;
+
+    /// 一个本地端口：对收到的每个请求都回应 `answer`，并把请求的第一行送到 `seen`。
+    async fn answering(answer: String, seen: mpsc::UnboundedSender<String>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0; 4096];
+                let read = stream.read(&mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                seen.send(request.lines().next().unwrap_or_default().to_string()).ok();
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        origin
+    }
+
+    #[tokio::test]
+    async fn a_redirect_takes_no_body_to_another_origin() {
+        let (seen, mut elsewhere) = mpsc::unbounded_channel();
+        let ok = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let other = answering(ok.into(), seen).await;
+        let client = http_client(Duration::from_secs(5), &Proxy::Direct).unwrap();
+        let redirecting = |status: &str| {
+            format!("HTTP/1.1 {status}\r\nlocation: {other}/there\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+        };
+        for status in ["307 Temporary Redirect", "308 Permanent Redirect"] {
+            let (ignored, _first) = mpsc::unbounded_channel();
+            let origin = answering(redirecting(status), ignored).await;
+            let answer = client.post(&origin).body("client_secret=s").send().await.unwrap();
+            assert!(answer.status().is_redirection(), "{status}: {}", answer.status());
+            assert!(elsewhere.try_recv().is_err(), "{status}");
+        }
+        // 不带请求体的照常跟随。
+        let (ignored, _first) = mpsc::unbounded_channel();
+        let origin = answering(redirecting("302 Found"), ignored).await;
+        assert!(client.get(&origin).send().await.unwrap().status().is_success());
+        assert_eq!(elsewhere.recv().await.unwrap(), "GET /there HTTP/1.1");
+    }
 
     #[test]
     fn a_platforms_section_names_its_default_variables_and_keeps_its_credentials_apart() {

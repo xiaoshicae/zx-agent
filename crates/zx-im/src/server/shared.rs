@@ -81,7 +81,7 @@ impl Shared {
             .agent
             .session_headers(&TranscriptQuery::default())
             .await
-            .map_err(|error| ImError::Config(format!("cannot read the sessions of the conversations: {error:#}")))?;
+            .map_err(|error| ImError::Transport(format!("cannot read the sessions of the conversations: {error:#}")))?;
         let mut sessions = lock(&self.sessions);
         // 最近开始的排在最前：对话的第一个就是它最新的。
         for header in headers {
@@ -196,7 +196,7 @@ impl Shared {
         let day = today();
         let chats = timed("read the day's usage", store.day(day))
             .await
-            .map_err(ImError::Config)?;
+            .map_err(ImError::Transport)?;
         *lock(&self.used) = DayUsage { day, chats };
         Ok(())
     }

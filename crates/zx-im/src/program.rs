@@ -29,6 +29,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
+#[cfg(unix)]
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use zx_ai::Proxy;
@@ -149,6 +151,9 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         trigger_sources,
     } = program;
     let (path, overrides) = args.into_parts();
+    // 在读 im.toml 之前：此后它的任何改动，都能由一次 SIGHUP 读到，启动期间发来的也一样。
+    #[cfg(unix)]
+    let hangups = signal(SignalKind::hangup());
     let file = read_file(&path)?;
     let config = Config::from_environment()?;
     let (channels, credentials) = build_channels(&file, &registered, &path, &config.proxy)?;
@@ -199,6 +204,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 daily,
                 ..server_config(&file.limits, file.replies, access.clone())
             };
+            #[cfg(unix)]
+            let platforms = channels.iter().map(|channel| channel.platform().to_string()).collect();
             let service = Service {
                 server: Server::new(config, agent.agent.clone(), Arc::new(Log))?,
                 channels,
@@ -209,6 +216,8 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 #[cfg(unix)]
                 reload: Reload {
                     im_toml: path,
+                    hangups,
+                    platforms,
                     own_chats: chats,
                     access,
                 },

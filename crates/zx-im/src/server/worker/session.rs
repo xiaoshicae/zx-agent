@@ -64,12 +64,13 @@ impl Opened {
 
 impl Outlet {
     /// 打开对话的会话，或创建它的第一个会话。只有为 `mention` 创建的第一个会话会记录在它之前说过的内容
-    /// （[`Self::said_before`]），这些内容在创建会话之前读取：会话要么带着之前的内容开始，要么不创建。
-    /// 对话已有的会话（例如 `/new` 开始的）原样打开，不管里面内容多少。
+    /// （[`Self::said_before`]），这些内容在创建会话之前读取，随会话一起返回，由调用方写入
+    /// （[`Self::record_earlier`]）：停机可以打断这个 future，却不能让写入停在中途。
+    /// 对话已有的会话（例如 `/new` 开始的）原样打开，不管里面内容多少，没有要写入的。
     ///
     /// 存储里已经没有的会话（例如文件被删除的），报告后当作新对话替换；其他失败由调用方报告，
     /// 下一条消息会再试。
-    pub(super) async fn open(&self, mention: Option<&MessageRef>) -> Result<Opened, String> {
+    pub(super) async fn open(&self, mention: Option<&MessageRef>) -> Result<(Opened, Vec<String>), String> {
         let shared = &self.shared;
         if let Some(LatestSession { id, cwd }) = shared.session_of(&self.key) {
             let worktree = match &shared.config.worktrees {
@@ -78,7 +79,7 @@ impl Outlet {
                 _ => None,
             };
             match shared.agent_of(&self.key).open_session(&id).await {
-                Ok(session) => return Ok(self.hold(session, worktree)),
+                Ok(session) => return Ok((self.hold(session, worktree), Vec::new())),
                 Err(error) if !self.still_kept(&id).await => {
                     self.failed(format!("session {id} is gone ({error:#}); a new one is made"));
                 }
@@ -89,14 +90,17 @@ impl Outlet {
             Some(mention) => self.said_before(mention).await,
             None => Vec::new(),
         };
-        let opened = self.create().await?;
+        Ok((self.create().await?, earlier))
+    }
+
+    /// 把对话开始之前说过的 `earlier` 写进它刚创建的 `session`。写到一半停下的会话以后不会补上其余的，
+    /// 所以调用方要等它写完。写不进时告诉运维人员。
+    pub(super) async fn record_earlier(&self, session: &Session, earlier: Vec<String>) {
         for content in earlier {
-            if let Err(error) = opened.session.append_custom_message(said(content, None)).await {
-                self.failed(format!("cannot record the thread: {error}"));
-                break;
+            if let Err(error) = session.append_custom_message(said(content, None)).await {
+                return self.failed(format!("cannot record the thread: {error}"));
             }
         }
-        Ok(opened)
     }
 
     /// 存储里是否还有对话的会话 `id`。无法判断的存储算作有，这样一时的失败永远不会开始新会话。

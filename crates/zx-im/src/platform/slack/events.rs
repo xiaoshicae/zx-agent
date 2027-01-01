@@ -63,8 +63,13 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
     let sender = speaker(event)?;
     let channel = event["channel"].as_str()?;
     let ts = event["ts"].as_str()?;
-    // 没有文本的消息对模型没有内容：不转交，与没有发送者的消息一样。
+    // 既没有文本也没有图片的消息（例如只发了一个 PDF）对模型没有内容：不转交，与没有发送者的消息一样。
+    // 只 @ 了机器人的有文本，那个 @ 就是。
     let raw = text_of(event)?;
+    let images = images(event);
+    if raw.trim().is_empty() && images.is_empty() {
+        return None;
+    }
     let bot = me.user.as_deref();
     let thread = event["thread_ts"].as_str().map(|ts| ThreadId(ts.into()));
     let addressee = match (chat_kind, event["type"].as_str()) {
@@ -86,7 +91,7 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
         sender: UserId(sender.into()),
         sender_kind,
         text: unescape(&without_mention(&raw, bot)),
-        images: images(event),
+        images,
     }))
 }
 

@@ -237,6 +237,7 @@ impl ImChannel for FakeChannel {
 
     async fn acknowledge(&self, message: &MessageRef) -> Result<(), ImError> {
         self.sent.send(Sent::Acknowledged(message.clone())).unwrap();
+        assert!(self.refused.as_ref() != Some(&message.id.0), "a bug in the platform");
         Ok(())
     }
 
@@ -501,6 +502,8 @@ struct Sessions {
     listed: AtomicUsize,
     fail: Option<String>,
     setup_gate: Option<Arc<Gate>>,
+    /// 写入一条不由机器人回答的消息之前等待的地方。
+    record_gate: Option<Arc<Gate>>,
     forgotten: Mutex<HashSet<String>>,
 }
 
@@ -597,6 +600,11 @@ impl TranscriptStore for Sessions {
     }
 
     async fn append(&self, id: &str, seq: u64, json: &str) -> anyhow::Result<()> {
+        if let Some(gate) = &self.record_gate
+            && json.contains(r#""type":"custom_message""#)
+        {
+            gate.pass().await;
+        }
         self.store.append(id, seq, json).await
     }
 
@@ -650,6 +658,7 @@ struct Setup {
     approval_timeout: Duration,
     fail_open: Option<String>,
     setup_gate: Option<Arc<Gate>>,
+    record_gate: Option<Arc<Gate>>,
     history_gate: Option<Arc<Gate>>,
     /// 会话存在哪里：没有给出时用新的存储，给出时用先前服务器留下的那个。
     store: Option<Arc<MemoryStore>>,
@@ -661,7 +670,7 @@ struct Setup {
     statuses: Option<Vec<(String, MessageRef)>>,
     broken: Option<Broken>,
     updates: Updates,
-    /// 通道拒绝发出的一段文本、一个文件的名字，或一张卡片的工具。
+    /// 通道拒绝发出的一段文本、一个文件的名字，或一张卡片的工具；是一条消息的 ID 时，确认它会 panic。
     refused: Option<String>,
     /// 通道收下发出的内容要多久。
     pace: Option<Duration>,
@@ -698,6 +707,7 @@ impl Default for Setup {
             approval_timeout: WAIT,
             fail_open: None,
             setup_gate: None,
+            record_gate: None,
             history_gate: None,
             store: None,
             backlog: Arc::default(),
@@ -764,6 +774,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         listed: AtomicUsize::new(0),
         fail: setup.fail_open,
         setup_gate: setup.setup_gate,
+        record_gate: setup.record_gate,
         forgotten: Mutex::default(),
     });
     let agent = sessions.agent(
@@ -803,8 +814,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     let (ran_to, ran) = mpsc::unbounded_channel();
     let mut config = setup.config;
     if let Some(statuses) = &statuses {
-        let store: Arc<dyn StatusStore> = statuses.clone();
-        config.statuses = Some(store);
+        config.statuses = Some(statuses.clone() as Arc<dyn StatusStore>);
     }
     let backlog = setup.backlog;
     config.backlog = backlog.clone();

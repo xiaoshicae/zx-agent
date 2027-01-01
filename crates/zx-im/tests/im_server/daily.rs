@@ -82,8 +82,9 @@ async fn a_usage_store_that_cannot_say_what_the_day_used_stops_the_start() {
     let mut setup = Setup::default();
     setup.config.usage_store = Some(Arc::new(UnreachableUsage));
     let h = start(setup);
-    let Err(ImError::Config(error)) = h.stop().await else {
-        panic!("the start fails as a configuration problem");
+    // 不是配置的问题：数据库回来之后重启就好。
+    let Err(ImError::Transport(error)) = h.stop().await else {
+        panic!("the start fails for a reason that may pass");
     };
     assert_eq!(error, "cannot read the day's usage: the database is gone");
 }

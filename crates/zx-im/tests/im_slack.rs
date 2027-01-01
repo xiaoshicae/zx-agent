@@ -657,6 +657,23 @@ async fn a_message_without_text_is_not_passed_on() {
     assert_eq!(running.next().await, direct_message("2.7", "hi"));
 }
 
+#[tokio::test]
+async fn a_message_that_only_shares_a_file_that_is_no_image_is_not_passed_on() {
+    let mut slack = FakeSlack::start().await;
+    let mut running = run_channel(channel(&slack));
+    let mut socket = slack.socket().await;
+    let shared = json!({
+        "subtype": "file_share",
+        "text": "",
+        "files": [{"mimetype": "application/pdf", "name": "report.pdf", "url_private": "https://files.slack.com/r.pdf"}],
+    });
+    socket.send(envelope("e1", "events_api", &direct("2.6", shared))).await;
+    socket
+        .send(envelope("e2", "events_api", &direct("2.7", json!({}))))
+        .await;
+    assert_eq!(running.next().await, direct_message("2.7", "hi"));
+}
+
 /// U1 在频道 C1 中发的消息，给出 `thread` 时位于该线程中。
 fn channel_message(ts: &str, thread: Option<&str>, text: &str) -> Value {
     let mut message =
@@ -809,6 +826,7 @@ async fn a_thread_is_read_without_the_bots_own_messages_or_edits() {
             {"type": "message", "user": "U1", "text": "root &amp; all", "ts": "8.0", "thread_ts": "8.0"},
             {"type": "message", "bot_id": "BBOT", "text": "an earlier answer", "ts": "8.1"},
             {"type": "message", "subtype": "channel_join", "user": "U3", "text": "joined", "ts": "8.2"},
+            {"type": "message", "subtype": "file_share", "user": "U2", "text": "", "ts": "8.25"},
             {"type": "message", "user": "U2", "text": "me too", "ts": "8.3"},
         ]}))],
     );

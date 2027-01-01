@@ -192,10 +192,10 @@ async fn a_message_whose_images_are_fetched_when_the_server_stops_waits_for_the_
         .await
         .unwrap();
     gate.reached().await;
-    h.cancel.cancel();
-    gate.release.cancel();
     let backlog = h.backlog.clone();
-    let (sent, _) = h.stop_and_take().await;
+    // 平台一直不给出图片：停机不等它。
+    let stopped = tokio::time::timeout(WAIT, h.stop_and_take()).await;
+    let (sent, _) = stopped.expect("the stop waited for the image");
     assert!(sent.is_empty(), "work started after the stop: {sent:?}");
     assert_eq!(pending(&backlog).await, ["m2"]);
 }

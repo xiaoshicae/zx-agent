@@ -116,7 +116,7 @@ fn said(answer: &Value, me: &Me) -> Vec<Said> {
         .iter()
         .filter(|message| me.hears(message))
         .filter_map(|message| {
-            let raw = text_of(message)?;
+            let raw = text_of(message).filter(|raw| !raw.trim().is_empty())?;
             // 机器人的消息无论 @ 了谁，都不算发给本机器人（[`Said::addressee`]）。
             let addressee = if message.get("bot_id").is_some() {
                 Addressee::Others

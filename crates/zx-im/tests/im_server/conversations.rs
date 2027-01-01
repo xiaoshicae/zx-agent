@@ -437,3 +437,34 @@ async fn a_first_session_is_made_only_once_its_thread_is_read() {
     h.answered(&thread("m1"), "hi").await;
     h.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_stop_while_the_earlier_talk_is_written_leaves_all_of_it_to_the_next_start() {
+    let gate = Gate::new();
+    let h = start(Setup {
+        history: vec![
+            earlier("t1", OTHER, "the deploy failed"),
+            earlier("t2", OTHER, "since noon"),
+        ],
+        record_gate: Some(gate.clone()),
+        ..answering(Vec::new())
+    });
+    h.say_as(ASKER, "m2", "m1", Addressee::Bot, "why?").await;
+    gate.reached().await;
+    h.cancel.cancel();
+    // 停机先到，写入才放行。
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    gate.release.cancel();
+    let (sessions, backlog) = (h.sessions.clone(), h.backlog.clone());
+    h.stop().await.unwrap();
+
+    let id = sessions.of(&key("m1")).await.unwrap().remove(0);
+    let written = sessions.store.read(&id).await.unwrap().records.join("\n");
+    assert!(
+        written.contains("the deploy failed") && written.contains("since noon"),
+        "{written}"
+    );
+    assert_eq!(pending(&backlog).await, ["m2"]);
+}

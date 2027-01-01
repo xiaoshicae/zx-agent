@@ -3,11 +3,14 @@
 //! 聊天自己的设置保持启动时读到的样子：新名单里不再有的聊天只是不再用到它的设置，
 //! 在为主的副本和接手的副本里都是如此。重读不会让一个聊天按与文件所给不同的设置开始服务：
 //! 文件新加服务的聊天，若其 `[[chats]]` 条目与生效中的不同，在重启前不进名单。
-//! 文件改了已服务聊天的设置时，该聊天继续按生效中的设置服务。日志会指明这两种情况（[`plan`]）。
+//! 文件改了已服务聊天的设置时，该聊天继续按生效中的设置服务。文件新加的平台也要重启才连接，
+//! 在那之前它的聊天不进名单。日志会指明这些情况（[`plan`]）。
 
+use std::collections::HashSet;
+use std::io;
 use std::path::PathBuf;
 
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::Signal;
 
 use super::config_file::{OwnChat, ServerSections, read_file};
 use super::log;
@@ -16,6 +19,11 @@ use crate::{Access, ChatId, On, UserId};
 /// 重读 im.toml 所依据的东西。
 pub(super) struct Reload {
     pub(super) im_toml: PathBuf,
+    /// 收到的 SIGHUP，从读 im.toml 之前就开始监听：启动期间的信号不结束进程，留到开始服务时重读。
+    /// 无法监听时是其原因。
+    pub(super) hangups: io::Result<Signal>,
+    /// 启动时连接的平台，重启前不变。
+    pub(super) platforms: HashSet<String>,
     /// 启动时 `[[chats]]` 给各聊天的自己的设置，重启前一直生效：重读的文件与它比较（[`plan`]）。
     pub(super) own_chats: Vec<OwnChat>,
     /// 服务端的名单，由重读到的替换。
@@ -23,13 +31,11 @@ pub(super) struct Reload {
 }
 
 impl Reload {
-    /// 每次收到 SIGHUP 都重读。调用时就开始监听信号，不等返回的 future 第一次被轮询，
-    /// 这样此后的 SIGHUP 会触发重读，而不是结束进程。无法监听时记录下来，不做任何重读。
-    pub(super) fn on_hangup(self) -> impl Future<Output = ()> + Send {
-        let hangups = signal(SignalKind::hangup());
-        async move {
-            let mut hangups = match hangups {
-                Ok(hangups) => hangups,
+    /// 每次收到 SIGHUP 都重读，包括开始监听之后、调用之前收到的。无法监听时记录下来，不做任何重读。
+    pub(super) async fn on_hangup(mut self) {
+        loop {
+            let received = match &mut self.hangups {
+                Ok(hangups) => hangups.recv().await,
                 Err(error) => {
                     return log::failed(&format!(
                         "cannot listen for SIGHUP; {} is read again only by a restart: {error}",
@@ -37,10 +43,11 @@ impl Reload {
                     ));
                 }
             };
-            while hangups.recv().await.is_some() {
-                // 对文件的一次小而有界的读取，与信号一样少见。
-                self.read_again();
+            if received.is_none() {
+                return;
             }
+            // 对文件的一次小而有界的读取，与信号一样少见。
+            self.read_again();
         }
     }
 
@@ -56,12 +63,16 @@ impl Reload {
                 ));
             }
         };
-        let was_served = |chat: &On<ChatId>| self.access.serves(chat);
+        let running = Running {
+            platforms: &self.platforms,
+            own_chats: &self.own_chats,
+            was_served: |chat: &On<ChatId>| self.access.serves(chat),
+        };
         let Plan {
             served_chats,
             approvers,
             deferred,
-        } = plan(was_served, &self.own_chats, sections);
+        } = plan(&running, sections);
         log::reloaded(served_chats.len(), approvers.len());
         self.access.replace(served_chats, approvers);
         for (chat, change) in &deferred {
@@ -73,6 +84,8 @@ impl Reload {
 /// 新加的聊天留到重启的内容：它不进名单。
 const SERVICE_WAITS: &str =
     "serving the chat waits for a restart: its settings in [[chats]] are not the ones in effect";
+/// 聊天所在的平台留到重启才连接，它因此不进名单。
+const PLATFORM_WAITS: &str = "serving the chat waits for a restart: its platform is not connected until then";
 /// 已服务的聊天留到重启的内容：重启前按生效中的设置服务。
 const SETTINGS_WAIT: &str =
     "its settings in [[chats]] change at a restart: the chat is served with the ones in effect until then";
@@ -81,19 +94,28 @@ const SETTINGS_WAIT: &str =
 struct Plan {
     served_chats: Vec<On<ChatId>>,
     approvers: Vec<On<UserId>>,
-    /// 文件给的自己的设置与生效中的不同的聊天，各带留到重启的内容
-    /// （[`SERVICE_WAITS`] 或 [`SETTINGS_WAIT`]）。
+    /// 平台没有连接，或文件给的自己的设置与生效中的不同的聊天，各带留到重启的内容
+    /// （[`PLATFORM_WAITS`]、[`SERVICE_WAITS`] 或 [`SETTINGS_WAIT`]）。
     deferred: Vec<(On<ChatId>, &'static str)>,
 }
 
-/// 在按 `was_served` 回答、各聊天自己的设置为 `in_effect`（即启动时的设置）的服务端里，重读 `file`
-/// 会做什么。
+/// 运行中的服务端，就重读而言。
+struct Running<'a, S> {
+    platforms: &'a HashSet<String>,
+    /// 各聊天自己的设置，即启动时的设置。
+    own_chats: &'a [OwnChat],
+    /// 一个聊天此前是否在名单里。
+    was_served: S,
+}
+
+/// 在 `running` 里重读 `file` 会做什么。
 ///
+/// 平台要重启才连接，所以文件新加的平台上的聊天不放进名单：放进去也收不到它的消息，却会被记成已生效。
 /// 不管文件给出什么，服务端都按生效中的设置服务一个聊天。所以文件以不同的自己的设置服务的聊天，
 /// 若此前未服务，就不放进名单，等重启后服务；若此前已服务，就继续按生效中的设置服务；
 /// 计划会指明这两种情况。文件给该聊天的 `[[chats]]` 条目与启动时读到的相同，
 /// 或像启动时一样没有给出时，设置就算相同（[`OwnChat`]）。
-fn plan(was_served: impl Fn(&On<ChatId>) -> bool, in_effect: &[OwnChat], file: ServerSections) -> Plan {
+fn plan(running: &Running<'_, impl Fn(&On<ChatId>) -> bool>, file: ServerSections) -> Plan {
     let ServerSections {
         served_chats: listed,
         approvers,
@@ -110,9 +132,11 @@ fn plan(was_served: impl Fn(&On<ChatId>) -> bool, in_effect: &[OwnChat], file: S
         deferred: Vec::new(),
     };
     for chat in listed {
-        if own(&chats, &chat) == own(in_effect, &chat) {
+        if !running.platforms.contains(&chat.platform) {
+            plan.deferred.push((chat, PLATFORM_WAITS));
+        } else if own(&chats, &chat) == own(running.own_chats, &chat) {
             plan.served_chats.push(chat);
-        } else if was_served(&chat) {
+        } else if (running.was_served)(&chat) {
             // 既要指明也要服务：两个名单各一份。
             plan.deferred.push((chat.clone(), SETTINGS_WAIT));
             plan.served_chats.push(chat);
@@ -148,8 +172,12 @@ mod tests {
 
     /// 在 slack 上服务 `served`、以 `start` 启动的服务端里，重读 `file` 会做什么。
     fn planned(served: &[&str], start: &ServerSections, file: ServerSections) -> Plan {
-        let was_served = |chat: &On<ChatId>| chat.platform == "slack" && served.contains(&chat.id.0.as_str());
-        plan(was_served, &start.chats, file)
+        let running = Running {
+            platforms: &HashSet::from(["slack".to_string()]),
+            own_chats: &start.chats,
+            was_served: |chat: &On<ChatId>| chat.platform == "slack" && served.contains(&chat.id.0.as_str()),
+        };
+        plan(&running, file)
     }
 
     fn slack(chat: &str) -> On<ChatId> {
@@ -175,6 +203,17 @@ mod tests {
         let plan = planned(&["C1"], &start, file(&["C1", "C2"], ""));
         assert_eq!(plan.served_chats, [slack("C1"), slack("C2")]);
         assert_eq!(plan.deferred, []);
+    }
+
+    #[test]
+    fn a_new_chat_on_a_platform_that_is_not_connected_is_held_back_and_named() {
+        let start = file(&["C1"], "");
+        let text = "[slack]\n[teams]\n[access]\nchats = [\"slack:C1\", \"teams:T1\"]\n[sessions]\ndir = \"d\"\n";
+        let added = ConfigFile::parse(text).unwrap().server_sections().unwrap();
+        let plan = planned(&["C1"], &start, added);
+        assert_eq!(plan.served_chats, [slack("C1")]);
+        let teams = On::new("teams", ChatId("T1".into()));
+        assert_eq!(plan.deferred, [(teams, PLATFORM_WAITS)]);
     }
 
     #[test]
