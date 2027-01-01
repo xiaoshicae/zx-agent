@@ -1,5 +1,5 @@
-//! 程序在磁盘上的各存储共用的部分，用于运行的状态（`StatusFiles`）与 backlog（`BacklogFiles`）：
-//! 每个文件一条记录，按记录的对象命名，写法保证崩溃不会留下写了一半的记录，读写都在运行时之外进行。
+//! 程序在磁盘上的记录（backlog，`BacklogFiles`）：每个文件一条，按记录的对象命名，
+//! 写法保证崩溃不会留下写了一半的记录，读写都在运行时之外进行。
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -77,15 +77,6 @@ pub(crate) fn write_record(path: &Path, record: &impl Serialize) -> Result<(), S
         ));
     }
     Ok(())
-}
-
-/// 删除 `path` 中的记录；不存在的记录视为已删除。
-pub(crate) fn remove_record(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("cannot remove {}: {error}", path.display())),
-    }
 }
 
 /// `path` 中的记录，是 `what` 的记录（用于报错）。

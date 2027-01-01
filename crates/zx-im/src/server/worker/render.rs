@@ -63,6 +63,14 @@ pub(super) fn ending_of(ended: Result<Finished, String>, replies: &Replies) -> E
     }
 }
 
+/// 以回答 `answer` 完成的运行结束时的内容。
+pub(super) fn answered(answer: &str, replies: &Replies) -> Ending {
+    match answer.trim() {
+        "" => Ending::Notice(replies.no_answer.clone()),
+        answer => Ending::Answer(answer.to_string()),
+    }
+}
+
 /// 一次运行结束时的内容。
 fn render(report: &RunReport, replies: &Replies) -> Ending {
     let answer = report.final_text.trim();
@@ -74,8 +82,7 @@ fn render(report: &RunReport, replies: &Replies) -> Ending {
         }
     };
     match report.outcome {
-        RunOutcome::Completed if answer.is_empty() => Ending::Notice(replies.no_answer.clone()),
-        RunOutcome::Completed => Ending::Answer(answer.to_string()),
+        RunOutcome::Completed => answered(answer, replies),
         RunOutcome::Truncated => noted(&replies.truncated),
         RunOutcome::BudgetExhausted { budget, truncated } => {
             let reached = match budget {

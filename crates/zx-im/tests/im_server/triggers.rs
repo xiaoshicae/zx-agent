@@ -208,16 +208,6 @@ async fn a_trigger_asked_for_again_opens_no_second_thread() {
     assert!(sent.is_empty(), "{sent:?}");
 }
 
-/// 进程此刻崩溃时 `backlog` 留给下次启动的内容。
-async fn as_a_crash_leaves(backlog: &MemoryBacklog) -> Arc<MemoryBacklog> {
-    let left = MemoryBacklog::default();
-    for kept in backlog.pending().await.unwrap() {
-        let (key, record) = kept.unwrap();
-        left.keep(&key, &record).await.unwrap();
-    }
-    Arc::new(left)
-}
-
 #[tokio::test]
 async fn a_trigger_an_earlier_process_had_not_begun_is_begun_at_the_next_start() {
     let gate = Gate::new();
@@ -228,12 +218,8 @@ async fn a_trigger_an_earlier_process_had_not_begun_is_begun_at_the_next_start()
     // 平台还没应答标题，进程就没了：不知道它发没发出去。
     h.triggers.start(hourly()).await.unwrap();
     gate.reached().await;
-    let backlog = as_a_crash_leaves(&h.backlog).await;
 
-    let mut h = start(Setup {
-        backlog,
-        ..answering(vec![FauxStep::text("all is well")])
-    });
+    let mut h = start(h.killed(vec![FauxStep::text("all is well")]).await);
 
     let root = h.posted(&the_chat(), "Hourly check").await;
     h.answered(&thread(&root.id.0), "all is well").await;
@@ -244,28 +230,23 @@ async fn a_trigger_an_earlier_process_had_not_begun_is_begun_at_the_next_start()
 
 #[tokio::test]
 async fn a_trigger_whose_thread_is_open_goes_on_in_it_at_the_next_start() {
+    let gate = Gate::new();
     let mut h = start(Setup {
-        config: ServerConfig {
-            max_running: NonZeroUsize::MIN,
-            ..Setup::default().config
-        },
-        ..answering(vec![FauxStep::Hang])
+        prompt_gate: Some(gate.clone()),
+        ..answering(vec![FauxStep::text("never asked")])
     });
-    h.say_directly("d1", "hold the slot").await;
-    h.posted(&direct(), h.replies.working.clone()).await;
-    // 线程已经开出，提示词还在等运行名额，没有写进会话。
+    // 线程已经开出，提示词还没写进会话。
     h.triggers.start(hourly()).await.unwrap();
     let root = h.posted(&the_chat(), "Hourly check").await;
-    h.posted(&thread(&root.id.0), h.replies.queued.clone()).await;
-    let backlog = as_a_crash_leaves(&h.backlog).await;
-    assert_eq!(pending(&backlog).await, ["trigger:schedule:hourly:9am"]);
+    let status = h.posted(&thread(&root.id.0), h.replies.working.clone()).await;
+    gate.reached().await;
+    let left = h.killed(vec![FauxStep::text("all is well")]).await;
+    assert_eq!(pending(&left.backlog).await, ["trigger:schedule:hourly:9am", WORK]);
 
-    let mut h = start(Setup {
-        backlog,
-        ..answering(vec![FauxStep::text("all is well")])
-    });
+    let mut h = start(left);
 
     // 不再开一个线程，提示词在原来的线程里提出。
+    h.updated(&status, h.replies.answer_below.clone()).await;
     h.answered(&thread(&root.id.0), "all is well").await;
     assert_eq!(h.requests()[0], ["user:schedule:hourly: look around"]);
     let backlog = h.backlog.clone();

@@ -932,10 +932,10 @@ async fn configured_replies_and_card_labels_replace_the_english_defaults() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_status_left_by_a_killed_server_is_replaced_when_it_starts_again() {
+async fn a_run_of_a_killed_server_goes_on_when_it_starts_again() {
     let dir = tempfile::tempdir().unwrap();
-    // 模型一直不回答，所以服务器被杀时运行仍在进行。
-    let model = MockServer::start(vec![Reply::Stall(Vec::new())]).await;
+    // 模型先一直不回答，所以服务器被杀时运行仍在进行。
+    let model = MockServer::start(vec![Reply::Stall(Vec::new()), Reply::text("late answer")]).await;
     let mut slack = FakeSlack::start().await;
     let config = write_im_config(
         dir.path(),
@@ -949,39 +949,36 @@ async fn a_status_left_by_a_killed_server_is_replaced_when_it_starts_again() {
     let mut socket = slack.socket().await;
     socket.send(mention("e1", "1700000001.000100", "wait")).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
-    // 状态消息在运行请求模型之前就已保存。
     model.wait_for_requests(1).await;
-    let status = "1700000000.000001";
-    assert_eq!(slack.calls("chat.postMessage").len(), 1);
     first.kill().await.unwrap();
-    let running = dir.path().join("sessions/.running");
-    let left: Vec<_> = std::fs::read_dir(&running)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(left, ["slack.C1.1700000000%2E000001.json"]);
 
     let second = im(dir.path(), &config, &model.base_url)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let updates = slack.wait_for("chat.update", 1).await;
-    assert_eq!(
-        (
-            &updates[0].body["channel"],
-            &updates[0].body["ts"],
-            &updates[0].body["text"]
-        ),
-        (
-            &json!("C1"),
-            &json!(status),
-            &json!("The service restarted: this task did not finish; please send it again.")
-        )
-    );
+    let updates = slack.wait_for("chat.update", 2).await;
+    let status = "1700000000.000001";
+    for (update, text) in updates.iter().zip(["Working…", "late answer"]) {
+        let body = &update.body;
+        assert_eq!(
+            (&body["channel"], &body["ts"], &body["text"]),
+            (&json!("C1"), &json!(status), &json!(text))
+        );
+    }
+    // 只有状态这一条消息，提问也只问了一次。
+    assert_eq!(slack.calls("chat.postMessage").len(), 1);
+    let asked = model.requests()[1].body["messages"].to_string();
+    assert_eq!(asked.matches("wait").count(), 1, "{asked}");
     zx_testing::signal(&second, "-TERM").await;
     let output = program::ended_output(second).await;
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let log = String::from_utf8(output.stdout).unwrap();
+    let mut lines = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let resumed = lines.find(|line| line["type"] == "resumed").unwrap();
+    assert_eq!((&resumed["chat"], &resumed["times"]), (&json!("C1"), &json!(1)));
+    let pending = dir.path().join("sessions/.backlog/pending");
+    assert_eq!(std::fs::read_dir(pending).unwrap().count(), 0);
 }
 
 #[cfg(unix)]
@@ -1219,8 +1216,12 @@ async fn next_said(said: &mut tokio::io::Lines<BufReader<tokio::process::ChildSt
 
 #[cfg(all(unix, feature = "postgres"))]
 #[tokio::test]
-async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goes_on_in_its_sessions() {
-    let replies = vec![Reply::text("first answer"), Reply::text("second answer")];
+async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goes_on_with_its_work() {
+    let replies = vec![
+        Reply::text("first answer"),
+        Reply::Stall(Vec::new()),
+        Reply::text("second answer"),
+    ];
     let Some(mut deployment) = Deployment::new(replies).await else {
         return;
     };
@@ -1238,21 +1239,23 @@ async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goe
     assert_eq!(deployment.slack.calls("apps.connections.open").len(), 1);
     // 重载名单的信号无论发给哪个 Pod，等待的那个也会收到，且不会因此结束。
     zx_testing::signal(&standby, "-HUP").await;
-    leader.kill().await.unwrap();
-
-    // 它在下一个任期接手，在对话原来的会话里继续。
-    assert_eq!(next_said(&mut said, "[im] leading").await, "[im] leading, term 2");
-    let mut socket = deployment.slack.socket().await;
     let mut reply = mention("e2", "1700000002.000100", "and again");
     reply["payload"]["event"]["thread_ts"] = json!("1700000001.000100");
     socket.send(reply).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e2"}));
+    // 模型一直不回答，所以主被杀时运行仍在进行。
     deployment.model.wait_for_requests(2).await;
-    let request = deployment.model.requests()[1].body["messages"].to_string();
-    assert!(
-        request.contains("hello") && request.contains("first answer"),
-        "{request}"
-    );
+    leader.kill().await.unwrap();
+
+    // 它在下一个任期接手，在对话原来的会话里把这次运行做完。
+    assert_eq!(next_said(&mut said, "[im] leading").await, "[im] leading, term 2");
+    let updates = deployment.slack.wait_for("chat.update", 3).await;
+    let texts: Vec<&Value> = updates.iter().map(|call| &call.body["text"]).collect();
+    assert_eq!(texts, ["first answer", "Working…", "second answer"]);
+    let request = deployment.model.requests()[2].body["messages"].to_string();
+    for said in ["hello", "first answer", "and again"] {
+        assert!(request.contains(said), "{said}: {request}");
+    }
     zx_testing::signal(&standby, "-TERM").await;
     let ended = program::ended(&mut standby).await;
     assert_eq!(ended.code(), Some(0));

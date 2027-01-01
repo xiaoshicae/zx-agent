@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::json;
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{AssistantMessage, Message, ProviderErrorKind, StopReason};
+use zx_ai::{AssistantMessage, ContentBlock, Message, ProviderErrorKind, StopReason};
 use zx_core::events::RunOutcome;
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, QueueMode};
@@ -174,6 +174,35 @@ async fn a_finished_answer_leaves_nothing_to_continue_unless_input_is_queued() {
         summarize(&provider.requests()[1].messages),
         ["user:question", "assistant:done", "user:and also this"]
     );
+}
+
+#[tokio::test]
+async fn a_finished_answer_is_told_from_a_run_that_stopped_on_the_way() {
+    let user = || Message::user("question");
+    let ended = |stop: StopReason| {
+        let text = ContentBlock::Text { text: "done".into() };
+        let answer = AssistantMessage::new("faux", "test-model", stop, vec![text]);
+        vec![user(), Message::Assistant(answer)]
+    };
+    let cases = [
+        ("an empty conversation", Vec::new(), None),
+        ("an unanswered question", vec![user()], None),
+        ("a call without its result", vec![user(), call_answer()], None),
+        ("a failed answer", ended(StopReason::Error), None),
+        ("a cancelled answer", ended(StopReason::Aborted), None),
+        ("an answer", ended(StopReason::Stop), Some("done")),
+        ("an answer cut off", ended(StopReason::Length), Some("done")),
+    ];
+    for (name, messages, expected) in cases {
+        let mut seed = Seed::in_memory(header()).await;
+        for message in messages {
+            seed.append_message(message).await.unwrap();
+        }
+        let provider = Arc::new(FauxProvider::new([]));
+        let runner = runner(&provider, seed.into()).await;
+
+        assert_eq!(runner.finished_answer().unwrap().as_deref(), expected, "{name}");
+    }
 }
 
 /// 拒绝输入 "refused"，其余一律放行。

@@ -387,7 +387,45 @@ async fn stopping_leaves_what_a_peer_wrote_during_the_run_in_the_backlog() {
     h.reviewer_says("m2", "which branch?").await;
     h.acknowledged(&thread("m1"), "m2").await;
     h.stop().await.unwrap();
-    assert_eq!(pending(&backlog).await, ["m2"]);
+    assert_eq!(pending(&backlog).await, [WORK, "m2"]);
+}
+
+#[tokio::test]
+async fn an_answer_that_may_not_have_reached_a_peer_is_sent_to_it_again() {
+    let mut first = start(Setup {
+        updates: Updates::Hang,
+        ..with_reviewer(vec![FauxStep::text("main")])
+    });
+    first.reviewer_says("m1", "which branch?").await;
+    first.answers_reviewer("main").await;
+
+    let mut h = start(Setup {
+        config: with_reviewer(Vec::new()).config,
+        ..first.killed(Vec::new()).await
+    });
+
+    h.mentioned_reviewer("main").await;
+    assert!(h.requests().is_empty());
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_s_question_is_still_answered_to_it_after_a_restart() {
+    let mut h = start(with_reviewer(vec![FauxStep::Hang]));
+    h.reviewer_says("m1", "which branch?").await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
+    h.requested(1).await;
+    let left = h.stopped(vec![FauxStep::text("main")]).await;
+
+    let mut h = start(Setup {
+        config: with_reviewer(Vec::new()).config,
+        ..left
+    });
+
+    h.updated(&status, h.replies.working.clone()).await;
+    h.mentioned_reviewer("main").await;
+    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -495,21 +533,6 @@ fn a_server_is_not_made_with_a_peer_given_twice() {
         refused_config(config),
         "more than one peer on fake has the user \"U-reviewer\""
     );
-}
-
-/// 记下用量之前在关口处等待的用量存储。
-struct SlowUsage(Arc<Gate>);
-
-#[async_trait]
-impl UsageStore for SlowUsage {
-    async fn day(&self, _day: u64) -> Result<Vec<ChatUsage>, String> {
-        Ok(Vec::new())
-    }
-
-    async fn add(&self, _day: u64, _used: &ChatUsage) -> Result<(), String> {
-        self.0.pass().await;
-        Ok(())
-    }
 }
 
 #[tokio::test]

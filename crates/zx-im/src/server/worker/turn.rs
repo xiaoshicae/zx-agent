@@ -5,15 +5,15 @@ use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
 use super::outlet::Outlet;
-use crate::SenderKind;
-use crate::server::peers::{Asker, Exchange};
+use crate::server::peers::Exchange;
 use crate::server::talk::{Asked, said};
+use crate::{SenderKind, UserId};
 
 /// 一次运行回答的内容。
 pub(super) struct Turn {
     pub(super) prompt: PendingInput,
     /// 提示词是同伴的提问时，提问的同伴。
-    pub(super) asker: Option<Asker>,
+    pub(super) asker: Option<UserId>,
 }
 
 impl Turn {
@@ -38,7 +38,7 @@ impl Turn {
         }
         let first = asked.remove(0);
         Some(Self {
-            asker: first.peer.and_then(|user| exchange.asker(user)),
+            asker: first.peer.filter(|user| exchange.asks(user)),
             prompt: first.input,
         })
     }

@@ -388,7 +388,7 @@ longAnswerChars = 8000       # 比这更长的回答作为 Markdown 文件 answe
 # dailyCost = 5.0            # 整个服务每天的花费，按 [[models]] 的单价，默认不限
 
 [sessions]
-dir = "/data/sessions"       # 会话文件在 <dir>/--<工作目录>--/ 下；<dir>/.running 与 <dir>/.backlog 是服务自己的记录
+dir = "/data/sessions"       # 会话文件在 <dir>/--<工作目录>--/ 下；<dir>/.backlog 是服务自己的记录
 # postgresUrl = "${ZX_IM_POSTGRES_URL}"   # 改存 Postgres：连接串，与 dir 二选一
 
 # 可选：每个对话在自己的 git worktree 里工作，同时改一个仓库时互不影响
@@ -434,4 +434,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.71 · 2027年1月
+CONFIGURATION.md · v0.72 · 2027年1月

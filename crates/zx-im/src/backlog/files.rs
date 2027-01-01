@@ -24,7 +24,7 @@ const MARK: &str = "handled";
 const FILES: &str = "backlog files";
 
 /// 存在目录里的 [`Backlog`]：`pending/` 里每个待处理的事件一个 JSON 文件，
-/// 与状态文件一样先以临时名写入再改名；`handled/` 里每个在最近 24 小时内处理过的事件一个空文件。
+/// 先以临时名写入再改名；`handled/` 里每个在最近 24 小时内处理过的事件一个空文件。
 /// 两者都命名为 `<platform>.<chat>.<event>`，每部分都经过编码，使任何 ID 都不能指向别的文件。在
 /// Unix 上只有所有者能读，与会话文件一样。
 ///

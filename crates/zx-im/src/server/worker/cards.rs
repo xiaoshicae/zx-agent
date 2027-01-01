@@ -52,7 +52,8 @@ impl Running {
     pub(super) async fn post_card(&mut self, out: &Outlet, id: ApprovalId, shown: ApprovalCard) {
         match out.post_card(&id, &shown).await {
             Ok(posted) => {
-                self.status.cover();
+                self.ongoing.status.cover();
+                self.ongoing.amend(&out.shared).await;
                 self.cards.push(Card {
                     id,
                     shown,

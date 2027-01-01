@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use tokio::task::{Id, JoinError, JoinSet};
 
 use super::admission::{InputBudget, Limit};
+use super::ongoing::{MAX_RESUMES, Ongoing};
 use super::received::{Left, Receipt, Receipts};
 use super::trigger::{Trigger, TriggerRecord};
 use super::worker::{self, Command, Incoming, Outlet, Retire, WorkerInput};
@@ -105,8 +106,8 @@ pub(super) struct Router {
     tasks: JoinSet<()>,
     /// `tasks` 中每个任务所属的对话，供任务失败时报告。
     conversations: HashMap<Id, SessionKey>,
-    /// 对服务端不服务的聊天的回复。
-    refusals: JoinSet<()>,
+    /// 不经对话的 worker 发出的回复：不服务的聊天、碰到的上限，以及放弃的工作。
+    replies: JoinSet<()>,
     /// 制作每条消息在处理完之前携带的回执。
     receipts: Receipts,
     /// 宿主请求的触发。
@@ -141,7 +142,7 @@ impl Router {
             workers: HashMap::new(),
             tasks: JoinSet::new(),
             conversations: HashMap::new(),
-            refusals: JoinSet::new(),
+            replies: JoinSet::new(),
             receipts,
             triggered,
             openings: JoinSet::new(),
@@ -171,7 +172,7 @@ impl Router {
                     return Err(failed.unwrap_or_else(panicked));
                 }
                 Some(ended) = self.tasks.join_next_with_id() => self.note_ended("conversation", ended),
-                Some(ended) = self.refusals.join_next_with_id() => self.note_ended("reply", ended),
+                Some(ended) = self.replies.join_next_with_id() => self.note_ended("reply", ended),
             }
         }
     }
@@ -191,16 +192,51 @@ impl Router {
         }
     }
 
-    /// 处理早先的进程留在 backlog 中的 `left`，从它停下的地方接着做：线程已经开出的触发不再开一个。
-    pub(super) fn resume(&mut self, left: Left) {
-        let TriggerRecord { trigger, root } = match left {
-            Left::Message { platform, message } => return self.route(platform, Inbound::Message(message)),
-            Left::Trigger(record) => record,
+    /// 处理早先的进程留在 backlog 中的 `left`，各从停下的地方接着做。没做完的工作在前：
+    /// 其余的像现在才到达一样，插进它或排在它后面。
+    pub(super) fn resume(&mut self, left: Vec<Left>) {
+        let (unfinished, events): (Vec<Left>, Vec<Left>) =
+            left.into_iter().partition(|left| matches!(left, Left::Unfinished(_)));
+        // worker 曾经 panic 的对话有两项：接着做后开始的那项。
+        for left in unfinished.into_iter().rev().chain(events) {
+            match left {
+                Left::Unfinished(ongoing) => self.go_on(ongoing),
+                Left::Message { platform, message } => self.route(platform, Inbound::Message(message)),
+                Left::Trigger(TriggerRecord { trigger, root }) => {
+                    let receipt = self.receipts.receipt(trigger.key());
+                    match root {
+                        // 线程已经开好，不再开一个。
+                        Some(root) => self.ask(Opening { trigger, root, receipt }),
+                        None => self.open(trigger, receipt),
+                    }
+                }
+            }
+        }
+    }
+
+    /// 把没做完的工作 `ongoing` 交给它的对话接着做；不能再接着做的，报告给运维人员，
+    /// 并在不拖住 router 的情况下在对话中说明。没有通道服务它的平台时留在 backlog 里。
+    fn go_on(&mut self, ongoing: Ongoing) {
+        let key = ongoing.conversation.clone();
+        let Some(channel) = self.channels.get(&key.platform).map(Arc::clone) else {
+            let error = "unfinished work stays in the backlog: no channel serves its platform";
+            return self.shared.failed(Some(&key), error.into());
         };
-        let receipt = self.receipts.receipt(trigger.key());
-        match root {
-            Some(root) => self.ask(Opening { trigger, root, receipt }),
-            None => self.open(trigger, receipt),
+        let refused = if self.workers.contains_key(&key) {
+            Err("the conversation went on without it")
+        } else if ongoing.resumed >= MAX_RESUMES {
+            Err("the service ended every time it was resumed")
+        } else if !self.shared.config.access.serves(&key.chat()) {
+            Err("its chat is no longer served")
+        } else {
+            let input = WorkerInput::Unfinished(Box::new(ongoing.clone()));
+            self.deliver(&key, input).map_err(Limit::refusal)
+        };
+        if let Err(reason) = refused {
+            self.shared
+                .failed(Some(&key), format!("unfinished work was given up: {reason}"));
+            let out = Outlet::new(key, channel, Arc::clone(&self.shared));
+            self.replies.spawn(async move { out.give_up(ongoing).await });
         }
     }
 
@@ -421,12 +457,12 @@ impl Router {
     /// 在不拖住 router 的情况下，在对话 `key` 中发出 `text`。
     fn reply(&mut self, key: &SessionKey, text: String) {
         // 拒绝回复也有上限，这样繁忙的平台不会让任务越积越多。
-        if self.refusals.len() >= self.shared.config.max_conversations.get() {
+        if self.replies.len() >= self.shared.config.max_conversations.get() {
             return;
         }
         let (shared, channel) = (Arc::clone(&self.shared), Arc::clone(&self.channels[&key.platform]));
         let to = key.at.clone();
-        self.refusals.spawn(async move {
+        self.replies.spawn(async move {
             let act = format!("answer in {}", to.chat);
             shared.bounded(None, &act, channel.send(&to, &text)).await;
         });
@@ -460,7 +496,7 @@ impl Router {
         while let Some(ended) = self.tasks.join_next_with_id().await {
             self.note_ended("conversation", ended);
         }
-        while let Some(ended) = self.refusals.join_next_with_id().await {
+        while let Some(ended) = self.replies.join_next_with_id().await {
             self.note_ended("reply", ended);
         }
     }

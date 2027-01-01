@@ -1,5 +1,5 @@
 //! 所有对话共用的部分：设置、谁可以使用服务端、各 agent 及它们保持打开的会话、聊天自己的设置、
-//! 运行名额、当天用量、状态、用户的名字，以及出站超时及其报告。
+//! 运行名额、当天用量、用户的名字，以及出站超时及其报告。
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -16,9 +16,9 @@ use zx_core::transcript::TranscriptQuery;
 use zx_util::sync::lock;
 
 use super::usage::{ChatUsage, DayUsage, today};
-use super::{ChatConfig, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore};
+use super::{ChatConfig, ServerConfig, ServerEvent, ServerSink, SessionKey};
 use crate::platform::RATE_LIMIT_BUDGET;
-use crate::{ChatId, ImChannel, ImError, MessageRef, On, UserId};
+use crate::{ChatId, ImChannel, ImError, On, UserId};
 
 /// 服务端等待的每次调用的时限（[`timed`]）：足够容纳平台的限频排队，
 /// 又短到停止响应的平台不会把一个对话拖住好几分钟。
@@ -230,32 +230,10 @@ impl Shared {
         let report = |record: Result<T, String>| record.map_err(|error| self.failed(None, error)).ok();
         records.into_iter().filter_map(report).collect()
     }
-
-    pub(super) fn statuses(&self) -> Option<&dyn StatusStore> {
-        self.config.statuses.as_deref()
-    }
-
-    /// 保存刚开始的运行的状态。失败会报告；运行继续。
-    pub(super) async fn keep_status(&self, key: &SessionKey, status: &MessageRef) {
-        if let Some(statuses) = self.statuses() {
-            let act = format!("keep status {}", status.id);
-            self.bounded(Some(key), &act, statuses.insert(&key.platform, status))
-                .await;
-        }
-    }
-
-    /// 忘掉即将被替换的状态。失败会报告。
-    pub(super) async fn forget_status(&self, key: &SessionKey, status: &MessageRef) {
-        if let Some(statuses) = self.statuses() {
-            let act = format!("forget status {}", status.id);
-            self.bounded(Some(key), &act, statuses.remove(&key.platform, status))
-                .await;
-        }
-    }
 }
 
 /// 在出站超时内执行 `operation`，每个服务端都有这个超时：用于对通道除 `run` 以外的每次调用、
-/// 对状态存储、对用量存储，以及对 backlog 除 `keep` 以外的每次调用。错误说明什么没做成：
+/// 对用量存储，以及对 backlog 除了存入消息与触发以外的每次调用。错误说明什么没做成：
 /// `cannot <act>: <error>`，或 `cannot <act>: took longer than <timeout>`。
 pub(crate) async fn timed<T, E: Display>(
     act: &str,

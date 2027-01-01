@@ -174,7 +174,6 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         async move |telemetry: Option<&Telemetry>| -> Result<u8> {
             let Stores {
                 place,
-                statuses,
                 backlog,
                 usage_store,
                 shown: stores_shown,
@@ -196,7 +195,6 @@ async fn run(args: Args, program: Program) -> Result<u8> {
             let config = ServerConfig {
                 cwd: agent.new_session_cwd(None)?,
                 worktrees,
-                statuses: Some(statuses),
                 backlog,
                 usage_store,
                 chats: built_chats,

@@ -1,11 +1,11 @@
-//! 使用内存通道与脚本化模型的 IM 服务器。本文件是测试框架：一个假通道、服务器保存的状态消息与会话，
+//! 使用内存通道与脚本化模型的 IM 服务器。本文件是测试框架：一个假通道、服务器保存的会话，
 //! 以及一个可以对话的已启动服务器。测试在它的各个模块里，每个模块一个主题：
 //! - `conversations`：消息属于哪个对话、何时得到回答
 //! - `commands`：`/new`、`/cancel` 与 `/compact`
 //! - `approvals`：审批卡片及其点击
 //! - `runs`：运行与对话的上限、插话，以及等待中消息的上限
 //! - `lifecycle`：空闲释放、停机、重启后回答的 backlog，以及自行关闭或打不开的会话
-//! - `statuses`：为重启而保存的进行中工作的状态消息
+//! - `resume`：重启后接着做没做完的工作
 //! - `images`：消息中的图片，为机器人要回答的消息下载
 //! - `triggers`：服务器不经消息发起的对话
 //! - `chats`：聊天自己的设置：agent、审批人
@@ -27,8 +27,8 @@ mod images;
 mod lifecycle;
 mod long_answers;
 mod peers;
+mod resume;
 mod runs;
-mod statuses;
 mod triggers;
 mod worktrees;
 
@@ -60,9 +60,9 @@ use zx_core::transcript::{
 };
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
-    DailyLimit, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog, MessageId,
-    MessageRef, On, Peer, Received, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
-    ServerSink, SessionKey, StatusStore, ThreadId, Trigger, TriggerError, Triggers, UsageStore, UserId,
+    DailyLimit, Destination, ErrorReport, EventKey, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog,
+    MessageId, MessageRef, On, Peer, Received, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig,
+    ServerEvent, ServerSink, SessionKey, ThreadId, Trigger, TriggerError, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
@@ -99,10 +99,6 @@ enum Sent {
         user: Option<UserId>,
         result: ApprovalResult,
     },
-    /// 保存进 [`Statuses`] 的状态消息。
-    Kept(MessageRef),
-    /// 被 [`Statuses`] 忘掉的状态消息。
-    Forgot(MessageRef),
     /// 确认已收下的消息。
     Acknowledged(MessageRef),
     /// 发出的文件。
@@ -346,59 +342,18 @@ impl ImChannel for FakeChannel {
     }
 }
 
-/// 以 [`STORE_ERROR`] 失败的一次 [`Statuses`] 调用。
-#[derive(Clone, Copy, PartialEq)]
-enum Broken {
-    Insert,
-    Remove,
-    List,
-}
-
-const STORE_ERROR: &str = "store unavailable";
-
-/// 内存中的状态消息存储。每次插入与删除（无论成败）也会作为要求通道做的事交给测试，
-/// 让测试看到它们的顺序。
-struct Statuses {
-    kept: Mutex<Vec<(String, MessageRef)>>,
-    sent: mpsc::UnboundedSender<Sent>,
-    broken: Option<Broken>,
-}
-
-impl Statuses {
-    fn kept(&self) -> Vec<(String, MessageRef)> {
-        self.kept.lock().unwrap().clone()
-    }
-}
+/// 记下用量之前在关口处等待的用量存储。
+struct SlowUsage(Arc<Gate>);
 
 #[async_trait]
-impl StatusStore for Statuses {
-    async fn insert(&self, platform: &str, status: &MessageRef) -> Result<(), String> {
-        if self.broken != Some(Broken::Insert) {
-            self.kept.lock().unwrap().push((platform.to_string(), status.clone()));
-        }
-        self.sent.send(Sent::Kept(status.clone())).unwrap();
-        match self.broken {
-            Some(Broken::Insert) => Err(STORE_ERROR.into()),
-            _ => Ok(()),
-        }
+impl UsageStore for SlowUsage {
+    async fn day(&self, _day: u64) -> Result<Vec<ChatUsage>, String> {
+        Ok(Vec::new())
     }
 
-    async fn remove(&self, _platform: &str, status: &MessageRef) -> Result<(), String> {
-        if self.broken != Some(Broken::Remove) {
-            self.kept.lock().unwrap().retain(|(_, kept)| kept != status);
-        }
-        self.sent.send(Sent::Forgot(status.clone())).unwrap();
-        match self.broken {
-            Some(Broken::Remove) => Err(STORE_ERROR.into()),
-            _ => Ok(()),
-        }
-    }
-
-    async fn list(&self) -> Result<Vec<Result<(String, MessageRef), String>>, String> {
-        match self.broken {
-            Some(Broken::List) => Err(STORE_ERROR.into()),
-            _ => Ok(self.kept().into_iter().map(Ok).collect()),
-        }
+    async fn add(&self, _day: u64, _used: &ChatUsage) -> Result<(), String> {
+        self.0.pass().await;
+        Ok(())
     }
 }
 
@@ -489,6 +444,17 @@ impl Hook for HeldAnswer {
     }
 }
 
+/// 把运行挡在关口处，提示词还没写进会话。
+struct HeldPrompt(Arc<Gate>);
+
+#[async_trait]
+impl Hook for HeldPrompt {
+    async fn on_input(&self, text: String, _ctx: &HookContext) -> HookResult<String> {
+        self.0.pass().await;
+        Ok(text)
+    }
+}
+
 /// 测试对服务器打开的会话所知道的东西：脚本化模型、`echo` 工具、把会话存在内存中的存储、
 /// 会话设置了几次，以及服务器读了几次存储的头部或列出了几次会话。它是 agent
 /// 的会话设置（有理由时拒绝所有会话，并且可以挡在关口处），也是它的存储（统计收到的请求；
@@ -530,14 +496,13 @@ impl Sessions {
     /// 每个对话的 agent：它的 `echo` 工具要求审批，审批等待 `approval_timeout`；其他一切都放行，包括
     /// `mention`：结果的 `details` 由调用给出，像 @ 了一个同伴的工具那样。
     /// 摘要原样保留对话内容最近的 `keep_recent_bytes`，没有给数值时用 agent 的默认值；有
-    /// `summary_gate` 时由在那里等待的摘要器生成，而不是由模型生成。有 `answer_gate` 时，
-    /// 模型每完成一个回答，运行都在那里等待。
+    /// `summary_gate` 时由在那里等待的摘要器生成，而不是由模型生成。
     fn agent(
         self: &Arc<Self>,
         approval_timeout: Duration,
         keep_recent_bytes: Option<usize>,
         summary_gate: Option<Arc<Gate>>,
-        answer_gate: Option<Arc<Gate>>,
+        hooks: Vec<(&str, Arc<dyn Hook>)>,
     ) -> Agent {
         let tools: Vec<Arc<dyn Tool>> = vec![self.echo.clone(), Arc::new(EchoTool::new("mention"))];
         let mut config = config(self.provider.clone(), tools);
@@ -547,8 +512,8 @@ impl Sessions {
         if let Some(gate) = summary_gate {
             config.summarizer = Some(Arc::new(Held(gate)));
         }
-        if let Some(gate) = answer_gate {
-            config.hooks.push("held_answer", Arc::new(HeldAnswer(gate)));
+        for (name, hook) in hooks {
+            config.hooks.push(name, hook);
         }
         config.approval_mode = ApprovalMode::Wait(approval_timeout);
         config.policies.push(
@@ -666,9 +631,6 @@ struct Setup {
     backlog: Arc<MemoryBacklog>,
     fail_channel: Option<String>,
     acknowledge_gate: Option<Arc<Gate>>,
-    /// 先前进程留下的状态消息；`None` 表示不保存状态消息。
-    statuses: Option<Vec<(String, MessageRef)>>,
-    broken: Option<Broken>,
     updates: Updates,
     /// 通道拒绝发出的一段文本、一个文件的名字，或一张卡片的工具；是一条消息的 ID 时，确认它会 panic。
     refused: Option<String>,
@@ -688,6 +650,8 @@ struct Setup {
     summary_gate: Option<Arc<Gate>>,
     /// 模型完成一个回答后、运行查看插话之前等待的地方。
     answer_gate: Option<Arc<Gate>>,
+    /// 运行开始后、提示词写进会话之前等待的地方。
+    prompt_gate: Option<Arc<Gate>>,
 }
 
 impl Default for Setup {
@@ -713,8 +677,6 @@ impl Default for Setup {
             backlog: Arc::default(),
             fail_channel: None,
             acknowledge_gate: None,
-            statuses: None,
-            broken: None,
             updates: Updates::default(),
             refused: None,
             pace: None,
@@ -727,6 +689,7 @@ impl Default for Setup {
             keep_recent_bytes: None,
             summary_gate: None,
             answer_gate: None,
+            prompt_gate: None,
         }
     }
 }
@@ -742,7 +705,6 @@ struct Harness {
     sessions: Arc<Sessions>,
     agent: Agent,
     replies: Replies,
-    statuses: Option<Arc<Statuses>>,
     backlog: Arc<MemoryBacklog>,
     /// 测试在这里请服务器不经消息发起对话。
     triggers: Triggers,
@@ -777,21 +739,21 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         record_gate: setup.record_gate,
         forgotten: Mutex::default(),
     });
+    let mut hooks: Vec<(&str, Arc<dyn Hook>)> = Vec::new();
+    if let Some(gate) = setup.answer_gate {
+        hooks.push(("held_answer", Arc::new(HeldAnswer(gate))));
+    }
+    if let Some(gate) = setup.prompt_gate {
+        hooks.push(("held_prompt", Arc::new(HeldPrompt(gate))));
+    }
     let agent = sessions.agent(
         setup.approval_timeout,
         setup.keep_recent_bytes,
         setup.summary_gate,
-        setup.answer_gate,
+        hooks,
     );
     let (inject, events_in) = mpsc::channel(16);
     let (sent_to, sent) = mpsc::unbounded_channel();
-    let statuses = setup.statuses.map(|left| {
-        Arc::new(Statuses {
-            kept: Mutex::new(left),
-            sent: sent_to.clone(),
-            broken: setup.broken,
-        })
-    });
     let channel: Arc<dyn ImChannel> = Arc::new(FakeChannel {
         name: PLATFORM,
         events: Mutex::new(Some(events_in)),
@@ -813,9 +775,6 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     let (events_to, events) = mpsc::unbounded_channel();
     let (ran_to, ran) = mpsc::unbounded_channel();
     let mut config = setup.config;
-    if let Some(statuses) = &statuses {
-        config.statuses = Some(statuses.clone() as Arc<dyn StatusStore>);
-    }
     let backlog = setup.backlog;
     config.backlog = backlog.clone();
     let replies = config.replies.clone();
@@ -840,7 +799,6 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         sessions,
         agent,
         replies,
-        statuses,
         backlog,
         triggers,
         access,
@@ -1046,6 +1004,53 @@ impl Harness {
             .collect()
     }
 
+    /// 等模型收到第 `count` 次请求。
+    async fn requested(&self, count: usize) {
+        let asked = async {
+            while self.requests().len() < count {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(WAIT, asked)
+            .await
+            .expect("the model was not asked in time");
+    }
+
+    /// 进程此刻被杀掉时留下的东西，以及接手它的进程里按 `steps` 回答的模型：会话与 backlog 各抄一份，
+    /// 本服务器之后再写什么都不算数。
+    async fn killed(&self, steps: Vec<FauxStep>) -> Setup {
+        let (store, backlog) = (MemoryStore::default(), MemoryBacklog::default());
+        let written = &self.sessions.store;
+        for header in written.headers(&TranscriptQuery::default()).await.unwrap() {
+            store.create(&header).await.unwrap();
+            let records = written.read(&header.id).await.unwrap().records;
+            for (seq, record) in (1..).zip(&records) {
+                store.append(&header.id, seq, record).await.unwrap();
+            }
+            store.close(&header.id);
+        }
+        for kept in self.backlog.pending().await.unwrap() {
+            let (key, record) = kept.unwrap();
+            backlog.keep(&key, &record).await.unwrap();
+        }
+        Setup {
+            store: Some(Arc::new(store)),
+            backlog: Arc::new(backlog),
+            ..answering(steps)
+        }
+    }
+
+    /// 停止服务器；返回它留下的东西，以及接手它的进程里按 `steps` 回答的模型。
+    async fn stopped(self, steps: Vec<FauxStep>) -> Setup {
+        let left = Setup {
+            store: Some(self.sessions.store.clone()),
+            backlog: self.backlog.clone(),
+            ..answering(steps)
+        };
+        self.stop().await.unwrap();
+        left
+    }
+
     async fn stop(self) -> Result<(), ImError> {
         self.cancel.cancel();
         self.server.await.unwrap()
@@ -1085,10 +1090,17 @@ fn direct_key() -> SessionKey {
     }
 }
 
-/// `backlog` 中待处理事件的 ID，按保存顺序。
+/// 没做完的工作在 [`pending`] 中的写法：它的 ID 是随机的。
+const WORK: &str = "work";
+
+/// `backlog` 中待处理事件的 ID，按保存顺序；没做完的工作写作 [`WORK`]。
 async fn pending(backlog: &MemoryBacklog) -> Vec<String> {
     let pending = backlog.pending().await.unwrap();
-    pending.into_iter().map(|kept| kept.unwrap().0.event).collect()
+    let event = |kept: Result<(EventKey, String), String>| match kept.unwrap().0.event {
+        work if work.starts_with("work:") => WORK.to_string(),
+        event => event,
+    };
+    pending.into_iter().map(event).collect()
 }
 
 /// `echo` 调用的卡片显示的内容。

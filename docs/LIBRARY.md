@@ -54,7 +54,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 
 ## 要点
 
-- `Session` 的 `send`、`continue_run` 与 `compact` 返回 `Run`：读它运行才推进，读得慢运行就等，丢弃即取消。同一时间只有一次运行，重叠的调用返回 Busy。
+- `Session` 的 `send`、`continue_run` 与 `compact` 返回 `Run`：读它运行才推进，读得慢运行就等，丢弃即取消。同一时间只有一次运行，重叠的调用返回 Busy。重新打开会话之后，`finished_answer` 说明上次的运行是停在了中途（用 `continue_run` 接着做），还是已经写完了回答。
 - 审批默认 `ApprovalMode::Deny`：策略询问的调用立即被拒绝。`AgentConfig::approval_mode` 设为 `Wait(时长)` 时，运行发出 `approval_requested`，宿主用 `Session::resolve_approval` 回答，超时或取消按拒绝处理。不要在读事件的循环里等人回答，否则超时与取消要到下一次读取才生效。
 - 图片先经 `builtin::images::fit`（文件的字节）或 `fit_base64` 适配，再放进提问（`Input::User` 的 `images`）或工具结果（`ToolOutput::with_images`）；没适配的图片可能超出 API 的上限，此后每次请求都失败。模型能否看图写在 `AgentConfig::models` 的 `ModelMeta::takes_images`。
 - 调用者：`SessionOptions::labels`（如租户或所属对话）与 `Input::User` 的 `actor` 经 `RunContext` 交给策略与钩子（钩子的是 `HookContext::run`），内核只记录与传递。
@@ -89,7 +89,7 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 | 接入别的聊天平台 | 实现 `ImChannel` 与从 `im.toml` 的段建出它的 `PlatformFactory`，经 `Program::register_platform(名字, factory)` 登记：以这个名字为段名的段交给它，`platform()` 须等于这个名字。段的占位符用 `zx_app::config::expand_table` 展开，凭据经 `BuiltChannel::credentials` 报告。每次调用只管一条消息：长文本由服务按 `split` 逐条发出（默认每条 4,000 个字符，平台算法不同时覆盖它），`update` 换不了时返回错误，要不要另发由服务决定。已结束的审批卡片用 `CardLabels::outcome` 的文案。能与其他机器人往来的平台另实现 `talks_to_bots` 与 `mention` |
 | 给 agent 加工具、钩子、策略、provider 或执行环境 | `Program::customize`：闭包拿到 `Application`，动词同上；按对话给工具时（`add_session_tools`），`SessionKey::of_labels` 由会话的标签得到对话 |
 | 不等人发消息就开始对话 | `Program::on_triggers` 给出的 `Triggers`：`start(Trigger { .. })` 返回时触发已经存下，来源可以就此确认；`id` 用来源自己的事件 ID，重复给出不会再开始 |
-| 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）、`statuses`（`StatusStore`）与 `usage_store`（`UsageStore`） |
+| 换会话以外的存储 | `ServerConfig` 的 `backlog`（`Backlog`）与 `usage_store`（`UsageStore`）。默认的 `MemoryBacklog` 重启后什么也不留，没做完的工作不会接着做，这时把 `Replies::stopped` 改成请人重新发送 |
 | 统计运行 | `Server::new` 的 `ServerSink`：每次运行结束收到 `ServerEvent::Ran`（`RunRecord`） |
 
 不经 `Program`、直接用库的 `Server` 时，下面这些由宿主给出：
@@ -101,8 +101,8 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - 运行期间换名单：留一份 `ServerConfig::access` 的克隆，用它的 `Access::replace`。
 - 触发：`Server::triggers`。
 
-服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与 backlog 的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
+服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与存入消息、触发的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
 
 ---
 
-LIBRARY.md · v0.68 · 2027年1月
+LIBRARY.md · v0.69 · 2027年1月
