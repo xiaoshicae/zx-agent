@@ -509,16 +509,16 @@ async fn a_run_with_two_calls() -> (Transcript, [String; 4]) {
 
 #[tokio::test]
 async fn a_compaction_inside_a_run_keeps_the_input_of_that_run_before_its_summary() {
-    let (mut transcript, [earlier, task, first_call, kept]) = a_run_with_two_calls().await;
+    let (mut transcript, [_, task, first_call, kept]) = a_run_with_two_calls().await;
 
-    // 只有边界之前的最新输入可以被保留。
+    // 只有边界之前的输入可以被保留。
     let wrong = CompactionStartedEntry {
-        kept_input_entry_id: Some(earlier.clone()),
+        kept_input_entry_id: Some(first_call.clone()),
         ..start(&transcript, &kept)
     };
     let error = transcript.append_compaction_started(wrong).await.unwrap_err();
     assert!(
-        format!("{error:#}").contains("is not the latest input before its boundary"),
+        format!("{error:#}").contains("is not an input before its boundary"),
         "{error:#}"
     );
 

@@ -145,7 +145,8 @@ pub enum SummarizedBy {
 pub struct CompactionStartedEntry {
     /// 边界：摘要保留的第一条记录。结果记录不再重复它。
     pub first_kept_entry_id: String,
-    /// 边界落在最新输入之后的内容中间时，边界之前的最新输入。摘要像读边界之前的每条记录一样读它；
+    /// 边界落在最新输入之后的内容中间时的那条输入；请模型接着写完回答的话不算输入。
+    /// 摘要像读边界之前的每条记录一样读它；
     /// 它还会按发送时的样子保留在上下文中，位于摘要之前：被从中间截断的工作仍保留它所回应的请求。
     /// 边界在最新输入处或之前时没有这一项，此时最新输入本来就会保留。
     #[serde(default, skip_serializing_if = "Option::is_none")]

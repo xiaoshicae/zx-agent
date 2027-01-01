@@ -61,7 +61,8 @@ impl StepLoop<'_, '_> {
     /// 触发点低于模型能接受的上限，所以无法让上下文降到触发点以下的摘要（因为摘要失败，
     /// 或没有足够旧的内容可摘要），会让上下文保持原样，运行带着它继续：
     /// 只有模型以过长为由拒绝上下文时才必须摘要，从这种溢出中恢复时会尝试。
-    /// 运行在之后的请求之前不再尝试。自动摘要暂停期间，运行改为等待暂停时更高的触发点。
+    /// 发出了请求却失败的摘要，运行在之后的请求之前不再尝试；没有发出请求的，下一次请求之前再看：
+    /// 又走了几步之后，可能就有足够旧的内容了。自动摘要暂停期间，运行改为等待暂停时更高的触发点。
     ///
     /// 上下文无法度量、摘要被取消或会话无法记录时停止循环。
     pub(super) async fn prepare_context(&mut self) -> Result<bool, Halt> {
@@ -76,10 +77,7 @@ impl StepLoop<'_, '_> {
         }
         match self.scope.compact_for_run().await.end {
             End::Completed { .. } => Ok(true),
-            End::Failed(_) | End::Noop => {
-                self.scope.accounting.automatic_compaction_failed = true;
-                Ok(false)
-            }
+            End::Failed(_) | End::Noop => Ok(false),
             End::Unrecorded(error) => Err(Halt::Unrecorded(error)),
             End::Cancelled(_) => Err(Halt::Ended(Ending::Cancelled)),
         }

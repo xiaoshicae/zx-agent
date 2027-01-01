@@ -67,7 +67,11 @@ impl RunScope<'_> {
     /// 记录扩展自上一步以来排队的自定义条目（pi: `appendEntry`），
     /// 每条都以 `custom_entry` 事件发布。错误表示会话无法记录其中一条。
     pub(super) async fn record_pending_entries(&mut self) -> anyhow::Result<()> {
-        for entry in self.config.queues.take_entries() {
+        // 只记录此刻已有的：观察这些事件的钩子可能又追加条目，它们等下一步。
+        for _ in 0..self.config.queues.pending_entries() {
+            let Some(entry) = self.config.queues.take_entry() else {
+                break;
+            };
             // 记录保存一份类型，发布它的事件保存另一份。
             let entry_id = self
                 .transcript

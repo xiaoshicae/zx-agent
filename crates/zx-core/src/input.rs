@@ -147,7 +147,7 @@ pub struct InputQueues {
     /// 已给出的身份数，也就是下一条消息的身份。
     queued: AtomicU64,
     mode: Mutex<QueueMode>,
-    entries: Mutex<Vec<PendingEntry>>,
+    entries: Mutex<VecDeque<PendingEntry>>,
 }
 
 impl InputQueues {
@@ -173,7 +173,7 @@ impl InputQueues {
     /// 请求循环在下一步开始时、或运行结束时记录扩展的状态（pi: `appendEntry`）。没有运行时，
     /// 条目等待下一次运行；空闲的宿主改为直接经由会话记录。
     pub fn append_custom_entry(&self, custom_type: CustomType, data: Value) {
-        lock(&self.entries).push(PendingEntry { custom_type, data });
+        lock(&self.entries).push_back(PendingEntry { custom_type, data });
     }
 
     /// 排队的消息怎样取出。
@@ -214,9 +214,14 @@ impl InputQueues {
         lock(lane).drain(..).map(|queued| queued.pending).collect()
     }
 
-    /// 取出等待记录的条目，最早的在前。
-    pub(crate) fn take_entries(&self) -> Vec<PendingEntry> {
-        std::mem::take(&mut *lock(&self.entries))
+    /// 有多少条目在等待记录。
+    pub(crate) fn pending_entries(&self) -> usize {
+        lock(&self.entries).len()
+    }
+
+    /// 取出等待记录的最早的条目。逐条取出，所以记录在中途停下时，后面的仍留给下一次运行。
+    pub(crate) fn take_entry(&self) -> Option<PendingEntry> {
+        lock(&self.entries).pop_front()
     }
 
     /// `queue` 中最早的消息与它的身份，留在原处：循环只在会话记录它之后才移除它，
@@ -353,14 +358,15 @@ mod tests {
         queues.append_custom_entry(state.clone(), serde_json::json!({"n": 1}));
 
         assert_eq!(inputs(queues.take_all()), [Input::from("a"), Input::Custom(custom)]);
+        assert_eq!(queues.pending_entries(), 1);
         assert_eq!(
-            queues.take_entries(),
-            [PendingEntry {
+            queues.take_entry(),
+            Some(PendingEntry {
                 custom_type: state,
                 data: serde_json::json!({"n": 1})
-            }]
+            })
         );
-        assert!(queues.take_entries().is_empty());
+        assert_eq!(queues.take_entry(), None);
     }
 
     /// 统计同类占位还有多少个存活的占位。

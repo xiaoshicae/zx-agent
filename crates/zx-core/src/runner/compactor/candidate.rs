@@ -2,14 +2,14 @@
 
 use anyhow::{Result, ensure};
 
-use crate::ai::Message;
+use crate::ai::{Message, UserMessageKind};
 use crate::compaction::{MAX_SOURCE_BYTES, context_bytes, estimated_tokens, message_bytes};
 use crate::transcript::{ProjectedMessage, Transcript, summary_input};
 
 /// 一份摘要读取与保留什么。
 pub(super) struct Candidate {
     pub(super) first_kept_entry_id: String,
-    /// 边界在最新输入之后时的最新输入：它按原样保留在上下文中。
+    /// 边界在最新输入（[`is_input`]）之后时的最新输入：它按原样保留在上下文中。
     pub(super) kept_input_entry_id: Option<String>,
     /// 边界之前的记录：摘要代替它们，事实可以引用它们。
     pub(super) source_ids: Vec<String>,
@@ -30,13 +30,13 @@ impl Candidate {
         trigger: Option<u64>,
     ) -> Result<Option<Self>> {
         let raw = transcript.raw_projection();
-        let Some(last_user) = raw.iter().rposition(|item| matches!(item.message, Message::User(_))) else {
+        let Some(last_input) = raw.iter().rposition(|item| is_input(&item.message)) else {
             return Ok(None);
         };
         // 有输入，所以尾部至少保留一条消息，`raw[cut]` 存在。
         let cut = kept_from(&raw, keep_recent_bytes)?;
         // 在中间被摘要的工作，其输入按发送时的样子保留。
-        let kept_input_index = (cut > last_user).then_some(last_user);
+        let kept_input_index = (cut > last_input).then_some(last_input);
         // 边界之前、不保留在上下文中的消息；一条都没有时没有可摘要的。
         let summarized = |&(index, item): &(usize, &ProjectedMessage)| {
             index < cut && !matches!(item.message, Message::System(_)) && Some(index) != kept_input_index
@@ -76,6 +76,14 @@ impl Candidate {
             kept_bytes,
         }))
     }
+}
+
+/// `message` 是否是模型要回应的输入。请模型接着写完回答的话不是：它只说“继续”，
+/// 要做什么写在它之前的输入里。
+fn is_input(message: &Message) -> bool {
+    message
+        .user_kind()
+        .is_some_and(|kind| kind != UserMessageKind::ContinueAnswer)
 }
 
 /// 保留的尾部从 `raw` 的哪里开始：在 `keep_recent_bytes` 之内的最近消息，且从不落在调用与其结果之间。
