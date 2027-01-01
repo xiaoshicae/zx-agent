@@ -729,6 +729,36 @@ async fn a_summary_over_its_byte_limit_is_not_kept() {
     assert!(runner.transcript().latest_compaction().is_none());
 }
 
+#[tokio::test]
+async fn a_summary_over_its_byte_limit_that_came_whole_is_still_paid_for() {
+    let (seed, _) = seeded_session().await;
+    // 不经增量给出整个回答的 provider：到手时才看得出越过了上限，用量也已知道。
+    let whole = EditingProvider {
+        provider: Arc::new(FauxProvider::new([FauxStep::text("short")])),
+        edit: |answer| {
+            answer.content = vec![ContentBlock::Text {
+                text: "x".repeat(65 * 1024),
+            }];
+            answer.usage.output = 7;
+        },
+    };
+    let runner = driven_in(manual(Arc::new(whole)), seed).await;
+
+    let report = runner.compact().await.unwrap();
+
+    assert_eq!(report.outcome, Outcome::Failed);
+    assert!(report.error.unwrap().contains("exceeds 65536"));
+    assert_eq!(report.usage.output, 7);
+    // 超大的回答不写进会话，它的用量写。
+    let transcript = runner.transcript();
+    let failed = transcript.entries().iter().find_map(|entry| match &entry.kind {
+        EntryKind::CompactionFailed(failed) => Some(failed),
+        _ => None,
+    });
+    let failed = failed.expect("the failure is recorded");
+    assert_eq!((failed.usage.output, &failed.response), (7, &None));
+}
+
 /// 对预置的会话做一次摘要。模型的回答是 `answer` 根据旧条目的 ID 生成的块；
 /// 结果表示会话现在是否有摘要。
 async fn compact_answering(answer: impl FnOnce(&str) -> Vec<ContentBlock>) -> (Report, bool) {

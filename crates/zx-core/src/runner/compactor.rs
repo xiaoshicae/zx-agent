@@ -126,7 +126,7 @@ impl From<Compacted> for Report {
 enum SummaryReply {
     /// 没有发出请求。
     NotRequested,
-    /// 没有完整的回答：请求失败或超时，或回答越过大小上限。
+    /// 没有完整的回答：请求失败或超时，或回答在到达途中越过了大小上限。
     Missing,
     /// 模型或宿主的摘要器作出了回答。
     Answered,
@@ -199,16 +199,19 @@ impl Made {
         }
     }
 
-    /// 模型对记录 `sources` 的摘要请求的最终响应。
+    /// 模型对记录 `sources` 的摘要请求的最终响应。越过大小上限的（来自不经增量、直接给出内容的 provider）
+    /// 不随失败记录，但它的用量照样计入。
     fn by_model(message: AssistantMessage, sources: &[String]) -> Self {
+        let within_limit = ResponseBytes::of(&message).validate();
+        let recorded = within_limit.is_ok();
         Self {
-            summary: parse_answer(&message, sources),
+            summary: within_limit.and_then(|()| parse_answer(&message, sources)),
             usage: message.usage.clone(),
             reply: match message.stop_reason {
                 StopReason::Error | StopReason::Aborted => SummaryReply::Missing,
                 StopReason::Stop | StopReason::Length | StopReason::ToolUse => SummaryReply::Answered,
             },
-            response: Some(message),
+            response: recorded.then_some(message),
         }
     }
 
@@ -397,8 +400,6 @@ impl Compactor<'_, '_> {
         // 越过大小上限时丢弃还在进行的请求。
         let asked = async { tokio::try_join!(answer.map(Ok), within_limit) };
         let (mut message, ()) = self.bounded("summary", asked).await??;
-        // 也约束不经增量、直接给出内容的 provider。
-        ResponseBytes::of(&message).validate()?;
         message.usage.price(&config.models, &config.model);
         Ok(message)
     }

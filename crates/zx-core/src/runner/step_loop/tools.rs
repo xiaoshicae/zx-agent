@@ -13,6 +13,7 @@ use futures::future::join_all;
 use serde_json::Value;
 
 use super::{Halt, StepLoop};
+use crate::ai::provider::EMPTY_TOOL_RESULT;
 use crate::ai::{Message, ToolCall, ToolResultMessage};
 use crate::events::{ApprovalRequest, ApprovalResult, EventKind};
 use crate::policy::{ApprovalDecision, ApprovalEnd, ApprovalMode, NO_HUMAN, PolicyDecision, new_approval_id};
@@ -543,7 +544,7 @@ fn to_result(call: &ToolCall, outcome: CallOutput) -> ToolResultMessage {
         (true, _) if !output.images.is_empty() => output.content,
         (false, _) => output.content,
         (true, true) => "(tool failed without output)".to_string(),
-        (true, false) => "(no output)".to_string(),
+        (true, false) => EMPTY_TOOL_RESULT.to_string(),
     };
     ToolResultMessage {
         tool_call_id: call.id.clone(),
