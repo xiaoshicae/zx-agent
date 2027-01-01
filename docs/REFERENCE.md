@@ -86,7 +86,7 @@
 - 命令：以 `available_commands_update` 声明 `/name` 与 `/compact`。`/name <名称>` 给会话起名，不发给模型，以 `session_info_update` 通知新标题；`/compact` 摘要较早的对话，自成一个回合，可以用 `session/cancel` 取消，进度以 `compaction_update` 通知（客户端声明了 `session.compaction` 时）。没给名称、`/compact` 带了输入或图片时以 `-32602` 应答。其他文本是普通提问。
 - 回合：`session/prompt` 结束时应答 `stopReason`：完成为 `end_turn`，截断与 token、成本预算用尽为 `max_tokens`，请求次数用尽为 `max_turn_requests`，取消为 `cancelled`；出错或超时以 JSON-RPC 错误应答。提问取文本与图片，`resource_link` 以一行 `[resource <URI> (<名称>)]` 交给模型，音频与内嵌资源略去；图片适配不了、提问既没有文本也没有图片时以 `-32602` 应答，不记入会话。
 - 配置项：建会话、载入与续接的应答带两个单选的 `configOptions`：`model`（`[[models]]` 列出的与会话正在用的模型）与 `reasoning`（`default` 与 `off` 到 `max`）。`session/set_config_option` 在空闲时修改，与 chat 的 `/model`、`/reasoning` 相同；回合进行中或值无效时以 `-32602` 应答。
-- 更新：回答与推理流式发送；工具调用发 `tool_call` 及其状态，`read_file`、`edit_file`、`write_file` 带文件的位置，`edit_file` 与 `write_file` 附 diff；内置工具的输出与失败结果放进代码块，运行中的进度显示在调用里。重试、上下文过长与钩子失败以 `notice` 告知（客户端没有声明 `session.notices` 时只写进 stderr）。审批经 `session/request_permission`（允许一次、本会话允许相同调用、拒绝），以要审批的原因为内容，等待时间同 chat。
+- 更新：回答与推理流式发送；工具调用发 `tool_call` 及其状态，`read_file`、`edit_file`、`write_file` 带文件的位置，`edit_file` 与 `write_file` 附 diff；内置工具的输出与失败结果放进代码块，运行中的进度显示在调用里。重试、上下文过长与钩子失败以 `notice` 告知（客户端没有声明 `session.notices` 时只写进 stderr）。审批经 `session/request_permission`（允许一次、本会话允许相同调用、拒绝），内容是要审批的原因与完整的调用（标题只有调用的开头，长文本至多显示 60 行），等待时间同 chat。
 - 用量：会话的模型在 `[[models]]` 有 `contextWindow` 时，以 `usage_update` 报告上下文的 token 数与窗口大小；不带花费，因为协议要求写明币种，而单价不记币种。
 - 退出：客户端关闭 stdin 时退出；收到 SIGINT 或 SIGTERM 时先取消进行中的回合，等它们结束再退出，这时回合的应答不保证送达。退出码都是 0；开始服务之前（连接 MCP、建 agent）收到信号，或等待期间再收到时，进程立即被它结束。
 
@@ -105,7 +105,7 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 
 - 开始时发 `replies.working`（“处理中”），结束时替换为回答，替换失败时另发一条。模型答完后又因插话接着请求时，先发这个回答，再发新的“处理中”，所以一次运行可以有几个回答。运行中发过审批卡片时，或在平台上有同伴的线程里，回答另发在后面，“处理中”改为 `replies.answerBelow`；改不了时不另说，那句话会落到回答后面。
 - 要回答的消息作为插话进入运行，任务结束时没读到的作为下一次运行的提问。单独发送 `/cancel` 取消任务并丢弃没读到的插话；`/new` 先取消再开新会话；`/compact` 摘要较早的对话，像一次任务一样占运行名额、可被 `/cancel` 取消，会话不空闲或没有名额时回复 `replies.busy`。
-- 审批：使用 assistant agent（`[[chats]]` 给聊天指定了 agent 时用那个），自动放行之外的调用发审批卡片，只有审批人点击才生效：聊天在 `[[chats]]` 有自己的 `approvers` 时是他们，否则是 `access.approvers`。卡片只有“允许一次”与“拒绝”，因为点按钮的人不一定是发起对话的人；长期放行写进 agent 的 `permissions.allow`。超时（`approvalTimeoutSecs`）与取消也显示在卡片上。
+- 审批：使用 assistant agent（`[[chats]]` 给聊天指定了 agent 时用那个），自动放行之外的调用发审批卡片（显示 bash 的命令，或其他工具的全部参数，至多 1500 个字符），只有审批人点击才生效：聊天在 `[[chats]]` 有自己的 `approvers` 时是他们，否则是 `access.approvers`。卡片只有“允许一次”与“拒绝”，因为点按钮的人不一定是发起对话的人；长期放行写进 agent 的 `permissions.allow`。超时（`approvalTimeoutSecs`）与取消也显示在卡片上。
 
 ### 图片与文件
 
@@ -314,4 +314,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.69 · 2026年12月
+REFERENCE.md · v0.70 · 2027年1月

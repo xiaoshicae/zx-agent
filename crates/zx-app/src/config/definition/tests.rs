@@ -204,6 +204,10 @@ fn program_options_that_cannot_match_a_command_are_configuration_errors() {
             "[permissions]\nallow = ['bash(sudo tool get)', 'bash(/bin/tool get)']\n[permissions.allowOptions.tool]\nlong = ['x']",
             "begins with",
         ),
+        (
+            "[permissions]\nallow = ['bash(tool get)', 'bash(sudo -u root tool get)']\n[permissions.allowOptions.tool]\nlong = ['x']",
+            "bash(sudo -u root tool get) of permissions.allow runs tool without beginning with it",
+        ),
         ("[permissions]\nallowExcept = [' ']", "an entry must not be empty"),
     ] {
         let error = format!("{:#}", load_file(table).unwrap_err());

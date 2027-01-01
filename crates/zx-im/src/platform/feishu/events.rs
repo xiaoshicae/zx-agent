@@ -6,6 +6,7 @@ use zx_util::sync::lock;
 
 use super::FeishuChannel;
 use super::connection::PREFIX;
+use crate::platform::{ZERO_WIDTH_SPACE, without_fences};
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImError, ImageRef, Inbound,
     MessageId, Received, SenderKind, ThreadId, UserId,
@@ -192,9 +193,6 @@ pub(super) fn text_content(text: &str) -> String {
     json!({ "text": without_mentions(text) }).to_string()
 }
 
-/// 插在飞书会当作标记解析的字符之间，使它们显示为文本。
-const ZERO_WIDTH_SPACE: char = '\u{200B}';
-
 /// 把每个 @ 标签（`<at …>`，会通知人；`user_id="all"` 时通知所有人）在 `<` 后插入零宽空格打断后的
 /// `text`。
 fn without_mentions(text: &str) -> String {
@@ -209,12 +207,6 @@ fn without_mentions(text: &str) -> String {
     }
     shown.push_str(rest);
     shown
-}
-
-/// 不含连续三个反引号的 `text`（三个反引号会结束显示它的卡片中的代码块）：
-/// 每两个反引号之间插入一个零宽空格。
-fn without_fences(text: &str) -> String {
-    text.replace("``", &format!("`{ZERO_WIDTH_SPACE}`"))
 }
 
 /// 卡片在打开时与关闭后显示的请求 `card` 的内容。请求的内容不 @ 任何人，其摘要留在代码块里。

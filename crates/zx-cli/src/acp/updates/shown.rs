@@ -8,9 +8,10 @@ use agent_client_protocol::v1::schema::{Content, ContentBlock, Diff, TextContent
 use serde_json::Value;
 use zx_ai::ToolResultMessage;
 use zx_app::builtin::tools::{BASH, FIND, GREP, LS, READ_FILE, READ_OUTPUT, WRITE_FILE};
+use zx_util::stdio::visible;
 
 use super::call_file;
-use crate::render::patch_of;
+use crate::render::{describe_arguments, describe_call, patch_of};
 
 /// 结果是要原样显示的输出、而不是行文的内置工具。
 const OUTPUT_TOOLS: [&str; 6] = [BASH, READ_FILE, GREP, FIND, LS, READ_OUTPUT];
@@ -74,6 +75,13 @@ fn new_file(args: Option<&Value>, file: Option<&Path>) -> Vec<ToolCallContent> {
 /// 工具调用显示的 `text`，客户端把它渲染为 Markdown。
 pub(super) fn text_content(text: &str) -> ToolCallContent {
     ToolCallContent::Content(Content::new(ContentBlock::Text(TextContent::new(text))))
+}
+
+/// 参数为 `args` 的 `name` 的调用，完整列出，与 chat 的审批一样：给要批准它的人看。
+pub(in crate::acp) fn whole_call(name: &str, args: &Value) -> ToolCallContent {
+    let mut lines = vec![describe_call(name, args)];
+    lines.extend(describe_arguments(args));
+    text_content(&fenced(&visible(&lines.join("\n")), ""))
 }
 
 /// 客户端高亮 `name` 的输出所用的语言：所读文件的扩展名只含字母与数字时用它，否则没有。

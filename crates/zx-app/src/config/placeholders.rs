@@ -24,7 +24,7 @@ pub enum Holds {
 }
 
 /// 配置中的凭据。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Credentials {
     /// 它们引用的变量，命令不能看到。
     pub variables: Vec<String>,
@@ -204,7 +204,7 @@ mod tests {
     fn an_error_names_the_key_with_the_indexes() {
         let mut table: toml::Table =
             toml::from_str("[[servers]]\n[[servers]]\nheaders = { B = \"${ZX_APP_TEST_UNSET_VARIABLE}\" }\n").unwrap();
-        let error = expand_table(&mut table, &holds).unwrap_err().to_string();
+        let error = expand_table(&mut table, &holds).err().unwrap().to_string();
         assert_eq!(
             error,
             "servers[1].headers.B: names ${ZX_APP_TEST_UNSET_VARIABLE}, which is not set"
@@ -212,7 +212,8 @@ mod tests {
         let mut table: toml::Table = toml::from_str("plain = \"${broken\"").unwrap();
         assert!(
             expand_table(&mut table, &holds)
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .to_string()
                 .starts_with("plain: ${broken is no placeholder")
         );

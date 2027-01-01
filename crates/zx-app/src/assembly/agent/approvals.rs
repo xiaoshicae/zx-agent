@@ -59,7 +59,7 @@ enum AskingCalls {
 
 impl AskingCalls {
     /// 权限为 `permissions`、会话可能有工具 `offered`、由 `approver` 回答审批的 agent 的调用中，
-    /// 哪些要询问。
+    /// 哪些要询问。权限拒绝的工具不问就被拒绝，所以不在其中。
     fn new(approver: Approver, permissions: &Permissions, offered: &Offered<'_>) -> Self {
         let Offered { enabled, session, mcp } = offered;
         let is_offered =
@@ -80,6 +80,7 @@ impl AskingCalls {
             .map(|name| (name, LISTED))
             .chain(bash.map(|name| (name, COMMAND)))
             .chain(remote.map(|name| (name, REMOTE)))
+            .filter(|(name, _)| !lists(&permissions.deny.tools, name))
         {
             if !tools.iter().any(|(asked, _)| asked == name) {
                 tools.push((name.to_string(), reason));
@@ -187,7 +188,7 @@ impl<'a> ApprovalPlan<'a> {
                 commands.join(", ")
             ));
         }
-        sentences.push("Other tools run without asking.".to_string());
+        sentences.push("Other tools run without asking, except those the agent's rules deny.".to_string());
         sentences.join(" ")
     }
 }
@@ -278,7 +279,7 @@ mod tests {
 
         assert_eq!(
             plan.section(),
-            "No one answers approvals in this run, so calls of these tools are denied: edit_file, send_file. Other tools run without asking."
+            "No one answers approvals in this run, so calls of these tools are denied: edit_file, send_file. Other tools run without asking, except those the agent's rules deny."
         );
         for (tool, asks) in [
             ("edit_file", true),
@@ -311,7 +312,7 @@ mod tests {
             plan.section(),
             "A person approves each call of these tools before it runs: bash, edit_file, prom__query. \
              Plain bash commands that start with grep, head can skip approval, unless they contain quotes, $, \
-             wildcards, redirection, chaining or a URL. Other tools run without asking."
+             wildcards, redirection, chaining or a URL. Other tools run without asking, except those the agent's rules deny."
         );
         assert_eq!(plan.auto_approved_commands(), Some(&names(&["grep", "head"])[..]));
     }
@@ -323,7 +324,7 @@ mod tests {
 
         assert_eq!(
             plan.section(),
-            "No one answers approvals in this run, so calls of these tools are denied: prom__query. Other tools run without asking."
+            "No one answers approvals in this run, so calls of these tools are denied: prom__query. Other tools run without asking, except those the agent's rules deny."
         );
     }
 
@@ -338,8 +339,18 @@ mod tests {
         assert_eq!(
             plan.section(),
             "No one answers approvals in this run, so calls of these tools are denied: edit_file, send_file, \
-             prom__status, prom__query. Other tools run without asking."
+             prom__status, prom__query. Other tools run without asking, except those the agent's rules deny."
         );
+    }
+
+    #[test]
+    fn a_tool_the_agent_denies_is_not_said_to_be_approved_by_anyone() {
+        let mut permissions = permissions(&["edit_file", "write_file"], &[]);
+        permissions.deny.tools = names(&["write_file", "prom__query"]);
+        let plan = plan(Approver::Person, &permissions, &["edit_file", "write_file"], &prom());
+
+        let tools: Vec<&str> = plan.tools().iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(tools, ["edit_file"]);
     }
 
     #[test]

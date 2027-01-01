@@ -71,18 +71,23 @@ impl HostParts {
     }
 
     /// 拒绝与已有部件重名的宿主部件。provider 或执行环境不能以已被占用的名字登记。
-    /// 宿主的工具不能与内置工具同名，因为会话到创建时才得到内置工具；其他同名的工具由内核在创建 agent
-    /// 时拒绝。宿主的钩子不能与内置钩子或它的其他钩子同名，策略之间也一样：
-    /// 内核的钩子链与策略链靠名字区分它们。宿主的提示词段落与装配的段落并列添加，所以不能与那些段落、
-    /// agent 的说明或宿主的其他段落同名。
-    pub(super) fn check_names(&self) -> Result<()> {
+    /// 宿主的工具与它给每个会话的工具，不能与内置工具、彼此或 MCP 服务器的工具 `mcp` 同名：
+    /// 会话到创建时才得到内置工具与会话自己的工具，内核要到那时才能拒绝。宿主的钩子不能与内置钩子或
+    /// 它的其他钩子同名，策略之间也一样：内核的钩子链与策略链靠名字区分它们。宿主的提示词段落与装配的
+    /// 段落并列添加，所以不能与那些段落、agent 的说明或宿主的其他段落同名。
+    pub(super) fn check_names(&self, mcp: &[Arc<dyn Tool>]) -> Result<()> {
         self.providers.check_names().map_err(Error::msg)?;
         self.executors.check_names().map_err(Error::msg)?;
         let HostTools { own, session } = self.tool_names();
+        let mut tools: HashSet<&str> = mcp.iter().map(|tool| tool.name()).collect();
         for name in own.iter().chain(&session) {
             ensure!(
                 !known_tool(name),
                 "the host's tool {name:?} has the name of a built-in tool"
+            );
+            ensure!(
+                tools.insert(name),
+                "the host's tool {name:?} has a name that a tool of an MCP server or another of the host's tools goes by"
             );
         }
         if let Some(name) = taken(&self.hooks, BUILT_IN_HOOKS) {

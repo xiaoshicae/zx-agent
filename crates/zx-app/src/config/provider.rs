@@ -13,6 +13,8 @@ use zx_ai::openai::OpenAiConfig;
 use zx_ai::retry::RetryPolicy;
 use zx_ai::{HttpSettings, Reasoning};
 
+use super::read_value;
+
 /// 访问 OpenAI 兼容服务的内置 provider；`provider.api` 没有指名其他 provider 时，config.toml
 /// 指的就是它。
 pub const OPENAI: &str = "openai";
@@ -21,7 +23,7 @@ pub const OPENAI: &str = "openai";
 pub const ANTHROPIC: &str = "anthropic";
 
 /// `[provider]` 表：怎样访问模型。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ProviderSettings {
     /// provider，按其登记的名字：[`OPENAI`]、[`ANTHROPIC`]，
     /// 或宿主登记的名字（[`Application::register_provider`](crate::Application::register_provider)）。
@@ -75,7 +77,7 @@ impl ProviderSettings {
 
 /// 从 `table` 中取出的 `key` 的值。
 fn take<T: DeserializeOwned>(table: &mut toml::Table, key: &str) -> Result<Option<T>> {
-    let value = table.remove(key).map(toml::Value::try_into);
+    let value = table.remove(key).map(read_value);
     value.transpose().with_context(|| format!("provider.{key}"))
 }
 
@@ -103,8 +105,7 @@ fn connect(http: &mut HttpSettings, keys: &mut toml::Table, key_header: &str) ->
 
 /// 取走连接设置之后剩下的 `keys`：provider 自己的请求体设置，它的类型拒绝不认识的键。
 fn body<T: DeserializeOwned>(keys: toml::Table) -> Result<T> {
-    toml::Value::Table(keys)
-        .try_into()
+    read_value(toml::Value::Table(keys))
         // 错误只列出请求体的键，所以说明还有别的。
         .context("invalid [provider] settings (besides connection keys such as baseUrl)")
 }

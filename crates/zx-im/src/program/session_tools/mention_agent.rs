@@ -33,6 +33,16 @@ impl MentionAgent {
         self.peers.iter().map(|peer| peer.name.as_str()).collect()
     }
 
+    /// 名为 `name` 的同伴。
+    fn peer(&self, name: &str) -> Result<&Peer, String> {
+        self.peers.iter().find(|peer| peer.name == name).ok_or_else(|| {
+            format!(
+                "no agent here is named {name:?}; use one of {}",
+                self.names().join(", ")
+            )
+        })
+    }
+
     /// 每个同伴一行：名字、用户 ID（人的消息里的 @ 写的是它）与分工。
     fn listed(&self) -> String {
         let lines = self.peers.iter().map(|peer| {
@@ -85,17 +95,16 @@ impl TypedTool for MentionAgent {
         })
     }
 
-    async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let Args { agent, message } = args;
-        let Some(peer) = self.peers.iter().find(|peer| peer.name == agent) else {
-            return Err(format!(
-                "no agent here is named {agent:?}; use one of {}",
-                self.names().join(", ")
-            ));
-        };
+    fn check(&self, Args { agent, message }: &Args) -> Result<(), String> {
+        self.peer(agent)?;
         if message.trim().is_empty() {
             return Err(format!("message is empty: say what you want from {agent}"));
         }
+        Ok(())
+    }
+
+    async fn run(&self, Args { agent, message }: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
+        let peer = self.peer(&agent)?;
         let act = format!("mention {agent}");
         let posted = mention(self.channel.as_ref(), &self.to, &peer.user.id, &act, &message);
         match unless_cancelled(ctx, posted).await {

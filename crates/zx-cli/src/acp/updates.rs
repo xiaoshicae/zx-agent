@@ -25,6 +25,7 @@ use zx_core::policy::PolicyDecision;
 use zx_core::transcript::{EntryKind, ProjectedMessage, Transcript};
 use zx_util::stdio::eprint_line;
 
+pub(super) use self::shown::whole_call;
 use self::shown::{result_content, text_content};
 use super::tool_kind;
 use crate::render::call_label;

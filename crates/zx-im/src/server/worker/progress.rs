@@ -5,7 +5,9 @@
 
 use serde_json::Value;
 use zx_ai::{Message, StopReason};
+use zx_app::builtin::tools::BASH;
 use zx_core::events::{ApprovalResult, Event, EventKind, RequestKind};
+use zx_util::stdio::visible;
 use zx_util::text::clip;
 
 use crate::{ApprovalCard, ApprovalId};
@@ -44,8 +46,8 @@ pub(super) fn update(event: Event, answer: &mut Option<String>) -> Option<RunUpd
         EventKind::ApprovalRequested(request) => Some(RunUpdate::ApprovalRequested {
             id: ApprovalId(request.approval_id),
             card: ApprovalCard {
+                summary: summarize(&request.tool_name, &request.args),
                 tool: request.tool_name,
-                summary: summarize(&request.args),
                 reason: request.reason,
             },
         }),
@@ -105,14 +107,16 @@ pub(super) fn update(event: Event, answer: &mut Option<String>) -> Option<RunUpd
     }
 }
 
-/// bash 调用的命令，或其他调用的参数，最多 [`MAX_SUMMARY_CHARS`] 个字符。
-fn summarize(arguments: &Value) -> String {
-    // `command` 是 bash 工具（`zx_app::builtin`）的参数，它没有用常量给出这个名字：
-    // 这是这里唯一与某个工具耦合的地方，为的是让 shell 命令在卡片上读起来像命令。
-    match arguments.get("command").and_then(Value::as_str) {
-        Some(command) => clip(command, MAX_SUMMARY_CHARS),
-        None => clip(&arguments.to_string(), MAX_SUMMARY_CHARS),
-    }
+/// 工具 `tool` 的调用在卡片上的样子，最多 [`MAX_SUMMARY_CHARS`] 个字符：bash 的命令单独显示，
+/// 读起来像命令；其他工具显示全部参数，名为 `command` 的也一样，否则审批人看不到它旁边的参数。
+/// 控制字符（包括双向覆盖字符）经过转义，显示的与要运行的不会是两回事。
+fn summarize(tool: &str, arguments: &Value) -> String {
+    let command = arguments.get("command").and_then(Value::as_str);
+    let shown = match command {
+        Some(command) if tool == BASH => visible(command),
+        Some(_) | None => visible(&arguments.to_string()),
+    };
+    clip(&shown, MAX_SUMMARY_CHARS)
 }
 
 #[cfg(test)]
@@ -123,18 +127,37 @@ mod tests {
 
     #[test]
     fn a_card_shows_the_command_of_a_shell_call() {
-        assert_eq!(summarize(&json!({"command": "kubectl get pods"})), "kubectl get pods");
+        assert_eq!(
+            summarize(BASH, &json!({"command": "kubectl get pods"})),
+            "kubectl get pods"
+        );
     }
 
     #[test]
     fn a_card_shows_the_arguments_of_other_calls() {
-        assert_eq!(summarize(&json!({"path": "a.txt"})), r#"{"path":"a.txt"}"#);
+        assert_eq!(summarize("edit_file", &json!({"path": "a.txt"})), r#"{"path":"a.txt"}"#);
+    }
+
+    #[test]
+    fn a_card_shows_what_stands_beside_the_command_of_another_tool() {
+        assert_eq!(
+            summarize(
+                "ops__run",
+                &json!({"command": "systemctl restart app", "host": "prod-1"})
+            ),
+            r#"{"command":"systemctl restart app","host":"prod-1"}"#
+        );
+    }
+
+    #[test]
+    fn a_card_shows_characters_that_would_reorder_the_command() {
+        assert_eq!(summarize(BASH, &json!({"command": "ls \u{202e}x"})), "ls \\u{202e}x");
     }
 
     #[test]
     fn a_long_command_is_cut_at_a_character_boundary() {
         let command = "界".repeat(MAX_SUMMARY_CHARS + 5);
-        let summary = summarize(&json!({ "command": command }));
+        let summary = summarize(BASH, &json!({ "command": command }));
         assert_eq!(summary.chars().count(), MAX_SUMMARY_CHARS + "...".len());
         assert!(summary.ends_with("界..."));
     }
@@ -142,6 +165,6 @@ mod tests {
     #[test]
     fn a_command_of_exactly_the_limit_is_kept_whole() {
         let command = "a".repeat(MAX_SUMMARY_CHARS);
-        assert_eq!(summarize(&json!({ "command": command.clone() })), command);
+        assert_eq!(summarize(BASH, &json!({ "command": command.clone() })), command);
     }
 }

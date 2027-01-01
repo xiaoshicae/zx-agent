@@ -17,6 +17,7 @@ use serde_json::Value;
 use zx_ai::ToolCall;
 
 pub use self::auto_approve::{AutoApprove, ProgramOptions};
+pub(crate) use self::command::runs_indirectly;
 pub use self::command::{
     CommandPolicy, DEFAULT_DATA_ARGUMENT_PROGRAMS, DEFAULT_DENIED_PATTERNS, DEFAULT_DENIED_PROGRAMS,
 };

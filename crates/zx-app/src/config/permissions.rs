@@ -12,7 +12,7 @@ use anyhow::{Result, bail, ensure};
 use serde::Deserialize;
 
 use super::lists;
-use crate::builtin::policy::{AutoApprove, ProgramOptions};
+use crate::builtin::policy::{AutoApprove, ProgramOptions, runs_indirectly};
 
 /// `allow` 或 `deny` 中的条目。
 #[derive(Debug, Default)]
@@ -162,8 +162,8 @@ impl Permissions {
         }
         for (program, options) in &self.allow_options {
             check_program_options(program, options)?;
-            // 选项按命令的第一个词查找：对于只允许跟在另一个词（例如 `sudo` 或其目录）
-            // 后面出现的程序，这些选项看似有限制，实际什么也限制不了。
+            // 选项按命令的第一个词查找：程序跟在另一个词（例如 `sudo`）后面或写成路径的前缀，
+            // 这些选项看似有限制，实际限制不了。
             ensure!(
                 self.allow
                     .commands
@@ -171,6 +171,16 @@ impl Permissions {
                     .any(|command| begins_with_program(command, program)),
                 "permissions.allowOptions.{program}: no bash(...) entry of permissions.allow begins with {program}, so these options would limit nothing; allow the program's commands by its name"
             );
+            if let Some(command) = self
+                .allow
+                .commands
+                .iter()
+                .find(|command| runs_indirectly(command, program))
+            {
+                bail!(
+                    "permissions.allowOptions.{program}: bash({command}) of permissions.allow runs {program} without beginning with it, so these options would not limit it; allow the program's commands by its name"
+                );
+            }
         }
         Ok(())
     }

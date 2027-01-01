@@ -11,7 +11,7 @@ use zx_core::events::ApprovalRequest;
 use zx_core::policy::ApprovalDecision;
 
 use super::tool_kind;
-use super::updates::ClientSession;
+use super::updates::{ClientSession, whole_call};
 use crate::render::call_label;
 
 /// 每个权限请求提供的选项 ID，按显示顺序排列。
@@ -19,16 +19,18 @@ const ALLOW_ONCE: &str = "allow-once";
 const ALLOW_SESSION: &str = "allow-session";
 const REJECT_ONCE: &str = "reject-once";
 
-/// 请客户端审批 `session`（客户端打开的 `client`）的 `request`，以询问的原因作为调用的内容，调用结束后由其结果替换。
+/// 请客户端审批 `session`（客户端打开的 `client`）的 `request`。调用的内容是询问的原因，
+/// 接着是完整的调用，因为标题只有它的开头；调用结束后由其结果替换。
 /// 客户端的回答不论何时到来，都由一个单独的任务交给 `session`：在此期间回合继续被读取，
 /// 所以它的超时与取消立即生效。运行已不再等待的请求，回答了也不会改变什么。
 pub(super) fn ask(client: &ClientSession, session: &Session, request: ApprovalRequest) -> Result<(), Error> {
+    let call = whole_call(&request.tool_name, &request.args);
     let fields = ToolCallUpdateFields::new()
         .title(call_label(&request.tool_name, &request.args))
         .kind(tool_kind(&request.tool_name))
         .status(ToolCallStatus::Pending)
         .raw_input(request.args)
-        .content(vec![ToolCallContent::from(request.reason)]);
+        .content(vec![ToolCallContent::from(request.reason), call]);
     let options = vec![
         PermissionOption::new(ALLOW_ONCE, "Allow once", PermissionOptionKind::AllowOnce),
         PermissionOption::new(

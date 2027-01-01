@@ -27,6 +27,7 @@ use serde_json::json;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 use zx_ai::Proxy;
+use zx_app::config::read_value;
 use zx_core::events::ApprovalResult;
 use zx_util::random::random_fraction;
 use zx_util::sync::lock;
@@ -120,7 +121,7 @@ impl PlatformFactory for Feishu {
     /// 不是可以调用的地址，或通道无法构建时失败。
     fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel> {
         let (section, credentials) = expanded_section(input.section, &APP, &["appSecret"])?;
-        let section: FeishuSection = toml::Value::Table(section).try_into()?;
+        let section: FeishuSection = read_value(toml::Value::Table(section))?;
         let mut config = FeishuConfig::new(section.app_id, section.app_secret, input.on_error);
         // 每个地址在这里按其键名拒绝；通道按自己的设置名检查其设置。
         if let Some(base) = section.api_base {

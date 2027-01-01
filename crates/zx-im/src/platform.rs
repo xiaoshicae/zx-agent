@@ -145,6 +145,15 @@ impl ApiBase {
     }
 }
 
+/// 零宽空格：看不见，却能隔开平台会当作标记的字符。
+const ZERO_WIDTH_SPACE: char = '\u{200B}';
+
+/// 不含连续三个反引号的 `text`（三个反引号会结束显示它的卡片中的代码块）：
+/// 每两个反引号之间插入一个零宽空格。
+fn without_fences(text: &str) -> String {
+    text.replace("``", &format!("`{ZERO_WIDTH_SPACE}`"))
+}
+
 /// `response` 是否声明其正文类型以 `prefix` 开头，例如 `text/html`。不是文本的类型不说明任何东西。
 fn content_type_is(response: &reqwest::Response, prefix: &str) -> bool {
     response
@@ -213,15 +222,11 @@ mod tests {
         assert_eq!(expanded["id"].as_str(), Some(path.as_str()));
         assert_eq!(expanded["secret"].as_str(), Some("literal"));
         assert_eq!(expanded["apiBase"].as_str(), Some(format!("http://{path}").as_str()));
-        assert_eq!(
-            credentials,
-            Credentials {
-                variables: Vec::new(),
-                values: vec!["literal".into()]
-            }
-        );
+        assert!(credentials.variables.is_empty());
+        assert_eq!(credentials.values, ["literal"]);
         let error = expanded_section(&toml::Table::new(), &defaults, &["secret"])
-            .unwrap_err()
+            .err()
+            .unwrap()
             .to_string();
         assert_eq!(error, "secret: names ${ZX_IM_TEST_UNSET_SECRET}, which is not set");
     }

@@ -320,6 +320,27 @@ async fn a_prompt_streams_the_answer_and_ends_the_turn() {
 }
 
 #[tokio::test]
+async fn a_permission_request_shows_the_whole_call_beside_its_short_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = format!("echo {}; touch marker", "x".repeat(100));
+    let server = MockServer::start(vec![Reply::bash("c1", &command)]).await;
+    let mut acp = Acp::start(&server, dir.path(), &["--tools", "bash"]).await;
+    let session = acp.session(dir.path()).await;
+    acp.write(prompt_request(99, &session, "go")).await;
+
+    let shown = acp.next_update().await;
+    assert_eq!(shown["sessionUpdate"], "tool_call", "{shown}");
+    let (_, params) = acp.next_request("session/request_permission").await;
+
+    let call = &params["toolCall"];
+    assert!(!call["title"].as_str().unwrap().contains("marker"), "{call}");
+    assert_eq!(
+        call["content"][1]["content"]["text"],
+        format!("```\nbash: {command}\n```")
+    );
+}
+
+#[tokio::test]
 async fn a_shell_call_asks_the_client_and_runs_once_allowed() {
     let dir = tempfile::tempdir().unwrap();
     let server = MockServer::start(vec![Reply::bash("c1", "printf approved > marker"), Reply::text("done")]).await;
