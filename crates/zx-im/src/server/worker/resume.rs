@@ -1,0 +1,68 @@
+//! 接着做早先的进程没做完的工作（[`Ongoing`]）：在原来的会话里，用原来的状态消息。
+
+use std::sync::Arc;
+
+use super::render::{Ending, answered};
+use super::session::Work;
+use super::{Phase, Worker};
+use crate::server::ServerEvent;
+use crate::server::ongoing::{Kind, Ongoing};
+
+impl Worker {
+    /// 接着做 `ongoing`，它是对话的第一条输入。它本来就占着运行名额，所以只是等一个，不说在排队；
+    /// 当天用量用完时也照样做完。停机打断等待时它原样留在 backlog 里，等下次启动。
+    pub(super) async fn go_on(&mut self, mut ongoing: Ongoing) {
+        let slots = Arc::clone(&self.out.shared.run_slots);
+        let opening = async {
+            let slot = slots.acquire_owned().await;
+            let slot = slot.expect("the server never closes the run slots");
+            self.out.open(None).await.map(|(open, _)| (slot, open))
+        };
+        let opened = tokio::select! {
+            () = self.out.shared.stop.cancelled() => return,
+            opened = opening => opened,
+        };
+        let (slot, open) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.out.failed(format!("cannot open the session: {error}"));
+                let notice = format!("{}{error}", self.out.replies().cannot_open);
+                return self.out.deliver(ongoing, Ending::Notice(notice), None).await;
+            }
+        };
+        if !ongoing.is_in(&open.session) {
+            // 做到一半的内容随原来的会话没有了；打开时已经报告。
+            self.out.give_up(ongoing).await;
+            self.phase = Phase::idle(Some(open));
+            return;
+        }
+        if !ongoing.has_begun(&open.session) {
+            self.out.repeat_below(ongoing).await;
+            self.phase = Phase::idle(Some(open));
+            return;
+        }
+        let work = match ongoing.kind {
+            Kind::Compaction => Work::Compact,
+            Kind::Run => match open.session.finished_answer() {
+                // 只差送出，也可能刚刚送出：再送一次好过丢掉。
+                Ok(Some(answer)) => {
+                    let asker = ongoing.asker(&open.session);
+                    let ending = answered(&answer, self.out.replies());
+                    self.out.deliver(ongoing, ending, asker).await;
+                    self.phase = Phase::idle(Some(open));
+                    return;
+                }
+                // 会话已经关闭时，运行会失败并说明原因。
+                Ok(None) | Err(_) => Work::Continue,
+            },
+        };
+        ongoing.status = self.out.revive(std::mem::take(&mut ongoing.status)).await;
+        ongoing.resumed += 1;
+        ongoing.amend(&self.out.shared).await;
+        self.out.shared.sink.emit(&ServerEvent::Resumed {
+            key: self.out.key.clone(),
+            times: ongoing.resumed,
+        });
+        self.carry_out(open, slot, work, ongoing);
+    }
+}

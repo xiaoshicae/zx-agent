@@ -29,6 +29,7 @@ impl Worker {
                 };
                 self.ask(asked).await;
             }
+            WorkerInput::Unfinished(ongoing) => self.go_on(*ongoing).await,
             WorkerInput::Decision { user, approval, choice } => self.decide(user, approval, choice).await,
         }
     }

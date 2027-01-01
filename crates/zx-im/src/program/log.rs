@@ -118,6 +118,7 @@ impl ServerSink for Log {
             ServerEvent::Unauthorized { key, user } => {
                 line("unauthorized", key, json!({"user": user.0, "timeMs": now_ms()}))
             }
+            ServerEvent::Resumed { key, times } => line("resumed", key, json!({"times": times, "timeMs": now_ms()})),
             ServerEvent::Triggered { key, source } => {
                 line("triggered", key, json!({"source": source, "timeMs": now_ms()}))
             }

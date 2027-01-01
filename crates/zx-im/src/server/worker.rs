@@ -10,6 +10,7 @@
 //! - `turn`：下一次运行回答什么：人的消息，或者同伴的一条，以及同伴往来的上限
 //! - `commands`：`/cancel`、`/new` 与 `/compact`
 //! - `cards`：审批卡片，从发出到关闭
+//! - `resume`：接着做早先的进程没做完的工作
 //! - `session`：服务期间持有的会话：打开、新建，以及在其中运行
 //! - `reading`：从平台读取、给模型看的内容：之前说过的话、图片与发送人的名字
 //! - `progress`：运行进行中告诉 worker 的内容：它的审批，以及它接着继续的回答
@@ -23,6 +24,7 @@ mod outlet;
 mod progress;
 mod reading;
 mod render;
+mod resume;
 mod session;
 mod turn;
 
@@ -41,13 +43,12 @@ use zx_core::transcript::CustomMessage;
 use self::cards::Card;
 pub(super) use self::commands::Command;
 pub(super) use self::outlet::Outlet;
-use self::outlet::Status;
 use self::progress::RunUpdate;
 use self::render::{Ending, Finished, ending_of};
 use self::session::{Opened, Work};
 use self::turn::Turn;
 use super::admission::InputPermit;
-use super::peers::Asker;
+use super::ongoing::Ongoing;
 use super::received::Receipt;
 use super::talk::Asked;
 use super::{ApprovalRecord, ServerEvent, SessionKey};
@@ -75,6 +76,8 @@ pub(super) enum WorkerInput {
         prompt: String,
         receipt: Receipt,
     },
+    /// 早先的进程在这个对话里没做完的工作，总是第一条输入。
+    Unfinished(Box<Ongoing>),
     Decision {
         user: UserId,
         approval: ApprovalId,
@@ -93,7 +96,7 @@ pub(super) struct Retire {
 ///
 /// 停机后不再开始运行：没处理的消息随 worker 一起丢弃，因而留在 backlog 里等下次启动。
 /// 进行中的运行，连同正在发状态消息、即将开始的那次，经它的 token 取消，
-/// 其状态消息随即说明这一点（[`Replies::stopped`](super::Replies::stopped)）。
+/// 其状态消息随即说明这一点（[`Replies::stopped`](super::Replies::stopped)），下次启动接着做。
 pub(super) async fn run(out: Outlet, inbox: mpsc::Receiver<WorkerInput>, retire_to: mpsc::Sender<Retire>) {
     let mut worker = Worker {
         out,
@@ -117,17 +120,15 @@ type Slot = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireErro
 
 enum Phase {
     /// 没有运行，也没有等待的输入；会话持有到空闲时间结束，或已释放。
-    Idle {
-        since: Instant,
-        open: Option<Opened>,
-    },
+    Idle { since: Instant, open: Option<Opened> },
     /// 在等运行名额。没有提问时，名额只用来打开会话、记下听到的内容。
     Waiting {
         /// 保留对话在名额队列中的位置。
         slot: Slot,
         open: Option<Opened>,
     },
-    Running(Running),
+    /// 装箱：比其他阶段大得多。
+    Running(Box<Running>),
 }
 
 /// 一项工作在自己的任务里进行，占用一个运行名额。
@@ -136,8 +137,8 @@ struct Running {
     /// 工作进行中的更新；任务结束时随之结束。
     updates: mpsc::Receiver<RunUpdate>,
     slot: OwnedSemaphorePermit,
-    /// 表示工作仍在进行的消息，之后被回答替换。
-    status: Status,
+    /// 它在 backlog 中的记录，送出结果之前一直在那里。
+    ongoing: Ongoing,
     /// 在等审批结果的卡片。
     cards: Vec<Card>,
     open: Opened,
@@ -145,8 +146,6 @@ struct Running {
     /// 在那之前 `Session::cancel` 找不到要取消的。服务器停机时也随之取消。
     cancel: CancellationToken,
     after: AfterRun,
-    /// 运行回答的是同伴的提问时，提问的同伴：回答要 @ 它。
-    asker: Option<Asker>,
     /// 工作开始的时间，用于这次运行的记录。
     started: Instant,
 }
@@ -228,9 +227,10 @@ impl Running {
             }
             // 它替换状态消息，再为接下来的工作发一条新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
             RunUpdate::Answered(answer) => {
-                let status = std::mem::replace(&mut self.status, Status::Missing);
+                let status = std::mem::take(&mut self.ongoing.status);
                 out.end(Ending::Answer(answer), status, None).await;
-                self.status = out.post_status().await;
+                self.ongoing.status = out.post_status().await;
+                self.ongoing.amend(&out.shared).await;
             }
         }
     }
@@ -332,7 +332,7 @@ impl Worker {
                         let Phase::Running(running) = self.phase.take() else {
                             unreachable!("the work that ended is still in the phase");
                         };
-                        self.ended(ended, running).await;
+                        self.ended(ended, *running).await;
                     }
                     Step::Idle => return self.retire().await,
                 },
@@ -352,7 +352,7 @@ impl Worker {
         loop {
             match running.next().await {
                 Progress::Update(update) => running.update(&self.out, update).await,
-                Progress::Ended(ended) => return self.ended(ended, running).await,
+                Progress::Ended(ended) => return self.ended(ended, *running).await,
             }
         }
     }
@@ -437,37 +437,41 @@ impl Worker {
         Ok(open)
     }
 
-    /// 发出工作已开始的消息，然后在单独的任务里做 `work`，会话与运行名额由它占用直到结束。
-    /// `asker` 是在等它的回答的同伴。
-    async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Option<Asker>) {
+    /// 发出工作已开始的消息，把工作存进 backlog，然后开始做 `work`。`asker` 是在等它的回答的同伴。
+    async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Option<UserId>) {
         let status = self.out.post_status().await;
+        let ongoing = Ongoing::new(self.out.key.clone(), &open.session, work.kind(), status, asker);
+        ongoing.keep(&self.out.shared).await;
+        self.carry_out(open, slot, work, ongoing);
+    }
+
+    /// 在单独的任务里做 `work`，会话与运行名额由它占用直到结束；`ongoing` 是它在 backlog 中的记录。
+    fn carry_out(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, ongoing: Ongoing) {
         let (sender, updates) = mpsc::channel(UPDATE_CAPACITY);
         let cancel = self.out.shared.stop.child_token();
         let work = work.run_in(open.session.clone(), sender, cancel.clone());
-        self.phase = Phase::Running(Running {
+        self.phase = Phase::Running(Box::new(Running {
             task: tokio::spawn(work),
             updates,
             slot,
-            status,
+            ongoing,
             cards: Vec::new(),
             open,
             cancel,
             after: AfterRun::Continue,
-            asker,
             started: Instant::now(),
-        });
+        }));
     }
 
-    /// 发出 `running` 所做工作的回答，先把期间听到的内容写入，再运行运行结束时的提问。
-    /// 工作先交出名额，让下一次运行像其他运行一样排队。`/new` 之后这些输入在新会话里运行；
+    /// 发出 `running` 所做工作的回答，停机打断的则留给下次启动；先把期间听到的内容写入，
+    /// 再运行运行结束时的提问。工作先交出名额，让下一次运行像其他运行一样排队。`/new` 之后这些输入在新会话里运行；
     /// 服务器停机时它们留在 backlog 里。
     async fn ended(&mut self, ended: Result<Finished, String>, running: Running) {
         let Running {
             slot,
-            status,
+            ongoing,
             open,
             after,
-            asker,
             started,
             ..
         } = running;
@@ -480,16 +484,14 @@ impl Worker {
             self.out.shared.sink.emit(&ServerEvent::Ran(record));
         }
         let cancelled = matches!(&ended, Ok(finished) if finished.cancelled());
-        let ending = if cancelled && self.out.shared.stop.is_cancelled() {
-            // 停机经 token 取消运行。停机前刚发的 `/cancel` 也以同样方式结束，得到同样的说明。
-            Ending::Notice(self.out.replies().stopped.clone())
+        // 人取消的到此为止，停机恰在其后到来时也一样。
+        if cancelled && after == AfterRun::Continue && self.out.shared.stop.is_cancelled() {
+            self.out.pause(ongoing, &open.session).await;
         } else {
-            ending_of(ended, self.out.replies())
-        };
-        let asker = asker.filter(|asker| !asker.mentioned_in(&open.session));
-        self.out
-            .end(ending, status, asker.as_ref().map(|asker| &asker.user))
-            .await;
+            let asker = ongoing.asker(&open.session);
+            let ending = ending_of(ended, self.out.replies());
+            self.out.deliver(ongoing, ending, asker).await;
+        }
         // `/cancel` 到达时已取走它丢弃的。
         let leftover = open.leftover();
         // 会话在对话不知情时被关闭（会话无法再写入记录时会自行关闭）：放掉它，重新打开后再回答。

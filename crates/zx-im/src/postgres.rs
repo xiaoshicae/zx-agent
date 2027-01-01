@@ -1,25 +1,22 @@
-//! Postgres，程序在这里保存各副本共用的数据：会话、backlog、运行的状态，以及每天的工作用量，
+//! Postgres，程序在这里保存各副本共用的数据：会话、backlog，以及每天的工作用量，
 //! 表在启动时创建。所有存储共用一个连接，断开后重新打开；语句在连接上以流水线方式发送。
 //! 同一时间只有一个副本为主，只有它的写入能生效：每次写入都检查它为主的任期。
 //!
 //! - `schema`：表，按本程序知道的版本创建
 //! - `leader`：谁为主，到何时为止
 //! - `sessions`：各对话的会话（[`TranscriptStore`]）
-//! - `backlog`：每条消息直到处理完（[`Backlog`]）
-//! - `statuses`：进行中运行的状态（[`StatusStore`]）
+//! - `backlog`：每个事件直到处理完，进行中的工作直到送出结果（[`Backlog`]）
 //! - `usage`：每天的工作用量（[`UsageStore`]）
 //! - `test_support`（只在测试时编译）：每个测试一个数据库，各在自己的 schema 里
 //!
 //! [`TranscriptStore`]: zx_core::transcript::TranscriptStore
 //! [`Backlog`]: crate::Backlog
-//! [`StatusStore`]: crate::StatusStore
 //! [`UsageStore`]: crate::UsageStore
 
 mod backlog;
 mod leader;
 mod schema;
 mod sessions;
-mod statuses;
 #[cfg(test)]
 mod test_support;
 mod usage;

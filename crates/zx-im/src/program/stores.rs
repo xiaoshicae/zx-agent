@@ -1,4 +1,4 @@
-//! 程序在哪里保存比进程存续更久的东西，按 `[sessions]` 所写：会话、进行中的运行的状态、backlog，在
+//! 程序在哪里保存比进程存续更久的东西，按 `[sessions]` 所写：会话、backlog，在
 //! Postgres 中还有每天的用量。目录里的文件服务一个进程；Postgres 服务一个部署的各副本，
 //! 其中一个为主并服务，其余等待。
 
@@ -16,24 +16,20 @@ use super::config_file::SessionsIn;
 use crate::backlog::BacklogFiles;
 #[cfg(feature = "postgres")]
 use crate::postgres::{self, Database, Pace};
-use crate::server::StatusFiles;
-use crate::{Backlog, StatusStore, UsageStore};
+use crate::{Backlog, UsageStore};
 
 /// 轮到本进程服务时完成：用文件时立即完成，文件只由一个进程使用；用 Postgres 时，成为主之后。连不上数据库时失败。
 pub(super) type Turn = BoxFuture<'static, Result<LeadLost, String>>;
 /// 本进程失去主的身份时以原因完成：用文件时永不发生。
 pub(super) type LeadLost = BoxFuture<'static, String>;
 
-/// 在会话目录下：进行中的运行的状态（`StatusFiles`），以及已收到、
-/// 尚未处理的消息（`BacklogFiles`）。开头的点把它们与会话的目录区分开，后者的名字以 `--` 开头。
-const RUNNING_DIR: &str = ".running";
+/// backlog 在会话目录下的位置。开头的点把它与会话的目录区分开，后者的名字以 `--` 开头。
 const BACKLOG_DIR: &str = ".backlog";
 
 /// 已打开的各存储。
 pub(super) struct Stores {
     /// agent 存放会话的地方。
     pub(super) place: SessionPlace,
-    pub(super) statuses: Arc<dyn StatusStore>,
     pub(super) backlog: Arc<dyn Backlog>,
     /// 每天的用量；用目录时为 `None`，重启后当天从零开始计。
     pub(super) usage_store: Option<Arc<dyn UsageStore>>,
@@ -54,14 +50,11 @@ pub(super) async fn open(sessions: &SessionsIn) -> Result<Stores> {
 /// 此时还没有并发运行的东西。
 fn in_directory(dir: &Path) -> Result<Stores> {
     create_private_dir(dir).with_context(|| format!("cannot create the session directory {}", dir.display()))?;
-    let running = dir.join(RUNNING_DIR);
-    let statuses = StatusFiles::open(&running).with_context(|| format!("cannot create {}", running.display()))?;
     let backlog_dir = dir.join(BACKLOG_DIR);
     let backlog = BacklogFiles::open(&backlog_dir)
         .with_context(|| format!("cannot create the backlog {}", backlog_dir.display()))?;
     Ok(Stores {
         place: SessionPlace::directory(dir),
-        statuses: Arc::new(statuses),
         backlog: Arc::new(backlog),
         usage_store: None,
         shown: dir.display().to_string(),
@@ -75,7 +68,6 @@ async fn in_postgres(url: &str) -> Result<Stores> {
     let database = Database::connect(connection(url)?).await.map_err(anyhow::Error::msg)?;
     Ok(Stores {
         place: SessionPlace::from_store(database.clone()),
-        statuses: database.clone(),
         backlog: database.clone(),
         usage_store: Some(database.clone()),
         shown: "Postgres".into(),
@@ -119,7 +111,7 @@ mod tests {
         let stores = open(&SessionsIn::Dir(sessions.clone())).await.unwrap();
         assert_eq!(stores.shown, sessions.display().to_string());
         assert!(stores.usage_store.is_none());
-        for path in [&sessions, &sessions.join(RUNNING_DIR), &sessions.join(BACKLOG_DIR)] {
+        for path in [&sessions, &sessions.join(BACKLOG_DIR)] {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700, "{}", path.display());
         }

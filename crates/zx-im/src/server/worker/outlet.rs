@@ -1,38 +1,19 @@
-//! 对话往哪里发消息和报告（[`Outlet`]），以及说明它的工作还在进行的状态消息（[`Status`]）。
+//! 对话往哪里发消息和报告（[`Outlet`]）。
 
 use std::sync::Arc;
 
 use zx_ai::Usage;
+use zx_core::Session;
 use zx_core::events::ApprovalResult;
 
 use super::render::Ending;
+use crate::server::ongoing::{Ongoing, Status};
 use crate::server::peers::mention;
 use crate::server::{Replies, SessionKey, Shared, timed};
 use crate::{ApprovalCard, ApprovalId, Attachment, Destination, ImChannel, MessageRef, UserId};
 
 /// 太长、不适合以消息阅读的回答所发出的文件名。
 const ANSWER_FILE: &str = "answer.md";
-
-/// 说明对话的工作还在进行的消息（[`Replies::working`]），工作结束时的内容会取代它。
-pub(super) enum Status {
-    /// 发送它失败了：工作结束时的内容单独发出。
-    Missing,
-    /// 它之后没有发过别的：工作结束时的内容替换它。
-    Latest(MessageRef),
-    /// 它之后发了一张审批卡片：回答发在卡片下面，这样最后读到，
-    /// 状态说明这一点（[`Replies::answer_below`]）；通知则替换它。
-    Covered(MessageRef),
-}
-
-impl Status {
-    /// 状态之后发了一张审批卡片。
-    pub(super) fn cover(&mut self) {
-        *self = match std::mem::replace(self, Self::Missing) {
-            Self::Latest(posted) | Self::Covered(posted) => Self::Covered(posted),
-            Self::Missing => Self::Missing,
-        };
-    }
-}
 
 /// 对话往哪里发消息和报告。与 worker 分开，这样发送只借用这些字段，worker 自己的状态仍归 worker。它的会话
 /// （`session`）与从平台读取的内容（`reading`）也由此得到。
@@ -90,21 +71,23 @@ impl Outlet {
         self.shared.spend(&self.key, usage).await;
     }
 
-    /// 发出工作还在进行的消息（[`Replies::working`]），并在工作继续之前保存下来：此后进程若结束，
-    /// 下次启动会替换它。
+    /// 发出工作还在进行的消息（[`Replies::working`]）。
     pub(super) async fn post_status(&self) -> Status {
-        match self.post(&self.replies().working).await {
-            Some(status) => {
-                self.shared.keep_status(&self.key, &status).await;
-                Status::Latest(status)
-            }
-            None => Status::Missing,
+        let posted = self.post(&self.replies().working).await;
+        posted.map_or(Status::Missing, Status::Latest)
+    }
+
+    /// 让早先的进程留下的 `status` 重新说明工作还在进行；没有，或者换不了时另发一条。
+    pub(super) async fn revive(&self, status: Status) -> Status {
+        match status.posted() {
+            Some(posted) if self.edit(posted, &self.replies().working).await => status,
+            Some(_) | None => self.post_status().await,
         }
     }
 
     /// 把已发消息 `posted` 的文字换成 `text`，换不了时另发：平台已经收下却仍算失败的更新
     /// （超时的更新可能如此）会让文字出现两次，总比从不出现好。
-    pub(in crate::server) async fn replace(&self, posted: &MessageRef, text: &str) {
+    async fn replace(&self, posted: &MessageRef, text: &str) {
         let (first, rest) = self.channel.split(text);
         if self.edit(posted, first).await {
             self.post_rest(posted, rest).await;
@@ -160,6 +143,43 @@ impl Outlet {
         self.shared.bounded(Some(&self.key), &act, close).await;
     }
 
+    /// 送出 `ongoing` 结束时的内容 `ending`，回答同伴 `asker` 的提问时 @ 它；它从此不在 backlog 里。
+    /// 先送出：进程恰在两步之间结束时，下次启动再送一次，重复好过丢掉。
+    pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending, asker: Option<UserId>) {
+        let status = std::mem::take(&mut ongoing.status);
+        self.end(ending, status, asker.as_ref()).await;
+        ongoing.complete(&self.shared).await;
+    }
+
+    /// 不再接着做 `ongoing`，并在对话中说明（[`Replies::interrupted`]）。
+    pub(in crate::server) async fn give_up(&self, ongoing: Ongoing) {
+        let notice = Ending::Notice(self.replies().interrupted.clone());
+        self.deliver(ongoing, notice, None).await;
+    }
+
+    /// 停机打断了 `session` 中的 `ongoing`，它留在 backlog 里，下次启动接着做：让状态说明这一点
+    /// （[`Replies::stopped`]）。提示词还没写进会话的没有可以接着做的，就此放弃。
+    pub(super) async fn pause(&self, ongoing: Ongoing, session: &Session) {
+        if !ongoing.has_begun(session) {
+            return self.give_up(ongoing).await;
+        }
+        let text = &self.replies().stopped;
+        match ongoing.status.posted() {
+            // 换不了时不另发：状态仍说工作还在进行，下次启动会接着用它。
+            Some(posted) => drop(self.edit(posted, text).await),
+            None => drop(self.post(text).await),
+        }
+    }
+
+    /// 早先的进程在 `ongoing` 的提示词写进会话之前就结束了：提问还在 backlog 里，接下来就在下面重新回答，
+    /// 状态说明这一点（[`Replies::answer_below`]）。
+    pub(super) async fn repeat_below(&self, ongoing: Ongoing) {
+        if let Some(posted) = ongoing.status.posted() {
+            self.edit(posted, &self.replies().answer_below).await;
+        }
+        ongoing.complete(&self.shared).await;
+    }
+
     /// 把 `ending` 放到状态所在的位置；若是回答，且状态已被卡片盖住，或对话里可能有同伴，
     /// 则另发在下面：同伴听不到对消息的改动。没有发过状态时单独发出。
     ///
@@ -176,7 +196,7 @@ impl Outlet {
                 self.answer_below(&posted, &answer, asker).await;
             }
             (Ending::Answer(text) | Ending::Notice(text), Status::Latest(posted) | Status::Covered(posted)) => {
-                self.replace_status(&posted, &text).await;
+                self.replace(&posted, &text).await;
             }
             (Ending::Answer(answer), Status::Missing) => {
                 self.post_answer(&answer, asker).await;
@@ -212,18 +232,8 @@ impl Outlet {
         }
     }
 
-    /// 用 `text` 替换状态 `posted`。
-    async fn replace_status(&self, posted: &MessageRef, text: &str) {
-        // 先忘掉：进程若在两步之间结束，状态仍说工作还在进行，就像保存状态之前那样；
-        // 反过来的顺序可能让下次启动替换掉这段文字。
-        self.shared.forget_status(&self.key, posted).await;
-        self.replace(posted, text).await;
-    }
-
     /// 把 `answer` 另发在状态 `posted` 与其后的内容下面，并让状态说明这一点。回答发不出时改为替换状态。
     async fn answer_below(&self, posted: &MessageRef, answer: &str, asker: Option<&UserId>) {
-        // 先忘掉，同 `replace_status`。
-        self.shared.forget_status(&self.key, posted).await;
         if self.post_answer(answer, asker).await {
             // 换不了时不另发：那句话会落到回答下面。
             self.edit(posted, &self.replies().answer_below).await;

@@ -8,6 +8,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::Shared;
+use super::ongoing::Ongoing;
 use super::trigger::TriggerRecord;
 use crate::backlog;
 use crate::{EventKey, Received};
@@ -71,15 +72,23 @@ pub(super) fn complete_handled(shared: Arc<Shared>) -> (Receipts, JoinHandle<()>
 
 /// 早先的进程留在 backlog 中的一个事件。
 pub(super) enum Left {
-    Message { platform: String, message: Received },
+    Message {
+        platform: String,
+        message: Received,
+    },
     Trigger(TriggerRecord),
+    /// 没做完的工作。
+    Unfinished(Ongoing),
 }
 
 impl Left {
-    /// backlog 中事件 `key` 的 `record` 所描述的。只有触发的记录能读成触发。
+    /// backlog 中事件 `key` 的 `record` 所描述的。每种记录的字段都不同，只能读成它自己。
     fn read(key: EventKey, record: &str) -> Result<Self, String> {
         if let Ok(trigger) = serde_json::from_str(record) {
             return Ok(Self::Trigger(trigger));
+        }
+        if let Ok(ongoing) = serde_json::from_str(record) {
+            return Ok(Self::Unfinished(ongoing));
         }
         let message = backlog::message(&key, record)?;
         Ok(Self::Message {
@@ -115,6 +124,17 @@ mod tests {
             chat: ChatId("C1".into()),
             event: message.into(),
         }
+    }
+
+    #[test]
+    fn unfinished_work_is_read_from_its_record_and_written_back_the_same() {
+        let record = r#"{"id":"00c0ffee","conversation":{"platform":"slack","at":{"chat":"C1","thread":"t1"}},"kind":"run","status":{"latest":{"at":{"chat":"C1","thread":"t1"},"id":"s1"}},"session":"s-1","since":4,"asker":"U1","resumed":2}"#;
+
+        let Ok(Left::Unfinished(ongoing)) = Left::read(key("work:00c0ffee"), record) else {
+            panic!("the record is one of unfinished work")
+        };
+
+        assert_eq!(serde_json::to_string(&ongoing).unwrap(), record);
     }
 
     #[tokio::test]

@@ -10,7 +10,8 @@ pub struct Replies {
     /// 运行开始时发出，运行在一个回答之后继续时再次发出；由随后的回答或运行的结束方式替换。
     pub working: String,
     /// 回答另发在下面时替换 [`working`](Self::working)：在它之后发了审批卡片，这样回答最后读到；
-    /// 或者是平台上有同伴的线程，它们听不到对消息的改动（[`ServerConfig::peers`](super::ServerConfig::peers)）。
+    /// 平台上有同伴的线程，它们听不到对消息的改动（[`ServerConfig::peers`](super::ServerConfig::peers)）；
+    /// 或者重启之后，提问在下面重新回答。
     pub answer_below: String,
     /// 代替太长、不适合以消息阅读的回答，该回答以文件发出
     /// （[`ServerConfig::long_answer_chars`](super::ServerConfig::long_answer_chars)）。
@@ -57,10 +58,10 @@ pub struct Replies {
     pub failed: String,
     /// 后接打不开的会话的错误。
     pub cannot_open: String,
-    /// 被停机取消的运行。
+    /// 停机打断了工作，下次启动接着做。[`ServerConfig::backlog`](super::ServerConfig::backlog)
+    /// 不比进程活得久时没有人接着做，宿主应改成请人重新发送。
     pub stopped: String,
-    /// 服务端启动时，替换早先进程结束时没来得及替换而留下的状态；见
-    /// [`ServerConfig::statuses`](super::ServerConfig::statuses)。
+    /// 停机或崩溃打断了工作，而且不能接着做：例如接着做了几次，进程每次都没等它做完就结束了。
     pub interrupted: String,
 }
 
@@ -94,7 +95,7 @@ impl Default for Replies {
             timed_out: "The run timed out; the task is not finished.".into(),
             failed: "The run failed: ".into(),
             cannot_open: "Cannot open the session: ".into(),
-            stopped: "The service is stopping: this task was cancelled; please send it again later.".into(),
+            stopped: "The service is restarting: this task goes on once it is back.".into(),
             interrupted: "The service restarted: this task did not finish; please send it again.".into(),
         }
     }

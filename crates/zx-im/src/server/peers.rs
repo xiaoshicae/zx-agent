@@ -89,8 +89,6 @@ pub(super) struct Exchange {
     awaited: Vec<String>,
     /// 提了问、agent 还没有回答的同伴：这时 @ 它就是回答，不是提问。
     owed: HashSet<String>,
-    /// 读了多少个条目。
-    entries: usize,
 }
 
 impl Exchange {
@@ -103,10 +101,7 @@ impl Exchange {
     }
 
     fn read(entries: &[Entry], is_peer: impl Fn(&str) -> bool) -> Self {
-        let mut exchange = Self {
-            entries: entries.len(),
-            ..Self::default()
-        };
+        let mut exchange = Self::default();
         for fact in entries.iter().filter_map(fact) {
             match fact {
                 Fact::Took(user) if is_peer(user) => {
@@ -129,31 +124,21 @@ impl Exchange {
         exchange
     }
 
-    /// 同伴 `user` 接着发来的消息是提问时的提问者；agent 在等它时为 `None`：那是答复，不用再回答。
-    pub(super) fn asker(&self, user: UserId) -> Option<Asker> {
-        let since = self.entries;
-        (!self.awaited.contains(&user.0)).then_some(Asker { user, since })
+    /// 同伴 `user` 接着发来的消息是不是提问，要 @ 它回答；agent 在等它时不是：那是答复，不用再回答。
+    pub(super) fn asks(&self, user: &UserId) -> bool {
+        !self.awaited.contains(&user.0)
     }
 }
 
-/// 提了问、正由一次运行回答的同伴：运行的回答要 @ 它。
-pub(super) struct Asker {
-    pub(super) user: UserId,
-    /// 运行开始之前会话已有的条目数。
-    since: usize,
-}
-
-impl Asker {
-    /// 在 `session` 中运行时，agent 是否已经用工具 @ 过它：那就是给它的回答，不再 @ 一次。
-    pub(super) fn mentioned_in(&self, session: &Session) -> bool {
-        let mentioned = session.with_transcript(|transcript| {
-            let run = transcript.entries().iter().skip(self.since);
-            run.filter_map(fact)
-                .any(|fact| matches!(fact, Fact::Mentioned(user) if user == self.user.0))
-        });
-        // 读不到记录的会话已经关闭：对方多收到一次 @，总比一直等着好。
-        mentioned.unwrap_or(false)
-    }
+/// `session` 有 `since` 个条目之后，agent 是否用工具 @ 过同伴 `user`。
+pub(super) fn mentioned_since(session: &Session, since: usize, user: &UserId) -> bool {
+    let mentioned = session.with_transcript(|transcript| {
+        let run = transcript.entries().iter().skip(since);
+        run.filter_map(fact)
+            .any(|fact| matches!(fact, Fact::Mentioned(mentioned) if mentioned == user.0))
+    });
+    // 读不到记录的会话已经关闭：对方多收到一次 @，总比一直等着好。
+    mentioned.unwrap_or(false)
 }
 
 /// 会话的一个条目对往来意味着什么。

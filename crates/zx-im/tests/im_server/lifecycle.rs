@@ -59,7 +59,7 @@ async fn stopping_leaves_a_message_waiting_for_a_run_slot_in_the_backlog() {
     h.say("b", None, "task b").await;
     h.posted(&thread("b"), &replies.queued).await;
     let (sent, events) = h.stop_and_take().await;
-    // 运行已收下全部输入，所以它的线程只得知停机取消了它。线程 b 从未运行：它的消息等下次启动。
+    // 线程 a 得知停机打断了它的工作；线程 b 从未运行。两者都等下次启动。
     assert_eq!(
         sent,
         [Sent::Update {
@@ -68,7 +68,7 @@ async fn stopping_leaves_a_message_waiting_for_a_run_slot_in_the_backlog() {
         }]
     );
     assert!(events.is_empty(), "{events:?}");
-    assert_eq!(pending(&backlog).await, ["b"]);
+    assert_eq!(pending(&backlog).await, [WORK, "b"]);
 }
 
 #[tokio::test]
@@ -96,8 +96,8 @@ async fn stopping_leaves_steering_its_run_did_not_take_in_in_the_backlog() {
         ]
     );
     assert!(matches!(events.as_slice(), [ServerEvent::Approval(_)]), "{events:?}");
-    // 运行记下了它的提问；它没来得及接收的插话等下次启动。
-    assert_eq!(pending(&backlog).await, ["m2"]);
+    // 运行记下了它的提问，没来得及接收插话：两者各等下次启动。
+    assert_eq!(pending(&backlog).await, [WORK, "m2"]);
 }
 
 #[tokio::test]
@@ -418,7 +418,7 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
 }
 
 #[tokio::test]
-async fn a_stop_while_the_status_is_posted_cancels_the_run_and_leaves_nothing_pending() {
+async fn a_stop_while_the_status_is_posted_leaves_the_work_for_the_next_start() {
     let gate = Gate::new();
     let h = start(Setup {
         steps: vec![FauxStep::Hang],
@@ -435,8 +435,8 @@ async fn a_stop_while_the_status_is_posted_cancels_the_run_and_leaves_nothing_pe
         .iter()
         .any(|sent| matches!(sent, Sent::Update { text, .. } if *text == stopped));
     assert!(told, "{sent:?}");
-    // 对话已被告知重发，所以这条消息不再待处理。
-    assert!(pending(&backlog).await.is_empty(), "{:?}", pending(&backlog).await);
+    // 提问已经写进会话，由工作接手。
+    assert_eq!(pending(&backlog).await, [WORK]);
 }
 
 #[tokio::test]
@@ -458,5 +458,5 @@ async fn a_message_steered_into_a_run_stays_pending_when_its_worker_panics() {
     let backlog = h.backlog.clone();
     h.stop().await.unwrap();
 
-    assert_eq!(pending(&backlog).await, ["d2"]);
+    assert_eq!(pending(&backlog).await, [WORK, "d2"]);
 }

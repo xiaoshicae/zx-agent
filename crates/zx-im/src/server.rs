@@ -7,7 +7,7 @@
 //! - `worker`：一个对话：它的会话、它的运行，以及等待这些运行的输入
 //! - `admission`：一个对话同时可以有多少输入在等待
 //! - `talk`：人与同伴说的话，按模型读到、会话记下的形式
-//! - `status`：每次运行的状态消息，保存下来以便重启后替换
+//! - `ongoing`：进行中的工作在 backlog 中的记录，重启后按它接着做
 //! - `received`：每条消息在处理完之前的回执，以及早先的进程留在 backlog 中未处理的内容
 //! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
@@ -16,12 +16,12 @@
 
 mod access;
 mod admission;
+mod ongoing;
 mod peers;
 mod received;
 mod replies;
 mod router;
 mod shared;
-mod status;
 mod talk;
 mod trigger;
 mod usage;
@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 use zx_ai::Usage;
@@ -48,9 +49,6 @@ pub use self::replies::Replies;
 use self::router::Router;
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
-pub(crate) use self::status::StatusFiles;
-pub use self::status::StatusStore;
-use self::status::{left_behind, replace_left_behind};
 pub use self::trigger::{Trigger, TriggerError, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
@@ -67,7 +65,7 @@ const DEFAULT_MAX_PEER_TURNS: NonZeroUsize = NonZeroUsize::new(6).expect("6 is n
 const DEFAULT_LONG_ANSWER_CHARS: NonZeroUsize = NonZeroUsize::new(8000).expect("8000 is not zero");
 
 /// 一个对话，有自己的会话：一个私聊，或群里的一个线程。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionKey {
     pub platform: String,
     /// 服务端为这个对话发消息的地方：群里的线程，或私聊本身，整个私聊就是一个对话。
@@ -131,6 +129,8 @@ pub enum ServerEvent {
     /// 一条发给机器人的消息来自服务端不服务的聊天，得到了 [`Replies::unauthorized`]：它来自哪里、谁写的，
     /// 即把该聊天或这个人加进名单（[`ServerConfig::access`]）所需的 ID。
     Unauthorized { key: SessionKey, user: UserId },
+    /// 对话 `key` 接着做早先的进程没做完的工作，这是第 `times` 次接着做它。
+    Resumed { key: SessionKey, times: u32 },
     /// `source` 的一个 [`Trigger`] 开启了对话 `key` 的线程，该对话正在回答它的提示词。
     Triggered { key: SessionKey, source: String },
     /// 聊天里没人看得到的失败，例如没能发出的回复。
@@ -223,13 +223,9 @@ pub struct ServerConfig {
     /// 服务端启动时读取。默认为 `None`，只在内存中统计：重启后当天从头算起。
     pub usage_store: Option<Arc<dyn UsageStore>>,
     pub replies: Replies,
-    /// 在每次运行期间保存其状态，这样崩溃或被杀掉时不会留下一直说工作还在进行的线程。
-    ///
-    /// 下次启动时把这些状态替换为 [`Replies::interrupted`]。默认为 `None`，什么也不保存；程序
-    /// `zx-im` 把它们存在存放会话的地方：会话目录下的文件，或 Postgres。
-    pub statuses: Option<Arc<dyn StatusStore>>,
-    /// 从每个事件（消息与触发）到来起保存它直到处理完，并识别出重复给出的（[`Backlog`]）。默认为
-    /// [`MemoryBacklog`]，重启后什么也不保留；程序 `zx-im` 把 backlog 存在存放会话的地方。
+    /// 从每个事件（消息与触发）到来起保存它直到处理完，并识别出重复给出的；进行中的工作也保存到送出结果，
+    /// 重启后接着做（[`Backlog`]）。默认为 [`MemoryBacklog`]，重启后什么也不保留；程序 `zx-im`
+    /// 把 backlog 存在存放会话的地方。
     pub backlog: Arc<dyn Backlog>,
 }
 
@@ -251,7 +247,6 @@ impl Default for ServerConfig {
             daily: DailyLimit::default(),
             usage_store: None,
             replies: Replies::default(),
-            statuses: None,
             backlog: Arc::new(MemoryBacklog::default()),
         }
     }
@@ -300,10 +295,12 @@ pub struct ChatConfig {
 /// - 所有聊天或某个聊天当天的用量用完后（[`ServerConfig::daily`]、[`ChatConfig::daily`]），
 ///   那里不再开始工作：消息或 `/compact` 得到 [`Replies::daily_limit`]，触发则被报告。
 ///   进行中的工作会完成。
-/// - 对通道除 [`ImChannel::run`] 以外的每次调用，以及对 [`ServerConfig::statuses`]、
-///   [`ServerConfig::usage_store`] 和对 [`ServerConfig::backlog`] 除 [`Backlog::keep`]
-///   以外的每次调用，最多可以用 30 秒；更久就算失败。内置平台的调用等待限频的时间更短，合计 20 秒，
-///   这样被平台限频的调用以限频而非太慢的原因失败。
+/// - 进行中的工作（运行或 `/compact`）也存在 backlog 里，直到结果送出：进程在此期间停止或崩溃时，
+///   下次启动在原来的会话里接着做，已经开始的工具调用不再执行，只告诉模型结果未知。
+///   接着做了 5 次仍没有做完的就此放弃，对话得到 [`Replies::interrupted`]。
+/// - 对通道除 [`ImChannel::run`] 以外的每次调用，以及对 [`ServerConfig::usage_store`] 和对
+///   [`ServerConfig::backlog`] 除了存入消息与触发以外的每次调用，最多可以用 30 秒；更久就算失败。
+///   内置平台的调用等待限频的时间更短，合计 20 秒，这样被平台限频的调用以限频而非太慢的原因失败。
 pub struct Server {
     config: ServerConfig,
     agent: Agent,
@@ -357,44 +354,36 @@ impl Server {
 
     /// 服务 `channels`，直到 `cancel` 被触发或某个通道失败。
     ///
-    /// 停止时取消各次运行，并等每个对话都发出了结束方式（被取消的运行发 [`Replies::stopped`]）。
+    /// 停止时取消各次运行，并等每个对话都说明了这一点（[`Replies::stopped`]）：它们留在 backlog 里，
+    /// 下次启动接着做。
     /// 到那时还没处理的消息，无论在等运行名额、作为插话发进运行却没被接收，还是停机期间收到的，
     /// 都留在 [`backlog`](ServerConfig::backlog) 中待处理。随后返回通道的错误。
     /// 两个通道的平台名相同，或同伴所在平台的通道不与机器人往来，属于配置错误。
     ///
-    /// 服务端启动时，先按保存的顺序处理 backlog 中待处理的内容，再处理新的。有
-    /// [`ServerConfig::statuses`] 时，在接收任何内容之前读取早先的进程留下的状态，
-    /// 然后在服务端运行期间替换为 [`Replies::interrupted`]：每个只试一次，然后忘掉。
-    /// 停机时放弃剩下的，它们留到下次启动。
+    /// 服务端启动时，先接着做早先的进程没做完的工作，再按保存的顺序处理 backlog 中待处理的事件，
+    /// 然后才处理新的。
     pub async fn run(self, channels: Vec<Arc<dyn ImChannel>>, cancel: &CancellationToken) -> Result<(), ImError> {
         let channels = by_platform(channels)?;
         reach_peers(&channels, &self.config.peers)?;
         let shared = Arc::new(Shared::new(self.config, self.agent, self.sink, cancel.child_token()));
         shared.index_sessions().await?;
         shared.load_usage().await?;
-        // 在任何运行能开始之前读取，这样其中不会有本进程的状态。
-        let left = left_behind(&shared).await;
         // 在任何通道运行之前读取，这样其中不会有本进程存的内容。
-        let pending = left_pending(&shared).await;
+        let left = left_pending(&shared).await;
         self.triggers.open();
-        let replacing = tokio::spawn(replace_left_behind(left, channels.clone(), Arc::clone(&shared)));
         let (receipts, completing) = complete_handled(Arc::clone(&shared));
         let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
         let mut router = Router::new(channels, Arc::clone(&shared), receipts, self.triggered);
-        // 就像它们现在才到达，先于本进程收到的任何内容。
-        for left in pending {
-            router.resume(left);
-        }
+        // 先于本进程收到的任何内容。
+        router.resume(left);
         let result = router.run().await;
         sweeping.abort();
-        // router 停机时前者放弃剩下的；所有回执随 router 一起消失，后者标记完停机前处理完的消息后结束。
-        for (what, task) in [
-            ("replacing the statuses an earlier process left", replacing),
-            ("completing handled messages in the backlog", completing),
-        ] {
-            if let Err(error) = task.await {
-                shared.failed(None, format!("{what} failed: {error}"));
-            }
+        // 所有回执随 router 一起消失，它标记完停机前处理完的消息后结束。
+        if let Err(error) = completing.await {
+            shared.failed(
+                None,
+                format!("completing handled messages in the backlog failed: {error}"),
+            );
         }
         result
     }
