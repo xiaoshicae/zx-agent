@@ -39,7 +39,7 @@ use self::final_answer::final_answer;
 use self::run_scope::{FirstInput, PERSIST_FAILED, RunScope};
 use self::step_loop::{Halt, StepLoop};
 pub(crate) use self::trace::RunTrace;
-use crate::ai::{Provider, Reasoning};
+use crate::ai::{Message, Provider, Reasoning, StopReason};
 use crate::compaction;
 use crate::events::{Budget, Event, EventKind, RunOutcome, RunReport};
 use crate::input::PendingInput;
@@ -148,6 +148,21 @@ impl Runner {
     /// 运行器记录所用的会话。
     pub(crate) fn transcript(&self) -> &Transcript {
         &self.transcript
+    }
+
+    /// 见 [`Session::finished_answer`](crate::session::Session::finished_answer)。
+    pub(crate) fn finished_answer(&self) -> Option<String> {
+        let messages = self.transcript.messages();
+        let last = messages
+            .iter()
+            .rfind(|message| !matches!(message, Message::System(_)))?;
+        let Message::Assistant(answer) = last else {
+            return None;
+        };
+        let failed = matches!(answer.stop_reason, StopReason::Error | StopReason::Aborted);
+        // 没有结果的调用在续跑时先补上结果，再由模型回答。
+        let finished = !failed && self.transcript.interrupted_tool_calls().is_empty();
+        finished.then(|| final_answer(&messages))
     }
 
     /// 会话，供宿主在运行之间对它操作：切换分支，或写入它自己的记录（例如扩展的状态）。

@@ -187,9 +187,17 @@ impl Session {
     /// - 对话以完成的回答结尾：排队的插话（没有时用后续消息）成为下一条输入；什么都没排队时，
     ///   运行以错误结束、不发出请求，与空对话时一样。
     ///
-    /// 重叠时返回 Busy。
+    /// 重叠时返回 Busy。宿主用 [`finished_answer`](Self::finished_answer) 事先分辨最后一种。
     pub fn continue_run(&self) -> Result<Run, SessionError> {
         self.start(Start::Continue)
+    }
+
+    /// 对话以完成的回答结尾时的那个回答，续写的各部分已拼接；否则为 `None`，这时
+    /// [`continue_run`](Self::continue_run) 有需要回答的内容，空对话除外。崩溃之后重新打开会话的宿主由此知道，
+    /// 上一次运行是停在了中途，还是写完了回答、只差送出。有运行时返回 Busy。
+    pub fn finished_answer(&self) -> Result<Option<String>, SessionError> {
+        let mut lease = self.lease(None)?;
+        Ok(lease.runner().finished_answer())
     }
 
     fn start(&self, start: Start) -> Result<Run, SessionError> {
