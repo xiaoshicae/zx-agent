@@ -190,6 +190,8 @@ pub struct ToolContext {
     pub cancel: CancellationToken,
     /// 模型的工具调用 ID，SDK 直接调用时没有。
     pub tool_call_id: Option<String>,
+    /// 运行正在回应的输入由谁发送，与 [`RunContext::actor`](crate::RunContext::actor) 相同；SDK 直接调用时没有。
+    pub actor: Option<String>,
     /// 有界的进度通道，由循环安装。用 `report_progress` 发送。
     pub progress: Option<tokio::sync::mpsc::Sender<String>>,
 }
@@ -201,6 +203,7 @@ impl ToolContext {
             cwd,
             cancel,
             tool_call_id: None,
+            actor: None,
             progress: None,
         }
     }

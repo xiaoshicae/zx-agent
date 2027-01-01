@@ -15,10 +15,24 @@ fn the_chat() -> Destination {
 fn hourly() -> Trigger {
     Trigger {
         id: "9am".into(),
-        chat: On::new(PLATFORM, ChatId(CHAT.into())),
-        title: "Hourly check".into(),
+        place: TriggerPlace::NewThread {
+            chat: On::new(PLATFORM, ChatId(CHAT.into())),
+            title: "Hourly check".into(),
+        },
         prompt: "look around".into(),
         source: "schedule:hourly".into(),
+        standing: false,
+    }
+}
+
+/// `chat` 中的同一个触发。
+fn hourly_in(chat: On<ChatId>) -> Trigger {
+    Trigger {
+        place: TriggerPlace::NewThread {
+            chat,
+            title: "Hourly check".into(),
+        },
+        ..hourly()
     }
 }
 
@@ -143,10 +157,7 @@ async fn nobody_is_there_either_when_the_run_of_a_trigger_goes_on_after_a_restar
 #[tokio::test]
 async fn a_trigger_for_a_chat_not_served_posts_nothing_and_is_reported() {
     let mut h = start(Setup::default());
-    let elsewhere = Trigger {
-        chat: On::new(PLATFORM, ChatId("C-other".into())),
-        ..hourly()
-    };
+    let elsewhere = hourly_in(On::new(PLATFORM, ChatId("C-other".into())));
     h.triggers.start(elsewhere).await.unwrap();
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("not served"), "{error}"),
@@ -159,10 +170,7 @@ async fn a_trigger_for_a_chat_not_served_posts_nothing_and_is_reported() {
 #[tokio::test]
 async fn a_trigger_for_a_platform_no_channel_serves_posts_nothing_and_is_reported() {
     let mut h = start(Setup::default());
-    let elsewhere = Trigger {
-        chat: On::new("other", ChatId(CHAT.into())),
-        ..hourly()
-    };
+    let elsewhere = hourly_in(On::new("other", ChatId(CHAT.into())));
     h.triggers.start(elsewhere).await.unwrap();
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("no channel serves"), "{error}"),
@@ -394,7 +402,10 @@ async fn a_trigger_whose_thread_is_open_goes_on_in_it_at_the_next_start() {
     let backlog = h.backlog.clone();
     let (sent, events) = h.stop_and_take().await;
     assert!(sent.is_empty(), "{sent:?}");
-    assert!(events.is_empty(), "{events:?}");
+    assert!(
+        matches!(events.as_slice(), [ServerEvent::Triggered { .. }]),
+        "{events:?}"
+    );
     assert!(pending(&backlog).await.is_empty());
 }
 

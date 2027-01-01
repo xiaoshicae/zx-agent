@@ -4,7 +4,7 @@ use super::*;
 
 impl Harness {
     /// 期望对话 `key` 的工作第 `times` 次接着做。
-    async fn resumed(&mut self, key: SessionKey, times: u32) {
+    pub(super) async fn resumed(&mut self, key: SessionKey, times: u32) {
         assert_eq!(self.event().await, ServerEvent::Resumed { key, times });
     }
 

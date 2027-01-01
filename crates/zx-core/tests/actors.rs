@@ -1,4 +1,4 @@
-//! 运行在回答谁：会话的标签与每条输入的 actor 传给策略与钩子，actor 随输入一起记录。
+//! 运行在回答谁：会话的标签与每条输入的 actor 传给策略与钩子，工具也得知 actor，它随输入一起记录。
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,7 @@ use zx_core::events::RunOutcome;
 use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::Input;
 use zx_core::policy::{PolicyDecision, ToolPolicy};
-use zx_core::tools::ToolOutput;
+use zx_core::tools::{Tool, ToolContext, ToolOutput};
 use zx_core::transcript::{CustomMessage, EntryKind, Transcript, TranscriptHeader};
 use zx_testing::{Driven, EchoTool, Seed, Start, config, custom_type, driven_in, header};
 
@@ -48,6 +48,30 @@ impl Hook for RecordingHook {
     async fn after_tool(&self, _call: &ToolCall, output: ToolOutput, ctx: &HookContext) -> HookResult<ToolOutput> {
         self.0.lock().unwrap().push(("after_tool", ctx.run.actor.clone()));
         Ok(output)
+    }
+}
+
+/// 名为 `echo` 的工具，记下调用时得知的 actor。
+#[derive(Default)]
+struct ActorRecordingTool(Mutex<Vec<Option<String>>>);
+
+#[async_trait]
+impl Tool for ActorRecordingTool {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
+    fn description(&self) -> String {
+        "records who asked".into()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type": "object"})
+    }
+
+    async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
+        self.0.lock().unwrap().push(ctx.actor.clone());
+        Ok(ToolOutput::ok("recorded"))
     }
 }
 
@@ -107,6 +131,18 @@ async fn a_policy_is_told_the_labels_of_the_session_and_who_sent_the_input() {
     assert_eq!(*policy.0.lock().unwrap(), [(labels, Some("alice".to_string()))]);
     let actors = session.with_transcript(recorded_actors).unwrap();
     assert_eq!(actors, [Some("alice".to_string())]);
+}
+
+#[tokio::test]
+async fn a_tool_is_told_who_sent_the_input_its_call_answers() {
+    let tool = Arc::new(ActorRecordingTool::default());
+    let provider = Arc::new(FauxProvider::new((0..2).flat_map(|_| one_call())));
+    let session = driven_in(config(provider, vec![tool.clone()]), Start::default()).await;
+
+    session.prompt(sent_by("alice", "go")).await.unwrap();
+    session.prompt("and again").await.unwrap();
+
+    assert_eq!(*tool.0.lock().unwrap(), [Some("alice".to_string()), None]);
 }
 
 #[tokio::test]

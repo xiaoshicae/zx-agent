@@ -983,6 +983,68 @@ async fn a_run_of_a_killed_server_goes_on_when_it_starts_again() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_routine_set_up_in_the_chat_is_done_there_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let routine = json!({
+        "title": "Hourly check", "prompt": "check the cluster", "cron": "0 * * * *", "timeZone": "Asia/Shanghai",
+    });
+    let model = MockServer::start(vec![
+        Reply::tool_call("c1", "set_routine", &routine),
+        Reply::text("I will check every hour"),
+        Reply::text("pod api-1 restarted"),
+    ])
+    .await;
+    let mut slack = FakeSlack::start().await;
+    let config = write_im_config(
+        dir.path(),
+        &VALID.replace("[slack]\n", &format!("[slack]\napiBase = \"{}\"\n", slack.api_base)),
+    );
+    let mut first = im(dir.path(), &config, &model.base_url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut socket = slack.socket().await;
+    socket
+        .send(mention("e1", "1700000001.000100", "check the cluster every hour"))
+        .await;
+    assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
+    let updates = slack.wait_for("chat.update", 1).await;
+    assert_eq!(updates[0].body["text"], "I will check every hour");
+    first.kill().await.unwrap();
+
+    // 当作停机了很久：上一次做完是 1970 年。
+    let pending = dir.path().join("sessions/.backlog/pending");
+    let files = std::fs::read_dir(&pending).unwrap();
+    let kept = files
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_str().unwrap().contains("routine"))
+        .unwrap();
+    let mut stored: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    let mut record: Value = serde_json::from_str(stored["record"].as_str().unwrap()).unwrap();
+    record["afterMs"] = json!(0);
+    stored["record"] = json!(record.to_string());
+    std::fs::write(&kept, stored.to_string()).unwrap();
+
+    let second = im(dir.path(), &config, &model.base_url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // 第一条是对人的状态消息，第二条就是这次检查的结果，没有另发状态。
+    let posts = slack.wait_for("chat.postMessage", 2).await;
+    assert_eq!(
+        (&posts[1].body["text"], &posts[1].body["thread_ts"]),
+        (&json!("pod api-1 restarted"), &json!("1700000001.000100"))
+    );
+    zx_testing::signal(&second, "-TERM").await;
+    let output = program::ended_output(second).await;
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(kept.is_file(), "the routine stays");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_message_a_killed_server_had_not_handled_is_answered_when_it_starts_again() {
     let dir = tempfile::tempdir().unwrap();
     let model = MockServer::start(vec![Reply::text("late answer")]).await;
@@ -1364,7 +1426,7 @@ async fn a_conversation_kept_in_postgres_goes_on_after_a_restart_and_commands_ca
     assert_eq!(output.status.code(), Some(0), "{said}");
     // 只有它一个时，立即成为主。
     assert!(said.contains("[im] leading, term 1\n"), "{said}");
-    assert!(said.contains("sessions in Postgres;"), "{said}");
+    assert!(said.contains("sessions in Postgres\n"), "{said}");
     assert!(!said.contains(&deployment.postgres), "{said}");
     assert!(!deployment.dir.path().join("sessions").exists());
 

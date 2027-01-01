@@ -2,9 +2,11 @@
 //!
 //! - `send_file`：把文件发到对话中
 //! - `mention_agent`：在线程里 @ 一个同伴，把工作交给它或问它
+//! - `routines`：设下、查看、改动与删除常驻任务
 //! - `test_support`（只在测试时编译）：各工具的测试共用的通道、对话与同伴
 
 mod mention_agent;
+mod routines;
 mod send_file;
 #[cfg(test)]
 mod test_support;
@@ -17,32 +19,42 @@ use zx_core::tools::Tool;
 use zx_core::transcript::TranscriptHeader;
 
 use self::mention_agent::{MENTION_AGENT, MentionAgent};
+use self::routines::{
+    DELETE_ROUTINE, DeleteRoutine, InConversation, LIST_ROUTINES, ListRoutines, SET_ROUTINE, SetRoutine,
+};
 use self::send_file::{SEND_FILE, SendFile};
-use crate::{ImChannel, Peer, SessionKey};
+use crate::{ImChannel, Peer, Routines, SessionKey};
 
 /// 为 `channels` 上对话的每个会话制作工具。
 pub(super) struct ConversationTools {
     /// 按平台区分。
     channels: HashMap<String, Arc<dyn ImChannel>>,
     peers: Vec<Peer>,
+    routines: Arc<Routines>,
 }
 
 impl ConversationTools {
-    pub(super) fn new(channels: &[Arc<dyn ImChannel>], peers: Vec<Peer>) -> Self {
+    pub(super) fn new(channels: &[Arc<dyn ImChannel>], peers: Vec<Peer>, routines: Arc<Routines>) -> Self {
         let channels = channels
             .iter()
             .map(|channel| (channel.platform().to_string(), Arc::clone(channel)))
             .collect();
-        Self { channels, peers }
+        Self {
+            channels,
+            peers,
+            routines,
+        }
     }
 }
 
 impl SessionTools for ConversationTools {
     fn names(&self) -> Vec<String> {
-        vec![SEND_FILE.into(), MENTION_AGENT.into()]
+        [SEND_FILE, SET_ROUTINE, LIST_ROUTINES, DELETE_ROUTINE, MENTION_AGENT]
+            .map(String::from)
+            .to_vec()
     }
 
-    /// 某个通道上对话的会话得到 `send_file`；对话是线程、平台上有同伴时还有 `mention_agent`，
+    /// 某个通道上对话的会话得到 `send_file` 与常驻任务的工具；对话是线程、平台上有同伴时还有 `mention_agent`，
     /// 因为私聊里没有别的 agent。其他会话什么也没有。
     fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
         let Some(key) = SessionKey::of_labels(&header.labels) else {
@@ -51,10 +63,19 @@ impl SessionTools for ConversationTools {
         let Some(channel) = self.channels.get(&key.platform) else {
             return Vec::new();
         };
-        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(SendFile {
-            channel: Arc::clone(channel),
-            to: key.at.clone(),
-        })];
+        let here = InConversation {
+            routines: Arc::clone(&self.routines),
+            conversation: key.clone(),
+        };
+        let mut tools: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(SendFile {
+                channel: Arc::clone(channel),
+                to: key.at.clone(),
+            }),
+            Arc::new(SetRoutine(here.clone())),
+            Arc::new(ListRoutines(here.clone())),
+            Arc::new(DeleteRoutine(here)),
+        ];
         let on_platform = self.peers.iter().filter(|peer| peer.user.platform == key.platform);
         let peers: Vec<Peer> = on_platform.cloned().collect();
         if key.at.thread.is_some() && !peers.is_empty() {
@@ -75,11 +96,17 @@ mod tests {
     use super::test_support::peer;
     use super::*;
     use crate::test_support::Posting;
-    use crate::{ChatId, Destination, On, ThreadId, UserId};
+    use crate::{ChatId, Destination, MemoryBacklog, On, ThreadId, UserId};
+
+    /// slack 上的对话的工具，那里的同伴为 `peers`。
+    fn tools(peers: Vec<Peer>) -> ConversationTools {
+        let channel: Arc<dyn ImChannel> = Arc::new(Posting::default());
+        let routines = Arc::new(Routines::new(Arc::new(MemoryBacklog::default())));
+        ConversationTools::new(&[channel], peers, routines)
+    }
 
     /// `platform` 上 C1 中 `thread` 的会话得到的工具的名字；slack 上的同伴为 `peers`。
     fn offered(platform: &str, thread: Option<&str>, peers: Vec<Peer>) -> Vec<String> {
-        let channel: Arc<dyn ImChannel> = Arc::new(Posting::default());
         let mut header = TranscriptHeader::new(Path::new("/w"));
         header.labels = SessionKey {
             platform: platform.into(),
@@ -89,44 +116,41 @@ mod tests {
             },
         }
         .labels();
-        let tools = ConversationTools::new(&[channel], peers).tools(&header);
+        let tools = tools(peers).tools(&header);
         tools.iter().map(|tool| tool.name().to_string()).collect()
     }
 
+    /// 每个对话都有的工具。
+    const EVERYWHERE: [&str; 4] = ["send_file", "set_routine", "list_routines", "delete_routine"];
+
+    /// 对话所在线程里，平台上有同伴时的工具。
+    fn with_mention() -> Vec<&'static str> {
+        EVERYWHERE.into_iter().chain(["mention_agent"]).collect()
+    }
+
     #[test]
-    fn the_sessions_of_conversations_can_send_files_and_no_other_session_can() {
-        assert_eq!(offered("slack", Some("t1"), Vec::new()), ["send_file"]);
-        assert_eq!(offered("slack", None, Vec::new()), ["send_file"]);
+    fn the_sessions_of_conversations_have_tools_of_their_own_and_no_other_session_does() {
+        assert_eq!(offered("slack", Some("t1"), Vec::new()), EVERYWHERE);
+        assert_eq!(offered("slack", None, Vec::new()), EVERYWHERE);
         assert!(offered("teams", Some("t1"), Vec::new()).is_empty());
-        let channel: Arc<dyn ImChannel> = Arc::new(Posting::default());
         let unlabelled = TranscriptHeader::new(Path::new("/w"));
-        assert!(
-            ConversationTools::new(&[channel], Vec::new())
-                .tools(&unlabelled)
-                .is_empty()
-        );
+        assert!(tools(Vec::new()).tools(&unlabelled).is_empty());
     }
 
     #[test]
     fn other_agents_can_be_mentioned_in_the_threads_of_their_platform() {
         let reviewer = vec![peer("U2", "reviewer")];
-        assert_eq!(
-            offered("slack", Some("t1"), reviewer.clone()),
-            ["send_file", "mention_agent"]
-        );
-        assert_eq!(offered("slack", None, reviewer.clone()), ["send_file"]);
+        assert_eq!(offered("slack", Some("t1"), reviewer.clone()), with_mention());
+        assert_eq!(offered("slack", None, reviewer.clone()), EVERYWHERE);
         let elsewhere = Peer {
             user: On::new("teams", UserId("U2".into())),
             ..peer("U2", "reviewer")
         };
-        assert_eq!(offered("slack", Some("t1"), vec![elsewhere]), ["send_file"]);
+        assert_eq!(offered("slack", Some("t1"), vec![elsewhere]), EVERYWHERE);
     }
 
     #[test]
-    fn an_agent_file_can_name_both_tools_whatever_a_session_gets() {
-        assert_eq!(
-            ConversationTools::new(&[], Vec::new()).names(),
-            ["send_file", "mention_agent"]
-        );
+    fn an_agent_file_can_name_every_tool_whatever_a_session_gets() {
+        assert_eq!(tools(Vec::new()).names(), with_mention());
     }
 }

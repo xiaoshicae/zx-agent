@@ -1,7 +1,7 @@
 //! 所有对话共用的部分：设置、谁可以使用服务端、各 agent 及它们保持打开的会话、聊天自己的设置、
 //! 运行名额、当天用量、用户的名字，以及出站超时及其报告。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -55,6 +55,8 @@ pub(super) struct Shared {
     /// 机器人参与过的每个对话继续所在的会话：它最新的会话。启动时从存储的头部读一次，
     /// 之后随服务端创建会话更新；只有本进程为这些对话创建会话。数量与机器人参与过的对话数相同。
     sessions: Mutex<HashMap<SessionKey, LatestSession>>,
+    /// 反复做的事上一次失败了、而且已经说过的对话。只在内存里：重启后最多再说一次。
+    failing: Mutex<HashSet<SessionKey>>,
 }
 
 /// 对话最新的会话。
@@ -80,6 +82,7 @@ impl Shared {
             used: Mutex::default(),
             names: Mutex::new(names),
             sessions: Mutex::default(),
+            failing: Mutex::default(),
             config,
         }
     }
@@ -231,6 +234,16 @@ impl Shared {
                 self.failed(key, error);
                 None
             }
+        }
+    }
+
+    /// 记下对话 `key` 中反复做的事这一次是不是 `failing`；返回上一次是不是也失败了。
+    pub(super) fn note_failing(&self, key: &SessionKey, failing: bool) -> bool {
+        let mut all = lock(&self.failing);
+        if failing {
+            !all.insert(key.clone())
+        } else {
+            all.remove(key)
         }
     }
 

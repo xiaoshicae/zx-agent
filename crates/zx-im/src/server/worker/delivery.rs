@@ -9,6 +9,18 @@ use crate::server::peers::mention;
 use crate::server::talk::Asker;
 use crate::{Attachment, MessageRef, UserId};
 
+/// 反复做的事没有新内容时，模型照约定写的回答（[`standing_prompt`]）：什么也不发。
+pub(super) const NOTHING_NEW: &str = "NOTHING_NEW";
+
+/// 反复做的事向模型提的 `prompt`，加上什么时候不必说话。
+pub(super) fn standing_prompt(prompt: &str) -> String {
+    format!(
+        "{prompt}\n\nThis runs by itself, and nobody is waiting for the answer. Compare with what you found \
+         before, if anything. When nothing has changed that somebody here should know, answer with exactly \
+         {NOTHING_NEW}, and nothing is posted. Otherwise start with what changed."
+    )
+}
+
 /// 太长、不适合以消息阅读的回答所发出的文件名。
 const ANSWER_FILE: &str = "answer.md";
 
@@ -19,12 +31,28 @@ struct Unsent {
 }
 
 impl Outlet {
-    /// `ongoing` 以 `ending` 结束：存下来，再送出。
+    /// `ongoing` 以 `ending` 结束：存下来，再送出；不必说的（[`Self::worth_telling`]）就此做完。
     pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending) {
+        let Some(ending) = self.worth_telling(&ongoing.asker, ending) else {
+            return ongoing.complete(&self.shared).await;
+        };
         ongoing.unsent.push(ending);
         ongoing.ended = true;
         ongoing.amend(&self.shared).await;
         self.hand_over(ongoing).await;
+    }
+
+    /// `ending` 中要在对话里说的。反复做的事没有新内容时不说，接连失败时只说第一次：每次都说，很快就没有人看。
+    /// 人或同伴在等的，总要说。
+    fn worth_telling(&self, asker: &Asker, ending: Ending) -> Option<Ending> {
+        let nothing_new = matches!(&ending, Ending::Answer(answer) if answer == NOTHING_NEW);
+        if !asker.is_standing() {
+            let notice = || Ending::Notice(self.replies().no_answer.clone());
+            return Some(if nothing_new { notice() } else { ending });
+        }
+        let failed = matches!(ending, Ending::Notice(_));
+        let failed_before = self.shared.note_failing(&self.key, failed);
+        (!nothing_new && !(failed && failed_before)).then_some(ending)
     }
 
     /// 送出已经结束的 `ongoing` 还没送出的内容，它从此不在 backlog 里。发不出时过一会儿再试，
@@ -55,7 +83,7 @@ impl Outlet {
             let last = ongoing.ended && ongoing.unsent.len() == 1;
             let peer = match &ongoing.asker {
                 Asker::Peer(peer) if last => Some(peer),
-                Asker::Peer(_) | Asker::Person | Asker::Trigger => None,
+                Asker::Peer(_) | Asker::Person | Asker::Trigger { .. } => None,
             };
             let status = std::mem::take(&mut ongoing.status);
             if let Err(Unsent { ending, status }) = self.end(ending, status, peer).await {
@@ -77,10 +105,14 @@ impl Outlet {
     }
 
     /// 停机打断了 `session` 中的 `ongoing`，它留在 backlog 里，下次启动接着做：让状态说明这一点
-    /// （[`Replies::stopped`](crate::server::Replies::stopped)）。提示词还没写进会话的没有可以接着做的，就此放弃。
+    /// （[`Replies::stopped`](crate::server::Replies::stopped)）；反复做的事没有状态，也不说。
+    /// 提示词还没写进会话的没有可以接着做的，就此放弃。
     pub(super) async fn pause(&self, ongoing: Ongoing, session: &Session) {
         if !ongoing.has_begun(session) {
             return self.give_up(ongoing).await;
+        }
+        if ongoing.asker.is_standing() {
+            return;
         }
         let text = &self.replies().stopped;
         match ongoing.status.posted() {

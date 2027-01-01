@@ -44,15 +44,17 @@ use zx_core::transcript::CustomMessage;
 
 use self::cards::Card;
 pub(super) use self::commands::Command;
+use self::delivery::NOTHING_NEW;
 pub(super) use self::outlet::Outlet;
 use self::progress::RunUpdate;
 use self::render::{Finished, ending_of};
 use self::session::{Opened, Work};
 use self::turn::Turn;
 use super::admission::InputPermit;
-use super::ongoing::{Ending, Ongoing};
+use super::ongoing::{Ending, Ongoing, Status};
 use super::received::Receipt;
 use super::talk::{Asked, Asker};
+use super::trigger::Trigger;
 use super::{ApprovalRecord, ServerEvent, SessionKey};
 use crate::{ApprovalId, Choice, MessageRef, Received, UserId};
 
@@ -72,12 +74,8 @@ pub(super) struct Incoming {
 pub(super) enum WorkerInput {
     /// 装箱：一条消息比其他输入大得多。
     Message(Box<Incoming>),
-    /// 触发 `source` 在它开出的线程里提出 `prompt`。它不是平台上的消息：不占份额，也不确认。
-    Trigger {
-        source: String,
-        prompt: String,
-        receipt: Receipt,
-    },
+    /// 触发在这个对话里提问。它不是平台上的消息：不占份额，也不确认。
+    Trigger { trigger: Box<Trigger>, receipt: Receipt },
     /// 早先的进程在这个对话里没做完的工作，总是第一条输入。
     Unfinished(Box<Ongoing>),
     Decision {
@@ -201,12 +199,16 @@ impl Running {
         })
     }
 
-    /// 有人的消息插进了运行：触发开始的运行从此有人在场，要审批的调用照常问人。
+    /// 有人的消息插进了运行：触发开始的运行从此有人在场，要审批的调用照常问人，也照常有状态消息。
     async fn joined_by_a_person(&mut self, out: &Outlet) {
-        if self.ongoing.asker == Asker::Trigger {
-            self.ongoing.asker = Asker::Person;
-            self.ongoing.amend(&out.shared).await;
+        if !self.ongoing.asker.is_trigger() {
+            return;
         }
+        if self.ongoing.asker.is_standing() {
+            self.ongoing.status = out.post_status().await;
+        }
+        self.ongoing.asker = Asker::Person;
+        self.ongoing.amend(&out.shared).await;
     }
 
     /// 处理工作的 `update`。
@@ -236,6 +238,7 @@ impl Running {
                 }));
             }
             // 它替换状态消息，再为接下来的工作发一条新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
+            RunUpdate::Answered(answer) if answer == NOTHING_NEW => {}
             RunUpdate::Answered(answer) => {
                 self.ongoing.unsent.push(Ending::Answer(answer));
                 self.ongoing.amend(&out.shared).await;
@@ -385,7 +388,7 @@ impl Worker {
             slot: Box::pin(slots.acquire_owned()),
             open,
         };
-        if !self.asked.is_empty() {
+        if self.awaited() > 0 {
             self.out.post(&self.out.replies().queued).await;
         }
     }
@@ -452,7 +455,11 @@ impl Worker {
 
     /// 发出工作已开始的消息，把工作存进 backlog，然后为 `asker` 开始做 `work`。
     async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Asker) {
-        let status = self.out.post_status().await;
+        let status = if asker.is_standing() {
+            Status::Missing
+        } else {
+            self.out.post_status().await
+        };
         let ongoing = Ongoing::new(self.out.key.clone(), &open.session, work.kind(), status, asker);
         ongoing.keep(&self.out.shared).await;
         self.carry_out(open, slot, work, ongoing);
@@ -497,6 +504,10 @@ impl Worker {
             self.out.shared.sink.emit(&ServerEvent::Ran(record));
         }
         let cancelled = matches!(&ended, Ok(finished) if finished.cancelled());
+        if after != AfterRun::Continue && ongoing.asker.is_trigger() {
+            // 有人在场：要告诉他已经取消。
+            ongoing.asker = Asker::Person;
+        }
         // 人取消的到此为止，停机恰在其后到来时也一样。
         if cancelled && after == AfterRun::Continue && self.out.shared.stop.is_cancelled() {
             self.out.pause(ongoing, &open.session).await;

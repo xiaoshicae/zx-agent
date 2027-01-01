@@ -8,6 +8,8 @@
 //! - `resume`：重启后接着做没做完的工作
 //! - `images`：消息中的图片，为机器人要回答的消息下载
 //! - `triggers`：服务器不经消息发起的对话
+//! - `routines`：常驻任务到点时在它的对话里做，停机时错过的只补一次
+//! - `standing`：反复做的事：没有新内容时不说话，接连失败只说一次，上一次没轮到时并入它
 //! - `chats`：聊天自己的设置：agent、审批人
 //! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
 //! - `access`：服务的聊天与审批人，在服务器运行中替换
@@ -30,7 +32,9 @@ mod lifecycle;
 mod long_answers;
 mod peers;
 mod resume;
+mod routines;
 mod runs;
+mod standing;
 mod triggers;
 mod worktrees;
 
@@ -63,8 +67,9 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ErrorReport, EventKey, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog,
-    MessageId, MessageRef, On, Peer, Received, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig,
-    ServerEvent, ServerSink, SessionKey, ThreadId, Trigger, TriggerError, Triggers, UsageStore, UserId,
+    MessageId, MessageRef, On, Peer, Received, Replies, Routines, RunEnd, RunRecord, Said, SenderKind, Server,
+    ServerConfig, ServerEvent, ServerSink, SessionKey, ThreadId, Trigger, TriggerError, TriggerPlace, Triggers,
+    UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 

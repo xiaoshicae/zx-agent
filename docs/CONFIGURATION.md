@@ -357,7 +357,7 @@ Unix 上新目录与文件的权限为 0700 与 0600。
 
 - 文件：与 `config.toml` 一样是最多 64 KiB 的普通 UTF-8 文件，未知的键视为错误，占位符的写法相同。
 - 必须写的：`[access]`（含 `chats`）、`[sessions]` 与至少一个平台的段。
-- 平台的段：服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[worktrees]`、`[replies]`、`[cardLabels]`、`[[schedules]]`、`[[chats]]`、`[[peers]]`）以外，每个段配置以段名注册的平台。内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。
+- 平台的段：服务自己的段（`[access]`、`[limits]`、`[sessions]`、`[worktrees]`、`[replies]`、`[cardLabels]`、`[[chats]]`、`[[peers]]`）以外，每个段配置以段名注册的平台。内置的有 `slack` 与 `feishu`（在默认开启的 cargo feature `feishu` 后），宿主自己的程序可以加别的（见 [LIBRARY.md](LIBRARY.md#im-平台)）；没有注册的段名以 2 报错。
 
 ```toml
 [slack]
@@ -396,14 +396,6 @@ dir = "/data/sessions"       # 会话文件在 <dir>/--<工作目录>--/ 下；<
 dir = "/data/worktrees"      # 一个 zx-im、一个仓库单独用一个目录
 maxAgeDays = 3               # 对话这么多天没有人说话就删掉它的 worktree，默认 3；0 从不删
 
-# 可选：定时开始对话，可以写多个（行为见 REFERENCE.md 的“主动发起”）
-[[schedules]]
-name = "hourly"                    # 不能重复；对话的来源记为 schedule:hourly
-chat = "slack:C0123456789"         # 须在 access.chats 里
-everySecs = 3600                   # 至少 60；第一次在启动后一个间隔
-prompt = "检查集群：未就绪的 Pod 与最近一小时的 Warning 事件，有问题再展开。"
-# title = "定时巡检"                 # 开出线程的那条消息，默认为 name
-
 # 可选：某个聊天用自己的 agent、审批人或每天的上限，可以写多个
 [[chats]]
 chat = "slack:C0987654321"         # 须在 access.chats 里，不能重复
@@ -434,4 +426,4 @@ allowed = "已批准"
 
 ---
 
-CONFIGURATION.md · v0.72 · 2027年1月
+CONFIGURATION.md · v0.73 · 2027年1月

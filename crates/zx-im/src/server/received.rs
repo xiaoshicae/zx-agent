@@ -9,7 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::Shared;
 use super::ongoing::Ongoing;
-use super::trigger::TriggerRecord;
+use super::routines::Routine;
+use super::trigger::Trigger;
 use crate::backlog;
 use crate::{EventKey, Received};
 
@@ -76,7 +77,7 @@ pub(super) enum Left {
         platform: String,
         message: Received,
     },
-    Trigger(TriggerRecord),
+    Trigger(Trigger),
     /// 没做完的工作。
     Unfinished(Ongoing),
 }
@@ -98,7 +99,8 @@ impl Left {
     }
 }
 
-/// 早先的进程留在 backlog 中的待处理内容，按保存的顺序。
+/// 早先的进程留在 backlog 中的待处理内容，按保存的顺序；常驻任务不在其中，就地登记
+/// （[`ServerConfig::routines`](crate::ServerConfig::routines)）。
 /// 读不出或认不出的记录会报告并留作待处理；整个 backlog 读不出时为空，并报告。
 pub(super) async fn left_pending(shared: &Shared) -> Vec<Left> {
     // 失败已报告；待处理的内容留到下次启动。
@@ -106,11 +108,27 @@ pub(super) async fn left_pending(shared: &Shared) -> Vec<Left> {
         .bounded(None, "read the backlog", shared.config.backlog.pending())
         .await
         .unwrap_or_default();
-    let left = pending.into_iter().map(|kept| {
-        let (key, record) = kept?;
-        Left::read(key, &record)
-    });
-    shared.readable(left)
+    let mut left = Vec::new();
+    for (key, record) in shared.readable(pending) {
+        if let Ok(routine) = serde_json::from_str(&record) {
+            load(routine, shared).await;
+        } else {
+            left.extend(shared.readable([Left::read(key, &record)]));
+        }
+    }
+    left
+}
+
+/// 登记常驻任务 `routine`。服务端不做常驻任务时报告出来，它原样留着。
+async fn load(routine: Routine, shared: &Shared) {
+    if let Some(routines) = &shared.config.routines {
+        return routines.load(routine).await;
+    }
+    let error = format!(
+        "routine {} stays in the backlog: this server runs no routines",
+        routine.id
+    );
+    shared.failed(Some(&routine.conversation), error);
 }
 
 #[cfg(test)]

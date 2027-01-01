@@ -9,25 +9,20 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use zx_app::config::{Credentials, Holds, expand_table, parse_toml, read_text, read_value};
 
-use super::scheduler::Schedule;
 use crate::server::check_peers;
 use crate::{Access, CardLabels, ChatId, DailyLimit, InvalidDailyLimit, On, Peer, Replies, ServerConfig, UserId};
 
 /// im.toml 中属于服务端的段；其余每段配置以其名字登记的平台。
-const SERVER_SECTIONS: [&str; 9] = [
+const SERVER_SECTIONS: [&str; 8] = [
     "access",
     "limits",
     "sessions",
     "worktrees",
     "replies",
     "cardLabels",
-    "schedules",
     "chats",
     "peers",
 ];
-/// 定时任务的最短间隔：每次都会在聊天里发消息并运行模型，所以比每分钟一次更频繁就只是噪音和成本，
-/// 而不是盯守。
-const MIN_SCHEDULE_SECS: u64 = 60;
 /// 没有写 `worktrees.maxAgeDays` 时，对话的 worktree 在多少天没有人说话后删掉。
 const DEFAULT_WORKTREE_DAYS: u32 = 3;
 
@@ -47,9 +42,6 @@ pub(super) struct ConfigFile {
     /// 各平台审批卡片上的文案；每个字段都可选，默认为英文。
     #[serde(default)]
     pub(super) card_labels: CardLabels,
-    /// 服务端按固定间隔开始的对话，`[[schedules]]`。
-    #[serde(default)]
-    schedules: Vec<ScheduleSection>,
     /// 有自己的 agent、审批人或每日上限的聊天，`[[chats]]`。
     #[serde(default)]
     chats: Vec<ChatSection>,
@@ -72,7 +64,6 @@ pub(super) struct ServerSections {
     pub(super) chats: Vec<OwnChat>,
     pub(super) peers: Vec<Peer>,
     pub(super) daily: DailyLimit,
-    pub(super) schedules: Vec<Schedule>,
     pub(super) sessions: SessionsIn,
 }
 
@@ -86,14 +77,12 @@ impl ConfigFile {
         let chats = chats(&self.chats, &served_chats)?;
         let peers = peers(&self.peers, &platforms)?;
         let daily = self.limits.daily()?;
-        let schedules = schedules(&self.schedules, &served_chats)?;
         Ok(ServerSections {
             served_chats,
             approvers,
             chats,
             peers,
             daily,
-            schedules,
             sessions: self.sessions.sessions_in()?,
         })
     }
@@ -211,21 +200,6 @@ impl WorktreesSection {
     }
 }
 
-/// `[[schedules]]` 中的一项：每隔 `every_secs` 在 `chat` 里开始一个对话。
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct ScheduleSection {
-    /// 在定时任务中唯一：它的对话的来源是 `schedule:<name>`。
-    name: String,
-    /// 一个服务的聊天，写作 `platform:id`。
-    chat: String,
-    every_secs: u64,
-    /// 向模型提的问题。
-    prompt: String,
-    /// 开启每个线程的那条消息写什么；默认为名字。
-    title: Option<String>,
-}
-
 /// `[[chats]]` 中的一项：服务端所服务的某个聊天自己的设置。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -325,35 +299,6 @@ fn approvers_on(listed: &[String], platform: &str, field: &str) -> Result<Vec<Us
         users.push(on.id);
     }
     Ok(users)
-}
-
-/// 文件中的定时任务，已检查：每项指定 `served_chats` 中的一个聊天，并有唯一的名字、提示词和至少一分钟的间隔。
-fn schedules(sections: &[ScheduleSection], served_chats: &[On<ChatId>]) -> Result<Vec<Schedule>> {
-    let mut names = HashSet::new();
-    let mut schedules = Vec::with_capacity(sections.len());
-    for section in sections {
-        let name = section.name.as_str();
-        ensure!(!name.trim().is_empty(), "schedules: a schedule has an empty name");
-        ensure!(
-            names.insert(name),
-            "schedules: more than one schedule is named {name:?}"
-        );
-        let field = format!("schedules {name:?}");
-        let chat = served_chat(&section.chat, served_chats, &format!("{field}.chat"))?;
-        ensure!(
-            section.every_secs >= MIN_SCHEDULE_SECS,
-            "{field}.everySecs: at least {MIN_SCHEDULE_SECS}"
-        );
-        ensure!(!section.prompt.trim().is_empty(), "{field}.prompt is empty");
-        schedules.push(Schedule {
-            every: Duration::from_secs(section.every_secs),
-            chat,
-            title: section.title.clone().unwrap_or_else(|| name.to_string()),
-            prompt: section.prompt.clone(),
-            source: format!("schedule:{name}"),
-        });
-    }
-    Ok(schedules)
 }
 
 /// `path` 处的 IM 服务配置文件，与 config.toml 的读法相同：大小在上限以内的普通 UTF-8 文件。
@@ -489,53 +434,6 @@ mod tests {
         assert!(checked("[slack]\n[feishu]\n").is_ok());
         let error = checked("[slack]\n").err().unwrap().to_string();
         assert!(error.contains("names \"feishu\", which is not configured"), "{error}");
-    }
-
-    /// 服务 slack:C1 的文件中的定时任务，`schedules` 跟在服务端各段之后。
-    fn checked_schedules(schedules: &str) -> Result<Vec<Schedule>> {
-        let config = format!("[slack]\n[access]\nchats = [\"slack:C1\"]\n[sessions]\ndir = \"d\"\n{schedules}");
-        Ok(ConfigFile::parse(&config)?.server_sections()?.schedules)
-    }
-
-    const HOURLY: &str =
-        "[[schedules]]\nname = \"hourly\"\nchat = \"slack:C1\"\neverySecs = 3600\nprompt = \"look around\"\n";
-
-    #[test]
-    fn a_schedule_asks_for_its_prompt_in_its_chat_with_its_name_as_title_and_source() {
-        let schedules = checked_schedules(HOURLY).unwrap();
-        let hourly = Schedule {
-            every: Duration::from_secs(3600),
-            chat: On::new("slack", ChatId("C1".into())),
-            title: "hourly".into(),
-            prompt: "look around".into(),
-            source: "schedule:hourly".into(),
-        };
-        assert_eq!(schedules, [hourly]);
-        let titled = checked_schedules(&format!("{HOURLY}title = \"Hourly check\"\n")).unwrap();
-        assert_eq!(titled[0].title, "Hourly check");
-    }
-
-    #[test]
-    fn a_schedule_that_cannot_run_as_written_is_refused() {
-        let cases = [
-            (HOURLY.replace("slack:C1", "slack:C2"), "is not in access.chats"),
-            (HOURLY.replace("slack:C1", "C1"), "is not of the form platform:id"),
-            (HOURLY.replace("3600", "59"), "everySecs: at least 60"),
-            (HOURLY.replace("look around", " "), "prompt is empty"),
-            (HOURLY.replace("\"hourly\"", "\"\""), "empty name"),
-            (
-                format!("{HOURLY}{HOURLY}"),
-                "more than one schedule is named \"hourly\"",
-            ),
-            (format!("{HOURLY}cron = \"0 * * * *\"\n"), "unknown field `cron`"),
-        ];
-        for (schedules, expected) in cases {
-            let error = format!("{:#}", checked_schedules(&schedules).unwrap_err());
-            assert!(
-                error.contains(expected),
-                "{schedules}: expected {expected:?} in {error}"
-            );
-        }
     }
 
     /// 服务 slack:C1 与 feishu:oc_1 的文件中的聊天，`chats` 跟在服务端各段之后。

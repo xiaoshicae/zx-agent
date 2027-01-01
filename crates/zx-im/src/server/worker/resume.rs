@@ -63,7 +63,9 @@ impl Worker {
         };
         // 中途的回答没送出时在这里送，仍送不出就留到最后。
         self.out.send_unsent(&mut ongoing).await;
-        ongoing.status = self.out.revive(std::mem::take(&mut ongoing.status)).await;
+        if !ongoing.asker.is_standing() {
+            ongoing.status = self.out.revive(std::mem::take(&mut ongoing.status)).await;
+        }
         ongoing.resumed += 1;
         ongoing.amend(&self.out.shared).await;
         self.out.shared.sink.emit(&ServerEvent::Resumed {

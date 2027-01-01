@@ -14,9 +14,9 @@ FROM debian:bookworm-slim
 ARG KUBECTL_VERSION=v1.36.1
 # 由 BuildKit 设为正在构建的平台，如 amd64 或 arm64。
 ARG TARGETARCH
-# tini 是常驻 Pod 的 PID 1：回收孤儿进程，转发 SIGTERM。
+# tini 是常驻 Pod 的 PID 1：回收孤儿进程，转发 SIGTERM。tzdata 供常驻任务按时区到点。
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash ca-certificates curl jq tini \
+ && apt-get install -y --no-install-recommends bash ca-certificates curl jq tini tzdata \
  && rm -rf /var/lib/apt/lists/*
 # 用与程序一起发布的校验和核对，做法同 Kubernetes 的安装指南。
 RUN curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" \

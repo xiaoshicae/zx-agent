@@ -9,6 +9,8 @@
 //! - `talk`：人与同伴说的话，按模型读到、会话记下的形式
 //! - `ongoing`：进行中的工作在 backlog 中的记录，重启后按它接着做
 //! - `received`：每条消息在处理完之前的回执，以及早先的进程留在 backlog 中未处理的内容
+//! - `routines`：人在对话里设下、到点反复做的事，以及按 `timetable` 开始它们
+//! - `timetable`：常驻任务到点的时刻
 //! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
 //! - `peers`：可以互相 @ 的其他 agent，以及会话记录里与它们的往来
@@ -21,8 +23,10 @@ mod peers;
 mod received;
 mod replies;
 mod router;
+mod routines;
 mod shared;
 mod talk;
+mod timetable;
 mod trigger;
 mod usage;
 mod worker;
@@ -47,9 +51,12 @@ pub(crate) use self::peers::{check as check_peers, mention};
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 use self::router::Router;
+pub use self::routines::Routines;
+pub(crate) use self::routines::{Routine, Settings};
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
-pub use self::trigger::{Trigger, TriggerError, Triggers};
+pub(crate) use self::trigger::is_trigger;
+pub use self::trigger::{Trigger, TriggerError, TriggerPlace, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
 use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, On, ThreadId, UserId};
@@ -131,7 +138,7 @@ pub enum ServerEvent {
     Unauthorized { key: SessionKey, user: UserId },
     /// 对话 `key` 接着做早先的进程没做完的工作，这是第 `times` 次接着做它。
     Resumed { key: SessionKey, times: u32 },
-    /// `source` 的一个 [`Trigger`] 开启了对话 `key` 的线程，该对话正在回答它的提示词。
+    /// 对话 `key` 正在回答 `source` 的一个 [`Trigger`]，线程可能刚为它开出。
     Triggered { key: SessionKey, source: String },
     /// 聊天里没人看得到的失败，例如没能发出的回复。
     Failed { key: Option<SessionKey>, error: String },
@@ -227,6 +234,9 @@ pub struct ServerConfig {
     /// 重启后接着做（[`Backlog`]）。默认为 [`MemoryBacklog`]，重启后什么也不保留；程序 `zx-im`
     /// 把 backlog 存在存放会话的地方。
     pub backlog: Arc<dyn Backlog>,
+    /// 人在对话里设下的常驻任务，用同一个 [`backlog`](Self::backlog) 构造。默认为 `None`：不做常驻任务，
+    /// backlog 里有早先设下的时报告出来，原样留着。
+    pub routines: Option<Arc<Routines>>,
 }
 
 impl Default for ServerConfig {
@@ -248,6 +258,7 @@ impl Default for ServerConfig {
             usage_store: None,
             replies: Replies::default(),
             backlog: Arc::new(MemoryBacklog::default()),
+            routines: None,
         }
     }
 }
@@ -373,6 +384,10 @@ impl Server {
         // 在任何通道运行之前读取，这样其中不会有本进程存的内容。
         let left = left_pending(&shared).await;
         self.triggers.open();
+        let routines = shared.config.routines.clone().map(|routines| {
+            let (triggers, shared) = (self.triggers.clone(), Arc::clone(&shared));
+            tokio::spawn(async move { routines.run(triggers, shared).await })
+        });
         let (receipts, completing) = complete_handled(Arc::clone(&shared));
         let sweeping = tokio::spawn(worktrees::sweep(Arc::clone(&shared)));
         let mut router = Router::new(channels, Arc::clone(&shared), receipts, self.triggered);
@@ -380,6 +395,9 @@ impl Server {
         router.resume(left);
         let result = router.run().await;
         sweeping.abort();
+        if let Some(Err(error)) = futures::future::OptionFuture::from(routines).await {
+            shared.failed(None, format!("the routines stopped: {error}"));
+        }
         // 所有回执随 router 一起消失，它标记完停机前处理完的消息后结束。
         if let Err(error) = completing.await {
             shared.failed(
