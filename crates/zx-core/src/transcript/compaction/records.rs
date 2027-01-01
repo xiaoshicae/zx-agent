@@ -109,13 +109,12 @@ impl Transcript {
             "compaction {id}: its sources are not the records before its boundary"
         );
         if let Some(kept) = &start.kept_input_entry_id {
-            let latest = source
-                .iter()
-                .rev()
-                .find(|item| matches!(item.message, Message::User(_)));
+            // 保留哪一条由做摘要的一方决定，这里只要求投影能照着还原。
             ensure!(
-                latest.is_some_and(|item| item.entry_id == *kept),
-                "compaction {id}: the input it keeps, {kept}, is not the latest input before its boundary"
+                source
+                    .iter()
+                    .any(|item| item.entry_id == *kept && matches!(item.message, Message::User(_))),
+                "compaction {id}: what it keeps, {kept}, is not an input before its boundary"
             );
         }
         Ok(())

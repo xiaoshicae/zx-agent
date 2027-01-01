@@ -6,7 +6,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use zx_ai::faux::{FauxProvider, FauxStep};
-use zx_ai::{ContentBlock, Message, Provider, ProviderErrorKind, StopReason, ToolResultMessage, Usage, UserMessage};
+use zx_ai::{
+    AssistantMessage, ContentBlock, Message, Provider, ProviderErrorKind, StopReason, ToolResultMessage, Usage,
+    UserMessage,
+};
 use zx_core::AgentConfig;
 use zx_core::agent::RunLimits;
 use zx_core::compaction::{Config, DEFAULT_MAX_SUMMARY_TOKENS, MAX_SOURCE_BYTES, Outcome, Report};
@@ -872,6 +875,31 @@ async fn one_prompt_whose_tool_calls_pass_the_trigger_is_compacted_within_its_tu
     assert!(context[3].starts_with("tool:c2=xxx"), "{}", context[3]);
     // 每个请求都只由会话重建，摘要请求及其后的请求也不例外。
     assert_eq!(replayed_requests(&runner.transcript()), requests);
+}
+
+#[tokio::test]
+async fn a_summary_after_a_continued_answer_keeps_the_prompt_and_not_the_request_to_go_on() {
+    let mut seed = Seed::in_memory(header()).await;
+    let prompt = seed.append_message(Message::user("fix the bug")).await.unwrap();
+    let answer = |reason, text: &str| {
+        let text = ContentBlock::Text { text: text.into() };
+        Message::Assistant(AssistantMessage::new("faux", "m", reason, vec![text]))
+    };
+    let cut = answer(StopReason::Length, &"part one ".repeat(100));
+    seed.append_message(cut).await.unwrap();
+    seed.append_message(Message::continuation("go on")).await.unwrap();
+    seed.append_message(answer(StopReason::Stop, "part two")).await.unwrap();
+    let provider = Arc::new(FauxProvider::new([FauxStep::text(summary_json(&prompt))]));
+    let runner = driven_in(manual(provider), seed).await;
+
+    let report = runner.compact().await.unwrap();
+
+    assert_eq!(report.outcome, Outcome::Completed, "{report:?}");
+    let context = summarize(&runner.transcript().messages());
+    assert_eq!(context.len(), 3, "{context:?}");
+    assert_eq!(context[0], "user:fix the bug");
+    assert!(context[1].starts_with("user:<context_summary>"), "{}", context[1]);
+    assert_eq!(context[2], "assistant:part two");
 }
 
 #[tokio::test]
