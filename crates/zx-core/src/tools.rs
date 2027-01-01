@@ -88,10 +88,13 @@ impl Toolbox {
 
     /// `active` 提供的工具的声明，供请求使用。
     pub(crate) fn definitions(&self, active: &ActiveTools) -> Vec<ToolDef> {
+        // 整个请求用同一份选择：逐个工具去问时，中途的修改会混出谁也没有选过的一组。
+        let names = active.names();
+        let selected = |name: &String| names.as_ref().is_none_or(|names| names.contains(name));
         self.tools
             .iter()
             .map(|declared| &declared.definition)
-            .filter(|definition| active.is_active(&definition.name))
+            .filter(|definition| selected(&definition.name))
             .cloned()
             .collect()
     }

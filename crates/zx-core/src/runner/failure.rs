@@ -22,7 +22,8 @@ impl RunScope<'_> {
         let config = self.config;
         let retry = &config.retry;
         let error = failed.failure_reason();
-        let no_further_request = self.accounting.exhausted().is_some() || self.is_cancelled();
+        // 没有预算时，provider 的错误就是运行结束的原因。
+        let exhausted = self.accounting.exhausted().is_some();
         if is_context_overflow(failed) && config.compaction.trigger_tokens.is_some() {
             // 被模型以过长为由拒绝的上下文，不论发送多少次都会再次失败：摘要一次再继续。
             // 这不是重试，所以有自己的上限：每次运行一次，直到再次有回答成功（尝试中多于一步）。
@@ -33,15 +34,15 @@ impl RunScope<'_> {
                     "{error}; the context still overflowed after compacting it once"
                 )));
             }
-            if no_further_request {
+            if exhausted {
                 return Err(Ending::Failed(error.to_string()));
             }
+            self.still_wanted()?;
             self.recover_overflow(error, failed_id).await?;
             self.overflow_recovered = true;
             return Ok(());
         }
-        // 没有预算时，provider 的错误就是运行结束的原因。
-        if !is_retryable(failed) || self.accounting.retries >= retry.max_retries || no_further_request {
+        if !is_retryable(failed) || self.accounting.retries >= retry.max_retries || exhausted {
             return Err(Ending::Failed(error.to_string()));
         }
         if let Some(asked) = retry.wait_beyond_limit(failed) {
@@ -50,7 +51,16 @@ impl RunScope<'_> {
                 retry.max_delay
             )));
         }
+        self.still_wanted()?;
         self.schedule_retry(failed, failed_id).await
+    }
+
+    /// 运行本来会再请求一次，此时已被取消就以取消结束，与在退避中被取消一样：停下它的是取消，不是失败。
+    fn still_wanted(&self) -> Result<(), Ending> {
+        if self.is_cancelled() {
+            return Err(Ending::Cancelled);
+        }
+        Ok(())
     }
 
     /// 把失败的回答 `answer_id` 留在会话中，但从模型上下文中去掉，

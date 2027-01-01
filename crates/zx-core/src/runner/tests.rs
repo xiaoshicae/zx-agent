@@ -342,3 +342,35 @@ async fn a_failed_run_whose_last_entry_cannot_be_recorded_reports_both_failures(
     assert!(error.contains("bad request"), "{error}");
     assert!(error.contains("disk full on custom"), "{error}");
 }
+
+/// 一次尝试结束时取消运行，那时运行还没决定是否再试。
+struct CancelAtTheEnd(CancellationToken);
+
+#[async_trait]
+impl Hook for CancelAtTheEnd {
+    async fn on_event(&self, event: &Event, _ctx: &HookContext) -> HookResult<()> {
+        if matches!(event.event, EventKind::AttemptEnd { .. }) {
+            self.0.cancel();
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_before_a_retry_is_scheduled_ends_the_run_like_one_during_its_wait() {
+    for (kind, outcome) in [
+        (ProviderErrorKind::Unavailable, RunOutcome::Cancelled),
+        // 这种失败本来就不会再试：停下运行的是它，不是取消。
+        (ProviderErrorKind::Other, RunOutcome::Failed),
+    ] {
+        let provider = Arc::new(FauxProvider::new([FauxStep::fail(kind, "HTTP 503: overloaded")]));
+        let cancel = CancellationToken::new();
+        let mut config = config(&provider, vec![]);
+        config.hooks.push("cancel", Arc::new(CancelAtTheEnd(cancel.clone())));
+        let mut runner = Runner::new(config, Transcript::in_memory(TranscriptHeader::new(Path::new("."))));
+
+        let report = run(&mut runner, "go", &cancel).await;
+
+        assert_eq!(report.outcome, outcome, "{kind:?}: {report:?}");
+    }
+}

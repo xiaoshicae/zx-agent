@@ -55,7 +55,10 @@ impl Accumulator {
             "content_block_start" => return self.open(event),
             "content_block_delta" => return self.extend(event),
             "message_delta" => {
-                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
+                if let Some(reason) = event["delta"]["stop_reason"]
+                    .as_str()
+                    .filter(|reason| !reason.is_empty())
+                {
                     self.stop = Some((reason.to_string(), event["delta"]["stop_details"].clone()));
                 }
                 self.apply_usage(&event["usage"]);

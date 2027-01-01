@@ -2,6 +2,8 @@
 //! 状态码与错误码决定，它们决定不了时看错误的措辞（pi: packages/ai/src/utils/retry.ts 与
 //! overflow.ts）。内核只依据种类行事，所以各服务的错误码与措辞只在这里出现，别处都不知道。
 
+use serde_json::Value;
+
 use crate::ProviderErrorKind;
 use crate::http::failure::ErrorReport;
 use crate::provider::Failure;
@@ -67,15 +69,30 @@ const UNAVAILABLE_TEXT: &[&str] = &[
     "network error",
 ];
 
-/// `report` 所说的失败：错误码是错误对象的 `code`，没有时为它的 `type`。
+/// `report` 所说的失败：错误码是错误对象的 `code`，没有时为它的 `type`。成功状态的响应或流中报告的错误，
+/// 若以 HTTP 状态码作为 `code`（网关转述它背后服务的失败），先按那个状态判断。
 pub(crate) fn failure(report: ErrorReport) -> Failure {
-    let code = report.error["code"].as_str().or_else(|| report.error["type"].as_str());
-    let code = code.map(str::to_string);
-    let kind = match report.status {
-        Some(status) => of_status(status, code.as_deref(), &report.text),
-        None => of_error(code.as_deref(), &report.text),
+    let status_as_code = relayed_status(&report.error["code"]);
+    let code = ["code", "type"]
+        .into_iter()
+        .find_map(|field| report.error[field].as_str().map(str::to_string))
+        .or_else(|| status_as_code.map(|status| status.to_string()));
+    let kind = match (report.status, status_as_code) {
+        (Some(status), _) => of_status(status, code.as_deref(), &report.text),
+        (None, Some(status)) => match of_status(status, code.as_deref(), &report.text) {
+            // 状态说明不了，不等于错误码与措辞也说明不了。
+            ProviderErrorKind::Other => of_error(code.as_deref(), &report.text),
+            kind => kind,
+        },
+        (None, None) => of_error(code.as_deref(), &report.text),
     };
     report.into_failure(kind, code)
+}
+
+/// 错误码 `code` 所写的 HTTP 错误状态，数字或写成文字的都认；不是错误状态时为 `None`。
+fn relayed_status(code: &Value) -> Option<u16> {
+    let number = code.as_u64().or_else(|| code.as_str()?.parse().ok())?;
+    u16::try_from(number).ok().filter(|status| (400..=599).contains(status))
 }
 
 /// 错误状态为 `status`、错误码为 `code`、响应体为 `text` 的响应属于哪一种失败。请求对模型过长、
@@ -188,6 +205,8 @@ fn stands_alone(text: &str, pattern: &str, joins: impl Fn(char) -> bool) -> bool
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -215,6 +234,47 @@ mod tests {
         assert_eq!(of_status(429, None, "slow down"), ProviderErrorKind::RateLimited);
         assert_eq!(of_status(408, None, "slow down"), ProviderErrorKind::Timeout);
         assert_eq!(of_status(401, None, "bad key"), ProviderErrorKind::AccessDenied);
+    }
+
+    #[test]
+    fn a_status_written_as_the_error_code_decides_where_the_response_has_no_error_status() {
+        let failed = |error: Value| {
+            let report = ErrorReport::in_body(&json!({ "error": error })).unwrap();
+            match failure(report) {
+                Failure::Error { provider_error, .. } => (provider_error.kind, provider_error.code),
+                other @ Failure::Aborted => panic!("not an error: {other:?}"),
+            }
+        };
+        let code = |code: &str| Some(code.to_string());
+        // 措辞什么都说明不了，只有状态说明是网关背后的服务出错。
+        let message = "Provider returned error";
+        assert_eq!(
+            failed(json!({"code": 502, "message": message})),
+            (ProviderErrorKind::Unavailable, code("502"))
+        );
+        assert_eq!(
+            failed(json!({"code": "429", "message": message})),
+            (ProviderErrorKind::RateLimited, code("429"))
+        );
+        // `type` 比数字具体，记下的是它；归类仍看状态。
+        assert_eq!(
+            failed(json!({"code": 503, "type": "upstream_error", "message": message})),
+            (ProviderErrorKind::Unavailable, code("upstream_error"))
+        );
+        // 400 说明不了什么，由措辞决定。
+        assert_eq!(
+            failed(json!({"code": 400, "message": "prompt is too long"})).0,
+            ProviderErrorKind::ContextOverflow
+        );
+        assert_eq!(
+            failed(json!({"code": 400, "message": "overloaded"})).0,
+            ProviderErrorKind::Unavailable
+        );
+        // 不是 HTTP 错误状态的数字什么也说明不了。
+        assert_eq!(
+            failed(json!({"code": 1002, "message": message})),
+            (ProviderErrorKind::Other, None)
+        );
     }
 
     #[test]

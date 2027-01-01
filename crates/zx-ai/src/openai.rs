@@ -85,7 +85,15 @@ impl OpenAiCompatible {
             return Err(failure(ErrorReport::read(response, http).await?));
         }
         let mut chunks = SseEvents::new(response, http);
-        while let Some(chunk) = chunks.next().await? {
+        loop {
+            let chunk = match chunks.next().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                // 回答已经完整，只是服务端没有好好收尾：既不发 `[DONE]` 也不关连接，或把连接重置了。
+                // 算作失败就会丢掉它，再付费问一次。
+                Err(_) if acc.finished() => break,
+                Err(failure) => return Err(failure),
+            };
             if let Some(report) = ErrorReport::in_body(&chunk) {
                 return Err(failure(report));
             }
