@@ -3,6 +3,7 @@
 ## 背景
 
 - **是什么**：Rust 编写的通用 agent 内核，同一个内核支撑和人对话、无人值守运行（cron、Kubernetes Job）与被其他程序嵌入；场景差异由内核之外的 agent 文件、提示词和扩展表达。
+- **要做成什么**：能长期独立工作的 agent 同事，先做线上巡检，再覆盖研发全流程；里程碑与“长程与无人值守”的决策见 `docs/ROADMAP.md`，标明还没实现的不要当成现状。
 - **参照**：分层、循环语义和会话格式沿用 pi（https://github.com/earendil-works/pi ，commit `a92283056`），差异见 `docs/REFERENCE.md` 的“与 pi 的差异”。
 - **现状**：v0.1.0，程序 `zx-agent`（子命令 `run`、`chat`、`acp`、`sessions`）与 IM 服务 `zx-im`（Slack 与飞书）。改动前先看 `docs/ROADMAP.md` 的决策与已知缺口。
 
