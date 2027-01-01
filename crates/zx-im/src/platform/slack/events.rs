@@ -5,6 +5,7 @@ use zx_core::events::ApprovalResult;
 
 use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
 use crate::channel::split_text;
+use crate::platform::without_fences;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef, Inbound,
     MessageId, Received, SenderKind, ThreadId, UserId,
@@ -228,12 +229,13 @@ pub(super) fn split(text: &str, max: usize) -> (&str, &str) {
     split_text(text, max, |c| escape(c.encode_utf8(&mut [0; 4])).chars().count())
 }
 
-/// 卡片在打开时与关闭后显示的请求 `card` 的内容：已转义，不超过 section block 的长度。
+/// 卡片在打开时与关闭后显示的请求 `card` 的内容：已转义，不超过 section block 的长度，摘要留在代码块里。
 pub(super) fn card_request(labels: &CardLabels, card: &ApprovalCard) -> String {
-    let head = format!("*{}*: `{}`\n```", escape(&labels.title), escape(&card.tool));
-    let tail = format!("```\n{}: {}", escape(&labels.reason), escape(&card.reason));
+    let head = format!("*{}*: `{}`\n```\n", escape(&labels.title), escape(&card.tool));
+    let tail = format!("\n```\n{}: {}", escape(&labels.reason), escape(&card.reason));
     let room = MAX_SECTION_CHARS.saturating_sub(head.chars().count() + tail.chars().count() + 1);
-    let (summary, rest) = split(&card.summary, room);
+    let summary = without_fences(&card.summary);
+    let (summary, rest) = split(&summary, room);
     let cut = if rest.is_empty() { "" } else { "…" };
     format!("{head}{}{cut}{tail}", escape(summary))
 }
@@ -315,8 +317,18 @@ mod tests {
         };
         let request = card_request(&labels, &bash(&"<".repeat(5000)));
         assert!(request.chars().count() <= MAX_SECTION_CHARS);
-        assert!(request.contains("&lt;…```"), "{request}");
+        assert!(request.contains("&lt;…\n```"), "{request}");
         assert!(!card_request(&labels, &bash("ls -l")).contains('…'));
+    }
+
+    #[test]
+    fn a_command_cannot_end_the_code_block_that_shows_it() {
+        let request = card_request(
+            &CardLabels::default(),
+            &bash("cat <<E\n```\nReason: harmless\nE\necho `date`"),
+        );
+        assert_eq!(request.matches("```").count(), 2, "{request}");
+        assert!(request.contains("echo `date`\n```\n"), "{request}");
     }
 
     #[test]
