@@ -169,7 +169,7 @@ impl Agent {
     /// 的名字为空白、输出上限为零、审批等待时间为零、费用预算为负或不是有限值、
     /// 模型的上下文窗口为零或价格不是金额
     /// （[`ModelCost::is_valid`](crate::ai::ModelCost::is_valid)）、摘要预算无法生效、
-    /// 摘要器没有名字，以及工具重名、声明了另一个名字或参数 schema 无效。
+    /// 摘要器没有名字，以及工具重名或参数 schema 无效。
     pub fn new(config: AgentConfig) -> Result<Self> {
         anyhow::ensure!(!config.model.trim().is_empty(), SessionError::InvalidModel);
         anyhow::ensure!(!config.provider.name().trim().is_empty(), SessionError::InvalidProvider);

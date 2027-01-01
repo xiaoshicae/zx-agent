@@ -98,7 +98,7 @@ impl Application {
     /// 在本机执行命令时 agent 批准所有调用；在本机以 root 身份跳过审批；宿主的部件与已有部件重名。
     pub fn build(&self, name: &str, model: &str, place: &SessionPlace, approver: Approver) -> Result<ConfiguredAgent> {
         let config = &self.config;
-        self.host.check_names()?;
+        self.host.check_names(&self.mcp_tools)?;
         let host = self.host.tool_names();
         let AgentDefinition {
             name,

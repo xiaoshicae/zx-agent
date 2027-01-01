@@ -603,6 +603,19 @@ async fn the_prompt_names_a_tool_of_each_session_that_the_permissions_ask_about(
     );
 }
 
+/// 说自己有工具 `only_here`，却没有给试开的会话：重名要到真正的会话才会被内核发现。
+struct OfOneSession;
+
+impl SessionTools for OfOneSession {
+    fn names(&self) -> Vec<String> {
+        vec!["only_here".into()]
+    }
+
+    fn tools(&self, _header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
+        Vec::new()
+    }
+}
+
 /// 给应用提供宿主的部件。
 type Adding = fn(Application) -> Application;
 
@@ -611,7 +624,7 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     agent_in(&home, "tools = [\"probe\"]");
-    let cases: [(Adding, &str); 8] = [
+    let cases: [(Adding, &str); 9] = [
         (
             |app| app.add_tool(Arc::new(EchoTool::new("bash"))),
             "the host's tool \"bash\" has the name of a built-in tool",
@@ -629,7 +642,14 @@ async fn a_part_of_the_host_named_like_another_fails_the_build() {
                 app.add_tool(Arc::new(EchoTool::new("probe")))
                     .add_tool(Arc::new(EchoTool::new("probe")))
             },
-            "more than one tool is named \"probe\"",
+            "the host's tool \"probe\" has a name that a tool of an MCP server or another",
+        ),
+        (
+            |app| {
+                app.add_session_tools(Arc::new(OfOneSession))
+                    .add_session_tools(Arc::new(OfOneSession))
+            },
+            "the host's tool \"only_here\" has a name that a tool of an MCP server or another",
         ),
         (
             |app| app.add_prompt_section("environment", "Elsewhere."),
