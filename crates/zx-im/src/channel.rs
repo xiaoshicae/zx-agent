@@ -224,13 +224,13 @@ impl Inlet {
 pub type ErrorReport = Arc<dyn Fn(&ImError) + Send + Sync>;
 
 /// 通道调用或服务失败的原因。服务返回失败的通道的错误，以及它自己的错误：
-/// 它拒绝的设置（例如两个通道用了同一个平台名），以及启动时读不出的会话。
+/// 它拒绝的设置（例如两个通道用了同一个平台名），以及启动时读不出的存储。
 #[derive(Debug, thiserror::Error)]
 pub enum ImError {
     /// 平台或服务拒绝的设置或凭据；重试无济于事。
     #[error("configuration error: {0}")]
     Config(String),
-    /// 平台连不上或拒绝了调用；之后再试可能成功。
+    /// 平台连不上或拒绝了调用，或服务启动时读不出自己的存储；之后再试可能成功。
     #[error("{0}")]
     Transport(String),
 }
