@@ -6,8 +6,7 @@
 //! - `config_file`：im.toml
 //! - `log`：stdout 上的操作日志
 //! - `reload`：收到 SIGHUP 时重读 im.toml 的名单（仅 Unix）
-//! - `scheduler`：im.toml 的定时任务，各自向服务端请求开始它的对话
-//! - `session_tools`：每个对话的会话自己的工具：把文件发到对话中，以及 @ 其他 agent
+//! - `session_tools`：每个对话的会话自己的工具：把文件发到对话中、@ 其他 agent，以及常驻任务
 //! - `stores`：会话与程序的各存储放在哪里，一个目录或 Postgres
 //! - `worktrees`：im.toml 的 `[worktrees]`，每个对话自己的 git worktree
 
@@ -16,7 +15,6 @@ mod config_file;
 mod log;
 #[cfg(unix)]
 mod reload;
-mod scheduler;
 mod session_tools;
 mod stores;
 mod worktrees;
@@ -46,11 +44,10 @@ use self::config_file::{ConfigFile, OwnChat, ServerSections, read_file, server_c
 use self::log::{Log, failure_log};
 #[cfg(unix)]
 use self::reload::Reload;
-use self::scheduler::Schedule;
 use self::session_tools::ConversationTools;
 use self::stores::{Stores, Turn};
 use crate::platform::{PlatformFactory, PlatformInput};
-use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Triggers, platform};
+use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Routines, Server, ServerConfig, Triggers, platform};
 
 /// 退出码，让监管进程不必解析输出就能做出反应：服务按要求结束、服务中某个平台失败，或配置、
 /// 凭据被拒绝。
@@ -102,7 +99,7 @@ impl Program {
     }
 
     /// 服务开始时把服务端的 [`Triggers`] 交给 `source`：宿主自己的来源经它请求不经消息开始的对话，
-    /// 作为 im.toml 定时任务之外的补充，例如宿主的某个端点每收到一条告警就开一个。
+    /// 作为常驻任务之外的补充，例如宿主的某个端点每收到一条告警就开一个。
     /// 每次调用多加一个。
     pub fn on_triggers(mut self, source: impl FnOnce(Triggers) + Send + 'static) -> Self {
         self.trigger_sources.push(Box::new(source));
@@ -163,7 +160,6 @@ async fn run(args: Args, program: Program) -> Result<u8> {
         chats,
         peers,
         daily,
-        schedules,
         sessions,
     } = file.server_sections()?;
     let proxy = config.proxy.clone();
@@ -179,13 +175,14 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 shown: stores_shown,
                 turn,
             } = stores::open(&sessions).await?;
+            let routines = Arc::new(Routines::new(Arc::clone(&backlog)));
             // 整个进程只做一次：每个对话的会话共用这些连接。
             let app = assemble(
                 connect(config, overrides).await?,
                 customizations,
                 credentials,
                 telemetry.map(Telemetry::hook),
-                ConversationTools::new(&channels, peers.clone()),
+                ConversationTools::new(&channels, peers.clone(), Arc::clone(&routines)),
             );
             priced_for_daily_cost(&app, daily, &chats)?;
             let (app, worktrees) = worktrees::set_up(file.worktrees.as_ref(), app, &place).await?;
@@ -196,6 +193,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 cwd: agent.new_session_cwd(None)?,
                 worktrees,
                 backlog,
+                routines: Some(routines),
                 usage_store,
                 chats: built_chats,
                 peers,
@@ -207,7 +205,6 @@ async fn run(args: Args, program: Program) -> Result<u8> {
             let service = Service {
                 server: Server::new(config, agent.agent.clone(), Arc::new(Log))?,
                 channels,
-                schedules,
                 trigger_sources,
                 stores_shown,
                 turn,
@@ -350,8 +347,6 @@ fn build_agent(app: &Application, name: &str, place: &SessionPlace) -> Result<Co
 struct Service {
     server: Server,
     channels: Vec<Arc<dyn ImChannel>>,
-    /// im.toml 的定时任务。
-    schedules: Vec<Schedule>,
     trigger_sources: Vec<TriggerSource>,
     /// 各存储在哪里，按启动行显示的样子。
     stores_shown: String,
@@ -366,7 +361,6 @@ async fn serve(service: Service) -> u8 {
     let Service {
         server,
         channels,
-        schedules,
         trigger_sources,
         stores_shown,
         turn,
@@ -395,14 +389,12 @@ async fn serve(service: Service) -> u8 {
     };
     let platforms: Vec<&str> = channels.iter().map(|channel| channel.platform()).collect();
     eprint_line(&format!(
-        "[im] platforms={}; sessions in {stores_shown}; schedules: {}",
-        platforms.join(","),
-        schedules.len()
+        "[im] platforms={}; sessions in {stores_shown}",
+        platforms.join(",")
     ));
     for source in trigger_sources {
         source(server.triggers());
     }
-    alongside.spawn(scheduler::run(schedules, server.triggers()));
     let serving = server.run(channels, &cancel);
     tokio::pin!(serving);
     tokio::select! {

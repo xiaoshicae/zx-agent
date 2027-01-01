@@ -56,6 +56,11 @@ impl TriggerPlace {
 /// 触发的输入在会话记录中的 actor 的开头，后面是它的来源：平台上没有用户叫这个名字。
 const ACTOR: &str = "trigger:";
 
+/// 输入的发送者 `actor` 是不是触发，而不是人或同伴。
+pub(crate) fn is_trigger(actor: &str) -> bool {
+    actor.starts_with(ACTOR)
+}
+
 impl Trigger {
     /// backlog 对它的称呼。开出线程之后不变。
     pub(super) fn key(&self) -> EventKey {

@@ -37,6 +37,8 @@ async-trait.workspace = true
 base64.workspace = true
 clap.workspace = true
 futures.workspace = true
+# 常驻任务的时刻表：时区与夏令时。
+jiff.workspace = true
 reqwest.workspace = true
 rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }

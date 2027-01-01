@@ -123,7 +123,6 @@ fn plan(running: &Running<'_, impl Fn(&On<ChatId>) -> bool>, file: ServerSection
         // 属于重启才生效的，与聊天自己的设置一样。
         peers: _,
         daily: _,
-        schedules: _,
         sessions: _,
     } = file;
     let mut plan = Plan {

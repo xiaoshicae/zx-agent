@@ -8,7 +8,7 @@ use zx_core::events::ApprovalResult;
 
 use crate::{
     ApprovalCard, ApprovalId, Attachment, Backlog, ChatId, Destination, EventKey, ImChannel, ImError, Inlet, Kept,
-    MessageRef, UserId,
+    MessageRef, SessionKey, ThreadId, UserId,
 };
 
 /// `dir` 中的文件名，已排序。
@@ -27,6 +27,17 @@ pub(crate) fn event_key(event: &str) -> EventKey {
         platform: "slack".into(),
         chat: ChatId("C1".into()),
         event: event.into(),
+    }
+}
+
+/// Slack 聊天 `C1` 中线程 `thread` 的对话。
+pub(crate) fn conversation(thread: &str) -> SessionKey {
+    SessionKey {
+        platform: "slack".into(),
+        at: Destination {
+            chat: ChatId("C1".into()),
+            thread: Some(ThreadId(thread.into())),
+        },
     }
 }
 

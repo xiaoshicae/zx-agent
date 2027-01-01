@@ -94,6 +94,20 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 改了 `[access]`（`chats` 与 `approvers`）不必重启：向 `zx-im` 进程发 SIGHUP（如 `kill -HUP "$(pidof zx-im)"`），日志记一条 `reloaded`；文件有错时保留原名单，记一条 `failed`。其他段的改动要重启，规则见 [REFERENCE.md](REFERENCE.md#名单与重读)；Kubernetes 中的做法见 [deploy/kubernetes/README.md](../deploy/kubernetes/README.md#im-服务)。
 
+## 常驻任务
+
+在频道的线程或私聊里对机器人说清三件事，它就会按时反复做，结果发在同一个地方：
+
+```text
+@bot 每小时看一遍 prod 集群（北京时间）：有没有重启过的、起不来的 Pod，节点有没有异常。和上次一样就不用说。
+```
+
+- **做什么、什么算值得说：** 写得越具体，无关的消息越少。需要审批的操作在没有人时会被拒绝，所以先让它做只读的检查。
+- **什么时候：** 说明时区。设好后它会报出接下来几次的时间，请核对。
+- **管理：** 在这个频道的任何线程里说“这个频道有哪些常驻任务”“把早上的巡检改到 10 点”“先停掉它”即可，频道里的人都可以。
+
+行为见 [REFERENCE.md](REFERENCE.md#主动发起)。
+
 ## 取得 ID
 
 名单写的是“平台:ID”。最省事的做法是从日志取：不在名单里的聊天发来要机器人回答的消息，会收到 `replies.unauthorized` 的回复（默认为 “Not authorized: …”，不调用模型），日志的 `unauthorized` 行写明平台、聊天（`chat`）与发送人（`user`）。
@@ -222,4 +236,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.9 · 2026年12月
+IM_SETUP.md · v0.10 · 2027年1月

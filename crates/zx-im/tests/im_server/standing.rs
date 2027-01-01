@@ -74,7 +74,7 @@ async fn nothing_is_posted_when_nothing_is_new() {
 #[tokio::test]
 async fn a_failure_is_told_once_until_it_works_again() {
     let down = || FauxStep::fail(ProviderErrorKind::Other, "HTTP 500");
-    let steps = vec![down(), down(), FauxStep::text(NOTHING_NEW), down()];
+    let steps = vec![down(), down(), FauxStep::text("pod api-1 restarted"), down()];
     let mut h = talked_to(steps).await;
     h.ran().await;
     for id in ["1", "2", "3", "4"] {
@@ -83,6 +83,7 @@ async fn a_failure_is_told_once_until_it_works_again() {
     }
     let failed = format!("{}HTTP 500", h.replies.failed);
     h.posted(&thread("m1"), failed.clone()).await;
+    h.posted(&thread("m1"), "pod api-1 restarted").await;
     h.posted(&thread("m1"), failed).await;
     h.ends_silently().await;
 }
@@ -139,9 +140,13 @@ async fn a_person_is_never_left_without_an_answer() {
 
 #[tokio::test]
 async fn a_person_who_cancels_it_is_told_so() {
-    let mut h = talked_to(vec![FauxStep::Hang]).await;
+    let down = FauxStep::fail(ProviderErrorKind::Other, "HTTP 500");
+    let mut h = talked_to(vec![down, FauxStep::Hang]).await;
     h.triggers.start(check("m1", "9am")).await.unwrap();
-    h.requested(2).await;
+    h.posted(&thread("m1"), format!("{}HTTP 500", h.replies.failed)).await;
+    // 接着又没做成，但这次有人在场。
+    h.triggers.start(check("m1", "10am")).await.unwrap();
+    h.requested(3).await;
     h.say("m2", Some("m1"), "/cancel").await;
     h.posted(&thread("m1"), h.replies.cancelled.clone()).await;
     h.ends_silently().await;
@@ -152,7 +157,13 @@ async fn a_restart_in_between_is_not_talked_about() {
     let h = talked_to(vec![FauxStep::Hang]).await;
     h.triggers.start(check("m1", "9am")).await.unwrap();
     h.requested(2).await;
-    let left = h.stopped(vec![FauxStep::text("pod api-1 restarted")]).await;
+    let left = Setup {
+        store: Some(h.sessions.store.clone()),
+        backlog: h.backlog.clone(),
+        ..answering(vec![FauxStep::text("pod api-1 restarted")])
+    };
+    let (sent, _) = h.stop_and_take().await;
+    assert_eq!(sent, []);
     assert_eq!(pending(&left.backlog).await, [WORK]);
 
     let mut h = start(left);

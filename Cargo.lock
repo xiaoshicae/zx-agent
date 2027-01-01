@@ -3961,6 +3961,7 @@ dependencies = [
  "clap",
  "futures",
  "image",
+ "jiff 1.1.0",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
