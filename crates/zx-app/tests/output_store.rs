@@ -37,11 +37,11 @@ fn parts(dir: &Path) -> (SpillOutputs, ReadOutputTool) {
     SpillOutputs::with_reader(store, PAGING_TOOLS.map(String::from).to_vec())
 }
 
-/// 已保存结果的页脚中写明的输出 ID。
+/// 已保存结果的说明中写明的输出 ID。
 fn output_id(page: &str) -> String {
     let (_, footer) = page
         .rsplit_once("\n[use read_output with id=\"")
-        .unwrap_or_else(|| panic!("no footer of a stored result in {page:?}"));
+        .unwrap_or_else(|| panic!("no note of a stored result in {page:?}"));
     footer.split('"').next().unwrap().to_string()
 }
 
@@ -116,25 +116,25 @@ async fn exact_threshold_is_inline_and_error_and_terminate_flags_survive_spillin
 }
 
 #[tokio::test]
-async fn a_stored_result_leaves_its_first_page_as_read_output_returns_it() {
+async fn a_stored_result_leaves_both_ends_and_read_output_reads_on_after_the_first() {
     let dir = tempfile::tempdir().unwrap();
     let (hook, reader) = parts(dir.path());
-    let text: String = (0..200).map(|line| format!("line {line}\n")).collect();
+    let lines: String = (0..200).map(|line| format!("line {line}\n")).collect();
+    let text = format!("{lines}FATAL ERROR\n[exit code: 101]");
 
     let (left, id) = spill(&hook, &text).await;
 
-    let (start, footer) = left.rsplit_once('\n').unwrap();
-    assert!(!start.is_empty() && text.starts_with(start), "{left}");
-    assert_eq!(
-        footer,
-        format!("[use read_output with id=\"{id}\", offset={} to continue]", start.len())
-    );
     assert!(left.len() <= 256, "{} bytes", left.len());
-    let first_page = reader
-        .execute(json!({"id": id}), &tool_context(dir.path()))
+    // 命令怎样结束不必再读就能看到。
+    assert!(left.ends_with("\nFATAL ERROR\n[exit code: 101]"), "{left}");
+    let (head, _) = left.split_once("\n[use read_output").unwrap();
+    assert!(!head.is_empty() && text.starts_with(head), "{left}");
+    let next = reader
+        .execute(json!({"id": id, "offset": head.len()}), &tool_context(dir.path()))
         .await
         .unwrap();
-    assert_eq!(left, first_page.content);
+    let (page, _) = next.content.split_once("\n[use read_output").unwrap();
+    assert!(text[head.len()..].starts_with(page), "{page}");
 }
 
 #[tokio::test]
@@ -142,7 +142,7 @@ async fn unicode_and_single_long_lines_are_paged_without_loss_or_oversized_pages
     let dir = tempfile::tempdir().unwrap();
     let (hook, reader) = parts(dir.path());
     let text = format!("{}\nend", "界🙂".repeat(1000));
-    // 第一页是钩子留下的那一页；其余页由工具读取。
+    // 钩子留下的开头算第一页；其余页由工具读取。
     let (mut page, id) = spill(&hook, &text).await;
     let mut offset = 0;
     let mut joined = String::new();
