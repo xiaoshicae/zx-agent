@@ -146,8 +146,8 @@ kubectl delete namespace zx-agent
 
 ## 验证
 
-在哪些集群上跑过、哪些还没有，见路线图的[验收状态](../../docs/ROADMAP.md#4-验收状态)。
+在哪些集群上跑过、哪些还没有，见路线图的[验收状态](../../docs/ROADMAP.md#5-验收状态)。
 
 ---
 
-deploy/kubernetes/README.md · v0.17 · 2026年12月
+deploy/kubernetes/README.md · v0.18 · 2027年1月

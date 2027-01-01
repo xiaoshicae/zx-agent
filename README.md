@@ -141,7 +141,7 @@ zx-testing  集成测试共用的测试设施，只作测试依赖
 | [docs/REFERENCE.md](docs/REFERENCE.md) | 命令行参数、退出码，chat、ACP 与 IM 的行为，循环语义，事件、追踪与会话文件的格式 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 安全模型与容器执行 |
 | [docs/LIBRARY.md](docs/LIBRARY.md) | 作为库使用：扩展点与用法 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | 已定决策与理由、验收状态、已知缺口 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | 目标与里程碑、已定决策与理由、验收状态、已知缺口 |
 | [deploy/kubernetes/README.md](deploy/kubernetes/README.md) | 在 Kubernetes 中部署（只在仓库中，不在发布包里） |
 
 ## 开发
