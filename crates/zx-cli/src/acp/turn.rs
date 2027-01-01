@@ -45,11 +45,11 @@ impl Turn {
         let reason = match work {
             Work::Name(name) => return commands::name(self.updates.session(), &self.session, name).await,
             Work::Task(mut run) => {
-                self.read(&mut run).await?;
+                self.read(&mut run).await;
                 stop_reason(&run.wait().await)
             }
             Work::Compaction(mut run) => {
-                self.read(&mut run).await?;
+                self.read(&mut run).await;
                 let report = run.wait().await;
                 if report.outcome == Outcome::Noop {
                     self.updates.nothing_to_compact();
@@ -62,8 +62,8 @@ impl Turn {
     }
 
     /// 把 `run` 读到结束：它的事件作为会话更新发给客户端，等待审批的调用变成权限请求。
-    /// 进程被要求停止时取消运行，但仍把它读到结束。
-    async fn read<T>(&mut self, run: &mut Run<T>) -> Result<()> {
+    /// 进程被要求停止，或客户端已断开时取消运行，但仍把它读到结束。
+    async fn read<T>(&mut self, run: &mut Run<T>) {
         while let Some(event) = next_event(run, &self.session, &self.stop).await {
             self.updates.emit(&event);
             if let EventKind::MessageEnd {
@@ -73,10 +73,12 @@ impl Turn {
             {
                 usage::after_answer(self.updates.session(), &answer, &self.models);
             } else if let EventKind::ApprovalRequested(request) = event.event {
-                permissions::ask(self.updates.session(), &self.session, request)?;
+                // 只在客户端已断开时失败：没有人能回答了，所以取消运行，仍把它读到结束。
+                if permissions::ask(self.updates.session(), &self.session, request).is_err() {
+                    self.session.cancel();
+                }
             }
         }
-        Ok(())
     }
 }
 
