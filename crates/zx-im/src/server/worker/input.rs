@@ -3,34 +3,44 @@
 use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
+use super::delivery::standing_prompt;
 use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
+use crate::server::received::Receipt;
 use crate::server::talk::{Asked, Asker, by, said, unshown, with_notes};
+use crate::server::trigger::Trigger;
 use crate::{Addressee, Received};
 
 impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
         match input {
             WorkerInput::Message(incoming) => self.message(*incoming).await,
-            WorkerInput::Trigger {
-                source,
-                prompt,
-                mut receipt,
-            } => {
-                receipt.left = self.left.clone();
-                let input = Input::User {
-                    text: by(&source, &prompt),
-                    images: Vec::new(),
-                    actor: Some(source),
-                };
-                let asked = Asked {
-                    input: PendingInput::held(input, receipt),
-                    message: None,
-                    asker: Asker::Trigger,
-                };
-                self.ask(asked).await;
-            }
+            WorkerInput::Trigger { trigger, receipt } => self.triggered(&trigger, receipt).await,
             WorkerInput::Unfinished(ongoing) => self.go_on(*ongoing).await,
             WorkerInput::Decision { user, approval, choice } => self.decide(user, approval, choice).await,
+        }
+    }
+
+    /// 回答 `trigger`。反复做的事上一次还在排队时，这一次并入它：丢弃回执就算处理了。
+    async fn triggered(&mut self, trigger: &Trigger, mut receipt: Receipt) {
+        receipt.left = self.left.clone();
+        let standing = trigger.standing;
+        let prompt = if standing {
+            standing_prompt(&trigger.prompt)
+        } else {
+            trigger.prompt.clone()
+        };
+        let input = Input::User {
+            text: by(&trigger.source, &prompt),
+            images: Vec::new(),
+            actor: Some(trigger.actor()),
+        };
+        let asked = Asked {
+            input: PendingInput::held(input, receipt),
+            message: None,
+            asker: Asker::Trigger { standing },
+        };
+        if !standing || !self.asked.iter().any(|waiting| waiting.is_of_the_source_of(&asked)) {
+            self.ask(asked).await;
         }
     }
 
@@ -113,9 +123,10 @@ impl Worker {
                 return self.begin(open).await;
             }
             Phase::Waiting { .. } => {
+                let awaited = self.awaited();
                 self.asked.push(asked);
-                // 第一条提问：此前只为记下听到的内容而等名额，没有说过在排队。
-                if self.asked.len() == 1 {
+                // 第一条有人等的提问：此前没有说过在排队。
+                if awaited == 0 && self.awaited() == 1 {
                     self.out.post(&self.out.replies().queued).await;
                 }
                 return;
@@ -131,6 +142,11 @@ impl Worker {
         if let Some(message) = message {
             self.out.acknowledge(&message).await;
         }
+    }
+
+    /// 还没有运行的提问中，有人或有来源在等回答的条数：反复做的事不算。
+    pub(super) fn awaited(&self) -> usize {
+        self.asked.iter().filter(|asked| !asked.asker.is_standing()).count()
     }
 
     /// 对话持有会话时，把听到但未回答的消息写进会话。持有会话或在等名额的运行，

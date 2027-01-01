@@ -49,7 +49,7 @@ pub use self::replies::Replies;
 use self::router::Router;
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
-pub use self::trigger::{Trigger, TriggerError, Triggers};
+pub use self::trigger::{Trigger, TriggerError, TriggerPlace, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
 use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, On, ThreadId, UserId};
@@ -131,7 +131,7 @@ pub enum ServerEvent {
     Unauthorized { key: SessionKey, user: UserId },
     /// 对话 `key` 接着做早先的进程没做完的工作，这是第 `times` 次接着做它。
     Resumed { key: SessionKey, times: u32 },
-    /// `source` 的一个 [`Trigger`] 开启了对话 `key` 的线程，该对话正在回答它的提示词。
+    /// 对话 `key` 正在回答 `source` 的一个 [`Trigger`]，线程可能刚为它开出。
     Triggered { key: SessionKey, source: String },
     /// 聊天里没人看得到的失败，例如没能发出的回复。
     Failed { key: Option<SessionKey>, error: String },

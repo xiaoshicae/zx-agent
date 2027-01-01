@@ -4,7 +4,7 @@
 use zx_core::events::ApprovalResult;
 use zx_core::policy::ApprovalDecision;
 
-use super::{Asker, Outlet, Phase, Running, Worker};
+use super::{Outlet, Phase, Running, Worker};
 use crate::{ApprovalCard, ApprovalId, Choice, MessageRef, UserId};
 
 /// 触发开始的运行里，模型读到的拒绝审批的原因。
@@ -54,7 +54,7 @@ impl Running {
     /// 有调用在等审批：在运行的状态消息下面发它的卡片。没有卡片就没人能决定，所以拒绝这个调用，
     /// 并告诉模型与运维人员原因。没有人在场时不发卡片，立即拒绝：等待只会占住运行名额。
     pub(super) async fn post_card(&mut self, out: &Outlet, id: ApprovalId, shown: ApprovalCard) {
-        if self.ongoing.asker == Asker::Trigger {
+        if self.ongoing.asker.is_trigger() {
             return self.deny(&id, NOBODY_THERE.into());
         }
         match out.post_card(&id, &shown).await {

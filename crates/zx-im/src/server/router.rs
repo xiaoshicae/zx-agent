@@ -10,12 +10,12 @@ use tokio::task::{Id, JoinError, JoinSet};
 use super::admission::{InputBudget, Limit};
 use super::ongoing::{MAX_RESUMES, Ongoing};
 use super::received::{Left, Receipt, Receipts};
-use super::trigger::{Trigger, TriggerRecord};
+use super::trigger::{Trigger, TriggerPlace};
 use super::worker::{self, Command, Incoming, Outlet, Retire, WorkerInput};
 use super::{Channels, ServerEvent, SessionKey, Shared};
 use crate::{
-    Addressee, ChatId, ChatKind, Destination, EventKey, ImChannel, ImError, Inbound, Inlet, MessageRef, On, Received,
-    SenderKind, ThreadId,
+    Addressee, ChatId, ChatKind, Destination, EventKey, ImChannel, ImError, Inbound, Inlet, On, Received, SenderKind,
+    ThreadId,
 };
 
 /// 在通道与 router 之间缓冲的入站事件，router 只负责转交。
@@ -66,32 +66,6 @@ impl WorkerHandle {
     }
 }
 
-/// 线程已经开出的触发，它的提示词接着在那里提出。
-struct Opening {
-    trigger: Trigger,
-    /// 开出线程的那条消息。
-    root: MessageRef,
-    receipt: Receipt,
-}
-
-impl Opening {
-    /// 线程所属的对话。
-    fn conversation(&self) -> SessionKey {
-        SessionKey {
-            platform: self.trigger.chat.platform.clone(),
-            at: self.root.thread(),
-        }
-    }
-
-    /// 线程开出之后，触发在 backlog 中的记录。
-    fn record(&self) -> TriggerRecord {
-        TriggerRecord {
-            trigger: self.trigger.clone(),
-            root: Some(self.root.clone()),
-        }
-    }
-}
-
 /// 把通道收到的内容交给各对话的 worker，并结束它们。
 pub(super) struct Router {
     channels: Channels,
@@ -113,7 +87,7 @@ pub(super) struct Router {
     /// 宿主请求的触发。
     triggered: mpsc::Receiver<Trigger>,
     /// 开启触发对话线程的那些消息。
-    openings: JoinSet<Option<Opening>>,
+    openings: JoinSet<Option<Opened>>,
 }
 
 impl Router {
@@ -163,7 +137,7 @@ impl Router {
                 Some((platform, event)) = self.inbound.recv() => self.route(platform, event),
                 Some(trigger) = self.triggered.recv() => {
                     let receipt = self.receipts.receipt(trigger.key());
-                    self.open(trigger, receipt);
+                    self.begin(trigger, receipt);
                 }
                 Some(opened) = self.openings.join_next() => self.opened(opened),
                 Some(retire) = self.retired.recv() => self.retire(&retire),
@@ -202,13 +176,10 @@ impl Router {
             match left {
                 Left::Unfinished(ongoing) => self.go_on(ongoing),
                 Left::Message { platform, message } => self.route(platform, Inbound::Message(message)),
-                Left::Trigger(TriggerRecord { trigger, root }) => {
+                // 线程已经开好的，`place` 是那个对话，不再开一个。
+                Left::Trigger(trigger) => {
                     let receipt = self.receipts.receipt(trigger.key());
-                    match root {
-                        // 线程已经开好，不再开一个。
-                        Some(root) => self.ask(Opening { trigger, root, receipt }),
-                        None => self.open(trigger, receipt),
-                    }
+                    self.begin(trigger, receipt);
                 }
             }
         }
@@ -364,93 +335,64 @@ impl Router {
         Ok(Arc::clone(channel))
     }
 
-    /// 在不拖住 router 的情况下开始 `trigger` 的对话：在其聊天里发出它的标题，
-    /// 发出后（[`Self::opened`]）在这条消息开出的线程里提出它的提示词。对于没有通道服务的平台、
-    /// 服务端不服务的聊天、超出 `max_conversations`，或那里当天用量已用完的触发，只报告，
-    /// 不发任何东西，这也算处理了它。标题发不出时过一会儿再试。
-    fn open(&mut self, trigger: Trigger, receipt: Receipt) {
+    /// 开始 `trigger`：在已有的对话里直接提出它的提示词；要开新线程的，在不拖住 router 的情况下发出标题，
+    /// 发出后（[`Self::opened`]）在那里提出。对于没有通道服务的平台、服务端不服务的聊天、
+    /// 超出 `max_conversations`，或那里当天用量已用完的触发，只报告，不发任何东西，这也算处理了它。
+    fn begin(&mut self, trigger: Trigger, receipt: Receipt) {
         let source = &trigger.source;
-        let channel = match self.channel_of(&trigger.chat, source) {
+        let chat = trigger.place.chat();
+        let channel = match self.channel_of(&chat, source) {
             Ok(channel) => channel,
             Err(error) => return self.shared.failed(None, error),
         };
-        // 每次开启都成为一个对话。
+        if self.shared.daily_limit_reached(&chat) {
+            let error = format!("a trigger of {source} was not started: the day's usage limit is reached");
+            return self.shared.failed(None, error);
+        }
+        if let TriggerPlace::Conversation(key) = &trigger.place {
+            let key = key.clone();
+            return self.ask(&key, trigger, receipt);
+        }
+        // 每个新线程都成为一个对话。
         if self.tasks.len() + self.openings.len() >= self.shared.config.max_conversations.get() {
             let error = format!("a trigger of {source} was not started: max_conversations conversations are served");
             return self.shared.failed(None, error);
         }
-        if self.shared.daily_limit_reached(&trigger.chat) {
-            let error = format!("a trigger of {source} was not started: the day's usage limit is reached");
-            return self.shared.failed(None, error);
-        }
-        let shared = Arc::clone(&self.shared);
-        self.openings.spawn(async move {
-            let to = Destination {
-                chat: trigger.chat.id.clone(),
-                thread: None,
-            };
-            let act = format!("open a thread in {} for {}", trigger.chat.id, trigger.source);
-            let mut failures = 0;
-            let root = loop {
-                if let Some(root) = shared.bounded(None, &act, channel.send(&to, &trigger.title)).await {
-                    break root;
-                }
-                failures += 1;
-                // 失败已报告。几次都发不出时丢弃这个触发；停机时它随回执留在 backlog 里。
-                if !shared.again_after(failures).await {
-                    return None;
-                }
-            };
-            let opening = Opening { trigger, root, receipt };
-            // 记下线程：此后崩溃时，下次启动在这里接着问。记不下时已报告，照常接着问。
-            let key = opening.trigger.key();
-            let act = format!("note the thread of event {} in the backlog", key.event);
-            let record = opening.record().json();
-            shared
-                .bounded(None, &act, shared.config.backlog.amend(&key, &record))
-                .await;
-            Some(opening)
-        });
+        self.openings
+            .spawn(open(trigger, receipt, channel, Arc::clone(&self.shared)));
     }
 
-    /// 线程刚为触发开出：告知宿主，再在其中提出它的提示词。开不出的已经报告。
-    fn opened(&mut self, opened: Result<Option<Opening>, JoinError>) {
-        let opening = match opened {
-            Ok(Some(opening)) => opening,
-            Ok(None) => return,
+    /// 线程刚为触发开出：在其中提出它的提示词。开不出的已经报告。
+    fn opened(&mut self, opened: Result<Option<Opened>, JoinError>) {
+        match opened {
+            Ok(Some(Opened { key, trigger, receipt })) => self.ask(&key, trigger, receipt),
+            Ok(None) => {}
             Err(error) => {
-                return self
-                    .shared
+                self.shared
                     .failed(None, format!("opening the thread of a trigger failed: {error}"));
             }
-        };
-        self.shared.sink.emit(&ServerEvent::Triggered {
-            key: opening.conversation(),
-            source: opening.trigger.source.clone(),
-        });
-        self.ask(opening);
+        }
     }
 
-    /// 在 `opening` 的线程里提出触发的提示词：从此与其他对话无异。那里不再服务时只报告，这也算处理了它。
-    fn ask(&mut self, opening: Opening) {
-        let key = opening.conversation();
-        let Opening {
-            trigger: Trigger {
-                chat, prompt, source, ..
-            },
-            root: _,
-            receipt,
-        } = opening;
-        if let Err(error) = self.channel_of(&chat, &source) {
-            return self.shared.failed(None, error);
-        }
+    /// 在对话 `key` 里提出触发的提示词，并告知宿主。
+    fn ask(&mut self, key: &SessionKey, trigger: Trigger, receipt: Receipt) {
+        let source = trigger.source.clone();
+        // 没有人在等反复做的事：做不成只告诉运维人员。
+        let addressee = if trigger.standing {
+            Addressee::Nobody
+        } else {
+            Addressee::Bot
+        };
         let input = WorkerInput::Trigger {
-            source,
-            prompt,
+            trigger: Box::new(trigger),
             receipt,
         };
-        if let Err(limit) = self.deliver(&key, input) {
-            self.over_capacity(&key, Addressee::Bot, limit);
+        match self.deliver(key, input) {
+            Ok(()) => self.shared.sink.emit(&ServerEvent::Triggered {
+                key: key.clone(),
+                source,
+            }),
+            Err(limit) => self.over_capacity(key, addressee, limit),
         }
     }
 
@@ -509,4 +451,54 @@ impl Router {
             self.note_ended("reply", ended);
         }
     }
+}
+
+/// 为触发开出的线程，它的提示词接着在那里提出。
+struct Opened {
+    /// 线程所属的对话。
+    key: SessionKey,
+    trigger: Trigger,
+    receipt: Receipt,
+}
+
+/// 为 `trigger` 发出标题开出线程，并在 backlog 中记下它：此后崩溃时，下次启动在那里接着问。
+/// 标题发不出时过一会儿再试；几次都发不出时为 `None`，这个触发就此丢弃，停机时则随回执留在 backlog 里。
+async fn open(
+    mut trigger: Trigger,
+    receipt: Receipt,
+    channel: Arc<dyn ImChannel>,
+    shared: Arc<Shared>,
+) -> Option<Opened> {
+    let (chat, title) = match trigger.place.clone() {
+        TriggerPlace::NewThread { chat, title } => (chat, title),
+        TriggerPlace::Conversation(key) => return Some(Opened { key, trigger, receipt }),
+    };
+    let act = format!("open a thread in {} for {}", chat.id, trigger.source);
+    let to = Destination {
+        chat: chat.id,
+        thread: None,
+    };
+    let mut failures = 0;
+    let root = loop {
+        // 失败会报告。
+        if let Some(root) = shared.bounded(None, &act, channel.send(&to, &title)).await {
+            break root;
+        }
+        failures += 1;
+        if !shared.again_after(failures).await {
+            return None;
+        }
+    };
+    let key = SessionKey {
+        platform: chat.platform,
+        at: root.thread(),
+    };
+    trigger.place = TriggerPlace::Conversation(key.clone());
+    let event = trigger.key();
+    let act = format!("note the thread of event {} in the backlog", event.event);
+    let record = trigger.record();
+    let amend = shared.config.backlog.amend(&event, &record);
+    // 记不下时已报告，照常接着问。
+    shared.bounded(None, &act, amend).await;
+    Some(Opened { key, trigger, receipt })
 }

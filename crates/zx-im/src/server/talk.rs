@@ -31,10 +31,33 @@ pub(super) enum Asker {
     /// 平台上的这个同伴：回答要 @ 它。
     Peer(UserId),
     /// 触发（[`Trigger`](super::Trigger)）：没有人在场，所以也没有人能审批。
-    Trigger,
+    Trigger {
+        /// 见 [`Trigger::standing`](super::Trigger::standing)。
+        standing: bool,
+    },
+}
+
+impl Asker {
+    pub(super) fn is_trigger(&self) -> bool {
+        matches!(self, Self::Trigger { .. })
+    }
+
+    /// 是不是一件反复做的事，没有新内容时不说话。
+    pub(super) fn is_standing(&self) -> bool {
+        matches!(self, Self::Trigger { standing: true })
+    }
 }
 
 impl Asked {
+    /// 是不是与 `other` 同一来源的触发。
+    pub(super) fn is_of_the_source_of(&self, other: &Self) -> bool {
+        let source = |asked: &Self| match asked.input.input() {
+            Input::User { actor, .. } if asked.asker.is_trigger() => actor.clone(),
+            Input::User { .. } | Input::Custom(_) => None,
+        };
+        source(self).is_some_and(|mine| source(other) == Some(mine))
+    }
+
     /// 把几条消息合成一个提示词，带上所有图片，并持有每条消息原本持有的东西，直到会话记录下它；
     /// 回答是给最后一条消息的发送人的。
     pub(super) fn joined(asked: Vec<Self>) -> PendingInput {

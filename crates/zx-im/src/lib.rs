@@ -45,7 +45,8 @@ pub use self::platform::{FeishuChannel, FeishuConfig};
 pub use self::program::Program;
 pub use self::server::{
     Access, ApprovalRecord, ChatConfig, ChatUsage, DailyLimit, InvalidDailyLimit, Peer, Replies, RunEnd, RunRecord,
-    Server, ServerConfig, ServerEvent, ServerSink, SessionKey, Trigger, TriggerError, Triggers, UsageStore, Worktrees,
+    Server, ServerConfig, ServerEvent, ServerSink, SessionKey, Trigger, TriggerError, TriggerPlace, Triggers,
+    UsageStore, Worktrees,
 };
 
 /// 运行带内置平台的程序（[`Program::run`]）。

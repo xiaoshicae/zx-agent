@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Shared;
 use super::ongoing::Ongoing;
-use super::trigger::TriggerRecord;
+use super::trigger::Trigger;
 use crate::backlog;
 use crate::{EventKey, Received};
 
@@ -76,7 +76,7 @@ pub(super) enum Left {
         platform: String,
         message: Received,
     },
-    Trigger(TriggerRecord),
+    Trigger(Trigger),
     /// 没做完的工作。
     Unfinished(Ongoing),
 }

@@ -6,7 +6,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use zx_util::time::now_ms;
 
 use super::log;
-use crate::{ChatId, On, Trigger, TriggerError, Triggers};
+use crate::{ChatId, On, Trigger, TriggerError, TriggerPlace, Triggers};
 
 /// 一个定时任务：每隔 `every` 在 `chat` 开一个线程，在其中提出 `prompt`。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,10 +23,13 @@ impl Schedule {
     fn trigger(&self, due_ms: u64) -> Trigger {
         Trigger {
             id: due_ms.to_string(),
-            chat: self.chat.clone(),
-            title: self.title.clone(),
+            place: TriggerPlace::NewThread {
+                chat: self.chat.clone(),
+                title: self.title.clone(),
+            },
             prompt: self.prompt.clone(),
             source: self.source.clone(),
+            standing: false,
         }
     }
 }
@@ -85,7 +88,7 @@ mod tests {
         let mut ids = Vec::new();
         for _ in 0..2 {
             let next = tokio::time::timeout(WAIT, asked.recv()).await.unwrap().unwrap();
-            assert_eq!((next.title.as_str(), next.source.as_str()), ("often", "schedule:often"));
+            assert_eq!(next.source, "schedule:often");
             ids.push(next.id);
         }
         // 每次到点是另一次触发，不会被当作重复的。
