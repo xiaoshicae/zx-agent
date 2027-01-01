@@ -660,6 +660,35 @@ async fn a_sighup_reads_the_lists_again_and_a_broken_file_keeps_them() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_sighup_while_the_service_starts_does_not_end_it() {
+    let dir = tempfile::tempdir().unwrap();
+    // 收下连接却不应答的 MCP 服务器：它被连接时，im.toml 已经读过，而服务还没开始。
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", server.local_addr().unwrap());
+    let config = write_im_config(dir.path(), VALID);
+    let mut child = zx_im_in(dir.path(), Home::Agent(&mcp_home(dir.path(), &url)))
+        .args(["--config", config.to_str().unwrap(), "--model", "mock"])
+        .env("ZX_BASE_URL", "http://127.0.0.1:9/v1")
+        .env(MCP_TOKEN_VAR, MCP_TOKEN)
+        .env("SLACK_APP_TOKEN", APP_TOKEN)
+        .env("SLACK_BOT_TOKEN", BOT_TOKEN)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let held = tokio::time::timeout(WAIT, server.accept()).await.unwrap().unwrap();
+
+    zx_testing::signal(&child, "-HUP").await;
+    // 连接就此断开：启动以配置错误失败，而不是被信号结束。
+    drop((held, server));
+
+    let status = tokio::time::timeout(WAIT, child.wait()).await.unwrap().unwrap();
+    assert_eq!(status.code(), Some(2), "{status:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_sighup_leaves_a_new_chat_with_an_agent_of_its_own_for_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let model = MockServer::start(Vec::new()).await;
