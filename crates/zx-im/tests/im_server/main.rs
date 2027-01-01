@@ -60,9 +60,9 @@ use zx_core::transcript::{
 };
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
-    DailyLimit, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inbound, Inlet, MemoryBacklog, MessageId,
+    DailyLimit, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog, MessageId,
     MessageRef, On, Peer, Received, Replies, RunEnd, RunRecord, Said, SenderKind, Server, ServerConfig, ServerEvent,
-    ServerSink, SessionKey, StatusStore, ThreadId, Trigger, Triggers, UsageStore, UserId,
+    ServerSink, SessionKey, StatusStore, ThreadId, Trigger, TriggerError, Triggers, UsageStore, UserId,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
@@ -1085,10 +1085,10 @@ fn direct_key() -> SessionKey {
     }
 }
 
-/// `backlog` 中待处理消息的 ID，按保存顺序。
+/// `backlog` 中待处理事件的 ID，按保存顺序。
 async fn pending(backlog: &MemoryBacklog) -> Vec<String> {
     let pending = backlog.pending().await.unwrap();
-    pending.into_iter().map(|kept| kept.unwrap().0.message.0).collect()
+    pending.into_iter().map(|kept| kept.unwrap().0.event).collect()
 }
 
 /// `echo` 调用的卡片显示的内容。

@@ -11,14 +11,19 @@ impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
         match input {
             WorkerInput::Message(incoming) => self.message(*incoming).await,
-            WorkerInput::Trigger { source, prompt } => {
+            WorkerInput::Trigger {
+                source,
+                prompt,
+                mut receipt,
+            } => {
+                receipt.left = self.left.clone();
                 let input = Input::User {
                     text: by(&source, &prompt),
                     images: Vec::new(),
                     actor: Some(source),
                 };
                 let asked = Asked {
-                    input: input.into(),
+                    input: PendingInput::held(input, receipt),
                     message: None,
                     peer: None,
                 };

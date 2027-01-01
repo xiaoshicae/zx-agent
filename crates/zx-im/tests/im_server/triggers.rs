@@ -14,6 +14,7 @@ fn the_chat() -> Destination {
 /// 服务的聊天中每小时一次的定时触发。
 fn hourly() -> Trigger {
     Trigger {
+        id: "9am".into(),
         chat: On::new(PLATFORM, ChatId(CHAT.into())),
         title: "Hourly check".into(),
         prompt: "look around".into(),
@@ -24,7 +25,7 @@ fn hourly() -> Trigger {
 #[tokio::test]
 async fn a_trigger_opens_a_thread_with_its_title_and_answers_its_prompt_there() {
     let mut h = start(answering(vec![FauxStep::text("all is well")]));
-    assert!(h.triggers.start(hourly()).await);
+    assert_eq!(h.triggers.start(hourly()).await, Ok(Kept::New));
     let root = h.posted(&the_chat(), "Hourly check").await;
     h.answered(&thread(&root.id.0), "all is well").await;
     assert_eq!(
@@ -45,7 +46,7 @@ async fn a_mention_in_a_triggered_thread_goes_on_in_its_session() {
         FauxStep::text("all is well"),
         FauxStep::text("nothing new"),
     ]));
-    h.triggers.start(hourly()).await;
+    h.triggers.start(hourly()).await.unwrap();
     let root = h.posted(&the_chat(), "Hourly check").await;
     h.answered(&thread(&root.id.0), "all is well").await;
     h.say("m2", Some(&root.id.0), "anything else?").await;
@@ -68,7 +69,7 @@ async fn a_trigger_for_a_chat_not_served_posts_nothing_and_is_reported() {
         chat: On::new(PLATFORM, ChatId("C-other".into())),
         ..hourly()
     };
-    h.triggers.start(elsewhere).await;
+    h.triggers.start(elsewhere).await.unwrap();
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("not served"), "{error}"),
         other => panic!("expected a failure, got {other:?}"),
@@ -84,7 +85,7 @@ async fn a_trigger_for_a_platform_no_channel_serves_posts_nothing_and_is_reporte
         chat: On::new("other", ChatId(CHAT.into())),
         ..hourly()
     };
-    h.triggers.start(elsewhere).await;
+    h.triggers.start(elsewhere).await.unwrap();
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("no channel serves"), "{error}"),
         other => panic!("expected a failure, got {other:?}"),
@@ -100,7 +101,7 @@ async fn a_trigger_once_the_day_s_usage_is_used_up_opens_no_thread_and_is_report
     let mut h = start(setup);
     h.say("m1", None, "hello").await;
     h.answered(&thread("m1"), "first").await;
-    h.triggers.start(hourly()).await;
+    h.triggers.start(hourly()).await.unwrap();
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("the day's usage limit"), "{error}"),
         other => panic!("expected a failure, got {other:?}"),
@@ -120,7 +121,7 @@ async fn a_trigger_beyond_the_conversation_limit_opens_no_thread_and_is_reported
     });
     h.say("m1", None, "run").await;
     h.posted(&thread("m1"), h.replies.working.clone()).await;
-    h.triggers.start(hourly()).await;
+    h.triggers.start(hourly()).await.unwrap();
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("max_conversations"), "{error}"),
         other => panic!("expected a failure, got {other:?}"),
@@ -140,7 +141,7 @@ async fn a_trigger_whose_title_cannot_be_posted_is_reported_and_dropped() {
         refused: Some("Hourly check".into()),
         ..Setup::default()
     });
-    h.triggers.start(hourly()).await;
+    h.triggers.start(hourly()).await.unwrap();
     h.posted(&the_chat(), "Hourly check").await;
     match h.event().await {
         ServerEvent::Failed { key: None, error } => assert!(error.contains("open a thread in C1"), "{error}"),
@@ -157,7 +158,7 @@ async fn a_trigger_is_refused_once_the_server_has_stopped() {
     let h = start(Setup::default());
     let triggers = h.triggers.clone();
     h.stop().await.unwrap();
-    assert!(!triggers.start(hourly()).await);
+    assert_eq!(triggers.start(hourly()).await, Err(TriggerError::Stopped));
 }
 
 #[tokio::test]
@@ -179,7 +180,7 @@ async fn talk_heard_while_a_trigger_waits_for_a_slot_is_recorded_once() {
     });
     h.say_directly("d1", "hold the slot").await;
     let held = h.posted(&direct(), h.replies.working.clone()).await;
-    assert!(h.triggers.start(hourly()).await);
+    h.triggers.start(hourly()).await.unwrap();
     let root = h.posted(&the_chat(), "Hourly check").await;
     h.posted(&thread(&root.id.0), h.replies.queued.clone()).await;
     h.say_as(OTHER, "m9", &root.id.0, Addressee::Nobody, "looking").await;
@@ -192,4 +193,106 @@ async fn talk_heard_while_a_trigger_waits_for_a_slot_is_recorded_once() {
         ["user:U-other: looking", "user:schedule:hourly: look around"]
     );
     h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_trigger_asked_for_again_opens_no_second_thread() {
+    let mut h = start(answering(vec![FauxStep::text("all is well")]));
+    h.triggers.start(hourly()).await.unwrap();
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    h.answered(&thread(&root.id.0), "all is well").await;
+
+    assert_eq!(h.triggers.start(hourly()).await, Ok(Kept::Again));
+
+    let (sent, _) = h.stop_and_take().await;
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// 进程此刻崩溃时 `backlog` 留给下次启动的内容。
+async fn as_a_crash_leaves(backlog: &MemoryBacklog) -> Arc<MemoryBacklog> {
+    let left = MemoryBacklog::default();
+    for kept in backlog.pending().await.unwrap() {
+        let (key, record) = kept.unwrap();
+        left.keep(&key, &record).await.unwrap();
+    }
+    Arc::new(left)
+}
+
+#[tokio::test]
+async fn a_trigger_an_earlier_process_had_not_begun_is_begun_at_the_next_start() {
+    let gate = Gate::new();
+    let h = start(Setup {
+        platform_gate: Some(gate.clone()),
+        ..Setup::default()
+    });
+    // 平台还没应答标题，进程就没了：不知道它发没发出去。
+    h.triggers.start(hourly()).await.unwrap();
+    gate.reached().await;
+    let backlog = as_a_crash_leaves(&h.backlog).await;
+
+    let mut h = start(Setup {
+        backlog,
+        ..answering(vec![FauxStep::text("all is well")])
+    });
+
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    h.answered(&thread(&root.id.0), "all is well").await;
+    let backlog = h.backlog.clone();
+    h.stop().await.unwrap();
+    assert!(pending(&backlog).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_trigger_whose_thread_is_open_goes_on_in_it_at_the_next_start() {
+    let mut h = start(Setup {
+        config: ServerConfig {
+            max_running: NonZeroUsize::MIN,
+            ..Setup::default().config
+        },
+        ..answering(vec![FauxStep::Hang])
+    });
+    h.say_directly("d1", "hold the slot").await;
+    h.posted(&direct(), h.replies.working.clone()).await;
+    // 线程已经开出，提示词还在等运行名额，没有写进会话。
+    h.triggers.start(hourly()).await.unwrap();
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    h.posted(&thread(&root.id.0), h.replies.queued.clone()).await;
+    let backlog = as_a_crash_leaves(&h.backlog).await;
+    assert_eq!(pending(&backlog).await, ["trigger:schedule:hourly:9am"]);
+
+    let mut h = start(Setup {
+        backlog,
+        ..answering(vec![FauxStep::text("all is well")])
+    });
+
+    // 不再开一个线程，提示词在原来的线程里提出。
+    h.answered(&thread(&root.id.0), "all is well").await;
+    assert_eq!(h.requests()[0], ["user:schedule:hourly: look around"]);
+    let backlog = h.backlog.clone();
+    let (sent, events) = h.stop_and_take().await;
+    assert!(sent.is_empty(), "{sent:?}");
+    assert!(events.is_empty(), "{events:?}");
+    assert!(pending(&backlog).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_stop_while_a_thread_is_opened_waits_to_learn_which_thread_it_is() {
+    let gate = Gate::new();
+    let mut h = start(Setup {
+        platform_gate: Some(gate.clone()),
+        ..Setup::default()
+    });
+    h.triggers.start(hourly()).await.unwrap();
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    gate.reached().await;
+    h.cancel.cancel();
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    gate.release.cancel();
+    let backlog = h.backlog.clone();
+    h.stop().await.unwrap();
+
+    let left = backlog.pending().await.unwrap().remove(0).unwrap().1;
+    assert!(left.contains(&root.id.0), "{left}");
 }

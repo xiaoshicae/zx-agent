@@ -25,7 +25,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
@@ -47,10 +46,11 @@ use self::config_file::{ConfigFile, OwnChat, ServerSections, read_file, server_c
 use self::log::{Log, failure_log};
 #[cfg(unix)]
 use self::reload::Reload;
+use self::scheduler::Schedule;
 use self::session_tools::ConversationTools;
 use self::stores::{Stores, Turn};
 use crate::platform::{PlatformFactory, PlatformInput};
-use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Trigger, Triggers, platform};
+use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Server, ServerConfig, Triggers, platform};
 
 /// 退出码，让监管进程不必解析输出就能做出反应：服务按要求结束、服务中某个平台失败，或配置、
 /// 凭据被拒绝。
@@ -352,8 +352,8 @@ fn build_agent(app: &Application, name: &str, place: &SessionPlace) -> Result<Co
 struct Service {
     server: Server,
     channels: Vec<Arc<dyn ImChannel>>,
-    /// im.toml 的定时任务，每个触发带着它的间隔。
-    schedules: Vec<(Duration, Trigger)>,
+    /// im.toml 的定时任务。
+    schedules: Vec<Schedule>,
     trigger_sources: Vec<TriggerSource>,
     /// 各存储在哪里，按启动行显示的样子。
     stores_shown: String,

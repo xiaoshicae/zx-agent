@@ -33,7 +33,7 @@ mod test_support;
 
 use std::process::ExitCode;
 
-pub use self::backlog::{Backlog, Kept, MemoryBacklog, MessageKey};
+pub use self::backlog::{Backlog, EventKey, Kept, MemoryBacklog};
 pub use self::channel::{ErrorReport, ImChannel, ImError, Inlet};
 pub use self::message::{
     Addressee, ApprovalCard, ApprovalId, Attachment, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef,
@@ -45,7 +45,8 @@ pub use self::platform::{FeishuChannel, FeishuConfig};
 pub use self::program::Program;
 pub use self::server::{
     Access, ApprovalRecord, ChatConfig, ChatUsage, DailyLimit, InvalidDailyLimit, Peer, Replies, RunEnd, RunRecord,
-    Server, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore, Trigger, Triggers, UsageStore, Worktrees,
+    Server, ServerConfig, ServerEvent, ServerSink, SessionKey, StatusStore, Trigger, TriggerError, Triggers,
+    UsageStore, Worktrees,
 };
 
 /// 运行带内置平台的程序（[`Program::run`]）。

@@ -42,7 +42,8 @@ id!(
 
 /// 平台 `platform`（按其通道给自己起的名字，[`ImChannel::platform`](crate::ImChannel::platform)）上的
 /// `id`：ID 由各平台自己给出，两个平台上相同的 ID 指的是不同的聊天或用户。写作 `platform:id`。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct On<Id> {
     pub platform: String,
     pub id: Id,

@@ -70,7 +70,11 @@ pub(super) enum WorkerInput {
     /// 装箱：一条消息比其他输入大得多。
     Message(Box<Incoming>),
     /// 触发 `source` 在它开出的线程里提出 `prompt`。它不是平台上的消息：不占份额，也不确认。
-    Trigger { source: String, prompt: String },
+    Trigger {
+        source: String,
+        prompt: String,
+        receipt: Receipt,
+    },
     Decision {
         user: UserId,
         approval: ApprovalId,

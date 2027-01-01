@@ -10,7 +10,7 @@ use zx_util::fs::create_private_dir;
 use super::worker::Outlet;
 use super::{Channels, SessionKey, Shared};
 use crate::MessageRef;
-use crate::files::{RECORD, blocking, message_name, read_record, record_paths, remove_record, write_record};
+use crate::files::{RECORD, blocking, read_record, record_name, record_paths, remove_record, write_record};
 
 /// [`blocking`] 在其错误中所用的名称。
 const FILES: &str = "status files";
@@ -51,7 +51,7 @@ impl StatusFiles {
     }
 
     fn path(&self, platform: &str, status: &MessageRef) -> PathBuf {
-        let name = message_name(platform, &status.at.chat, &status.id);
+        let name = record_name(platform, &status.at.chat, &status.id.0);
         self.dir.join(format!("{name}.{RECORD}"))
     }
 }
