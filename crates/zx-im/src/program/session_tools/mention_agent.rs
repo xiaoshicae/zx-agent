@@ -109,7 +109,7 @@ impl TypedTool for MentionAgent {
         let posted = mention(self.channel.as_ref(), &self.to, &peer.user.id, &act, &message);
         match unless_cancelled(ctx, posted).await {
             None => Err(format!("the mention of {agent} was cancelled")),
-            Some(Err(error)) => Err(error),
+            Some(Err((error, _))) => Err(error),
             Some(Ok(())) => Ok(ToolOutput::ok(format!(
                 "Mentioned {agent}. Its answer will come as a new message; do not wait for it."
             ))

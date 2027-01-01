@@ -2,16 +2,19 @@
 
 use std::sync::Arc;
 
-use super::render::{Ending, answered};
+use super::render::answered;
 use super::session::Work;
 use super::{Phase, Worker};
 use crate::server::ServerEvent;
-use crate::server::ongoing::{Kind, Ongoing};
+use crate::server::ongoing::{Ending, Kind, Ongoing};
 
 impl Worker {
-    /// 接着做 `ongoing`，它是对话的第一条输入。它本来就占着运行名额，所以只是等一个，不说在排队；
+    /// 接着做 `ongoing`，它是对话的第一条输入；已经结束的只接着送出结果。它本来就占着运行名额，所以只是等一个，不说在排队；
     /// 当天用量用完时也照样做完。停机打断等待时它原样留在 backlog 里，等下次启动。
     pub(super) async fn go_on(&mut self, mut ongoing: Ongoing) {
+        if ongoing.ended {
+            return self.out.hand_over(ongoing).await;
+        }
         let slots = Arc::clone(&self.out.shared.run_slots);
         let opening = async {
             let slot = slots.acquire_owned().await;
@@ -27,11 +30,12 @@ impl Worker {
             Err(error) => {
                 self.out.failed(format!("cannot open the session: {error}"));
                 let notice = format!("{}{error}", self.out.replies().cannot_open);
-                return self.out.deliver(ongoing, Ending::Notice(notice), None).await;
+                return self.out.deliver(ongoing, Ending::Notice(notice)).await;
             }
         };
         if !ongoing.is_in(&open.session) {
             // 做到一半的内容随原来的会话没有了；打开时已经报告。
+            drop(slot);
             self.out.give_up(ongoing).await;
             self.phase = Phase::idle(Some(open));
             return;
@@ -46,9 +50,10 @@ impl Worker {
             Kind::Run => match open.session.finished_answer() {
                 // 只差送出，也可能刚刚送出：再送一次好过丢掉。
                 Ok(Some(answer)) => {
-                    let asker = ongoing.asker(&open.session);
+                    drop(slot);
+                    ongoing.settle_peer(&open.session);
                     let ending = answered(&answer, self.out.replies());
-                    self.out.deliver(ongoing, ending, asker).await;
+                    self.out.deliver(ongoing, ending).await;
                     self.phase = Phase::idle(Some(open));
                     return;
                 }
@@ -56,6 +61,8 @@ impl Worker {
                 Ok(None) | Err(_) => Work::Continue,
             },
         };
+        // 中途的回答没送出时在这里送，仍送不出就留到最后。
+        self.out.send_unsent(&mut ongoing).await;
         ongoing.status = self.out.revive(std::mem::take(&mut ongoing.status)).await;
         ongoing.resumed += 1;
         ongoing.amend(&self.out.shared).await;

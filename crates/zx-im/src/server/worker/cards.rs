@@ -1,10 +1,14 @@
 //! 运行的审批卡片：每个审批请求发一张卡片，审批人点击后决定请求，运行报告审批如何结束时关闭卡片。
+//! 触发开始的运行没有人在场，它的请求立即拒绝。
 
 use zx_core::events::ApprovalResult;
 use zx_core::policy::ApprovalDecision;
 
-use super::{Outlet, Phase, Running, Worker};
+use super::{Asker, Outlet, Phase, Running, Worker};
 use crate::{ApprovalCard, ApprovalId, Choice, MessageRef, UserId};
+
+/// 触发开始的运行里，模型读到的拒绝审批的原因。
+const NOBODY_THERE: &str = "nobody is there to approve it: a schedule or an event started this run, not a person. Do what you can without this call, and say in your answer what you wanted to run and why, so that somebody can take it up";
 
 /// 等待结果的卡片。
 pub(super) struct Card {
@@ -48,8 +52,11 @@ impl Worker {
 
 impl Running {
     /// 有调用在等审批：在运行的状态消息下面发它的卡片。没有卡片就没人能决定，所以拒绝这个调用，
-    /// 并告诉模型与运维人员原因。
+    /// 并告诉模型与运维人员原因。没有人在场时不发卡片，立即拒绝：等待只会占住运行名额。
     pub(super) async fn post_card(&mut self, out: &Outlet, id: ApprovalId, shown: ApprovalCard) {
+        if self.ongoing.asker == Asker::Trigger {
+            return self.deny(&id, NOBODY_THERE.into());
+        }
         match out.post_card(&id, &shown).await {
             Ok(posted) => {
                 self.ongoing.status.cover();
@@ -64,10 +71,18 @@ impl Running {
             }
             Err(error) => {
                 out.failed(error.clone());
-                // 请求可能在此期间已结束；那就没有要拒绝的了。
-                drop(self.open.session.resolve_approval(&id.0, ApprovalDecision::Deny(error)));
+                self.deny(&id, error);
             }
         }
+    }
+
+    /// 因为 `reason` 拒绝请求 `id`。请求可能在此期间已结束；那就没有要拒绝的了。
+    fn deny(&self, id: &ApprovalId, reason: String) {
+        drop(
+            self.open
+                .session
+                .resolve_approval(&id.0, ApprovalDecision::Deny(reason)),
+        );
     }
 
     /// 请求 `id` 以 `result` 结束：关闭它的卡片，返回卡片的 ID 与作决定的人。卡片没能关闭时会报告出来；

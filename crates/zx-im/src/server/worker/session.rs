@@ -14,7 +14,7 @@ use super::render::Finished;
 use crate::MessageRef;
 use crate::server::ongoing::Kind;
 use crate::server::shared::LatestSession;
-use crate::server::talk::{Asked, said};
+use crate::server::talk::{Asked, Asker, said};
 use crate::server::worktrees::Lease;
 
 /// 对话持有期间的会话。丢弃它会关闭会话，释放它在存储中的位置以及为它准备的一切。
@@ -52,7 +52,7 @@ impl Opened {
                 Input::User { .. } => asked.push(Asked {
                     input,
                     message: None,
-                    peer: None,
+                    asker: Asker::Person,
                 }),
                 Input::Custom(_) => {
                     queues.steer(input);

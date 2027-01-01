@@ -11,6 +11,7 @@
 //! - `chats`：聊天自己的设置：agent、审批人
 //! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
 //! - `access`：服务的聊天与审批人，在服务器运行中替换
+//! - `delivery`：发不出的内容过一会儿再试，停机后由下次启动接着送
 //! - `long_answers`：一条消息放不下的回答：拆成几条，太长时作为文件
 //! - `peers`：可以互相 @ 的其他 agent：它们的消息何时得到回答、回答 @ 谁，以及往来的上限
 //! - `worktrees`：每个对话自己的 git worktree：会话在哪里工作，过期后的删除与重建
@@ -21,6 +22,7 @@ mod chats;
 mod commands;
 mod conversations;
 mod daily;
+mod delivery;
 #[path = "../common/git.rs"]
 mod git;
 mod images;
@@ -159,6 +161,8 @@ struct FakeChannel {
     updates: Updates,
     /// 平台拒绝发出的一段文本、一个文件的名字，或一张卡片的工具；无论如何都记下这次发送。
     refused: Option<String>,
+    /// 还要拒绝几次，之后照常收下。
+    refusals: Mutex<usize>,
     /// 平台收下发出的内容要多久；没有时立即收下。
     pace: Option<Duration>,
     talks_to_bots: bool,
@@ -191,7 +195,9 @@ impl FakeChannel {
         if let Some(pace) = self.pace {
             tokio::time::sleep(pace).await;
         }
-        if self.refused.as_deref() == Some(what) {
+        let mut refusals = self.refusals.lock().unwrap();
+        if self.refused.as_deref() == Some(what) && *refusals > 0 {
+            *refusals -= 1;
             return Err(ImError::Transport(format!("{kind} refused")));
         }
         Ok(())
@@ -634,6 +640,8 @@ struct Setup {
     updates: Updates,
     /// 通道拒绝发出的一段文本、一个文件的名字，或一张卡片的工具；是一条消息的 ID 时，确认它会 panic。
     refused: Option<String>,
+    /// 通道拒绝它几次，之后照常收下；默认一直拒绝。
+    refusals: usize,
     /// 通道收下发出的内容要多久。
     pace: Option<Duration>,
     /// 通道与其他机器人往来。
@@ -679,6 +687,7 @@ impl Default for Setup {
             acknowledge_gate: None,
             updates: Updates::default(),
             refused: None,
+            refusals: usize::MAX,
             pace: None,
             talks_to_bots: true,
             history: Vec::new(),
@@ -763,6 +772,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         fail: setup.fail_channel,
         updates: setup.updates,
         refused: setup.refused,
+        refusals: Mutex::new(setup.refusals),
         pace: setup.pace,
         talks_to_bots: setup.talks_to_bots,
         history: setup.history,

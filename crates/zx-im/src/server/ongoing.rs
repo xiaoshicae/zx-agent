@@ -6,8 +6,9 @@ use zx_core::Session;
 use zx_util::random::random_u64;
 
 use super::peers::mentioned_since;
+use super::talk::Asker;
 use super::{SessionKey, Shared};
-use crate::{EventKey, MessageRef, UserId};
+use crate::{EventKey, MessageRef};
 
 /// 一项工作最多接着做几次：让进程结束的可能正是它自己，例如用光了内存，或重启了本服务。正常停机也算，
 /// 因为分不出是谁停的。
@@ -26,10 +27,23 @@ pub(super) struct Ongoing {
     /// 它所在的会话，以及它开始之前那里已有的条目数。
     session: String,
     since: usize,
-    /// 它回答的是同伴的提问时，提问的同伴：回答要 @ 它。
-    asker: Option<UserId>,
+    pub(super) asker: Asker,
     /// 接着做过几次。
     pub(super) resumed: u32,
+    /// 要在对话里说、还没送出的内容，按顺序：先存进这里再发。运行没结束时也可能有，即它中途的回答。
+    pub(super) unsent: Vec<Ending>,
+    /// 它已经结束，只差送出 `unsent`。
+    pub(super) ended: bool,
+}
+
+/// 一项工作在对话里给出的内容，多数在它结束时。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Ending {
+    /// 模型的回答，运行没能把它完成时附上说明。
+    Answer(String),
+    /// 工作没有给出回答时的结束方式：被取消、超时、失败、没有文本，或摘要的结果。
+    Notice(String),
 }
 
 /// 一项工作是什么。
@@ -75,14 +89,8 @@ impl Status {
 }
 
 impl Ongoing {
-    /// 对话 `conversation` 即将在 `session` 中开始的工作；`asker` 是在等它的回答的同伴。
-    pub(super) fn new(
-        conversation: SessionKey,
-        session: &Session,
-        kind: Kind,
-        status: Status,
-        asker: Option<UserId>,
-    ) -> Self {
+    /// 对话 `conversation` 即将在 `session` 中为 `asker` 开始的工作。
+    pub(super) fn new(conversation: SessionKey, session: &Session, kind: Kind, status: Status, asker: Asker) -> Self {
         Self {
             id: format!("{:016x}", random_u64()),
             conversation,
@@ -92,6 +100,8 @@ impl Ongoing {
             since: entries(session),
             asker,
             resumed: 0,
+            unsent: Vec::new(),
+            ended: false,
         }
     }
 
@@ -105,10 +115,13 @@ impl Ongoing {
         self.kind == Kind::Compaction || entries(session) > self.since
     }
 
-    /// 在等回答的同伴；agent 在 `session` 中做这项工作时已经用工具 @ 过它的不算：那就是给它的回答。
-    pub(super) fn asker(&self, session: &Session) -> Option<UserId> {
-        let waiting = |asker: &UserId| !mentioned_since(session, self.since, asker);
-        self.asker.clone().filter(waiting)
+    /// agent 在 `session` 中做这项工作时已经用工具 @ 过提问的同伴：那就是给它的回答，最后的回答是给人的。
+    pub(super) fn settle_peer(&mut self, session: &Session) {
+        if let Asker::Peer(peer) = &self.asker
+            && mentioned_since(session, self.since, peer)
+        {
+            self.asker = Asker::Person;
+        }
     }
 
     fn key(&self) -> EventKey {

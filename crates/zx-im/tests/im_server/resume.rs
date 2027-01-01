@@ -9,7 +9,7 @@ impl Harness {
     }
 
     /// 停止服务器，它没有留下任何没处理完的东西。
-    async fn stop_with_nothing_left(self) {
+    pub(super) async fn stop_with_nothing_left(self) {
         let backlog = self.backlog.clone();
         self.stop().await.unwrap();
         assert!(pending(&backlog).await.is_empty(), "{:?}", pending(&backlog).await);

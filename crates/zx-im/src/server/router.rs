@@ -224,7 +224,7 @@ impl Router {
         };
         let refused = if self.workers.contains_key(&key) {
             Err("the conversation went on without it")
-        } else if ongoing.resumed >= MAX_RESUMES {
+        } else if !ongoing.ended && ongoing.resumed >= MAX_RESUMES {
             Err("the service ended every time it was resumed")
         } else if !self.shared.config.access.serves(&key.chat()) {
             Err("its chat is no longer served")
@@ -367,7 +367,7 @@ impl Router {
     /// 在不拖住 router 的情况下开始 `trigger` 的对话：在其聊天里发出它的标题，
     /// 发出后（[`Self::opened`]）在这条消息开出的线程里提出它的提示词。对于没有通道服务的平台、
     /// 服务端不服务的聊天、超出 `max_conversations`，或那里当天用量已用完的触发，只报告，
-    /// 不发任何东西，这也算处理了它。
+    /// 不发任何东西，这也算处理了它。标题发不出时过一会儿再试。
     fn open(&mut self, trigger: Trigger, receipt: Receipt) {
         let source = &trigger.source;
         let channel = match self.channel_of(&trigger.chat, source) {
@@ -390,8 +390,17 @@ impl Router {
                 thread: None,
             };
             let act = format!("open a thread in {} for {}", trigger.chat.id, trigger.source);
-            // 失败已报告；丢弃这个触发。
-            let root = shared.bounded(None, &act, channel.send(&to, &trigger.title)).await?;
+            let mut failures = 0;
+            let root = loop {
+                if let Some(root) = shared.bounded(None, &act, channel.send(&to, &trigger.title)).await {
+                    break root;
+                }
+                failures += 1;
+                // 失败已报告。几次都发不出时丢弃这个触发；停机时它随回执留在 backlog 里。
+                if !shared.again_after(failures).await {
+                    return None;
+                }
+            };
             let opening = Opening { trigger, root, receipt };
             // 记下线程：此后崩溃时，下次启动在这里接着问。记不下时已报告，照常接着问。
             let key = opening.trigger.key();
