@@ -1,9 +1,10 @@
-//! 对话的一项工作怎样结束（[`Finished`]），以及结束后取代它状态消息的文字（[`Ending`]）。
+//! 对话的一项工作怎样结束（[`Finished`]），以及它结束时的内容（[`Ending`]）。
 
 use zx_ai::Usage;
 use zx_core::compaction;
 use zx_core::events::{Budget, RunOutcome, RunReport};
 
+use crate::server::ongoing::Ending;
 use crate::server::{Replies, RunEnd, RunRecord, SessionKey};
 
 /// 运行中的对话的任务如何结束：提示词的运行，或 `/compact` 的。
@@ -43,15 +44,6 @@ impl Finished {
             duration_ms,
         }
     }
-}
-
-/// 对话中一项工作结束时的内容。
-#[derive(Debug, PartialEq)]
-pub(super) enum Ending {
-    /// 模型的回答，运行没能把它完成时附上说明。
-    Answer(String),
-    /// 工作没有给出回答时的结束方式：被取消、超时、失败、没有文本，或摘要的结果。
-    Notice(String),
 }
 
 /// 以 `ended` 结束的工作的结束内容：它的回答，或它为什么没有回答。

@@ -65,7 +65,7 @@ async fn a_long_answer_the_platform_cannot_post_as_a_file_is_posted_as_text() {
 }
 
 /// 模型以三条消息才放得下的文本回答，这么长还不作为文件发出；连同回答的三段。
-fn answering_in_three_messages() -> (Setup, [String; 3]) {
+pub(super) fn answering_in_three_messages() -> (Setup, [String; 3]) {
     let parts = ["a".repeat(4000), "b".repeat(4000), "c".repeat(10)];
     let mut setup = answering(vec![FauxStep::text(parts.concat())]);
     setup.config.long_answer_chars = NonZeroUsize::new(10_000).unwrap();
@@ -106,28 +106,6 @@ async fn a_long_answer_that_cannot_replace_its_status_is_posted_whole() {
         h.posted(&thread("m1"), part).await;
     }
     h.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_message_of_a_long_answer_that_is_refused_is_tried_once_more_and_the_answer_ends_there() {
-    let (mut setup, [first, second, _]) = answering_in_three_messages();
-    setup.refused = Some(second.clone());
-    let mut h = start(setup);
-    h.say("m1", None, "report").await;
-    h.answered(&thread("m1"), &first).await;
-    for _ in 0..2 {
-        h.posted(&thread("m1"), second.clone()).await;
-        let error = "cannot post: post refused".into();
-        assert_eq!(
-            h.event().await,
-            ServerEvent::Failed {
-                key: Some(key("m1")),
-                error
-            }
-        );
-    }
-    let (sent, _) = h.stop_and_take().await;
-    assert_eq!(sent, []);
 }
 
 #[tokio::test(start_paused = true)]

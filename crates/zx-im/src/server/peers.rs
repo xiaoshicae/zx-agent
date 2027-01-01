@@ -62,20 +62,25 @@ pub(crate) fn check(peers: &[Peer]) -> Result<(), String> {
 }
 
 /// 在 `to` 说 `text` 并 @ `user`：一条消息放不下时逐条发出，@ 在最后一条里，对方被叫到时全文都已经在那里。
-/// 每条各有时限（[`timed`]），错误把整件事称作 `act`。
-pub(crate) async fn mention(
+/// 每条各有时限（[`timed`]）。失败时返回原因（把整件事称作 `act`），以及没发出的部分。
+pub(crate) async fn mention<'t>(
     channel: &dyn ImChannel,
     to: &Destination,
     user: &UserId,
     act: &str,
-    mut text: &str,
-) -> Result<(), String> {
+    mut text: &'t str,
+) -> Result<(), (String, &'t str)> {
     loop {
         let (first, rest) = channel.split(text);
+        let sent = if rest.is_empty() {
+            timed(act, channel.mention(to, user, first)).await
+        } else {
+            timed(act, channel.send(to, first)).await.map(drop)
+        };
+        sent.map_err(|error| (error, text))?;
         if rest.is_empty() {
-            return timed(act, channel.mention(to, user, first)).await;
+            return Ok(());
         }
-        timed(act, channel.send(to, first)).await?;
         text = rest;
     }
 }

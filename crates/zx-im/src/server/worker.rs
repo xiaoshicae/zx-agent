@@ -15,10 +15,12 @@
 //! - `reading`：从平台读取、给模型看的内容：之前说过的话、图片与发送人的名字
 //! - `progress`：运行进行中告诉 worker 的内容：它的审批，以及它接着继续的回答
 //! - `outlet`：对话往哪里发消息和报告
+//! - `delivery`：工作的内容怎样送出：先存再发，发不出时再试
 //! - `render`：工作怎样结束，以及取代状态消息的文字
 
 mod cards;
 mod commands;
+mod delivery;
 mod input;
 mod outlet;
 mod progress;
@@ -44,11 +46,11 @@ use self::cards::Card;
 pub(super) use self::commands::Command;
 pub(super) use self::outlet::Outlet;
 use self::progress::RunUpdate;
-use self::render::{Ending, Finished, ending_of};
+use self::render::{Finished, ending_of};
 use self::session::{Opened, Work};
 use self::turn::Turn;
 use super::admission::InputPermit;
-use super::ongoing::Ongoing;
+use super::ongoing::{Ending, Ongoing};
 use super::received::Receipt;
 use super::talk::{Asked, Asker};
 use super::{ApprovalRecord, ServerEvent, SessionKey};
@@ -235,9 +237,12 @@ impl Running {
             }
             // 它替换状态消息，再为接下来的工作发一条新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
             RunUpdate::Answered(answer) => {
-                let status = std::mem::take(&mut self.ongoing.status);
-                out.end(Ending::Answer(answer), status, None).await;
-                self.ongoing.status = out.post_status().await;
+                self.ongoing.unsent.push(Ending::Answer(answer));
+                self.ongoing.amend(&out.shared).await;
+                // 没送出的留在最后的回答之前，随它一起再送；状态还在原处。
+                if out.send_unsent(&mut self.ongoing).await {
+                    self.ongoing.status = out.post_status().await;
+                }
                 self.ongoing.amend(&out.shared).await;
             }
         }
@@ -477,7 +482,7 @@ impl Worker {
     async fn ended(&mut self, ended: Result<Finished, String>, running: Running) {
         let Running {
             slot,
-            ongoing,
+            mut ongoing,
             open,
             after,
             started,
@@ -496,9 +501,9 @@ impl Worker {
         if cancelled && after == AfterRun::Continue && self.out.shared.stop.is_cancelled() {
             self.out.pause(ongoing, &open.session).await;
         } else {
-            let peer = ongoing.waiting_peer(&open.session);
+            ongoing.settle_peer(&open.session);
             let ending = ending_of(ended, self.out.replies());
-            self.out.deliver(ongoing, ending, peer).await;
+            self.out.deliver(ongoing, ending).await;
         }
         // `/cancel` 到达时已取走它丢弃的。
         let leftover = open.leftover();

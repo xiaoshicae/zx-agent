@@ -338,6 +338,7 @@ async fn two_channels_with_one_name_are_a_configuration_error() {
             fail: None,
             updates: Updates::default(),
             refused: None,
+            refusals: Mutex::new(0),
             pace: None,
             talks_to_bots: true,
             history: Vec::new(),

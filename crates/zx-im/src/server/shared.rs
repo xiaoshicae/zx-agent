@@ -24,6 +24,15 @@ use crate::{ChatId, ImChannel, ImError, On, UserId};
 /// 又短到停止响应的平台不会把一个对话拖住好几分钟。
 const OUTBOUND_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 送不出的内容每次失败之后隔多久再试。分不出平台是暂时不通还是不肯收，所以次数有限：
+/// 先挨过网络抖动，再挨过平台十来分钟的故障。
+const RETRY_AFTER: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(10 * 60),
+];
+
 // 被平台限频的调用在服务端停止等待之前就以限频失败。
 const _: () = assert!(RATE_LIMIT_BUDGET.as_secs() < OUTBOUND_TIMEOUT.as_secs());
 
@@ -222,6 +231,18 @@ impl Shared {
                 self.failed(key, error);
                 None
             }
+        }
+    }
+
+    /// 一件送往平台的事第 `failures` 次失败之后，等到再试的时候（[`RETRY_AFTER`]）；
+    /// 不再试时为 false：次数用完了，或者正在停机。
+    pub(super) async fn again_after(&self, failures: usize) -> bool {
+        let Some(delay) = failures.checked_sub(1).and_then(|before| RETRY_AFTER.get(before)) else {
+            return false;
+        };
+        tokio::select! {
+            () = self.stop.cancelled() => false,
+            () = tokio::time::sleep(*delay) => true,
         }
     }
 

@@ -14,7 +14,8 @@ use crate::{Backlog, ChatId, EventKey, Kept, MessageRef, On};
 const TRIGGER_CAPACITY: usize = 16;
 
 /// 服务端不经消息开始的对话：在 `chat` 中发一条 `title` 开出线程，在其中以 `source` 的身份提出
-/// `prompt`。该线程里的回答、审批卡片以及之后对机器人的 @，与其他线程一样处理。
+/// `prompt`。该线程里的回答以及之后对机器人的 @，与其他线程一样处理；没有人在场，所以这次运行里要审批的调用
+/// 立即拒绝，直到有人的消息插进来。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Trigger {
