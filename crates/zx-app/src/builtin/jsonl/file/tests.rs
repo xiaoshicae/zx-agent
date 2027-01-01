@@ -361,3 +361,18 @@ async fn a_failed_write_names_the_session_file_and_is_its_last() {
     assert!(error.starts_with(&expected), "{error}");
     assert!(retried.to_string().contains("an earlier append"), "{retried}");
 }
+
+#[test]
+fn a_file_whose_header_cannot_be_written_is_not_left_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.jsonl");
+    std::fs::write(&path, "").unwrap();
+    // 只以读方式打开，所以写不进去，像文件建好之后磁盘满了。
+    let read_only = File::open(&path).unwrap();
+
+    let error = JsonlFile::begin(read_only, &path, &header()).err().unwrap();
+
+    assert!(format!("{error:#}").contains("cannot write the header of"), "{error:#}");
+    // 同一个路径之后照常可用。
+    JsonlFile::create(&path, &header()).unwrap();
+}

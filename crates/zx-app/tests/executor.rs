@@ -259,6 +259,17 @@ async fn grep_hands_its_script_to_its_executor() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_working_directory_that_is_gone_is_named_in_the_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone");
+    let error = BashTool::default()
+        .execute(json!({"command": "true"}), &tool_context(&gone))
+        .await
+        .unwrap_err();
+    assert!(error.contains(&gone.display().to_string()), "{error}");
+}
+
+#[tokio::test]
 async fn commands_on_this_machine_run_with_bash() {
     let dir = tempfile::tempdir().unwrap();
     // 只有 bash 会设置 BASH_VERSION；sh 不会，有些系统把 sh 链接到 dash。

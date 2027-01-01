@@ -26,6 +26,26 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        # 容器运行时以 root 补建挂载点缺少的上级目录。主目录要先由进程的用户建好，否则它写不进去：
+        # 过长的工具结果与 chat 的会话都存在那里。
+        - name: zx-agent-home
+          image: zx-agent
+          command: ["mkdir", "-p", "/data/.zx-agent"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
       containers:
         - name: zx-agent
           image: zx-agent

@@ -84,7 +84,10 @@ impl Executor for LocalExecutor {
         // 成为新进程组的组长，这样超时时能停止管道与后台子进程。
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn().map_err(|e| format!("cannot start {SHELL}: {e}"))?;
+        // 工作目录不在时，错误与找不到 shell 的一样，所以把它也写出来。
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("cannot start {SHELL} in {}: {e}", request.cwd.display()))?;
         let mut group = ProcessGroup(child.id());
         let stdout = Capture::spawn(child.stdout.take());
         let stderr = Capture::spawn(child.stderr.take());
