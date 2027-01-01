@@ -95,13 +95,11 @@ pub(super) async fn await_end(child: &mut Child, timeout: Duration, cancel: &Can
     }
 }
 
-/// 以 `end` 结束的命令的输出，两个流排空之后。
+/// 以 `end` 结束的命令的输出，两个流排空之后。两个流一起等，所以留下的进程同时占着它们时，
+/// 也只多等一个排空超时。
 pub(super) async fn collect(stdout: Capture, stderr: Capture, end: CommandEnd) -> CommandOutput {
-    CommandOutput {
-        stdout: stdout.finish().await,
-        stderr: stderr.finish().await,
-        end,
-    }
+    let (stdout, stderr) = tokio::join!(stdout.finish(), stderr.finish());
+    CommandOutput { stdout, stderr, end }
 }
 
 /// 子进程仍在运行时杀死它，并回收它。
@@ -126,5 +124,22 @@ mod tests {
             .await;
         assert_eq!(captured.dropped_bytes, 10_000);
         assert!(captured.bytes == output[10_000..]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn streams_that_a_process_left_behind_holds_open_are_waited_for_together() {
+        // 写入端一直不关，像守护进程继承了两个管道。
+        let (_out, stdout) = tokio::io::duplex(8);
+        let (_err, stderr) = tokio::io::duplex(8);
+        let started = tokio::time::Instant::now();
+
+        collect(
+            Capture::spawn(Some(stdout)),
+            Capture::spawn(Some(stderr)),
+            CommandEnd::Exited(0),
+        )
+        .await;
+
+        assert_eq!(started.elapsed(), PIPE_DRAIN_TIMEOUT);
     }
 }
