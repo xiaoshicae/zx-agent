@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use zx_core::events::ApprovalResult;
 
 use crate::{
-    ApprovalCard, ApprovalId, Attachment, ChatId, Destination, ImChannel, ImError, Inlet, MessageId, MessageKey,
+    ApprovalCard, ApprovalId, Attachment, Backlog, ChatId, Destination, EventKey, ImChannel, ImError, Inlet, Kept,
     MessageRef, UserId,
 };
 
@@ -21,12 +21,34 @@ pub(crate) fn names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Slack 聊天 `C1` 中的消息 `message`，按 backlog 的称呼方式。
-pub(crate) fn message_key(message: &str) -> MessageKey {
-    MessageKey {
+/// Slack 聊天 `C1` 中的事件 `event`，按 backlog 的称呼方式。
+pub(crate) fn event_key(event: &str) -> EventKey {
+    EventKey {
         platform: "slack".into(),
         chat: ChatId("C1".into()),
-        message: MessageId(message.into()),
+        event: event.into(),
+    }
+}
+
+/// 什么都存不下的 backlog。
+pub(crate) struct Full;
+
+#[async_trait]
+impl Backlog for Full {
+    async fn keep(&self, _key: &EventKey, _record: &str) -> Result<Kept, String> {
+        Err("no space left on device".into())
+    }
+
+    async fn amend(&self, _key: &EventKey, _record: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn complete(&self, _key: &EventKey) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn pending(&self) -> Result<Vec<Result<(EventKey, String), String>>, String> {
+        Ok(Vec::new())
     }
 }
 

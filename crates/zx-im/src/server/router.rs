@@ -13,7 +13,7 @@ use super::trigger::Trigger;
 use super::worker::{self, Command, Incoming, Outlet, Retire, WorkerInput};
 use super::{Channels, ServerEvent, SessionKey, Shared};
 use crate::{
-    Addressee, ChatKind, Destination, ImError, Inbound, Inlet, MessageKey, MessageRef, Received, SenderKind, ThreadId,
+    Addressee, ChatKind, Destination, EventKey, ImError, Inbound, Inlet, MessageRef, Received, SenderKind, ThreadId,
 };
 
 /// 在通道与 router 之间缓冲的入站事件，router 只负责转交。
@@ -182,7 +182,7 @@ impl Router {
                     message.addressee = Addressee::Others;
                 }
                 // 消息在这里无论在哪儿结束都随它一起丢弃，这就算处理了它。
-                let receipt = self.receipts.receipt(MessageKey::of(&platform, &message));
+                let receipt = self.receipts.receipt(EventKey::of(&platform, &message));
                 let Some(key) = conversation(platform, &message) else {
                     return;
                 };

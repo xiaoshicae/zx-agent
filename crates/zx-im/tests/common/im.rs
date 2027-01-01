@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use zx_im::{
-    Addressee, Backlog, ChatId, Destination, ErrorReport, ImChannel, ImError, Inbound, Inlet, Kept, MemoryBacklog,
-    MessageId, MessageKey, Said, ThreadId, UserId,
+    Addressee, Backlog, ChatId, Destination, ErrorReport, EventKey, ImChannel, ImError, Inbound, Inlet, Kept,
+    MemoryBacklog, MessageId, Said, ThreadId, UserId,
 };
 use zx_testing::WAIT;
 
@@ -94,15 +94,19 @@ pub(crate) struct FullBacklog;
 
 #[async_trait]
 impl Backlog for FullBacklog {
-    async fn keep(&self, _key: &MessageKey, _record: &str) -> Result<Kept, String> {
+    async fn keep(&self, _key: &EventKey, _record: &str) -> Result<Kept, String> {
         Err("no space left on device".into())
     }
 
-    async fn complete(&self, _key: &MessageKey) -> Result<(), String> {
+    async fn amend(&self, _key: &EventKey, _record: &str) -> Result<(), String> {
         Ok(())
     }
 
-    async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
+    async fn complete(&self, _key: &EventKey) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn pending(&self) -> Result<Vec<Result<(EventKey, String), String>>, String> {
         Ok(Vec::new())
     }
 }

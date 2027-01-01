@@ -1,14 +1,12 @@
 //! 聊天平台为服务做的事 [`ImChannel`]、它放置收到内容的地方 [`Inlet`]，以及它报告的失败 [`ImError`]。
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 use zx_core::events::ApprovalResult;
-use zx_util::sync::lock;
 
-use crate::backlog::{self, Backlog, Kept, MessageKey};
+use crate::backlog::{self, Backlog, Keeper, Kept};
 use crate::{ApprovalCard, ApprovalId, Attachment, Destination, ImageRef, Inbound, MessageRef, Said, UserId};
 
 /// 每条发出消息的字符数，超过时拆成几条。Slack 建议消息文本不超过 4,000
@@ -143,10 +141,7 @@ pub(crate) fn split_text(text: &str, max: usize, width: fn(char) -> usize) -> (&
 pub struct Inlet {
     platform: String,
     events: mpsc::Sender<(String, Inbound)>,
-    backlog: Arc<dyn Backlog>,
-    /// 存入时报错、不知道存没存上的消息，等平台再次投递。平台不再投递的留到进程结束，
-    /// 所以数量以 backlog 出错期间收到的消息为限。
-    in_doubt: Mutex<HashSet<MessageKey>>,
+    keeper: Keeper,
 }
 
 impl Inlet {
@@ -160,8 +155,7 @@ impl Inlet {
         Self {
             platform: platform.into(),
             events,
-            backlog,
-            in_doubt: Mutex::default(),
+            keeper: Keeper::new(backlog),
         }
     }
 
@@ -205,17 +199,10 @@ impl Inlet {
             return Ok(Kept::New);
         };
         let (key, record) = backlog::record(&self.platform, message);
-        match self.backlog.keep(&key, &record).await {
-            Ok(kept) => {
-                let was_in_doubt = lock(&self.in_doubt).remove(&key);
-                Ok(if was_in_doubt { Kept::New } else { kept })
-            }
-            Err(error) => {
-                let failed = ImError::Transport(format!("cannot keep message {}: {error}", key.message));
-                lock(&self.in_doubt).insert(key);
-                Err(failed)
-            }
-        }
+        self.keeper
+            .keep(key, &record)
+            .await
+            .map_err(|error| ImError::Transport(format!("cannot keep message {}: {error}", message.id)))
     }
 }
 
@@ -238,9 +225,15 @@ pub enum ImError {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::Mutex;
+
+    use zx_util::sync::lock;
 
     use super::*;
-    use crate::{Addressee, ApprovalId, ChatId, ChatKind, Choice, MemoryBacklog, MessageId, Received, SenderKind};
+    use crate::test_support::Full;
+    use crate::{
+        Addressee, ApprovalId, ChatId, ChatKind, Choice, EventKey, MemoryBacklog, MessageId, Received, SenderKind,
+    };
 
     /// 某人在群里发的、@ 了机器人的消息 `id`。
     fn message(id: &str) -> Inbound {
@@ -259,42 +252,28 @@ mod tests {
         })
     }
 
-    /// 什么都存不下的 backlog。
-    struct Full;
-
-    #[async_trait]
-    impl Backlog for Full {
-        async fn keep(&self, _key: &MessageKey, _record: &str) -> Result<Kept, String> {
-            Err("no space left on device".into())
-        }
-
-        async fn complete(&self, _key: &MessageKey) -> Result<(), String> {
-            Ok(())
-        }
-
-        async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
-            Ok(Vec::new())
-        }
-    }
-
     /// 新消息都存入了、却报错的 backlog，像提交了但回应没有及时到达的数据库。
     #[derive(Default)]
     struct Unanswered(MemoryBacklog);
 
     #[async_trait]
     impl Backlog for Unanswered {
-        async fn keep(&self, key: &MessageKey, record: &str) -> Result<Kept, String> {
+        async fn keep(&self, key: &EventKey, record: &str) -> Result<Kept, String> {
             match self.0.keep(key, record).await? {
                 Kept::New => Err("took longer than 30 seconds".into()),
                 Kept::Again => Ok(Kept::Again),
             }
         }
 
-        async fn complete(&self, key: &MessageKey) -> Result<(), String> {
+        async fn amend(&self, key: &EventKey, record: &str) -> Result<(), String> {
+            self.0.amend(key, record).await
+        }
+
+        async fn complete(&self, key: &EventKey) -> Result<(), String> {
             self.0.complete(key).await
         }
 
-        async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
+        async fn pending(&self) -> Result<Vec<Result<(EventKey, String), String>>, String> {
             self.0.pending().await
         }
     }

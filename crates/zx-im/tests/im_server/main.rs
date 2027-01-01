@@ -1078,7 +1078,7 @@ fn direct_key() -> SessionKey {
 /// `backlog` 中待处理消息的 ID，按保存顺序。
 async fn pending(backlog: &MemoryBacklog) -> Vec<String> {
     let pending = backlog.pending().await.unwrap();
-    pending.into_iter().map(|kept| kept.unwrap().0.message.0).collect()
+    pending.into_iter().map(|kept| kept.unwrap().0.event).collect()
 }
 
 /// `echo` 调用的卡片显示的内容。

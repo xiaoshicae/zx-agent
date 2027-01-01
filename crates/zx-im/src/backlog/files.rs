@@ -1,5 +1,5 @@
-//! 程序 `zx-im` 的 backlog（[`BacklogFiles`]）：每条待处理消息一个文件，
-//! 每条最近处理过的消息一个空文件。
+//! 程序 `zx-im` 的 backlog（[`BacklogFiles`]）：每个待处理的事件一个文件，
+//! 每个最近处理过的事件一个空文件。
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,29 +12,29 @@ use zx_util::fs::create_private_dir;
 use zx_util::sync::lock;
 use zx_util::time::now_ms;
 
-use super::{Backlog, HANDLED_FOR, Kept, MessageKey};
-use crate::files::{RECORD, blocking, create_private_file, message_name, read_record, record_paths, write_record};
+use super::{Backlog, EventKey, HANDLED_FOR, Kept};
+use crate::files::{RECORD, blocking, create_private_file, read_record, record_name, record_paths, write_record};
 
 /// 除了服务启动时，每隔多久删除一次处理时间早于那个时长的标记：标记多留一会儿，
-/// 只是让它的消息被多认一会儿。
+/// 只是让它的事件被多认一会儿。
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
-/// 标记的扩展名：标记是一个空文件，表示它的消息已处理。
+/// 标记的扩展名：标记是一个空文件，表示它的事件已处理。
 const MARK: &str = "handled";
 /// [`blocking`] 在报错里的称呼。
 const FILES: &str = "backlog files";
 
-/// 存在目录里的 [`Backlog`]：`pending/` 里每条待处理消息一个 JSON 文件，
-/// 与状态文件一样先以临时名写入再改名；`handled/` 里每条在最近 24 小时内处理过的消息一个空文件。
-/// 两者都命名为 `<platform>.<chat>.<message>`，每部分都经过编码，使任何 ID 都不能指向别的文件。在
+/// 存在目录里的 [`Backlog`]：`pending/` 里每个待处理的事件一个 JSON 文件，
+/// 与状态文件一样先以临时名写入再改名；`handled/` 里每个在最近 24 小时内处理过的事件一个空文件。
+/// 两者都命名为 `<platform>.<chat>.<event>`，每部分都经过编码，使任何 ID 都不能指向别的文件。在
 /// Unix 上只有所有者能读，与会话文件一样。
 ///
-/// 完成一条消息就是把它的记录改名成标记，再清空：改名只有一步，所以无论进程何时结束，
-/// 消息要么仍待处理，要么已处理。
+/// 完成一个事件就是把它的记录改名成标记，再清空：改名只有一步，所以无论进程何时结束，
+/// 事件要么仍待处理，要么已处理。
 pub(crate) struct BacklogFiles {
     pending: PathBuf,
     handled: PathBuf,
-    /// 最后存入的消息的序号：下一条的序号更大。[`pending`](Backlog::pending)
-    /// 会把它提高到之前的进程存入的消息之后。
+    /// 最后存入的事件的序号：下一条的序号更大。[`pending`](Backlog::pending)
+    /// 会把它提高到之前的进程存入的事件之后。
     last: Mutex<u64>,
     /// 上次清理标记的时间。
     pruned: Mutex<Instant>,
@@ -55,11 +55,11 @@ impl BacklogFiles {
         })
     }
 
-    fn record_path(&self, key: &MessageKey) -> PathBuf {
+    fn record_path(&self, key: &EventKey) -> PathBuf {
         self.pending.join(format!("{}.{RECORD}", name(key)))
     }
 
-    /// 现在存入的消息的序号：以毫秒计的当前时间，但若时钟没走或倒退了，仍要大于最后存入的消息。
+    /// 现在存入的事件的序号：以毫秒计的当前时间，但若时钟没走或倒退了，仍要大于最后存入的事件。
     fn next_order(&self) -> u64 {
         let mut last = lock(&self.last);
         *last = now_ms().max(last.saturating_add(1));
@@ -77,17 +77,17 @@ impl BacklogFiles {
     }
 }
 
-fn name(key: &MessageKey) -> String {
-    message_name(&key.platform, &key.chat, &key.message)
+fn name(key: &EventKey) -> String {
+    record_name(&key.platform, &key.chat, &key.event)
 }
 
-fn mark_path(handled: &Path, key: &MessageKey) -> PathBuf {
+fn mark_path(handled: &Path, key: &EventKey) -> PathBuf {
     handled.join(format!("{}.{MARK}", name(key)))
 }
 
 #[async_trait]
 impl Backlog for BacklogFiles {
-    async fn keep(&self, key: &MessageKey, record: &str) -> Result<Kept, String> {
+    async fn keep(&self, key: &EventKey, record: &str) -> Result<Kept, String> {
         let path = self.record_path(key);
         let mark = mark_path(&self.handled, key);
         let stored = Stored {
@@ -96,7 +96,7 @@ impl Backlog for BacklogFiles {
             record: record.to_string(),
         };
         blocking(FILES, move || {
-            // 标记后看：同时完成这条消息的调用把记录改名成标记，反过来看可能两头都看不到。
+            // 标记后看：同时完成这个事件的调用把记录改名成标记，反过来看可能两头都看不到。
             if exists(&path)? || exists(&mark)? {
                 return Ok(Kept::Again);
             }
@@ -106,7 +106,20 @@ impl Backlog for BacklogFiles {
         .await
     }
 
-    async fn complete(&self, key: &MessageKey) -> Result<(), String> {
+    async fn amend(&self, key: &EventKey, record: &str) -> Result<(), String> {
+        let path = self.record_path(key);
+        let record = record.to_string();
+        blocking(FILES, move || {
+            if !exists(&path)? {
+                return Ok(());
+            }
+            let stored: Stored = read_record(&path, "backlog")?;
+            write_record(&path, &Stored { record, ..stored })
+        })
+        .await
+    }
+
+    async fn complete(&self, key: &EventKey) -> Result<(), String> {
         let path = self.record_path(key);
         let handled = self.handled.clone();
         let mark = mark_path(&handled, key);
@@ -121,7 +134,7 @@ impl Backlog for BacklogFiles {
         .await
     }
 
-    async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
+    async fn pending(&self) -> Result<Vec<Result<(EventKey, String), String>>, String> {
         let (pending, handled) = (self.pending.clone(), self.handled.clone());
         let (kept, unreadable) = blocking(FILES, move || {
             prune_marks(&handled);
@@ -144,7 +157,7 @@ fn exists(path: &Path) -> Result<bool, String> {
         .map_err(|error| format!("cannot look for {}: {error}", path.display()))
 }
 
-/// 把待处理消息的 `record` 变成它已处理的标记 `mark`：改名，再清空内容。没有记录的消息只留下标记。
+/// 把待处理事件的 `record` 变成它已处理的标记 `mark`：改名，再清空内容。没有记录的事件只留下标记。
 fn mark_handled(record: &Path, mark: &Path) -> Result<(), String> {
     match std::fs::rename(record, mark) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -154,7 +167,7 @@ fn mark_handled(record: &Path, mark: &Path) -> Result<(), String> {
 }
 
 /// 按写入时间删除 `handled` 中早于 [`HANDLED_FOR`] 的标记。此刻无法读取或删除的标记先留着，
-/// 以后再清理：它只是让它的消息被多认一会儿。
+/// 以后再清理：它只是让它的事件被多认一会儿。
 fn prune_marks(handled: &Path) {
     let Ok(entries) = std::fs::read_dir(handled) else {
         return;
@@ -184,15 +197,15 @@ fn read_pending(pending: &Path) -> Result<(Vec<Stored>, Vec<String>), String> {
     Ok((kept, unreadable))
 }
 
-/// 一条待处理消息的存储形式。
+/// 一个待处理事件的存储形式。
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
     #[serde(flatten)]
-    key: MessageKey,
-    /// 排在序号更小的每条消息之后。
+    key: EventKey,
+    /// 排在序号更小的每个事件之后。
     order: u64,
-    /// 服务为这条消息保存的内容。
+    /// 服务为这个事件保存的内容。
     record: String,
 }
 
@@ -201,8 +214,7 @@ mod tests {
     use std::fs::File;
 
     use super::*;
-    use crate::MessageId;
-    use crate::test_support::{message_key as key, names};
+    use crate::test_support::{event_key as key, names};
 
     #[tokio::test]
     async fn what_is_pending_comes_back_after_a_restart_in_the_order_kept() {
@@ -221,16 +233,36 @@ mod tests {
         );
         // 现在存入的排在之前的进程存入的之后。
         restarted.keep(&key("m0"), "zero").await.unwrap();
-        let order: Vec<MessageId> = restarted
+        let order: Vec<String> = restarted
             .pending()
             .await
             .unwrap()
             .into_iter()
-            .map(|kept| kept.unwrap().0.message)
+            .map(|kept| kept.unwrap().0.event)
             .collect();
+        assert_eq!(order, ["m2", "m3", "m0"]);
+    }
+
+    #[tokio::test]
+    async fn an_amended_record_keeps_its_place_and_a_handled_one_stays_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let backlog = BacklogFiles::open(dir.path()).unwrap();
+        for event in ["m1", "m2"] {
+            backlog.keep(&key(event), "before").await.unwrap();
+        }
+
+        backlog.amend(&key("m1"), "after").await.unwrap();
+        backlog.complete(&key("m2")).await.unwrap();
+        backlog.amend(&key("m2"), "after").await.unwrap();
+        backlog.keep(&key("m3"), "last").await.unwrap();
+
+        let restarted = BacklogFiles::open(dir.path()).unwrap();
         assert_eq!(
-            order,
-            [MessageId("m2".into()), MessageId("m3".into()), MessageId("m0".into())]
+            restarted.pending().await.unwrap(),
+            [
+                Ok((key("m1"), "after".to_string())),
+                Ok((key("m3"), "last".to_string()))
+            ]
         );
     }
 

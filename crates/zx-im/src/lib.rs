@@ -33,7 +33,7 @@ mod test_support;
 
 use std::process::ExitCode;
 
-pub use self::backlog::{Backlog, Kept, MemoryBacklog, MessageKey};
+pub use self::backlog::{Backlog, EventKey, Kept, MemoryBacklog};
 pub use self::channel::{ErrorReport, ImChannel, ImError, Inlet};
 pub use self::message::{
     Addressee, ApprovalCard, ApprovalId, Attachment, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef,

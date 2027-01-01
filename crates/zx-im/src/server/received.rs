@@ -9,14 +9,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::Shared;
 use crate::backlog;
-use crate::{MessageKey, Received};
+use crate::{EventKey, Received};
 
 /// 消息在 backlog 中的位置，消息一直携带它直到处理完：写进会话、不经运行就回答，或有意丢弃。
 /// 丢弃回执会把消息标为完成（[`Backlog::complete`](crate::Backlog::complete)），除非 `left` 已取消或持有它的任务 panic 了：
 /// 那时还没处理的留作待处理，等下次启动，与崩溃留下的一样。
 pub(super) struct Receipt {
-    key: MessageKey,
-    handled: mpsc::UnboundedSender<MessageKey>,
+    key: EventKey,
+    handled: mpsc::UnboundedSender<EventKey>,
     /// 取消后才丢弃的，是没有处理的。先是服务端停机的令牌；worker 收下要回答或记录的消息后，
     /// 换成它自己收尾时取消的，因为它停机后还在把手里的写进会话。
     pub(super) left: CancellationToken,
@@ -35,12 +35,12 @@ impl Drop for Receipt {
 
 /// 为 router 接收的消息制作回执（[`Receipt`]）。
 pub(super) struct Receipts {
-    handled: mpsc::UnboundedSender<MessageKey>,
+    handled: mpsc::UnboundedSender<EventKey>,
     stop: CancellationToken,
 }
 
 impl Receipts {
-    pub(super) fn receipt(&self, key: MessageKey) -> Receipt {
+    pub(super) fn receipt(&self, key: EventKey) -> Receipt {
         Receipt {
             key,
             handled: self.handled.clone(),
@@ -56,11 +56,11 @@ impl Receipts {
 /// 回执的队列不设上限，因为丢弃回执不能等待。它最多为每条已保存而未完成的消息存一个键，
 /// 而通道一次保存一条消息，不会比 backlog 的写入更快。
 pub(super) fn complete_handled(shared: Arc<Shared>) -> (Receipts, JoinHandle<()>) {
-    let (handled, mut keys) = mpsc::unbounded_channel::<MessageKey>();
+    let (handled, mut keys) = mpsc::unbounded_channel::<EventKey>();
     let stop = shared.stop.clone();
     let task = tokio::spawn(async move {
         while let Some(message_key) = keys.recv().await {
-            let act = format!("complete message {} in the backlog", message_key.message);
+            let act = format!("complete message {} in the backlog", message_key.event);
             let complete = shared.config.backlog.complete(&message_key);
             shared.bounded(None, &act, complete).await;
         }
@@ -87,13 +87,13 @@ pub(super) async fn left_pending(shared: &Shared) -> Vec<(String, Received)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChatId, MessageId};
+    use crate::ChatId;
 
-    fn key(message: &str) -> MessageKey {
-        MessageKey {
+    fn key(message: &str) -> EventKey {
+        EventKey {
             platform: "slack".into(),
             chat: ChatId("C1".into()),
-            message: MessageId(message.into()),
+            event: message.into(),
         }
     }
 
