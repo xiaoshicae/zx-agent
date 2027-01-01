@@ -46,6 +46,8 @@ pub(crate) use self::peers::{check as check_peers, mention};
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 use self::router::Router;
+#[cfg(feature = "postgres")]
+pub(crate) use self::shared::OUTBOUND_TIMEOUT;
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
 pub(crate) use self::status::StatusFiles;

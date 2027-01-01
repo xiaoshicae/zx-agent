@@ -22,7 +22,7 @@ use crate::{ChatId, ImChannel, ImError, MessageRef, On, UserId};
 
 /// 服务端等待的每次调用的时限（[`timed`]）：足够容纳平台的限频排队，
 /// 又短到停止响应的平台不会把一个对话拖住好几分钟。
-const OUTBOUND_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const OUTBOUND_TIMEOUT: Duration = Duration::from_secs(30);
 
 // 被平台限频的调用在服务端停止等待之前就以限频失败。
 const _: () = assert!(RATE_LIMIT_BUDGET.as_secs() < OUTBOUND_TIMEOUT.as_secs());

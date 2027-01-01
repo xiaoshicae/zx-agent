@@ -38,11 +38,15 @@ use tokio_postgres::{Client, Config, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 pub(crate) use self::leader::{Pace, lead};
+use crate::server::OUTBOUND_TIMEOUT;
 
 /// 连接最多可用的时长。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// 一条语句最多可用的时长，包括连接：回应更慢的数据库视为失败，而不是让对话一直等着。
-const STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 一条语句最多可用的时长，包括连接：回应更慢的数据库视为失败，而不是让对话一直等着。短于等它的各处的时限
+/// （服务端的 [`OUTBOUND_TIMEOUT`]，以及内核等一次追加的 30 秒）：它们先到时，语句随之丢弃，
+/// 没有人来得及弃用那个不再应答的连接（[`Database::answered`]）。
+const STATEMENT_TIMEOUT: Duration = Duration::from_secs(25);
+const _: () = assert!(STATEMENT_TIMEOUT.as_secs() < OUTBOUND_TIMEOUT.as_secs());
 /// 连接空闲多久后开始探测：短于防火墙与网关悄悄丢弃空闲连接的几分钟，它们因此一直记得它。
 /// 客户端默认两小时后才探测。
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
@@ -234,7 +238,7 @@ mod tests {
         let unanswered = database.query("SELECT 1", &[]).await.unwrap_err();
         tokio::time::resume();
 
-        assert_eq!(unanswered.to_string(), "took longer than 30 seconds");
+        assert_eq!(unanswered.to_string(), "took longer than 25 seconds");
         assert_eq!(database.query("SELECT 1", &[]).await.unwrap().len(), 1);
     }
 }
