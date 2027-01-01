@@ -10,7 +10,15 @@ use super::{BashCall, bash_call, non_empty, normalize};
 /// 对每条 `bash` 命令都拒绝的模式，在转小写、合并空白后按子串比较。有意绕过很容易：
 /// 黑名单只拦得住最直白的写法，所以绝不能运行的命令需要一条询问的规则，或者靠隔离。`rm -rf /` 和
 /// `rm -fr /` 也会被拒绝，但由单独的规则负责：只在 `/` 就是整个路径时拒绝。
-pub const DEFAULT_DENIED_PATTERNS: &[&str] = &["--no-preserve-root", "dd if=", ":(){", "> /dev/sd", "> /dev/nvme"];
+pub const DEFAULT_DENIED_PATTERNS: &[&str] = &[
+    "--no-preserve-root",
+    "dd if=",
+    ":(){",
+    "> /dev/sd",
+    ">/dev/sd",
+    "> /dev/nvme",
+    ">/dev/nvme",
+];
 
 /// 强制、递归删除根目录的各种写法，在 `/` 就是整个路径时（见 [`AFTER_ROOT`]），对每条 `bash`
 /// 命令都拒绝。它们不在 [`DEFAULT_DENIED_PATTERNS`] 中：作为子串，它们也会拒绝删除任何绝对路径，
@@ -62,6 +70,68 @@ const WRAPPERS: &[&str] = &["sudo", "doas", "nice", "nohup", "time", "command", 
 
 /// 结束一条命令并开始另一条，或在另一条命令里开始一条命令的字符。
 const COMMAND_SEPARATORS: &[char] = &['|', ';', '&', '(', ')', '{', '}', '`', '\n', '\r'];
+
+/// `text` 中的各条命令：在引号外的 [`COMMAND_SEPARATORS`] 处切开，所以引号里的模式（如
+/// `grep -E 'a|b'`）留在它的命令里。有一行的引号说不准（[`commands_on_line`]）时，全文在每个分隔符处
+/// 切开，不论是否在引号里：引号可能跨行，也可能是 here-document 正文里的撇号，都不能藏起命令。
+fn commands(text: &str) -> Vec<&str> {
+    let lines: Option<Vec<Vec<&str>>> = text.split(['\n', '\r']).map(commands_on_line).collect();
+    lines.map_or_else(|| text.split(COMMAND_SEPARATORS).collect(), |lines| lines.concat())
+}
+
+/// 一行里的各条命令（[`commands`]）；引号的含义说不准时（[`quoted_len`]）为 `None`。
+fn commands_on_line(line: &str) -> Option<Vec<&str>> {
+    let mut commands = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while let Some(next) = line[at..].chars().next() {
+        at += match next {
+            // 反斜杠让后面的字符失去含义，引号也一样。
+            '\\' => 1 + line[at + 1..].chars().next().map_or(0, char::len_utf8),
+            // `$'…'` 里的反斜杠能转义引号，与别的单引号不同。
+            '\'' if line[..at].ends_with('$') => return None,
+            '\'' | '"' => quoted_len(&line[at..], next)?,
+            separator if COMMAND_SEPARATORS.contains(&separator) => {
+                commands.push(&line[start..at]);
+                start = at + separator.len_utf8();
+                separator.len_utf8()
+            }
+            other => other.len_utf8(),
+        };
+    }
+    commands.push(&line[start..]);
+    Some(commands)
+}
+
+/// `text` 开头由 `quote` 引起的字符串的长度，含两端的引号。没有闭合时为 `None`；双引号里有命令替换时也是，
+/// 因为其中的命令会运行。
+fn quoted_len(text: &str, quote: char) -> Option<usize> {
+    let inside = &text[1..];
+    let mut escaped = false;
+    let end = inside.find(|c| {
+        let ends = c == quote && !escaped;
+        escaped = quote == '"' && c == '\\' && !escaped;
+        ends
+    })?;
+    let runs_commands = quote == '"' && (inside[..end].contains('`') || inside[..end].contains("$("));
+    (!runs_commands).then_some(end + 2)
+}
+
+/// `command` 是否运行 `program`，却不以它开头：写成路径，或跟在运行其他命令的程序（[`WRAPPERS`]）后面。
+pub(crate) fn runs_indirectly(command: &str, program: &str) -> bool {
+    let words: Vec<String> = command.split_whitespace().map(str::to_lowercase).collect();
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    let wrapped = WRAPPERS.contains(&file_name(first)) && rest.iter().any(|word| file_name(word) == program);
+    first != program && (file_name(first) == program || wrapped)
+}
+
+/// 命令 `text` 的各个词；引号与反斜杠只改变 shell 如何切分词，不改变字母，所以去掉。
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| word.chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect())
+        .collect()
+}
 
 /// `word` 最后一个 `/` 之后的部分。
 fn file_name(word: &str) -> &str {
@@ -172,35 +242,42 @@ impl CommandPolicy {
 
     /// `command` 运行的第一个被拒绝的程序，以从词上能判断的为限。
     fn denied_program(&self, command: &str) -> Option<String> {
-        let lowered = command.to_lowercase();
-        for part in lowered.split(COMMAND_SEPARATORS) {
-            // 引号与反斜杠只改变 shell 如何切分词，不改变字母。
-            let words: Vec<String> = part
-                .split_whitespace()
-                .map(|word| word.chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect())
-                .collect();
-            let mut rest = words
-                .iter()
-                .map(String::as_str)
-                .skip_while(|word| is_assignment(word))
-                .map(file_name);
-            let mut program = rest.next();
-            while program.is_some_and(|name| WRAPPERS.contains(&name)) {
-                program = rest.find(|word| !word.starts_with('-') && !is_assignment(word));
-            }
-            if program.is_some_and(|name| self.data_argument_programs.iter().any(|listed| listed == name)) {
-                continue;
-            }
-            let names: Vec<&str> = words.iter().map(|word| file_name(word)).collect();
-            for (index, name) in names.iter().enumerate() {
-                let runlevel = matches!(*name, "init" | "telinit") && matches!(names.get(index + 1), Some(&"0" | &"6"));
-                let denied = self.denied_programs.iter().any(|listed| listed == name);
-                if denied || name.starts_with("mkfs.") || runlevel {
-                    return Some(name.to_string());
-                }
-            }
+        commands(&command.to_lowercase())
+            .into_iter()
+            .filter(|command| !self.takes_data(&words(command)))
+            // 其他程序可能把引号里的文字当作命令运行，如 `bash -c "uptime; reboot"`。
+            .flat_map(|command| command.split(COMMAND_SEPARATORS))
+            .map(words)
+            .filter(|words| !self.takes_data(words))
+            .find_map(|words| self.denied_word(&words))
+    }
+
+    /// 由 `words` 组成的命令，运行的是否是参数为数据的程序；越过变量赋值与 [`WRAPPERS`] 看它的程序。
+    fn takes_data(&self, words: &[String]) -> bool {
+        let mut rest = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|word| is_assignment(word))
+            .map(file_name);
+        let mut program = rest.next();
+        while program.is_some_and(|name| WRAPPERS.contains(&name)) {
+            program = rest.find(|word| !word.starts_with('-') && !is_assignment(word));
         }
-        None
+        program.is_some_and(|name| self.data_argument_programs.iter().any(|listed| listed == name))
+    }
+
+    /// `words` 中第一个被拒绝的程序。
+    fn denied_word(&self, words: &[String]) -> Option<String> {
+        let names: Vec<&str> = words.iter().map(|word| file_name(word)).collect();
+        let denied = |(index, name): &(usize, &&str)| {
+            let runlevel = matches!(**name, "init" | "telinit") && matches!(names.get(index + 1), Some(&"0" | &"6"));
+            self.denied_programs.iter().any(|listed| listed == **name) || name.starts_with("mkfs.") || runlevel
+        };
+        names
+            .iter()
+            .enumerate()
+            .find(denied)
+            .map(|(_, name)| (*name).to_string())
     }
 }
 
@@ -284,6 +361,14 @@ mod tests {
     }
 
     #[test]
+    fn writing_to_a_disk_is_denied_with_or_without_a_space() {
+        let policy = CommandPolicy::new();
+        for command in ["cat image > /dev/sda", "cat image >/dev/nvme0n1"] {
+            assert!(denied(&policy.evaluate(command)), "{command}");
+        }
+    }
+
+    #[test]
     fn extra_denied_programs_apply_like_the_default_ones() {
         let policy = CommandPolicy::new().deny_programs_also([" /usr/bin/Kubectl ", "", "two words"]);
         for command in [
@@ -337,6 +422,16 @@ mod tests {
             "(reboot)",
             "{ reboot; }",
             "uptime\nreboot",
+            "bash -c 'uptime; reboot'",
+            "grep -E 'a|b' log; reboot",
+            "grep \"$(reboot)\" log",
+            "echo \"a|`reboot`\"",
+            // 引号没有闭合，或不是引号：说不准时按会运行算。
+            "echo it's; reboot",
+            "echo \\'; reboot #'",
+            "echo $'\\''; reboot; echo '",
+            "cat <<E\nit's; reboot\nE\nuptime; reboot\necho 'x'",
+            "echo '\ngrep '; reboot; echo '\n'",
         ] {
             assert!(denied(&policy.evaluate(command)), "{command}");
         }
@@ -355,6 +450,10 @@ mod tests {
             "LANG=C env TZ=UTC grep -c shutdown /var/log/syslog",
             "systemctl status reboot.target",
             "kubectl logs reboot-job-1",
+            "last -x | grep -E 'reboot|shutdown'",
+            "grep -E \"shutdown|reboot\" /var/log/syslog | head",
+            "journalctl | jq '.[] | select(.reason == \"reboot\")'",
+            "echo \"say \\\"reboot; halt\\\"\"",
         ] {
             assert_eq!(policy.evaluate(command), PolicyDecision::Allow, "{command}");
         }
