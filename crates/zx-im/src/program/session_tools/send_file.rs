@@ -22,12 +22,37 @@ pub(super) struct SendFile {
     pub(super) to: Destination,
 }
 
+/// 要发的文件：模型写的内容，或工作目录中的文件。
+#[derive(Deserialize)]
+#[serde(try_from = "RawArgs")]
+pub(super) enum Args {
+    Written(Attachment),
+    FromDisk {
+        /// 代替文件自己的名字。
+        name: Option<String>,
+        path: String,
+    },
+}
+
+/// 模型给出的参数。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Args {
+struct RawArgs {
     name: Option<String>,
     content: Option<String>,
     path: Option<String>,
+}
+
+impl TryFrom<RawArgs> for Args {
+    type Error = String;
+
+    fn try_from(RawArgs { name, content, path }: RawArgs) -> Result<Self, String> {
+        match (content, path) {
+            (Some(content), None) => written(name, content).map(Self::Written),
+            (None, Some(path)) => Ok(Self::FromDisk { name, path }),
+            (Some(_), Some(_)) | (None, None) => Err("give content (with name) or path, not both".into()),
+        }
+    }
 }
 
 #[async_trait]
@@ -65,10 +90,9 @@ impl TypedTool for SendFile {
     }
 
     async fn run(&self, args: Args, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        let file = match (args.content, args.path) {
-            (Some(content), None) => written(args.name, content)?,
-            (None, Some(path)) => from_disk(args.name, &path, &ctx.cwd).await?,
-            _ => return Err("give content (with name) or path, not both".into()),
+        let file = match args {
+            Args::Written(file) => file,
+            Args::FromDisk { name, path } => from_disk(name, &path, &ctx.cwd).await?,
         };
         let size = file.bytes.len();
         let posted = tokio::time::timeout(UPLOAD_TIMEOUT, self.channel.send_file(&self.to, &file));
