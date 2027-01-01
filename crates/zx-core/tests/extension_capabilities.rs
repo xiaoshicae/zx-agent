@@ -14,6 +14,7 @@ use zx_core::hooks::{Hook, HookContext, HookResult};
 use zx_core::input::{Input, QueueMode};
 use zx_core::session::SessionError;
 use zx_core::tools::ToolOutput;
+use zx_core::transcript::EntryKind;
 use zx_testing::{
     Driven, EchoTool, NotifyingProvider, Seed, StoredSession, config, custom_type, driven, driven_in, header, note,
     replayed_requests, summarize,
@@ -136,6 +137,31 @@ async fn state_recorded_during_the_last_events_is_kept_before_the_run_is_reporte
     let kinds: Vec<&str> = session.kinds();
     let recorded = kinds.iter().position(|kind| *kind == "custom_entry").unwrap();
     assert!(kinds[recorded..].contains(&"run_end"), "{kinds:?}");
+}
+
+#[tokio::test]
+async fn state_that_cannot_be_recorded_does_not_take_what_was_queued_after_it() {
+    let provider = Arc::new(FauxProvider::new([FauxStep::text("done")]));
+    let (session, stored) = stored_session(config(provider, vec![])).await;
+    // 嵌套太深，读不回来，所以会话拒绝记录它。
+    let too_deep = (0..200).fold(json!(1), |inner, _| json!([inner]));
+    session.queues().append_custom_entry(custom_type("deep"), too_deep);
+    session.queues().append_custom_entry(custom_type("fine"), json!(true));
+
+    let refused = session.prompt("one").await.unwrap();
+    assert_eq!(refused.outcome, RunOutcome::Failed, "{refused:?}");
+    session.prompt("two").await.unwrap();
+
+    let reopened = stored.snapshot().await;
+    let recorded: Vec<&str> = reopened
+        .entries()
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::Custom(custom) => Some(custom.custom_type.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, ["fine"]);
 }
 
 #[tokio::test]
