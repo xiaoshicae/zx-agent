@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use zx_app::config::{Credentials, Holds, expand_table, parse_toml, read_text};
+use zx_app::config::{Credentials, Holds, expand_table, parse_toml, read_text, read_value};
 
 use crate::server::check_peers;
 use crate::{
@@ -115,7 +115,7 @@ impl ConfigFile {
             platforms.push((key, section));
         }
         let credentials = expand_table(&mut server, &holds)?;
-        let mut file: Self = toml::Value::Table(server).try_into()?;
+        let mut file: Self = read_value(toml::Value::Table(server))?;
         file.platforms = platforms;
         file.credentials = credentials;
         Ok(file)
@@ -765,7 +765,7 @@ mod tests {
             SessionsIn::Dir(format!("{path}/sessions").into())
         );
         assert_eq!(file.replies.working, "$5 or $5");
-        assert_eq!(file.credentials, Credentials::default());
+        assert!(file.credentials == Credentials::default());
     }
 
     #[test]

@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use zx_ai::Proxy;
+use zx_app::config::read_value;
 use zx_core::events::ApprovalResult;
 
 use self::api::CallError;
@@ -137,7 +138,7 @@ impl PlatformFactory for Slack {
     /// 或通道无法构建时失败。
     fn build(&self, input: PlatformInput<'_>) -> anyhow::Result<BuiltChannel> {
         let (section, credentials) = expanded_section(input.section, &TOKENS, &TOKENS.map(|(key, _)| key))?;
-        let section: SlackSection = toml::Value::Table(section).try_into()?;
+        let section: SlackSection = read_value(toml::Value::Table(section))?;
         let mut config = SlackConfig::new(section.app_token, section.bot_token, input.on_error);
         if let Some(base) = section.api_base {
             // 在这里按键名拒绝；通道按自己的设置名检查其设置。

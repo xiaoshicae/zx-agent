@@ -11,8 +11,8 @@ use zx_ai::http_client::check_proxy;
 use zx_ai::{ModelCost, ModelMeta, Proxies, Proxy, Reasoning};
 
 use super::placeholders::{Credentials, Holds, carries_user, expand_table};
-use super::provider::ProviderSettings;
-use super::{CONFIG_FILE, env_value, parse_toml, read_text};
+use super::provider::{ANTHROPIC, OPENAI, ProviderSettings};
+use super::{CONFIG_FILE, env_value, parse_toml, read_text, read_value};
 use crate::builtin::executor::{Access, ContainerConfig};
 use crate::builtin::mcp::ServerConfig;
 use crate::builtin::output_store::OutputStoreConfig;
@@ -68,7 +68,7 @@ pub struct ContainerSettings {
 /// 外部 MCP 服务器，模型可以调用其中列出的工具，在宿主启动时连接。它的工具要询问人，
 /// 在没有人能回答的地方被拒绝，除非 agent 的 `permissions.allow` 列出它们，或者该服务器受信任、
 /// 可以声明哪些工具只读。
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct McpServerSettings {
     /// ASCII 小写字母、数字与 `-`。它的工具以 `<name>__<tool>` 的名字提供给模型。
@@ -118,7 +118,6 @@ impl McpServerSettings {
 
 /// 检查过的 `config.toml`：这个用户的每个 agent 运行所在的环境。宿主自己构建的配置中是最终的值：
 /// 只有读取文件时才替换 `${NAME}` 占位符。
-#[derive(Debug)]
 pub struct Config {
     /// zx-agent 主目录，用户的 agent 文件（`agents/`）在其中；没有主目录时为 `None`。
     pub home: Option<PathBuf>,
@@ -282,11 +281,15 @@ impl Config {
     fn parse(text: Option<&str>, home: &Path) -> Result<Self> {
         let (raw, credentials) = match text {
             Some(text) => {
-                // 先按原样读取，这样错误能指出所在行。
-                parse_toml::<RawConfig>(text)?;
                 let mut table: toml::Table = parse_toml(text)?;
-                let credentials = expand_table(&mut table, &holds)?;
-                (toml::Value::Table(table).try_into()?, credentials)
+                let of_the_host = names_a_host_provider(&table);
+                let credentials = expand_table(&mut table, &|keys| holds(keys, of_the_host))?;
+                let raw = read_value(toml::Value::Table(table)).or_else(|error| {
+                    // 原文若有同样的错误，从它那里报告能指出所在行。
+                    parse_toml::<RawConfig>(text)?;
+                    Err(error)
+                })?;
+                (raw, credentials)
             }
             None => (RawConfig::default(), Credentials::default()),
         };
@@ -484,14 +487,27 @@ impl RawConfig {
     }
 }
 
+/// config.toml 的 `table` 是否选用宿主登记的 provider，而不是内置的。占位符还没替换时，
+/// 引用变量的 `api` 也算：宁可多脱敏。
+fn names_a_host_provider(table: &toml::Table) -> bool {
+    table
+        .get("provider")
+        .and_then(|provider| provider.get("api"))
+        .and_then(toml::Value::as_str)
+        .is_some_and(|api| ![OPENAI, ANTHROPIC].contains(&api))
+}
+
 /// config.toml 中每个字符串存放的是什么：API key 是可以没有的凭据；MCP 服务器的 token 是凭据，
-/// 引用了变量的请求头与服务器 URL、带用户名或密码的代理也是。
-fn holds(keys: &[&str]) -> Holds {
+/// 引用了变量的请求头与服务器 URL、带用户名或密码的代理也是。宿主登记的 provider（`of_the_host`）
+/// 自己的键里哪个是凭据，这里不知道，所以引用了变量的都算。
+fn holds(keys: &[&str], of_the_host: bool) -> Holds {
     match keys {
         ["provider", "apiKey"] => Holds::OptionalCredential,
         ["mcp", "token"] => Holds::Credential,
         ["provider" | "mcp", "headers", _] | ["provider", "baseUrl"] | ["mcp", "url"] => Holds::Named,
         ["proxy", "http" | "https"] => Holds::Address,
+        ["provider", "api" | "maxRetries"] => Holds::Text,
+        ["provider", ..] if of_the_host => Holds::Named,
         _ => Holds::Text,
     }
 }

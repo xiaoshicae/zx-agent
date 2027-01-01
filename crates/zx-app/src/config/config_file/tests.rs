@@ -14,7 +14,7 @@ fn load_text(text: &str) -> Result<Config> {
 }
 
 fn error(text: &str) -> String {
-    format!("{:#}", load_text(text).unwrap_err())
+    format!("{:#}", load_text(text).err().unwrap())
 }
 
 #[test]
@@ -326,21 +326,61 @@ const PROM: &str = "[[mcp]]\nname = 'prom'\nurl = 'https://prom.example/mcp'\nto
 #[test]
 fn mcp_servers_are_read_from_the_file() {
     let config = load_text(PROM).unwrap();
+    let [prom] = &config.mcp[..] else {
+        panic!("one server is configured")
+    };
     assert_eq!(
-        config.mcp,
-        [McpServerSettings {
-            name: "prom".into(),
-            url: "https://prom.example/mcp".into(),
-            token: Some("prom-token".into()),
-            headers: BTreeMap::new(),
-            tools: vec!["query".into(), "range".into()],
-            trust_read_only: false,
-            timeout_secs: Some(30),
-        }]
+        (prom.name.as_str(), prom.url.as_str()),
+        ("prom", "https://prom.example/mcp")
     );
+    assert_eq!(prom.token.as_deref(), Some("prom-token"));
+    assert_eq!(prom.tools, ["query", "range"]);
+    assert!(prom.headers.is_empty() && !prom.trust_read_only);
+    assert_eq!(prom.timeout_secs, Some(30));
     assert_eq!(config.mcp_tool_names().unwrap(), ["prom__query", "prom__range"]);
     // 原样写出的 token 同样是凭据。
     assert_eq!(config.credentials.values, ["prom-token"]);
+}
+
+#[test]
+fn an_error_about_a_value_does_not_show_it() {
+    // 每个环境都有的变量，这样测试无须设置变量；值里有引号时，也不能漏出后半段。
+    let path = std::env::var("PATH").unwrap();
+    for text in [
+        "[provider]\nheaders = 'Bearer \"${PATH}\" tail'\n",
+        "[provider]\nidleTimeoutSecs = 'Bearer \"${PATH}\" tail'\n",
+        "[[mcp]]\nname = 'm'\nurl = 'https://x'\ntools = ['t']\nheaders = 'Bearer \"${PATH}\" tail'\n",
+        "[[mcp]]\nname = 'm'\nurl = 'https://x'\ntools = ['t']\nheaders = 'Bearer \"secret\" tail'\n",
+    ] {
+        let error = error(text);
+        assert!(error.contains("invalid type: string, expected"), "{error}");
+        for shown in [path.as_str(), "secret", "Bearer", "tail"] {
+            assert!(!error.contains(shown), "{shown}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_placeholder_may_stand_where_only_some_words_are_accepted() {
+    let text = |default| format!("[container]\nimage = 'i'\nworkspace = '${{ZX_APP_TEST_UNSET_ACCESS:-{default}}}'\n");
+    assert_eq!(
+        load_text(&text("readOnly")).unwrap().container.workspace,
+        Some(Access::ReadOnly)
+    );
+    let error = error("[container]\nimage = 'i'\nworkspace = 'sometimes'\n");
+    assert!(error.contains("line 3"), "{error}");
+}
+
+#[test]
+fn what_a_host_provider_reads_from_variables_counts_as_credentials() {
+    let settings = "secretKey = '${PATH}'\nregion = 'eu'\n";
+    let credentials = |api: &str| {
+        load_text(&format!("[provider]\napi = '{api}'\n{settings}"))
+            .unwrap()
+            .credentials
+    };
+    assert_eq!(credentials("mine").variables, ["PATH"]);
+    assert_eq!(credentials("mine").values, [std::env::var("PATH").unwrap()]);
 }
 
 #[test]
@@ -462,7 +502,7 @@ fn the_file_is_read_within_bounds() {
     assert!(Config::load(dir.path()).is_err());
     std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, format!("# {}", "x".repeat(64 * 1024))).unwrap();
-    assert!(format!("{:#}", Config::load(dir.path()).unwrap_err()).contains("exceeds"));
+    assert!(format!("{:#}", Config::load(dir.path()).err().unwrap()).contains("exceeds"));
 }
 
 #[test]

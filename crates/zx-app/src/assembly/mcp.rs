@@ -45,12 +45,43 @@ pub(super) async fn connect(config: &Config) -> Result<(Vec<Arc<dyn Tool>>, Vec<
     Ok((tools, notices))
 }
 
-/// `settings` 所指的服务器是否发送凭据：它的 token，或值在 `credentials` 中的请求头，例如在
-/// config.toml 中引用变量的请求头。
+/// 向 `settings` 所指的服务器发送的请求是否带凭据：它的 token，或值在 `credentials` 中的地址或请求头，
+/// 例如在 config.toml 中引用变量的。
 fn sends_credentials(settings: &McpServerSettings, credentials: &Credentials) -> bool {
     settings.token.is_some()
         || settings
             .headers
             .values()
+            .chain([&settings.url])
             .any(|value| credentials.values.contains(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_that_is_a_credential_is_sent_like_a_token_or_a_header() {
+        let server = |keys: &str| -> McpServerSettings {
+            toml::from_str(&format!(
+                "name = 'm'\nurl = 'http://mcp.example/key/mcp'\ntools = ['t']\n{keys}"
+            ))
+            .unwrap()
+        };
+        let credentials = |value: &str| Credentials {
+            variables: Vec::new(),
+            values: vec![value.into()],
+        };
+        for (keys, credential) in [
+            ("", "http://mcp.example/key/mcp"),
+            ("token = 't'", "t"),
+            ("headers = { X-Key = 'k' }", "k"),
+        ] {
+            assert!(sends_credentials(&server(keys), &credentials(credential)), "{keys}");
+        }
+        assert!(!sends_credentials(
+            &server("headers = { X-Team = 'a' }"),
+            &credentials("k")
+        ));
+    }
 }

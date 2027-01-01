@@ -89,7 +89,7 @@ pub fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
     toml::from_str(text).map_err(|mut error: toml::de::Error| {
         // 没有原文可引用时，错误写出的是键的路径。
         error.set_input(None);
-        let reason = error.to_string().trim_end().replace('\n', " ");
+        let reason = without_values(&error);
         let start = error.span().map_or(0, |span| span.start);
         let before = text.char_indices().take_while(|(index, _)| *index < start);
         let (line, column) = before.fold((1, 1), |(line, column), (_, character)| match character {
@@ -98,6 +98,36 @@ pub fn parse_toml<T: DeserializeOwned>(text: &str) -> Result<T> {
         });
         anyhow!("line {line}, column {column}: {reason}")
     })
+}
+
+/// 把配置的 `value` 读成 `T`。错误写明原因与键，不写出字符串的值：占位符已经替换，它可能是凭据，
+/// 而错误会进日志。例外是只接受几个词的键，错误会写出不认识的那个词。
+pub fn read_value<T: DeserializeOwned>(value: toml::Value) -> Result<T> {
+    value.try_into().map_err(|error| anyhow!(without_values(&error)))
+}
+
+/// `error` 的一行文字，去掉其中引用的字符串值：serde 的 `invalid type: string "…", expected …`
+/// 只留下 `string`。
+fn without_values(error: &toml::de::Error) -> String {
+    const STRING: &str = "string";
+    let message = error.to_string().trim_end().replace('\n', " ");
+    let mut kept = String::with_capacity(message.len());
+    let mut rest = message.as_str();
+    while let Some(at) = rest.find("string \"") {
+        let (before, quoted) = rest.split_at(at + STRING.len());
+        kept.push_str(before);
+        // 值按 `{:?}` 写出：其中的引号前有反斜杠。
+        let mut escaped = false;
+        let value = &quoted[" \"".len()..];
+        let end = value.find(|c| {
+            let ends = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        rest = end.map_or("", |end| &value[end + 1..]);
+    }
+    kept.push_str(rest);
+    kept
 }
 
 #[cfg(test)]
