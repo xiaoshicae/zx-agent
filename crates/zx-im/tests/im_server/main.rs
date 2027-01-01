@@ -939,6 +939,14 @@ impl Harness {
             .expect("the channel is alive")
     }
 
+    /// 等到目前为止的消息都进了各自对话的收件箱：路由按收到的顺序转交，所以它拒绝了名单外的这一条时，
+    /// 前面的都已转交。
+    async fn routed_so_far(&mut self) {
+        self.say_in("C2", "m1", None, "hello").await;
+        let unauthorized = self.replies.unauthorized.clone();
+        self.posted(&thread_in("C2", "m1"), unauthorized).await;
+    }
+
     /// 期望 `text` 发到了 `to`，返回它成为的消息。
     async fn posted(&mut self, to: &Destination, text: impl Into<String>) -> MessageRef {
         let text = text.into();
@@ -1048,6 +1056,14 @@ fn key(root: &str) -> SessionKey {
     SessionKey {
         platform: PLATFORM.into(),
         at: thread(root),
+    }
+}
+
+/// 聊天 `chat` 中消息 `root` 下的线程。
+fn thread_in(chat: &str, root: &str) -> Destination {
+    Destination {
+        chat: ChatId(chat.into()),
+        thread: Some(ThreadId(root.into())),
     }
 }
 

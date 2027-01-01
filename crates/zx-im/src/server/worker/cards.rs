@@ -48,7 +48,7 @@ impl Worker {
 
 impl Running {
     /// 有调用在等审批：在运行的状态消息下面发它的卡片。没有卡片就没人能决定，所以拒绝这个调用，
-    /// 并告诉模型原因。
+    /// 并告诉模型与运维人员原因。
     pub(super) async fn post_card(&mut self, out: &Outlet, id: ApprovalId, shown: ApprovalCard) {
         match out.post_card(&id, &shown).await {
             Ok(posted) => {
@@ -62,6 +62,7 @@ impl Running {
                 });
             }
             Err(error) => {
+                out.failed(error.clone());
                 // 请求可能在此期间已结束；那就没有要拒绝的了。
                 drop(self.open.session.resolve_approval(&id.0, ApprovalDecision::Deny(error)));
             }

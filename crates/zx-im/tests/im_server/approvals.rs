@@ -190,5 +190,13 @@ async fn a_call_whose_card_cannot_be_posted_is_denied_and_the_model_is_told_why(
         told.contains("cannot post the approval request: card refused"),
         "{told}"
     );
+    // 运维人员也要知道：应用缺少发卡片的权限时，每个要审批的调用都会这样被拒。
+    match h.event().await {
+        ServerEvent::Failed { key, error } => {
+            assert_eq!(key, Some(self::key("m1")));
+            assert!(error.contains("card refused"), "{error}");
+        }
+        other => panic!("expected a failure, got {other:?}"),
+    }
     h.stop().await.unwrap();
 }

@@ -18,8 +18,7 @@ use crate::server::worktrees::Lease;
 
 /// 对话持有期间的会话。丢弃它会关闭会话，释放它在存储中的位置以及为它准备的一切。
 pub(super) struct Opened {
-    // 按 Session 的设计用法，与读取当前运行的任务共用：期间 worker 经它插话、
-    // 取消运行和取走排队的输入。
+    // 按 Session 的设计用法，与读取当前运行的任务共用：期间 worker 经它插话和取走排队的输入。
     pub(super) session: Session,
     /// 让会话保持打开，直到经它关闭。
     agent: Agent,
@@ -183,18 +182,18 @@ pub(super) enum Work {
 
 impl Work {
     /// 在 `session` 中把工作做到结束。运行的审批，以及它接着继续的回答，经 `updates` 交给 worker；
-    /// `stop`（服务端停止）取消它，它仍会被读到结束。
+    /// `cancel`（对话的命令或服务端停止）取消它，它仍会被读到结束。
     pub(super) async fn run_in(
         self,
         session: Session,
         updates: mpsc::Sender<RunUpdate>,
-        stop: CancellationToken,
+        cancel: CancellationToken,
     ) -> Result<Finished, SessionError> {
         match self {
             Self::Run(prompt) => {
                 let mut run = session.send(prompt)?;
                 let mut answer = None;
-                while let Some(event) = next_event(&mut run, &session, &stop).await {
+                while let Some(event) = next_event(&mut run, &session, &cancel).await {
                     if let Some(update) = update(event, &mut answer) {
                         // worker 从不等运行而不读更新，所以这里不会互相等待；worker 已结束时没人需要它。
                         updates.send(update).await.ok();
@@ -204,7 +203,7 @@ impl Work {
             }
             Self::Compact => {
                 let mut run = session.compact()?;
-                while next_event(&mut run, &session, &stop).await.is_some() {}
+                while next_event(&mut run, &session, &cancel).await.is_some() {}
                 Ok(Finished::Compaction(run.wait().await))
             }
         }

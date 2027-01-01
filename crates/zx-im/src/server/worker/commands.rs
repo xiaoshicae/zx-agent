@@ -41,14 +41,18 @@ impl Worker {
     async fn cancel(&mut self) {
         let open = match self.phase.take() {
             Phase::Running(mut running) => {
-                // 运行以中止结束，其状态消息随即说明这一点。插进运行的消息随之丢弃，
-                // 运行刚好在此之前结束时也一样；此后的提问等下一次运行。
-                running.open.session.cancel();
-                if running.after == AfterRun::Continue {
-                    running.after = AfterRun::Cancel;
-                    // 等它结束的同伴消息与插话一样丢弃。
-                    self.asked.clear();
-                }
+                // 运行以中止结束，其状态消息随即说明这一点。插进运行的与等它结束的消息现在就丢弃，
+                // 运行刚好在此之前结束时也一样；此后的提问等下一次运行。丢弃即归还它们占用的预算份额。
+                running.cancel.cancel();
+                let dropped = running.open.leftover().len() + std::mem::take(&mut self.asked).len();
+                running.after = match running.after {
+                    AfterRun::Continue => AfterRun::Cancel { dropped },
+                    AfterRun::Cancel { dropped: before } => AfterRun::Cancel {
+                        dropped: before + dropped,
+                    },
+                    // 新会话照样开始，只是没有要在其中运行的了。
+                    AfterRun::Renew => AfterRun::Renew,
+                };
                 self.phase = Phase::Running(running);
                 return;
             }
@@ -73,7 +77,7 @@ impl Worker {
                     self.asked.clear();
                 }
                 running.after = AfterRun::Renew;
-                running.open.session.cancel();
+                running.cancel.cancel();
                 self.phase = Phase::Running(running);
                 return;
             }
