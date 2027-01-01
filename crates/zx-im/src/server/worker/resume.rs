@@ -46,9 +46,9 @@ impl Worker {
             Kind::Run => match open.session.finished_answer() {
                 // 只差送出，也可能刚刚送出：再送一次好过丢掉。
                 Ok(Some(answer)) => {
-                    let asker = ongoing.asker(&open.session);
+                    let peer = ongoing.waiting_peer(&open.session);
                     let ending = answered(&answer, self.out.replies());
-                    self.out.deliver(ongoing, ending, asker).await;
+                    self.out.deliver(ongoing, ending, peer).await;
                     self.phase = Phase::idle(Some(open));
                     return;
                 }

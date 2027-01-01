@@ -143,11 +143,11 @@ impl Outlet {
         self.shared.bounded(Some(&self.key), &act, close).await;
     }
 
-    /// 送出 `ongoing` 结束时的内容 `ending`，回答同伴 `asker` 的提问时 @ 它；它从此不在 backlog 里。
+    /// 送出 `ongoing` 结束时的内容 `ending`，同伴 `peer` 在等回答时 @ 它；它从此不在 backlog 里。
     /// 先送出：进程恰在两步之间结束时，下次启动再送一次，重复好过丢掉。
-    pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending, asker: Option<UserId>) {
+    pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending, peer: Option<UserId>) {
         let status = std::mem::take(&mut ongoing.status);
-        self.end(ending, status, asker.as_ref()).await;
+        self.end(ending, status, peer.as_ref()).await;
         ongoing.complete(&self.shared).await;
     }
 

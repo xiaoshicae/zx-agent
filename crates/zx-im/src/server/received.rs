@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn unfinished_work_is_read_from_its_record_and_written_back_the_same() {
-        let record = r#"{"id":"00c0ffee","conversation":{"platform":"slack","at":{"chat":"C1","thread":"t1"}},"kind":"run","status":{"latest":{"at":{"chat":"C1","thread":"t1"},"id":"s1"}},"session":"s-1","since":4,"asker":"U1","resumed":2}"#;
+        let record = r#"{"id":"00c0ffee","conversation":{"platform":"slack","at":{"chat":"C1","thread":"t1"}},"kind":"run","status":{"latest":{"at":{"chat":"C1","thread":"t1"},"id":"s1"}},"session":"s-1","since":4,"asker":{"peer":"U1"},"resumed":2}"#;
 
         let Ok(Left::Unfinished(ongoing)) = Left::read(key("work:00c0ffee"), record) else {
             panic!("the record is one of unfinished work")

@@ -1,6 +1,7 @@
 //! 人与同伴在对话里说的话，按模型读到、会话记下的形式：问 agent 的（[`Asked`]）、只是听到的（[`said`]），
 //! 以及附带的图片没有给模型看时的说明。
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zx_core::input::{Input, PendingInput};
 use zx_core::transcript::{CustomMessage, CustomType};
@@ -18,8 +19,19 @@ pub(super) struct Asked {
     pub(super) input: PendingInput,
     /// 提问的那条消息；从会话的队列收回的没有。
     pub(super) message: Option<MessageRef>,
-    /// 提问的同伴；人提的问没有。
-    pub(super) peer: Option<UserId>,
+    pub(super) asker: Asker,
+}
+
+/// 谁在问机器人，因而回答是给谁的。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Asker {
+    /// 人。
+    Person,
+    /// 平台上的这个同伴：回答要 @ 它。
+    Peer(UserId),
+    /// 触发（[`Trigger`](super::Trigger)）：没有人在场，所以也没有人能审批。
+    Trigger,
 }
 
 impl Asked {

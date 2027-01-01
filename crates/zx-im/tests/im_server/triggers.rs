@@ -63,6 +63,84 @@ async fn a_mention_in_a_triggered_thread_goes_on_in_its_session() {
 }
 
 #[tokio::test]
+async fn a_call_that_needs_approval_is_denied_at_once_when_a_trigger_started_the_run() {
+    let mut h = start(answering(vec![echo_call(), FauxStep::text("echo has to be approved")]));
+    h.triggers.start(hourly()).await.unwrap();
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    // 不发卡片：状态之后直接是回答。
+    h.answered(&thread(&root.id.0), "echo has to be approved").await;
+    let read = h.requests()[1].join("\n");
+    assert!(read.contains("nobody is there to approve it"), "{read}");
+    assert!(matches!(h.event().await, ServerEvent::Triggered { .. }));
+    let ServerEvent::Approval(record) = h.event().await else {
+        panic!("expected the record of the approval")
+    };
+    assert_eq!(
+        (record.result, record.approval_id, record.user),
+        (ApprovalResult::Denied, None, None)
+    );
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_person_who_joins_the_run_of_a_trigger_is_asked_to_approve() {
+    let gate = Gate::new();
+    let mut h = start(Setup {
+        answer_gate: Some(gate.clone()),
+        ..answering(vec![
+            FauxStep::text("all is well"),
+            echo_call(),
+            FauxStep::text("echoed"),
+        ])
+    });
+    h.triggers.start(hourly()).await.unwrap();
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    let there = thread(&root.id.0);
+    let first = h.posted(&there, h.replies.working.clone()).await;
+    gate.reached().await;
+    h.say("m1", Some(&root.id.0), "run echo").await;
+    h.acknowledged(&there, "m1").await;
+    gate.release.cancel();
+    h.updated(&first, "all is well").await;
+    let status = h.posted(&there, h.replies.working.clone()).await;
+    let (id, card) = h.card(&there).await;
+    h.click(&root.id.0, APPROVER, &id, Choice::AllowOnce).await;
+    h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
+    h.posted(&there, "echoed").await;
+    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_person_who_goes_on_in_the_thread_of_a_trigger_is_asked_to_approve() {
+    let mut h = start(answering(vec![FauxStep::text("all is well"), echo_call()]));
+    h.triggers.start(hourly()).await.unwrap();
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    let there = thread(&root.id.0);
+    h.answered(&there, "all is well").await;
+    h.say("m1", Some(&root.id.0), "run echo").await;
+    h.posted(&there, h.replies.working.clone()).await;
+    h.card(&there).await;
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn nobody_is_there_either_when_the_run_of_a_trigger_goes_on_after_a_restart() {
+    let mut h = start(answering(vec![FauxStep::Hang]));
+    h.triggers.start(hourly()).await.unwrap();
+    let root = h.posted(&the_chat(), "Hourly check").await;
+    let status = h.posted(&thread(&root.id.0), h.replies.working.clone()).await;
+    h.requested(1).await;
+
+    let steps = vec![echo_call(), FauxStep::text("echo has to be approved")];
+    let mut h = start(h.stopped(steps).await);
+
+    h.updated(&status, h.replies.working.clone()).await;
+    h.updated(&status, "echo has to be approved").await;
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_trigger_for_a_chat_not_served_posts_nothing_and_is_reported() {
     let mut h = start(Setup::default());
     let elsewhere = Trigger {

@@ -50,7 +50,7 @@ use self::turn::Turn;
 use super::admission::InputPermit;
 use super::ongoing::Ongoing;
 use super::received::Receipt;
-use super::talk::Asked;
+use super::talk::{Asked, Asker};
 use super::{ApprovalRecord, ServerEvent, SessionKey};
 use crate::{ApprovalId, Choice, MessageRef, Received, UserId};
 
@@ -197,6 +197,14 @@ impl Running {
             // 工作 panic 了。
             Err(error) => Err(error.to_string()),
         })
+    }
+
+    /// 有人的消息插进了运行：触发开始的运行从此有人在场，要审批的调用照常问人。
+    async fn joined_by_a_person(&mut self, out: &Outlet) {
+        if self.ongoing.asker == Asker::Trigger {
+            self.ongoing.asker = Asker::Person;
+            self.ongoing.amend(&out.shared).await;
+        }
     }
 
     /// 处理工作的 `update`。
@@ -437,8 +445,8 @@ impl Worker {
         Ok(open)
     }
 
-    /// 发出工作已开始的消息，把工作存进 backlog，然后开始做 `work`。`asker` 是在等它的回答的同伴。
-    async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Option<UserId>) {
+    /// 发出工作已开始的消息，把工作存进 backlog，然后为 `asker` 开始做 `work`。
+    async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Asker) {
         let status = self.out.post_status().await;
         let ongoing = Ongoing::new(self.out.key.clone(), &open.session, work.kind(), status, asker);
         ongoing.keep(&self.out.shared).await;
@@ -488,9 +496,9 @@ impl Worker {
         if cancelled && after == AfterRun::Continue && self.out.shared.stop.is_cancelled() {
             self.out.pause(ongoing, &open.session).await;
         } else {
-            let asker = ongoing.asker(&open.session);
+            let peer = ongoing.waiting_peer(&open.session);
             let ending = ending_of(ended, self.out.replies());
-            self.out.deliver(ongoing, ending, asker).await;
+            self.out.deliver(ongoing, ending, peer).await;
         }
         // `/cancel` 到达时已取走它丢弃的。
         let leftover = open.leftover();

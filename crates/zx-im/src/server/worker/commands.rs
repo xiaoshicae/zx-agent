@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{AfterRun, OpenFailure, Phase, Work, Worker};
+use super::{AfterRun, Asker, OpenFailure, Phase, Work, Worker};
 
 /// 对话的命令，每条都单独发送。
 #[derive(Clone, Copy)]
@@ -117,6 +117,6 @@ impl Worker {
             Err(OpenFailure::Stopped) => return,
             Err(OpenFailure::Failed(error)) => return self.out.cannot_open(&error).await,
         };
-        self.start(open, slot, Work::Compact, None).await;
+        self.start(open, slot, Work::Compact, Asker::Person).await;
     }
 }

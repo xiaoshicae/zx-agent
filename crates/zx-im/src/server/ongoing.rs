@@ -6,6 +6,7 @@ use zx_core::Session;
 use zx_util::random::random_u64;
 
 use super::peers::mentioned_since;
+use super::talk::Asker;
 use super::{SessionKey, Shared};
 use crate::{EventKey, MessageRef, UserId};
 
@@ -26,8 +27,7 @@ pub(super) struct Ongoing {
     /// 它所在的会话，以及它开始之前那里已有的条目数。
     session: String,
     since: usize,
-    /// 它回答的是同伴的提问时，提问的同伴：回答要 @ 它。
-    asker: Option<UserId>,
+    pub(super) asker: Asker,
     /// 接着做过几次。
     pub(super) resumed: u32,
 }
@@ -75,14 +75,8 @@ impl Status {
 }
 
 impl Ongoing {
-    /// 对话 `conversation` 即将在 `session` 中开始的工作；`asker` 是在等它的回答的同伴。
-    pub(super) fn new(
-        conversation: SessionKey,
-        session: &Session,
-        kind: Kind,
-        status: Status,
-        asker: Option<UserId>,
-    ) -> Self {
+    /// 对话 `conversation` 即将在 `session` 中为 `asker` 开始的工作。
+    pub(super) fn new(conversation: SessionKey, session: &Session, kind: Kind, status: Status, asker: Asker) -> Self {
         Self {
             id: format!("{:016x}", random_u64()),
             conversation,
@@ -106,9 +100,11 @@ impl Ongoing {
     }
 
     /// 在等回答的同伴；agent 在 `session` 中做这项工作时已经用工具 @ 过它的不算：那就是给它的回答。
-    pub(super) fn asker(&self, session: &Session) -> Option<UserId> {
-        let waiting = |asker: &UserId| !mentioned_since(session, self.since, asker);
-        self.asker.clone().filter(waiting)
+    pub(super) fn waiting_peer(&self, session: &Session) -> Option<UserId> {
+        match &self.asker {
+            Asker::Peer(peer) if !mentioned_since(session, self.since, peer) => Some(peer.clone()),
+            Asker::Peer(_) | Asker::Person | Asker::Trigger => None,
+        }
     }
 
     fn key(&self) -> EventKey {

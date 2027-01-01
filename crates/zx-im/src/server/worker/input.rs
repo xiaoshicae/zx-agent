@@ -4,7 +4,7 @@ use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
 use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
-use crate::server::talk::{Asked, by, said, unshown, with_notes};
+use crate::server::talk::{Asked, Asker, by, said, unshown, with_notes};
 use crate::{Addressee, Received};
 
 impl Worker {
@@ -25,7 +25,7 @@ impl Worker {
                 let asked = Asked {
                     input: PendingInput::held(input, receipt),
                     message: None,
-                    peer: None,
+                    asker: Asker::Trigger,
                 };
                 self.ask(asked).await;
             }
@@ -97,13 +97,13 @@ impl Worker {
         let asked = Asked {
             input: PendingInput::held(input, hold),
             message: Some(posted),
-            peer,
+            asker: peer.map_or(Asker::Person, Asker::Peer),
         };
         self.ask(asked).await;
     }
 
     /// 回答 `asked`：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
-    /// 同伴的消息等它结束后单独运行。
+    /// 同伴的消息与触发等它结束后单独运行。
     async fn ask(&mut self, asked: Asked) {
         let message = asked.message.clone();
         match &mut self.phase {
@@ -120,8 +120,9 @@ impl Worker {
                 }
                 return;
             }
-            Phase::Running(running) if running.after == AfterRun::Continue && asked.peer.is_none() => {
+            Phase::Running(running) if running.after == AfterRun::Continue && asked.asker == Asker::Person => {
                 running.open.session.queues().steer(asked.input);
+                running.joined_by_a_person(&self.out).await;
             }
             // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
             Phase::Running(_) => self.asked.push(asked),
