@@ -72,8 +72,9 @@ pub trait Backlog: Send + Sync {
     /// 消息 `key` 已处理完。完成一条不在待处理中的消息也算成功。
     async fn complete(&self, key: &MessageKey) -> Result<(), String>;
 
-    /// 待处理的消息及其记录，按存入顺序排列。服务在任何通道运行之前调用一次。
-    async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String>;
+    /// 待处理的消息及其记录，按存入顺序排列。读不出的一条只以自己的错误代替，不影响其余的，
+    /// 它仍待处理。服务在任何通道运行之前调用一次。
+    async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String>;
 }
 
 /// 内存中的 [`Backlog`]，服务的默认实现：进程存活期间能认出再次投递的消息，重启后什么也不保留，
@@ -113,8 +114,8 @@ impl Backlog for MemoryBacklog {
         Ok(())
     }
 
-    async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
-        Ok(lock(&self.kept).pending.clone())
+    async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
+        Ok(lock(&self.kept).pending.iter().cloned().map(Ok).collect())
     }
 }
 
@@ -144,10 +145,10 @@ mod tests {
         assert_eq!(backlog.keep(&key("m1"), "one").await, Ok(Kept::Again));
         assert_eq!(
             backlog.pending().await.unwrap(),
-            [(key("m1"), "one".to_string()), (key("m2"), "two".to_string())]
+            [Ok((key("m1"), "one".to_string())), Ok((key("m2"), "two".to_string()))]
         );
         backlog.complete(&key("m1")).await.unwrap();
-        assert_eq!(backlog.pending().await.unwrap(), [(key("m2"), "two".to_string())]);
+        assert_eq!(backlog.pending().await.unwrap(), [Ok((key("m2"), "two".to_string()))]);
         assert_eq!(backlog.keep(&key("m1"), "one").await, Ok(Kept::Again));
         // 完成不在待处理中的消息不改变任何东西。
         backlog.complete(&key("m3")).await.unwrap();

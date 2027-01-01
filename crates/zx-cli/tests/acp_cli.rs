@@ -522,16 +522,79 @@ async fn sigterm_cancels_the_turn_in_progress_before_the_agent_exits() {
     let status = terminated(&mut acp).await;
 
     assert_eq!(status.code(), Some(0), "{status:?}");
-    // 是被取消而不是被丢弃：会话里保存了已生成部分的回答，标记为已中止，
-    // 只有读到结束的运行才会记录这一点。
+    assert_partial_answer_kept(home.path(), &cwd);
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_cancels_the_turn_in_progress_before_the_agent_exits() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().canonicalize().unwrap();
+    let server = MockServer::start(vec![stalled_answer()]).await;
+    let mut acp = Acp::start_in(&server, &cwd, &["--tools", ""], Some(home.path())).await;
+    let session = acp.session(&cwd).await;
+    acp.write(prompt_request(5, &session, "first")).await;
+    assert_eq!(text_of(&acp.next_update().await), "partial");
+
+    let status = acp.finish().await;
+
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert_partial_answer_kept(home.path(), &cwd);
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_while_it_is_asked_leaves_the_call_unrun() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().canonicalize().unwrap();
+    let server = MockServer::start(vec![Reply::bash("c1", "touch marker")]).await;
+    let mut acp = Acp::start_in(&server, &cwd, &["--tools", "bash"], Some(home.path())).await;
+    let session = acp.session(&cwd).await;
+    acp.write(prompt_request(5, &session, "go")).await;
+    acp.next_update().await;
+    acp.next_request("session/request_permission").await;
+
+    let status = acp.finish().await;
+
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert!(!cwd.join("marker").exists());
+    // 调用在会话里有结果，下次打开时不必猜它是否运行过。
     let files = zx_testing::program::session_files(&session_dir(home.path(), &cwd));
+    let lines = zx_testing::read_lines(&files[0]);
+    assert!(
+        lines.iter().any(|line| line["message"]["toolCallId"] == "c1"),
+        "{lines:?}"
+    );
+}
+
+/// `home` 中为 `cwd` 保存的那个会话保留了已生成的部分回答，标记为已中止：回合是被取消而不是被丢弃的，
+/// 只有读到结束的运行才会记录这一点。
+fn assert_partial_answer_kept(home: &Path, cwd: &Path) {
+    let files = zx_testing::program::session_files(&session_dir(home, cwd));
     assert_eq!(files.len(), 1, "{files:?}");
-    let aborted: Vec<Value> = zx_testing::read_lines(&files[0])
-        .into_iter()
+    let lines = zx_testing::read_lines(&files[0]);
+    let aborted: Vec<&Value> = lines
+        .iter()
         .filter(|line| line["message"]["stopReason"] == "aborted")
         .collect();
-    assert_eq!(aborted.len(), 1, "{:?}", zx_testing::read_lines(&files[0]));
+    assert_eq!(aborted.len(), 1, "{lines:?}");
     assert!(aborted[0]["message"].to_string().contains("partial"), "{aborted:?}");
+}
+
+#[tokio::test]
+async fn a_prompt_during_a_turn_is_refused_as_something_the_client_should_wait_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start(vec![stalled_answer()]).await;
+    let mut acp = Acp::start(&server, dir.path(), &["--tools", ""]).await;
+    let session = acp.session(dir.path()).await;
+    acp.write(prompt_request(5, &session, "first")).await;
+    assert_eq!(text_of(&acp.next_update().await), "partial");
+
+    let refused = acp.prompt(&session, "second").await;
+
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("a turn is running"), "{message}");
 }
 
 #[tokio::test]

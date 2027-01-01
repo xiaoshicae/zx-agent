@@ -30,14 +30,14 @@ impl StatusStore for Database {
         Ok(())
     }
 
-    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String> {
+    async fn list(&self) -> Result<Vec<Result<(String, MessageRef), String>>, String> {
         let rows = self
             .query(
                 "SELECT platform, chat, thread, message FROM zx_im_statuses ORDER BY kept_order",
                 &[],
             )
             .await?;
-        Ok(rows.iter().map(kept).collect::<Result<_, Failure>>()?)
+        Ok(rows.iter().map(|row| Ok(kept(row)?)).collect())
     }
 }
 
@@ -79,7 +79,7 @@ mod tests {
         database.insert("slack", &direct).await.unwrap();
         // 不管插入多少次，只存一份。
         database.insert("slack", &direct).await.unwrap();
-        let listed = |status: &MessageRef| ("slack".to_string(), status.clone());
+        let listed = |status: &MessageRef| Ok(("slack".to_string(), status.clone()));
         assert_eq!(database.list().await.unwrap(), [listed(&in_thread), listed(&direct)]);
 
         database.remove("slack", &in_thread).await.unwrap();

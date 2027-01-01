@@ -50,6 +50,7 @@ use zx_app::otel::Telemetry;
 use zx_app::{Application, Approver, ConfiguredAgent, SessionPlace};
 use zx_core::Session;
 use zx_core::input::Input;
+use zx_core::session::SessionError;
 use zx_util::stdio::eprint_line;
 
 use self::commands::Command;
@@ -171,6 +172,7 @@ impl Host {
     }
 
     /// `session/prompt`：回合在分派循环之外运行，这样取消与权限回答能继续到达；回合结束时发送响应。
+    /// 它也不随连接一起丢弃：客户端断开后，被取消的回合仍要记下自己怎样结束（[`serve`]）。
     async fn prompt(
         &self,
         request: &PromptRequest,
@@ -183,11 +185,13 @@ impl Host {
         };
         // 停止过程已等到所有回合结束时为 None：此时这个回合随进程一起结束。
         let in_progress = self.turns.upgrade();
-        cx.spawn(async move {
-            let answered = responder.respond_with_result(turn.answer(work).await.map_err(protocol_error));
+        tokio::spawn(async move {
+            let answer = turn.answer(work).await.map_err(protocol_error);
+            // 只在客户端已断开时失败：没有人等这个响应了。
+            responder.respond_with_result(answer).ok();
             drop(in_progress);
-            answered
-        })
+        });
+        Ok(())
     }
 
     /// 提示词开始的回合与它的工作。既无文本也无图片的提示词被拒绝，与 `run` 拒绝空提示词一样；
@@ -284,8 +288,8 @@ pub(crate) async fn run(args: AcpArgs) -> Result<u8> {
 
 /// 经 stdio 为客户端服务，会话保存在 `place`，直到客户端关闭连接，或收到 SIGINT 或 SIGTERM。
 ///
-/// 收到信号时取消进行中的回合，并继续服务连接直到这些回合结束，让每个会话记录下回合如何结束；
-/// 不等待客户端是否还在读取回答。退出时丢弃连接与 agent，会话随之关闭，之后才导出剩余的追踪数据。
+/// 两种情况都取消进行中的回合并等它们结束，让每个会话记录下回合如何结束；收到信号时在此期间继续服务连接，
+/// 但不等待客户端是否还在读取回答。退出时丢弃连接与 agent，会话随之关闭，之后才导出剩余的追踪数据。
 async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
     // 由客户端回答：每个审批请求变成一个 `session/request_permission`。
     let approver = Approver::Person;
@@ -303,19 +307,23 @@ async fn serve(app: &Application, place: &SessionPlace) -> Result<()> {
     });
     let connection = client_connection(&host);
     tokio::pin!(connection);
-    tokio::select! {
-        served = &mut connection => served.context("the ACP connection failed")?,
-        () = stop.cancelled() => {
-            // 现在每个回合都取消自己的运行（`Turn::answer`）。没有了这个发送端，
-            // 最后一个回合结束时通道就关闭。
-            drop(turns);
-            tokio::select! {
-                served = &mut connection => served.context("the ACP connection failed")?,
-                _ = turns_ended.recv() => {}
-            }
-        }
-    }
-    Ok(())
+    let ended = tokio::select! {
+        served = &mut connection => Some(served),
+        () = stop.cancelled() => None,
+    };
+    // 现在每个回合都取消自己的运行（`Turn::answer`）。没有了这个发送端，最后一个回合结束时通道就关闭。
+    stop.cancel();
+    drop(turns);
+    let served = match ended {
+        Some(served) => served,
+        None => tokio::select! {
+            served = &mut connection => served,
+            _ = turns_ended.recv() => Ok(()),
+        },
+    };
+    // 连接可能先于回合结束；通道关闭之后这里立即返回。
+    turns_ended.recv().await;
+    served.context("the ACP connection failed")
 }
 
 /// 经 stdio 与客户端的连接，每个请求与通知都由 `host` 处理，直到客户端关闭连接。
@@ -417,10 +425,16 @@ fn opened<T: JsonRpcResponse>(
     }
 }
 
-/// 请求失败时回答的错误。协议定义的错误（如未知会话）保留其错误码；其他错误都是内部错误，
-/// 消息为完整的原因链。客户端会显示消息：SDK 自带的 `anyhow` 转换只会发送一条笼统的消息，`data`
-/// 里也只有最外层的原因。
+/// 请求失败时回答的错误。协议定义的错误（如未知会话）保留其错误码；会话有回合在运行时，
+/// 是客户端该等它结束的请求错误；其他错误都是内部错误，消息为完整的原因链。客户端会显示消息：
+/// SDK 自带的 `anyhow` 转换只会发送一条笼统的消息，`data` 里也只有最外层的原因。
 fn protocol_error(error: anyhow::Error) -> Error {
+    if let Some(SessionError::Busy) = error.downcast_ref() {
+        return Error::new(
+            ErrorCode::INVALID_PARAMS,
+            "a turn is running; wait for it to end, or cancel it",
+        );
+    }
     error
         .downcast::<Error>()
         .unwrap_or_else(|error| Error::new(ErrorCode::INTERNAL_ERROR, format!("{error:#}")))

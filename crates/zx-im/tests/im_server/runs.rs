@@ -161,7 +161,7 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
             ..Setup::default().config
         },
         setup_gate: Some(gate.clone()),
-        ..answering(vec![FauxStep::text("first"), FauxStep::Hang])
+        ..answering(vec![FauxStep::text("first"), FauxStep::Hang, FauxStep::text("second")])
     });
     let replies = h.replies.clone();
     let released = ServerEvent::Released {
@@ -182,12 +182,16 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
         .await;
     h.say_as(ASKER, "m4", "slow-thread", Addressee::Bot, "/cancel").await;
     h.posted(&thread("slow-thread"), &replies.nothing_to_cancel).await;
+    // 接着的提问得知自己在排队，虽然线程早已在等名额。
+    h.say_as(ASKER, "m5", "slow-thread", Addressee::Bot, "second").await;
+    h.posted(&thread("slow-thread"), &replies.queued).await;
 
-    // 名额空出后，设置会话并记下说过的话。
+    // 名额空出后，设置会话、记下说过的话，再回答提问。
     h.say_directly("d2", "/cancel").await;
     h.updated(&running, &replies.cancelled).await;
     gate.reached().await;
     gate.release.cancel();
+    h.answered(&thread("slow-thread"), "second").await;
     while h.event().await != released {}
     let id = h.sessions.of(&key("slow-thread")).await.unwrap().remove(0);
     let records = h.sessions.store.read(&id).await.unwrap().records;

@@ -99,7 +99,14 @@ impl Worker {
                 self.asked.push(asked);
                 return self.begin(open).await;
             }
-            Phase::Waiting { .. } => return self.asked.push(asked),
+            Phase::Waiting { .. } => {
+                self.asked.push(asked);
+                // 第一条提问：此前只为记下听到的内容而等名额，没有说过在排队。
+                if self.asked.len() == 1 {
+                    self.out.post(&self.out.replies().queued).await;
+                }
+                return;
+            }
             Phase::Running(running) if running.after == AfterRun::Continue && asked.peer.is_none() => {
                 running.open.session.queues().steer(asked.input);
             }

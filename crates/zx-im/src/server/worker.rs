@@ -139,6 +139,9 @@ struct Running {
     /// 在等审批结果的卡片。
     cards: Vec<Card>,
     open: Opened,
+    /// 取消这项工作，从它被派出起就有效：会话到工作的任务第一次运行时才开始它，
+    /// 在那之前 `Session::cancel` 找不到要取消的。服务器停机时也随之取消。
+    cancel: CancellationToken,
     after: AfterRun,
     /// 运行回答的是同伴的提问时，提问的同伴：回答要 @ 它。
     asker: Option<Asker>,
@@ -153,9 +156,9 @@ enum AfterRun {
     Continue,
     /// `/new` 取消了运行：运行期间的提问在新会话里运行。
     Renew,
-    /// `/cancel` 取消了运行，或在运行结束时到达：插进运行的消息被丢弃，
+    /// `/cancel` 取消了运行，或在运行结束时到达，并丢弃了在它之前提出、还没运行的 `dropped` 条输入；
     /// 取消之后的提问接下来在同一个会话里运行。
-    Cancel,
+    Cancel { dropped: usize },
 }
 
 impl Phase {
@@ -421,7 +424,8 @@ impl Worker {
     async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Option<Asker>) {
         let status = self.out.post_status().await;
         let (sender, updates) = mpsc::channel(UPDATE_CAPACITY);
-        let work = work.run_in(open.session.clone(), sender, self.out.shared.stop.clone());
+        let cancel = self.out.shared.stop.child_token();
+        let work = work.run_in(open.session.clone(), sender, cancel.clone());
         self.phase = Phase::Running(Running {
             task: tokio::spawn(work),
             updates,
@@ -429,6 +433,7 @@ impl Worker {
             status,
             cards: Vec::new(),
             open,
+            cancel,
             after: AfterRun::Continue,
             asker,
             started: Instant::now(),
@@ -436,8 +441,8 @@ impl Worker {
     }
 
     /// 发出 `running` 所做工作的回答，先把期间听到的内容写入，再运行运行结束时的提问。
-    /// 工作先交出名额，让下一次运行像其他运行一样排队。`/new` 之后这些输入在新会话里运行，`/cancel`
-    /// 之后被丢弃；服务器停机时它们留在 backlog 里。
+    /// 工作先交出名额，让下一次运行像其他运行一样排队。`/new` 之后这些输入在新会话里运行；
+    /// 服务器停机时它们留在 backlog 里。
     async fn ended(&mut self, ended: Result<Finished, String>, running: Running) {
         let Running {
             slot,
@@ -467,7 +472,8 @@ impl Worker {
         self.out
             .end(ending, status, asker.as_ref().map(|asker| &asker.user))
             .await;
-        let mut leftover = open.leftover();
+        // `/cancel` 到达时已取走它丢弃的。
+        let leftover = open.leftover();
         // 会话在对话不知情时被关闭（会话无法再写入记录时会自行关闭）：放掉它，重新打开后再回答。
         let open = if open.still_open() {
             Some(open)
@@ -478,13 +484,11 @@ impl Worker {
         let open = match after {
             AfterRun::Continue => open,
             AfterRun::Renew => self.out.start_over(open).await,
-            AfterRun::Cancel => {
+            AfterRun::Cancel { dropped } => {
                 // 取消到达之前运行已经自行结束，所以它的回答不说明取消做了什么。
                 if !cancelled {
-                    self.out.answer_cancel(leftover.len()).await;
+                    self.out.answer_cancel(dropped).await;
                 }
-                // 丢弃它们即归还它们占用的预算份额。
-                leftover.clear();
                 open
             }
         };

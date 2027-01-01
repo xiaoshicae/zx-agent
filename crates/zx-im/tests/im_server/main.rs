@@ -393,10 +393,10 @@ impl StatusStore for Statuses {
         }
     }
 
-    async fn list(&self) -> Result<Vec<(String, MessageRef)>, String> {
+    async fn list(&self) -> Result<Vec<Result<(String, MessageRef), String>>, String> {
         match self.broken {
             Some(Broken::List) => Err(STORE_ERROR.into()),
-            _ => Ok(self.kept()),
+            _ => Ok(self.kept().into_iter().map(Ok).collect()),
         }
     }
 }
@@ -939,6 +939,14 @@ impl Harness {
             .expect("the channel is alive")
     }
 
+    /// 等到目前为止的消息都进了各自对话的收件箱：路由按收到的顺序转交，所以它拒绝了名单外的这一条时，
+    /// 前面的都已转交。
+    async fn routed_so_far(&mut self) {
+        self.say_in("C2", "m1", None, "hello").await;
+        let unauthorized = self.replies.unauthorized.clone();
+        self.posted(&thread_in("C2", "m1"), unauthorized).await;
+    }
+
     /// 期望 `text` 发到了 `to`，返回它成为的消息。
     async fn posted(&mut self, to: &Destination, text: impl Into<String>) -> MessageRef {
         let text = text.into();
@@ -1051,6 +1059,14 @@ fn key(root: &str) -> SessionKey {
     }
 }
 
+/// 聊天 `chat` 中消息 `root` 下的线程。
+fn thread_in(chat: &str, root: &str) -> Destination {
+    Destination {
+        chat: ChatId(chat.into()),
+        thread: Some(ThreadId(root.into())),
+    }
+}
+
 /// 与提问者私聊的那个对话。
 fn direct_key() -> SessionKey {
     SessionKey {
@@ -1062,7 +1078,7 @@ fn direct_key() -> SessionKey {
 /// `backlog` 中待处理消息的 ID，按保存顺序。
 async fn pending(backlog: &MemoryBacklog) -> Vec<String> {
     let pending = backlog.pending().await.unwrap();
-    pending.into_iter().map(|(key, _)| key.message.0).collect()
+    pending.into_iter().map(|kept| kept.unwrap().0.message.0).collect()
 }
 
 /// `echo` 调用的卡片显示的内容。

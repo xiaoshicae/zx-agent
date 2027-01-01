@@ -2,14 +2,6 @@
 
 use super::*;
 
-/// 聊天 `chat` 中消息 `root` 下的线程。
-fn thread_in(chat: &str, root: &str) -> Destination {
-    Destination {
-        chat: ChatId(chat.into()),
-        thread: Some(ThreadId(root.into())),
-    }
-}
-
 #[tokio::test]
 async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
     let mut h = start(answering(vec![

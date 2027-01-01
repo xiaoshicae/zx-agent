@@ -272,7 +272,7 @@ mod tests {
             Ok(())
         }
 
-        async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
+        async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
             Ok(Vec::new())
         }
     }
@@ -294,7 +294,7 @@ mod tests {
             self.0.complete(key).await
         }
 
-        async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
+        async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
             self.0.pending().await
         }
     }

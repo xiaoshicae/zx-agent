@@ -225,6 +225,12 @@ impl Shared {
         }
     }
 
+    /// `records` 中读得出的，按原来的顺序；每条读不出的报告给运维人员，不影响其余的。
+    pub(super) fn readable<T>(&self, records: impl IntoIterator<Item = Result<T, String>>) -> Vec<T> {
+        let report = |record: Result<T, String>| record.map_err(|error| self.failed(None, error)).ok();
+        records.into_iter().filter_map(report).collect()
+    }
+
     pub(super) fn statuses(&self) -> Option<&dyn StatusStore> {
         self.config.statuses.as_deref()
     }

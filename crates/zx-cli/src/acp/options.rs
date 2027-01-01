@@ -46,10 +46,10 @@ pub(super) fn set(
     };
     match option {
         MODEL => {
-            if !models.contains_key(value) && session.model().map_err(refusal)? != value {
+            if !models.contains_key(value) && session.model()? != value {
                 return Err(invalid(format!("unknown model {value:?}: config.toml lists no such model")).into());
             }
-            session.set_model(Arc::clone(provider), value).map_err(refusal)?;
+            session.set_model(Arc::clone(provider), value)?;
         }
         REASONING => {
             let level = if value == SERVER_DEFAULT {
@@ -57,11 +57,11 @@ pub(super) fn set(
             } else {
                 Some(value.parse::<Reasoning>().map_err(invalid)?)
             };
-            session.set_reasoning(level).map_err(refusal)?;
+            session.set_reasoning(level)?;
         }
         other => return Err(invalid(format!("unknown option {other:?}")).into()),
     }
-    of(session, models).map_err(refusal)
+    Ok(of(session, models)?)
 }
 
 /// 模型选项：config.toml 列出的模型中的 `current`。
@@ -97,14 +97,6 @@ fn reasoning_option(current: Option<Reasoning>) -> SessionConfigOption {
 /// 参数无法被 agent 使用的请求。
 fn invalid(message: String) -> Error {
     Error::new(ErrorCode::INVALID_PARAMS, message)
-}
-
-/// 会话此刻无法修改时的错误：它有回合在运行，或已关闭。
-fn refusal(error: SessionError) -> anyhow::Error {
-    match error {
-        SessionError::Busy => invalid("a turn is running; change the option once it has ended".to_string()).into(),
-        other => other.into(),
-    }
 }
 
 #[cfg(test)]

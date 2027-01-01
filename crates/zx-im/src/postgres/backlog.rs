@@ -46,7 +46,7 @@ impl Backlog for Database {
         Ok(())
     }
 
-    async fn pending(&self) -> Result<Vec<(MessageKey, String)>, String> {
+    async fn pending(&self) -> Result<Vec<Result<(MessageKey, String), String>>, String> {
         let rows = self
             .query(
                 "SELECT platform, chat, message, record FROM zx_im_backlog \
@@ -54,7 +54,7 @@ impl Backlog for Database {
                 &[],
             )
             .await?;
-        Ok(rows.iter().map(pending).collect::<Result<_, Failure>>()?)
+        Ok(rows.iter().map(|row| Ok(pending(row)?)).collect())
     }
 }
 
@@ -84,10 +84,10 @@ mod tests {
         assert_eq!(database.keep(&key("m1"), "one").await, Ok(Kept::Again));
         assert_eq!(
             database.pending().await.unwrap(),
-            [(key("m1"), "one".to_string()), (key("m2"), "two".to_string())]
+            [Ok((key("m1"), "one".to_string())), Ok((key("m2"), "two".to_string()))]
         );
         database.complete(&key("m1")).await.unwrap();
-        assert_eq!(database.pending().await.unwrap(), [(key("m2"), "two".to_string())]);
+        assert_eq!(database.pending().await.unwrap(), [Ok((key("m2"), "two".to_string()))]);
         assert_eq!(database.keep(&key("m1"), "one").await, Ok(Kept::Again));
         // 完成从未存入的消息也会成功，并且从此认得这条消息。
         database.complete(&key("m3")).await.unwrap();

@@ -267,13 +267,7 @@ async fn a_message_that_arrives_while_new_cancels_a_run_is_answered_in_the_new_s
     // 被取消的运行关闭它的卡片，平台压着这个更新不回：对话因此正忙，还没看到运行结束。
     h.closed(&card, None, ApprovalResult::Cancelled).await;
     h.say_directly("d3", "again").await;
-    // 路由按收到的顺序转交消息：一旦它拒绝了这一条，前一条就在对话的收件箱里等着。
-    h.say_in("C2", "m1", None, "hello").await;
-    let elsewhere = Destination {
-        chat: ChatId("C2".into()),
-        thread: Some(ThreadId("m1".into())),
-    };
-    h.posted(&elsewhere, &replies.unauthorized).await;
+    h.routed_so_far().await;
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
     h.updated(&status, &replies.cancelled).await;
@@ -326,13 +320,7 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
     // 被取消的运行关闭它的卡片，平台压着这个更新不回：对话因此正忙，还没看到运行结束。
     h.closed(&card, None, ApprovalResult::Cancelled).await;
     h.say_directly("d3", "again").await;
-    // 路由按收到的顺序转交消息：一旦它拒绝了这一条，前一条就在对话的收件箱里等着。
-    h.say_in("C2", "m1", None, "hello").await;
-    let elsewhere = Destination {
-        chat: ChatId("C2".into()),
-        thread: Some(ThreadId("m1".into())),
-    };
-    h.posted(&elsewhere, &replies.unauthorized).await;
+    h.routed_so_far().await;
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
     h.updated(&status, &replies.cancelled).await;
@@ -340,6 +328,85 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
     h.updated(&status, "fresh").await;
     let second = &h.requests()[1];
     assert_eq!(second.last().map(String::as_str), Some("user:again"), "{second:?}");
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cancel_that_arrives_while_the_run_is_being_started_stops_it() {
+    let gate = Gate::new();
+    let mut h = start(Setup {
+        platform_gate: Some(gate.clone()),
+        ..answering(vec![FauxStep::Hang])
+    });
+    h.say_directly("d1", "do it").await;
+    // worker 正在发状态消息，运行接着就开始。命令到收件箱只差几次调度，没有别的要等。
+    gate.reached().await;
+    h.say_directly("d2", "/cancel").await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    gate.release.cancel();
+
+    let status = h.posted(&direct(), h.replies.working.clone()).await;
+    // 命令被吞掉时，运行一直挂着，这里等不到。
+    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.stop().await.unwrap();
+}
+
+/// 一次正在等审批的运行，刚被 `d3` 的 `/cancel` 取消，平台压着它卡片的更新直到放行：对话因此正忙，
+/// 还没看到运行结束。`d2` 在取消之前插进了运行。返回服务器与运行的状态消息。
+async fn cancelled_but_not_ended(release: &CancellationToken) -> (Harness, MessageRef) {
+    let mut h = start(Setup {
+        updates: Updates::Held(release.clone()),
+        ..answering(vec![echo_call(), FauxStep::text("fresh")])
+    });
+    h.say_directly("d1", "run echo").await;
+    let status = h.posted(&direct(), h.replies.working.clone()).await;
+    let (_, card) = h.card(&direct()).await;
+    h.say_directly("d2", "also this").await;
+    h.acknowledged(&direct(), "d2").await;
+    h.say_directly("d3", "/cancel").await;
+    h.closed(&card, None, ApprovalResult::Cancelled).await;
+    (h, status)
+}
+
+#[tokio::test]
+async fn new_after_cancel_does_not_bring_back_what_the_cancel_dropped() {
+    let release = CancellationToken::new();
+    let (mut h, status) = cancelled_but_not_ended(&release).await;
+    h.say_directly("d4", "/new").await;
+    h.routed_so_far().await;
+    release.cancel();
+    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.posted(&direct(), h.replies.new_session.clone()).await;
+
+    h.say_directly("d5", "again").await;
+
+    h.answered(&direct(), "fresh").await;
+    assert_eq!(h.requests()[1], ["user:again"]);
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_cancel_drops_what_was_asked_after_the_first() {
+    let release = CancellationToken::new();
+    let (mut h, status) = cancelled_but_not_ended(&release).await;
+    h.say_directly("d4", "do this instead").await;
+    h.say_directly("d5", "/cancel").await;
+    h.routed_so_far().await;
+    release.cancel();
+    h.acknowledged(&direct(), "d4").await;
+    h.updated(&status, h.replies.cancelled.clone()).await;
+
+    h.say_directly("d6", "again").await;
+
+    h.answered(&direct(), "fresh").await;
+    let second = h.requests()[1].join("\n");
+    assert!(second.ends_with("user:again"), "{second}");
+    assert!(
+        !second.contains("do this instead") && !second.contains("also this"),
+        "{second}"
+    );
     h.stop().await.unwrap();
 }
 
@@ -380,13 +447,7 @@ async fn a_question_after_new_waits_for_the_next_start_when_the_server_stops() {
     h.say_directly("d2", "/new").await;
     h.closed(&card, None, ApprovalResult::Cancelled).await;
     h.say_directly("d3", "which branch?").await;
-    // 路由拒绝了这一条，说明前一条已在对话的收件箱里。
-    h.say_in("C2", "m1", None, "hello").await;
-    let elsewhere = Destination {
-        chat: ChatId("C2".into()),
-        thread: Some(ThreadId("m1".into())),
-    };
-    h.posted(&elsewhere, h.replies.unauthorized.clone()).await;
+    h.routed_so_far().await;
     gate.arm();
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
