@@ -68,8 +68,8 @@ enum Repair {
 }
 
 impl JsonlFile {
-    /// 创建一个只含 `header` 的新文件。文件已存在时失败。与 pi 不同，头部立即写入，
-    /// 所以即使运行在第一个回答之前就崩溃，也会留下记录。
+    /// 创建一个只含 `header` 的新文件。文件已存在时失败；头部写不进时也失败，不留下文件。
+    /// 与 pi 不同，头部立即写入，所以即使运行在第一个回答之前就崩溃，也会留下记录。
     pub(super) fn create(path: &Path, header: &TranscriptHeader) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             zx_util::fs::create_private_dir(parent)
@@ -80,14 +80,26 @@ impl JsonlFile {
         // 会话中的工具输出可能含有密钥，所以只有所有者能读这个文件。
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options
+        let file = options
             .open(path)
             .with_context(|| format!("cannot create session file {}", path.display()))?;
-        lock(&file, path)?;
-        let line = serde_json::to_string(&HeaderLine::Session(header.clone()))?;
-        writeln!(file, "{line}")
-            .and_then(|()| file.flush())
-            .with_context(|| format!("cannot write the header of {}", path.display()))?;
+        Self::begin(file, path, header)
+    }
+
+    /// 在 `path` 处刚创建的 `file` 中开始会话：锁定它，写入 `header`。失败时删掉它：里面还没有会话，
+    /// 留下的话，同一个路径以后就既建不了也打不开。
+    fn begin(file: File, path: &Path, header: &TranscriptHeader) -> Result<Self> {
+        let line = format!("{}\n", serde_json::to_string(&HeaderLine::Session(header.clone()))?);
+        lock(&file, path)
+            .and_then(|()| {
+                (&file)
+                    .write_all(line.as_bytes())
+                    .with_context(|| format!("cannot write the header of {}", path.display()))
+            })
+            .inspect_err(|_| {
+                // 删不掉时，要报告的仍是原来的错误。
+                std::fs::remove_file(path).ok();
+            })?;
         Ok(Self {
             path: path.to_path_buf(),
             file,
