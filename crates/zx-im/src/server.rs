@@ -15,12 +15,14 @@
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
 //! - `peers`：可以互相 @ 的其他 agent，以及会话记录里与它们的往来
 //! - `questions`：会话记录里向人的提问
+//! - `notes`：人让 agent 记住的、对整个聊天有效的约定
 //! - `chat_store`：人在聊天里设下、删除之前一直有效的东西的存取，常驻任务与笔记共用
 //! - `worktrees`：每个对话自己的 git worktree：建、重建与过期后的删除
 
 mod access;
 mod admission;
 mod chat_store;
+mod notes;
 mod ongoing;
 mod peers;
 mod questions;
@@ -50,6 +52,7 @@ use zx_core::events::{ApprovalResult, RunOutcome};
 use zx_core::{Agent, compaction};
 
 pub use self::access::Access;
+pub use self::notes::Notes;
 pub use self::peers::Peer;
 pub(crate) use self::peers::{check as check_peers, mention};
 pub(crate) use self::questions::question_details;
@@ -242,6 +245,9 @@ pub struct ServerConfig {
     /// 人在对话里设下的常驻任务，用同一个 [`backlog`](Self::backlog) 构造。默认为 `None`：不做常驻任务，
     /// backlog 里有早先设下的时报告出来，原样留着。
     pub routines: Option<Arc<Routines>>,
+    /// 人让 agent 记住的、对整个聊天有效的约定，用同一个 [`backlog`](Self::backlog) 构造。默认为 `None`：没有笔记，
+    /// backlog 里有早先记下的时报告出来，原样留着。
+    pub notes: Option<Arc<Notes>>,
 }
 
 impl Default for ServerConfig {
@@ -264,6 +270,7 @@ impl Default for ServerConfig {
             replies: Replies::default(),
             backlog: Arc::new(MemoryBacklog::default()),
             routines: None,
+            notes: None,
         }
     }
 }

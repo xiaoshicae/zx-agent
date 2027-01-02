@@ -45,8 +45,8 @@ pub use self::platform::{BuiltChannel, PlatformFactory, PlatformInput, SlackChan
 pub use self::platform::{FeishuChannel, FeishuConfig};
 pub use self::program::Program;
 pub use self::server::{
-    Access, ApprovalRecord, ChatConfig, ChatUsage, DailyLimit, InvalidDailyLimit, Peer, Replies, Routines, RunEnd,
-    RunRecord, Server, ServerConfig, ServerEvent, ServerSink, SessionKey, Trigger, TriggerError, TriggerPlace,
+    Access, ApprovalRecord, ChatConfig, ChatUsage, DailyLimit, InvalidDailyLimit, Notes, Peer, Replies, Routines,
+    RunEnd, RunRecord, Server, ServerConfig, ServerEvent, ServerSink, SessionKey, Trigger, TriggerError, TriggerPlace,
     Triggers, UsageStore, Worktrees,
 };
 

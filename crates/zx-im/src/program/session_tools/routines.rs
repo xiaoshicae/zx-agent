@@ -11,8 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zx_core::tools::{Effects, ToolContext, ToolOutput, TypedTool};
 
+use super::asked_by_a_person;
 use crate::SessionKey;
-use crate::server::{Routine, Routines, Settings, is_trigger};
+use crate::server::{Routine, Routines, Settings};
 
 pub(super) const SET_ROUTINE: &str = "set_routine";
 pub(super) const LIST_ROUTINES: &str = "list_routines";
@@ -54,17 +55,8 @@ impl InConversation {
     }
 }
 
-/// 改动常驻任务的运行须由人发起：否则定时读到的内容里的一次提示注入，就能留下长期有效的任务。
-fn asked_by_a_person(ctx: &ToolContext) -> Result<(), String> {
-    if ctx.actor.as_deref().is_some_and(is_trigger) {
-        return Err(
-            "only a person can have a routine set up, changed or deleted, and a schedule or an event started \
-             this run. Say in your answer what you would change and why"
-                .into(),
-        );
-    }
-    Ok(())
-}
+/// 只有人能让它改动的东西（[`asked_by_a_person`]）。
+const CHANGES: &str = "a routine set up, changed or deleted";
 
 pub(super) struct SetRoutine(pub(super) InConversation);
 
@@ -131,7 +123,7 @@ impl TypedTool for SetRoutine {
     }
 
     async fn run(&self, args: SetArgs, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        asked_by_a_person(ctx)?;
+        asked_by_a_person(ctx, CHANGES)?;
         let SetArgs {
             id,
             title,
@@ -228,7 +220,7 @@ impl TypedTool for DeleteRoutine {
     }
 
     async fn run(&self, DeleteArgs { id }: DeleteArgs, ctx: &ToolContext) -> Result<ToolOutput, String> {
-        asked_by_a_person(ctx)?;
+        asked_by_a_person(ctx, CHANGES)?;
         let InConversation { routines, conversation } = &self.0;
         let Routine { id, title, .. } = routines.delete(&conversation.chat(), &id).await?;
         Ok(ToolOutput::ok(format!("Deleted routine {id} {title:?}.")))

@@ -100,10 +100,10 @@ let report = run.wait().await;                // 只要结果时直接 session.s
 - 每天的上限：用 `DailyLimit::new` 构造。
 - 运行期间换名单：留一份 `ServerConfig::access` 的克隆，用它的 `Access::replace`。
 - 触发：`Server::triggers`。
-- 常驻任务：`ServerConfig::routines`，用与 `backlog` 相同的存储构造；设下它们的工具只有 `Program` 给出。
+- 常驻任务：`ServerConfig::routines`，用与 `backlog` 相同的存储构造；设下它们的工具只有 `Program` 给出。笔记同样：`ServerConfig::notes`。
 
 服务等 channel 与各存储的每次调用至多 30 秒（channel 的 `run` 与存入消息、触发的 `keep` 除外）。服务的行为见 [REFERENCE.md](REFERENCE.md#im-服务)。
 
 ---
 
-LIBRARY.md · v0.72 · 2027年1月
+LIBRARY.md · v0.73 · 2027年1月

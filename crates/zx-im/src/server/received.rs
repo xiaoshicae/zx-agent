@@ -8,6 +8,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::Shared;
+use super::notes::Note;
 use super::ongoing::Ongoing;
 use super::routines::Routine;
 use super::trigger::Trigger;
@@ -99,8 +100,8 @@ impl Left {
     }
 }
 
-/// 早先的进程留在 backlog 中的待处理内容，按保存的顺序；常驻任务不在其中，就地登记
-/// （[`ServerConfig::routines`](crate::ServerConfig::routines)）。
+/// 早先的进程留在 backlog 中的待处理内容，按保存的顺序；常驻任务与笔记不在其中，就地登记
+/// （[`ServerConfig::routines`](crate::ServerConfig::routines)、[`ServerConfig::notes`](crate::ServerConfig::notes)）。
 /// 读不出或认不出的记录会报告并留作待处理；整个 backlog 读不出时为空，并报告。
 pub(super) async fn left_pending(shared: &Shared) -> Vec<Left> {
     // 失败已报告；待处理的内容留到下次启动。
@@ -111,7 +112,9 @@ pub(super) async fn left_pending(shared: &Shared) -> Vec<Left> {
     let mut left = Vec::new();
     for (key, record) in shared.readable(pending) {
         if let Ok(routine) = serde_json::from_str(&record) {
-            load(routine, shared).await;
+            load_routine(routine, shared).await;
+        } else if let Ok(note) = serde_json::from_str(&record) {
+            load_note(note, shared).await;
         } else {
             left.extend(shared.readable([Left::read(key, &record)]));
         }
@@ -120,7 +123,7 @@ pub(super) async fn left_pending(shared: &Shared) -> Vec<Left> {
 }
 
 /// 登记常驻任务 `routine`。服务端不做常驻任务时报告出来，它原样留着。
-async fn load(routine: Routine, shared: &Shared) {
+async fn load_routine(routine: Routine, shared: &Shared) {
     if let Some(routines) = &shared.config.routines {
         return routines.load(routine).await;
     }
@@ -129,6 +132,17 @@ async fn load(routine: Routine, shared: &Shared) {
         routine.id
     );
     shared.failed(Some(&routine.conversation), error);
+}
+
+/// 登记笔记 `note`。服务端没有笔记时报告出来，它原样留着。
+async fn load_note(note: Note, shared: &Shared) {
+    match &shared.config.notes {
+        Some(notes) => notes.load(note).await,
+        None => shared.failed(
+            None,
+            format!("note {} stays in the backlog: this server keeps no notes", note.id),
+        ),
+    }
 }
 
 #[cfg(test)]

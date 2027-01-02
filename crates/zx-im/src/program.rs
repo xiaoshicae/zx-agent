@@ -47,7 +47,9 @@ use self::reload::Reload;
 use self::session_tools::ConversationTools;
 use self::stores::{Stores, Turn};
 use crate::platform::{PlatformFactory, PlatformInput};
-use crate::{Access, ChatConfig, DailyLimit, ImChannel, ImError, Routines, Server, ServerConfig, Triggers, platform};
+use crate::{
+    Access, ChatConfig, DailyLimit, ImChannel, ImError, Notes, Routines, Server, ServerConfig, Triggers, platform,
+};
 
 /// 退出码，让监管进程不必解析输出就能做出反应：服务按要求结束、服务中某个平台失败，或配置、
 /// 凭据被拒绝。
@@ -179,13 +181,14 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 turn,
             } = stores::open(&sessions).await?;
             let routines = Arc::new(Routines::new(Arc::clone(&backlog)));
+            let notes = Arc::new(Notes::new(Arc::clone(&backlog)));
             // 整个进程只做一次：每个对话的会话共用这些连接。
             let app = assemble(
                 connect(config, overrides).await?,
                 customizations,
                 credentials,
                 telemetry.map(Telemetry::hook),
-                ConversationTools::new(&channels, peers.clone(), Arc::clone(&routines)),
+                ConversationTools::new(&channels, peers.clone(), Arc::clone(&routines), Arc::clone(&notes)),
             );
             priced_for_daily_cost(&app, daily, &chats)?;
             let (app, worktrees) = worktrees::set_up(file.worktrees.as_ref(), app, &place).await?;
@@ -197,6 +200,7 @@ async fn run(args: Args, program: Program) -> Result<u8> {
                 worktrees,
                 backlog,
                 routines: Some(routines),
+                notes: Some(notes),
                 usage_store,
                 chats: built_chats,
                 peers,
