@@ -132,7 +132,7 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 1. 在名单里的群或频道 @ 机器人：先出现状态消息（`replies.working`），随后换成回答。默认文案是英文，中文译文见 `deploy/kubernetes/im/im.example.toml`。
 2. 私聊机器人（私聊要在名单里）。
-3. 让它运行一条要审批的命令：出现审批卡片，审批人点允许的按钮（`cardLabels.allowOnce`，默认 “Allow once”）后执行。
+3. 让它运行一条要审批的命令：出现审批卡片，审批人点允许的按钮（`cardLabels.allowOnce`，默认 “Allow”）后执行。
 4. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
 
 ## 两个 agent 协作
@@ -236,4 +236,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.10 · 2027年1月
+IM_SETUP.md · v0.11 · 2027年1月

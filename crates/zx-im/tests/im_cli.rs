@@ -905,7 +905,7 @@ async fn configured_replies_and_card_labels_replace_the_english_defaults() {
     let card = posts[1].body.to_string();
     assert!(card.contains("需要审批"), "{card}");
     // 文件里没写的标签保持默认值。
-    assert!(card.contains("Allow once"), "{card}");
+    assert!(card.contains(r#""text":"Allow""#), "{card}");
 
     let approval = posts[1].body["blocks"][1]["elements"][0]["value"]
         .as_str()
