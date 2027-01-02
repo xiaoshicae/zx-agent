@@ -6,7 +6,7 @@ use zx_ai::Usage;
 use zx_core::events::ApprovalResult;
 
 use crate::server::{Replies, SessionKey, Shared, timed};
-use crate::{ApprovalCard, ApprovalId, Destination, ImChannel, MessageRef, UserId};
+use crate::{ApprovalCard, ApprovalId, Destination, ImChannel, MessageRef, Received, UserId};
 
 /// 对话往哪里发消息和报告。与 worker 分开，这样发送只借用这些字段，worker 自己的状态仍归 worker。它的会话
 /// （`session`）与从平台读取的内容（`reading`）也由此得到。
@@ -32,6 +32,16 @@ impl Outlet {
     pub(super) async fn post_all<'t>(&self, text: &'t str) -> &'t str {
         let (first, rest) = self.channel.split(text);
         match self.post(first).await {
+            Some(posted) => self.post_rest(&posted, rest).await,
+            None => text,
+        }
+    }
+
+    /// 与 [`post_all`](Self::post_all) 一样，但第一条也出现在聊天本身（[`ImChannel::announce`]）。
+    pub(super) async fn announce_all<'t>(&self, text: &'t str) -> &'t str {
+        let (first, rest) = self.channel.split(text);
+        let announce = self.channel.announce(&self.key.at, first);
+        match self.shared.bounded(Some(&self.key), "post", announce).await {
             Some(posted) => self.post_rest(&posted, rest).await,
             None => text,
         }
@@ -117,6 +127,14 @@ impl Outlet {
 
     pub(super) fn failed(&self, error: String) {
         self.shared.failed(Some(&self.key), error);
+    }
+
+    /// 让 `pick` 所在的提问卡片说明谁选了什么。失败会报告给运维人员。
+    pub(super) async fn settle(&self, pick: &Received) {
+        let act = format!("update message {}", pick.id);
+        self.shared
+            .bounded(Some(&self.key), &act, self.channel.settle(pick))
+            .await;
     }
 
     /// 向发送人表示消息收到了，会有回答。失败会报告给运维人员。

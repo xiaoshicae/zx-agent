@@ -6,6 +6,7 @@ use zx_core::Session;
 use zx_util::random::random_u64;
 
 use super::peers::mentioned_since;
+use super::questions::ends_with_a_question;
 use super::talk::Asker;
 use super::{SessionKey, Shared};
 use crate::{EventKey, MessageRef, WorkId};
@@ -42,8 +43,12 @@ pub(super) struct Ongoing {
 pub(super) enum Ending {
     /// 模型的回答，运行没能把它完成时附上说明。
     Answer(String),
-    /// 工作没有给出回答时的结束方式：超时、失败、没有文本，或摘要的结果。
+    /// 工作没有给出回答时的结束方式：没有文本，或摘要的结果。
     Notice(String),
+    /// 工作失败或超时，这是原因；人可以让它再试一次。
+    Failed(String),
+    /// 以一个提问结束，人已经看到它。
+    Asked,
     /// 被人取消：状态卡片说明这一点，不另发消息，因为取消它的人正看着。
     Cancelled,
 }
@@ -83,6 +88,11 @@ impl Ongoing {
     /// 会话是否已经有它的内容，即运行的提示词写了进去。摘要没有提示词，从会话现在的样子重新做。
     pub(super) fn has_begun(&self, session: &Session) -> bool {
         self.kind == Kind::Compaction || entries(session) > self.since
+    }
+
+    /// 它在 `session` 中的运行是不是以一个提问结束。摘要排在提问之后，不算。
+    pub(super) fn has_asked(&self, session: &Session) -> bool {
+        self.kind == Kind::Run && ends_with_a_question(session)
     }
 
     /// agent 在 `session` 中做这项工作时已经用工具 @ 过提问的同伴：那就是给它的回答，最后的回答是给人的。

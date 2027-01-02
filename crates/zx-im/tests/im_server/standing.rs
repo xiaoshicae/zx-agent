@@ -46,7 +46,7 @@ async fn what_is_new_is_posted_in_the_conversation_without_a_status() {
 
     h.triggers.start(check("m1", "9am")).await.unwrap();
 
-    h.posted(&thread("m1"), "pod api-1 restarted").await;
+    h.announced(&thread("m1"), "pod api-1 restarted").await;
     let read = h.requests().pop().unwrap();
     assert_eq!(read[1], "assistant:I will", "it goes on in the session: {read:?}");
     assert!(read[2].starts_with("user:routine: check the cluster\n"), "{read:?}");
@@ -82,9 +82,9 @@ async fn a_failure_is_told_once_until_it_works_again() {
         h.ran().await;
     }
     let failed = format!("{}HTTP 500", h.replies.failed);
-    h.posted(&thread("m1"), failed.clone()).await;
-    h.posted(&thread("m1"), "pod api-1 restarted").await;
-    h.posted(&thread("m1"), failed).await;
+    h.announced(&thread("m1"), failed.clone()).await;
+    h.announced(&thread("m1"), "pod api-1 restarted").await;
+    h.announced(&thread("m1"), failed).await;
     h.ends_silently().await;
 }
 
@@ -106,7 +106,7 @@ async fn a_time_that_comes_while_the_one_before_waits_is_one_with_it() {
     h.say_directly("d2", "/cancel").await;
     h.halted(&held, h.replies.cancelled.clone()).await;
     // 没有说过在排队，三次只做了一次。
-    h.posted(&thread("m1"), "all is well").await;
+    h.announced(&thread("m1"), "all is well").await;
     assert_eq!(h.requests().len(), 2);
     h.ends_silently().await;
 }
@@ -143,7 +143,8 @@ async fn a_person_who_cancels_it_is_told_so() {
     let down = FauxStep::fail(ProviderErrorKind::Other, "HTTP 500");
     let mut h = talked_to(vec![down, FauxStep::Hang]).await;
     h.triggers.start(check("m1", "9am")).await.unwrap();
-    h.posted(&thread("m1"), format!("{}HTTP 500", h.replies.failed)).await;
+    h.announced(&thread("m1"), format!("{}HTTP 500", h.replies.failed))
+        .await;
     // 接着又没做成，但这次有人在场。
     h.triggers.start(check("m1", "10am")).await.unwrap();
     h.requested(3).await;
@@ -168,7 +169,7 @@ async fn a_restart_in_between_is_not_talked_about() {
 
     let mut h = start(left);
 
-    h.posted(&thread("m1"), "pod api-1 restarted").await;
+    h.announced(&thread("m1"), "pod api-1 restarted").await;
     h.resumed(key("m1"), 1).await;
     h.ends_silently().await;
 }

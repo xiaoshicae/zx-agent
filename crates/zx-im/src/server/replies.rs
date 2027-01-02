@@ -56,6 +56,8 @@ pub struct Replies {
     pub timed_out: String,
     /// 后接失败运行的错误。
     pub failed: String,
+    /// 失败或超时的运行下面的按钮；点了就把这句话当作人说的，在原来的会话里接着做。
+    pub retry: String,
     /// 后接打不开的会话的错误。
     pub cannot_open: String,
     /// 停机打断了工作，下次启动接着做。[`ServerConfig::backlog`](super::ServerConfig::backlog)
@@ -95,6 +97,7 @@ impl Default for Replies {
             cost_budget: "(the cost budget was reached; the task is not finished)".into(),
             timed_out: "The run timed out; the task is not finished.".into(),
             failed: "The run failed: ".into(),
+            retry: "Retry".into(),
             cannot_open: "Cannot open the session: ".into(),
             stopped: "The service is restarting: this task goes on once it is back.".into(),
             interrupted: "The service restarted: this task did not finish; please send it again.".into(),

@@ -11,6 +11,7 @@
 //! - `routines`：常驻任务到点时在它的对话里做，停机时错过的只补一次
 //! - `standing`：反复做的事：没有新内容时不说话，接连失败只说一次，上一次没轮到时并入它
 //! - `progress`：状态卡片：每走一步更新一次，结束时收起，上面的停止按钮
+//! - `questions`：向人提问，选中的一项作为消息到来；失败的运行可以重试
 //! - `chats`：聊天自己的设置：agent、审批人
 //! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
 //! - `access`：服务的聊天与审批人，在服务器运行中替换
@@ -33,6 +34,7 @@ mod lifecycle;
 mod long_answers;
 mod peers;
 mod progress;
+mod questions;
 mod resume;
 mod routines;
 mod runs;
@@ -69,7 +71,7 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ErrorReport, EventKey, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog,
-    MessageId, MessageRef, On, Peer, Received, Replies, Routines, RunEnd, RunRecord, Said, SenderKind, Server,
+    MessageId, MessageRef, On, Peer, Picked, Received, Replies, Routines, RunEnd, RunRecord, Said, SenderKind, Server,
     ServerConfig, ServerEvent, ServerSink, SessionKey, ThreadId, Trigger, TriggerError, TriggerPlace, Triggers,
     UsageStore, UserId, WorkCard, WorkId, WorkState, WorkStep,
 };
@@ -103,6 +105,16 @@ enum Sent {
     Work { posted: MessageRef, card: WorkCard },
     /// 删除了消息 `posted`。
     Deleted(MessageRef),
+    /// 与 [`Post`](Self::Post) 一样发出，也出现在聊天本身。
+    Announced { to: Destination, text: String },
+    /// 发出的问题与它的选项。
+    Asked {
+        to: Destination,
+        question: String,
+        options: Vec<String>,
+    },
+    /// 提问卡片说明选了这一项。
+    Settled(String),
     /// 卡片 `posted` 换成了审批的结局。
     Closed {
         posted: MessageRef,
@@ -294,6 +306,31 @@ impl ImChannel for FakeChannel {
         }
         self.take_in("post", text).await?;
         Ok(posted)
+    }
+
+    async fn announce(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
+        let announced = Sent::Announced {
+            to: to.clone(),
+            text: text.into(),
+        };
+        self.sent.send(announced).unwrap();
+        self.take_in("post", text).await?;
+        Ok(self.next_message(to))
+    }
+
+    async fn ask(&self, to: &Destination, question: &str, options: &[String]) -> Result<(), ImError> {
+        let asked = Sent::Asked {
+            to: to.clone(),
+            question: question.into(),
+            options: options.to_vec(),
+        };
+        self.sent.send(asked).unwrap();
+        self.take_in("question", question).await
+    }
+
+    async fn settle(&self, pick: &Received) -> Result<(), ImError> {
+        self.sent.send(Sent::Settled(pick.text.clone())).unwrap();
+        self.updates.answer().await
     }
 
     async fn update(&self, _posted: &MessageRef, _text: &str) -> Result<(), ImError> {
@@ -913,6 +950,7 @@ fn group_message(
         sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
+        picked: None,
     })
 }
 
@@ -943,6 +981,7 @@ impl Harness {
             sender_kind: SenderKind::Person,
             text: text.into(),
             images: Vec::new(),
+            picked: None,
         });
         self.inject.send(message).await.unwrap();
     }
@@ -1058,6 +1097,26 @@ impl Harness {
     async fn noticed(&mut self, status: &MessageRef, text: impl Into<String>) {
         self.posted(&status.at, text).await;
         self.closed_status(status, WorkState::Stopped).await;
+    }
+
+    /// 期望状态为 `status` 的工作因 `why` 失败，并给人一个“重试”。
+    async fn failed(&mut self, status: &MessageRef, why: &str) {
+        let asked = Sent::Asked {
+            to: status.at.clone(),
+            question: format!("{}{why}", self.replies.failed),
+            options: vec![self.replies.retry.clone()],
+        };
+        assert_eq!(self.next().await, asked);
+        self.closed_status(status, WorkState::Stopped).await;
+    }
+
+    /// 期望 `text` 发到 `to`，也出现在聊天本身。
+    async fn announced(&mut self, to: &Destination, text: impl Into<String>) {
+        let announced = Sent::Announced {
+            to: to.clone(),
+            text: text.into(),
+        };
+        assert_eq!(self.next().await, announced);
     }
 
     /// 状态卡片发到 `to`，随后是 `answer`。

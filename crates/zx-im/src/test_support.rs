@@ -63,10 +63,12 @@ impl Backlog for Full {
     }
 }
 
-/// `platform` 的通道，保存发来的文件与 @，或以 `refusal` 拒绝它们；文本与卡片一概不发。
+/// `platform` 的通道，保存发来的文件、提问与 @，或以 `refusal` 拒绝它们；文本与卡片一概不发。
 pub(crate) struct Posting {
     pub(crate) platform: String,
     pub(crate) files: Mutex<Vec<(Destination, Attachment)>>,
+    /// 在哪里问了什么，有哪些选项。
+    pub(crate) questions: Mutex<Vec<(Destination, String, Vec<String>)>>,
     /// 发到哪里、@ 了谁、写了什么。
     pub(crate) mentions: Mutex<Vec<(Destination, UserId, String)>>,
     pub(crate) refusal: Option<String>,
@@ -78,6 +80,7 @@ impl Default for Posting {
         Self {
             platform: "slack".into(),
             files: Mutex::default(),
+            questions: Mutex::default(),
             mentions: Mutex::default(),
             refusal: None,
         }
@@ -128,6 +131,13 @@ impl ImChannel for Posting {
         _result: ApprovalResult,
     ) -> Result<(), ImError> {
         Err(ImError::Transport("no card here".into()))
+    }
+
+    async fn ask(&self, to: &Destination, question: &str, options: &[String]) -> Result<(), ImError> {
+        self.refused()?;
+        let asked = (to.clone(), question.to_string(), options.to_vec());
+        self.questions.lock().unwrap().push(asked);
+        Ok(())
     }
 
     async fn send_file(&self, to: &Destination, file: &Attachment) -> Result<(), ImError> {

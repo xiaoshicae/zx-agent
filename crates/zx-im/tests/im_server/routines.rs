@@ -29,7 +29,7 @@ async fn left_with(record: &str, steps: Vec<FauxStep>) -> Setup {
 async fn what_was_missed_while_the_service_was_down_is_made_up_for_once() {
     let mut h = start(left_with(OVERDUE, vec![FauxStep::text("pod api-1 restarted")]).await);
 
-    h.posted(&thread("m1"), "pod api-1 restarted").await;
+    h.announced(&thread("m1"), "pod api-1 restarted").await;
 
     let asked = h.requests().remove(0).remove(0);
     let said = "user:routine:abc: Hourly check (due 1970-01-01 01:00 UTC, begun late at ";

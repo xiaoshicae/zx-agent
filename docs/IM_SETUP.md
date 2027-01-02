@@ -21,7 +21,7 @@
 
 1. **建应用。** 在 <https://api.slack.com/apps> 新建应用（From scratch），选定工作区。
 2. **Socket Mode。** 打开 Socket Mode，生成带 `connections:write` 的 app-level token（`xapp-` 开头），即 `SLACK_APP_TOKEN`。
-3. **Interactivity。** 打开 Interactivity，审批卡片的按钮要用。
+3. **Interactivity。** 打开 Interactivity，卡片上的按钮（审批、停止、提问与重试）要用。
 4. **权限。** 在 OAuth & Permissions 的 Bot Token Scopes 中添加：
 
    | 权限 | 必需 | 用途 |
@@ -134,7 +134,8 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 2. 私聊机器人（私聊要在名单里）。
 3. 让它做一件要用工具的事：卡片列出各步；点“停止”的按钮（`cardLabels.stop`，默认 “Stop”），卡片变成 `replies.cancelled`。飞书没有各步与这个按钮。
 4. 让它运行一条要审批的命令：出现审批卡片，审批人点允许的按钮（`cardLabels.allowOnce`，默认 “Allow”）后执行。
-5. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
+5. 让它“用 ask_question 问我选 A 还是 B”：出现带两个按钮的卡片，点一个后卡片写明谁选了什么，它接着回答（Slack）。
+6. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
 
 ## 两个 agent 协作
 
@@ -237,4 +238,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.12 · 2027年1月
+IM_SETUP.md · v0.13 · 2027年1月

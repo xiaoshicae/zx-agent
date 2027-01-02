@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
+use zx_core::Session;
+
 use super::render::answered;
 use super::session::Work;
 use super::status::Steps;
 use super::{Phase, Worker};
-use crate::server::ServerEvent;
 use crate::server::ongoing::{Ending, Kind, Ongoing};
+use crate::server::{Replies, ServerEvent};
 
 impl Worker {
     /// 接着做 `ongoing`，它是对话的第一条输入；已经结束的只接着送出结果。它本来就占着运行名额，所以只是等一个，不说在排队；
@@ -48,19 +50,16 @@ impl Worker {
         }
         let work = match ongoing.kind {
             Kind::Compaction => Work::Compact,
-            Kind::Run => match open.session.finished_answer() {
-                // 只差送出，也可能刚刚送出：再送一次好过丢掉。
-                Ok(Some(answer)) => {
+            Kind::Run => {
+                if let Some(ending) = finished(&ongoing, &open.session, self.out.replies()) {
                     drop(slot);
                     ongoing.settle_peer(&open.session);
-                    let ending = answered(&answer, self.out.replies());
                     self.out.deliver(ongoing, ending, &Steps::none()).await;
                     self.phase = Phase::idle(Some(open));
                     return;
                 }
-                // 会话已经关闭时，运行会失败并说明原因。
-                Ok(None) | Err(_) => Work::Continue,
-            },
+                Work::Continue
+            }
         };
         // 中途的回答没送出时在这里送，仍送不出就留到最后。
         if self.out.send_unsent(&mut ongoing, &Steps::none()).await && !ongoing.asker.is_standing() {
@@ -74,4 +73,14 @@ impl Worker {
         });
         self.carry_out(open, slot, work, ongoing);
     }
+}
+
+/// `ongoing` 在 `session` 中的运行已经做完、只差送出的内容，也可能刚刚送出：再送一次好过丢掉。还没做完时为 `None`；
+/// 会话已经关闭时也是，接着的运行会失败并说明原因。
+fn finished(ongoing: &Ongoing, session: &Session, replies: &Replies) -> Option<Ending> {
+    if ongoing.has_asked(session) {
+        return Some(Ending::Asked);
+    }
+    let answer = session.finished_answer().ok().flatten()?;
+    Some(answered(&answer, replies))
 }

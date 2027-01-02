@@ -345,7 +345,8 @@ async fn a_run_that_fails_or_is_cancelled_mentions_nobody() {
         FauxStep::Hang,
     ]));
     h.reviewer_says("m2", "which branch?").await;
-    h.answered(&thread("m1"), &format!("{}no key", h.replies.failed)).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
+    h.failed(&status, "no key").await;
     h.reviewer_says("m3", "which branch, then?").await;
     let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.say("m4", Some("m1"), "/cancel").await;

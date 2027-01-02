@@ -542,7 +542,11 @@ impl Worker {
             self.out.pause(ongoing, &steps, &open.session).await;
         } else {
             ongoing.settle_peer(&open.session);
-            let ending = ending_of(ended, self.out.replies());
+            let ending = match ending_of(ended, self.out.replies()) {
+                // 提问之前写的话已经在状态卡片上。
+                Ending::Answer(_) | Ending::Notice(_) if ongoing.has_asked(&open.session) => Ending::Asked,
+                ending => ending,
+            };
             self.out.deliver(ongoing, ending, &steps).await;
         }
         // `/cancel` 到达时已取走它丢弃的。

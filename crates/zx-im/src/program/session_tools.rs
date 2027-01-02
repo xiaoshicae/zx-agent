@@ -1,10 +1,12 @@
 //! 每个对话的会话自己的工具，作用于会话标签所指的那个对话。
 //!
 //! - `send_file`：把文件发到对话中
+//! - `ask_question`：请人在几个选项里选一个
 //! - `mention_agent`：在线程里 @ 一个同伴，把工作交给它或问它
 //! - `routines`：设下、查看、改动与删除常驻任务
 //! - `test_support`（只在测试时编译）：各工具的测试共用的通道、对话与同伴
 
+mod ask_question;
 mod mention_agent;
 mod routines;
 mod send_file;
@@ -18,6 +20,7 @@ use zx_app::SessionTools;
 use zx_core::tools::Tool;
 use zx_core::transcript::TranscriptHeader;
 
+use self::ask_question::{ASK_QUESTION, AskQuestion};
 use self::mention_agent::{MENTION_AGENT, MentionAgent};
 use self::routines::{
     DELETE_ROUTINE, DeleteRoutine, InConversation, LIST_ROUTINES, ListRoutines, SET_ROUTINE, SetRoutine,
@@ -49,12 +52,19 @@ impl ConversationTools {
 
 impl SessionTools for ConversationTools {
     fn names(&self) -> Vec<String> {
-        [SEND_FILE, SET_ROUTINE, LIST_ROUTINES, DELETE_ROUTINE, MENTION_AGENT]
-            .map(String::from)
-            .to_vec()
+        [
+            SEND_FILE,
+            ASK_QUESTION,
+            SET_ROUTINE,
+            LIST_ROUTINES,
+            DELETE_ROUTINE,
+            MENTION_AGENT,
+        ]
+        .map(String::from)
+        .to_vec()
     }
 
-    /// 某个通道上对话的会话得到 `send_file` 与常驻任务的工具；对话是线程、平台上有同伴时还有 `mention_agent`，
+    /// 某个通道上对话的会话得到 `send_file`、`ask_question` 与常驻任务的工具；对话是线程、平台上有同伴时还有 `mention_agent`，
     /// 因为私聊里没有别的 agent。其他会话什么也没有。
     fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
         let Some(key) = SessionKey::of_labels(&header.labels) else {
@@ -69,6 +79,10 @@ impl SessionTools for ConversationTools {
         };
         let mut tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(SendFile {
+                channel: Arc::clone(channel),
+                to: key.at.clone(),
+            }),
+            Arc::new(AskQuestion {
                 channel: Arc::clone(channel),
                 to: key.at.clone(),
             }),
@@ -121,7 +135,13 @@ mod tests {
     }
 
     /// 每个对话都有的工具。
-    const EVERYWHERE: [&str; 4] = ["send_file", "set_routine", "list_routines", "delete_routine"];
+    const EVERYWHERE: [&str; 5] = [
+        "send_file",
+        "ask_question",
+        "set_routine",
+        "list_routines",
+        "delete_routine",
+    ];
 
     /// 对话所在线程里，平台上有同伴时的工具。
     fn with_mention() -> Vec<&'static str> {
