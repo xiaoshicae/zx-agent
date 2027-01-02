@@ -53,7 +53,7 @@ interrupted = "服务重启过：这次任务没有完成，请重新发送。"
 [cardLabels]
 title = "需要审批"
 reason = "理由"
-allowOnce = "批准一次"
+allowOnce = "批准"
 deny = "拒绝"
 allowed = "已批准"
 denied = "已拒绝"

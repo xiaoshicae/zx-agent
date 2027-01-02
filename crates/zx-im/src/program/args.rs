@@ -18,7 +18,7 @@ pub(crate) struct Args {
     #[arg(long)]
     config: PathBuf,
 
-    // 从这里起的选项与 zx-agent 的 `run`、`chat` 相同，帮助文字也一样：zx-app 不用 clap，
+    // 从这里起的选项与 zx-agent 的 `run`、`chat` 相同，除了最后一个，帮助文字也一样：zx-app 不用 clap，
     // 两个程序也不共用代码。
     /// Model id passed to the provider. Defaults to ZX_MODEL, else model in config.toml.
     #[arg(long)]
@@ -52,6 +52,14 @@ pub(crate) struct Args {
     /// prices. 0 disables it. Defaults to the agent's.
     #[arg(long)]
     cost_budget: Option<f64>,
+
+    /// Run every tool call without asking, wherever commands run: bash commands, the tools of
+    /// MCP servers and those the agent's permissions.ask lists. Its deny rules and the denied
+    /// commands still apply. Refused as root unless execution in config.toml isolates
+    /// commands. Anybody in the chats served, and whatever the model reads, can then run
+    /// commands as this user: use it in a sandbox.
+    #[arg(long)]
+    dangerously_skip_approvals: bool,
 }
 
 impl Args {
@@ -67,11 +75,16 @@ impl Args {
             timeout_secs,
             token_budget,
             cost_budget,
+            dangerously_skip_approvals,
         } = self;
         let overrides = Overrides {
             model,
-            // 聊天里的审批人回答询问：zx-im 从不跳过他们。
-            asking: Asking::AsConfigured,
+            asking: if dangerously_skip_approvals {
+                Asking::Never
+            } else {
+                // 聊天里的审批人回答询问。
+                Asking::AsConfigured
+            },
             cwd,
             tools,
             max_model_requests,
@@ -99,6 +112,9 @@ mod tests {
         assert_eq!(overrides.max_model_requests, None);
         let (_, overrides) = parts(&["--config", "im.toml", "--model", "m", "--max-model-requests", "3"]).unwrap();
         assert_eq!(overrides.max_model_requests, Some(3));
+        assert_eq!(overrides.asking, Asking::AsConfigured);
+        let (_, overrides) = parts(&["--config", "im.toml", "--dangerously-skip-approvals"]).unwrap();
+        assert_eq!(overrides.asking, Asking::Never);
         assert!(Args::try_parse_from(["zx-im", "--model", "m"]).is_err());
         // 每个对话有自己的文件。
         assert!(Args::try_parse_from(["zx-im", "--config", "im.toml", "--session", "s.jsonl"]).is_err());

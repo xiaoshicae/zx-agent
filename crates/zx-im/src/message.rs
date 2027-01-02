@@ -222,6 +222,7 @@ pub struct CardLabels {
     pub title: String,
     /// 后接策略给出的原因。
     pub reason: String,
+    /// 允许卡片上的这一次调用；IM 里没有更长的许可，所以默认不写“一次”。
     pub allow_once: String,
     pub deny: String,
     /// 决定后替换按钮；后接括号里的决定人。
@@ -236,7 +237,7 @@ impl Default for CardLabels {
         Self {
             title: "Approval needed".into(),
             reason: "Reason".into(),
-            allow_once: "Allow once".into(),
+            allow_once: "Allow".into(),
             deny: "Deny".into(),
             allowed: "Allowed".into(),
             denied: "Denied".into(),

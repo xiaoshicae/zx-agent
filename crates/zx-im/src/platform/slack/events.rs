@@ -245,6 +245,32 @@ pub(super) fn card_request(labels: &CardLabels, card: &ApprovalCard) -> String {
     format!("{head}{}{cut}{tail}", escape(summary))
 }
 
+/// 按 Markdown 显示 `text` 的 block：模型写的就是 Markdown，Slack 的 `text` 却会把 `**` 与 `#` 原样显示出来。
+/// 每条消息至多 12,000 个字符，`text` 的上限更小（[`split`]）。
+pub(super) fn markdown(text: &str) -> Value {
+    json!([{"type": "markdown", "text": without_control(text)}])
+}
+
+/// 拆掉 `text` 中 Slack 会当成 @ 人、@ 频道等的写法（`<@U…>`、`<#C…>`、`<!here>`）：在 `<` 后面插入一个看不见的字符。
+/// 不写成实体，因为 `markdown` block 在代码里把实体原样显示出来；代码里的 `<` 本来就不当作 @，也一并拆掉，
+/// 这样不必判断哪里是代码。
+fn without_control(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        let (before, after) = rest.split_at(at + 1);
+        out.push_str(before);
+        let mut next = after.chars();
+        // `<!DOCTYPE html>` 与 `<!-- -->` 不是。
+        if let (Some('@' | '#'), _) | (Some('!'), Some('a'..='z')) = (next.next(), next.next()) {
+            out.push('\u{200b}');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(super) fn section(text: &str) -> Value {
     json!({"type": "section", "text": {"type": "mrkdwn", "text": text}})
 }
