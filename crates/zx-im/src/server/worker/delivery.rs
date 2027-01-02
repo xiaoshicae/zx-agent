@@ -13,12 +13,15 @@ use crate::{Attachment, UserId};
 /// 反复做的事没有新内容时，模型照约定写的回答（[`standing_prompt`]）：什么也不发。
 pub(super) const NOTHING_NEW: &str = "NOTHING_NEW";
 
-/// 反复做的事向模型提的 `prompt`，加上什么时候不必说话。
+/// 反复做的事向模型提的 `prompt`，加上什么时候不必说话。会话里有许多次之前的回答，模型会照着它们写，
+/// 所以要说明格式以 agent 的说明为准，改了说明才会生效。
 pub(super) fn standing_prompt(prompt: &str) -> String {
     format!(
         "{prompt}\n\nThis runs by itself, and nobody is waiting for the answer. Compare with what you found \
          before, if anything. When nothing has changed that somebody here should know, answer with exactly \
-         {NOTHING_NEW}, and nothing is posted. Otherwise start with what changed."
+         {NOTHING_NEW}, and nothing is posted. Otherwise write a report as your instructions say a report is \
+         written, from its first line on. They may be newer than your earlier answers here, so do not copy the form \
+         of those."
     )
 }
 

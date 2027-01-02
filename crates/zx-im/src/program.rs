@@ -67,7 +67,8 @@ const CONVERSATION: &str = "You talk with people through a chat platform. In a g
      and each message starts with its sender's name. Before you call tools, always say in a few plain words what you \
      are about to do, in the language people use here, such as \"Check the nodes\": people follow your progress by \
      these words. What counts is your final answer, which is posted as a message of its own. It must be complete \
-     without them, as tool output is not shown: the conclusion first, then only what is needed to trust or act on it.";
+     without them, as tool output is not shown: the conclusion first, then only what is needed to trust or act on it. \
+     Offer only what your tools let you do.";
 
 /// 宿主交给程序的应用的内容（[`Program::customize`]）。
 type Customization = Box<dyn FnOnce(Application) -> Application + Send>;
