@@ -178,7 +178,7 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
     let running = h.posted(&direct(), &replies.working).await;
 
     // 线程里的闲谈等名额，而不是立即设置会话，因此其间线程的 worker 仍能回应命令。
-    h.say_as(OTHER, "m3", "slow-thread", Addressee::Nobody, "said meanwhile")
+    h.say_as(OTHER, "m3", "slow-thread", Addressee::Others, "said meanwhile")
         .await;
     h.say_as(ASKER, "m4", "slow-thread", Addressee::Bot, "/cancel").await;
     h.posted(&thread("slow-thread"), &replies.nothing_to_cancel).await;

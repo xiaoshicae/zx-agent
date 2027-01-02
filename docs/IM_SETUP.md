@@ -31,7 +31,7 @@
    | `chat:write` | 是 | 发消息，改与删自己的消息 |
    | `channels:history`、`groups:history` | 否 | 公开、私有频道：线程里不 @ 的回复也送来；读机器人第一次被 @ 的线程，以及频道里上次 @ 它之后的消息 |
    | `users:read` | 否 | 模型看到发言人的名字，没有时看到用户 ID |
-   | `reactions:write` | 否 | 一收到要回答的消息就加上 👀；没有时每条都记一行 `failed` |
+   | `reactions:write` | 否 | 一收到 @ 它的或私聊的消息就加上 👀；没有时每条都记一行 `failed` |
    | `files:read` | 否 | 模型看到消息里的图片 |
    | `files:write` | 否 | 发文件：太长的回答作为文件发出，agent 用工具 `send_file` 发报告或图片；没有时长回答照旧分段发文字，工具报错 |
 

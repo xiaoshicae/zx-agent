@@ -80,6 +80,11 @@ impl Ongoing {
         }
     }
 
+    /// 有没有人知道它在做：在等它，或看得到它的状态卡片。
+    pub(super) fn is_seen(&self) -> bool {
+        self.asker.is_waiting() || self.status.is_some()
+    }
+
     /// 它是不是在 `session` 里做的：存储里已经没有原来的会话时，对话换了新的。
     pub(super) fn is_in(&self, session: &Session) -> bool {
         self.session == session.id()

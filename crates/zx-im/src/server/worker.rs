@@ -46,7 +46,6 @@ use zx_core::transcript::CustomMessage;
 
 use self::cards::Card;
 pub(super) use self::commands::Command;
-use self::delivery::NOTHING_NEW;
 pub(super) use self::outlet::Outlet;
 use self::progress::RunUpdate;
 use self::render::{Finished, ending_of};
@@ -56,7 +55,7 @@ use self::turn::Turn;
 use super::admission::InputPermit;
 use super::ongoing::{Ending, Ongoing};
 use super::received::Receipt;
-use super::talk::{Asked, Asker};
+use super::talk::{Asked, Asker, NOTHING_NEW};
 use super::trigger::Trigger;
 use super::{ApprovalRecord, ServerEvent, SessionKey};
 use crate::{ApprovalId, Choice, MessageRef, Received, UserId, WorkId};
@@ -110,7 +109,6 @@ pub(super) async fn run(out: Outlet, inbox: mpsc::Receiver<WorkerInput>, retire_
         received: 0,
         retire_to,
         phase: Phase::idle(None),
-        answering: None,
         asked: Vec::new(),
         heard: Vec::new(),
     };
@@ -151,6 +149,8 @@ struct Running {
     /// 在那之前 `Session::cancel` 找不到要取消的。服务器停机时也随之取消。
     cancel: CancellationToken,
     after: AfterRun,
+    /// 插进来、还没有得到回答的话是谁说的，有点名的就算他；没有插话时为 `None`。
+    joined: Option<Asker>,
     /// 到目前为止走过的各步，显示在状态卡片上。
     steps: Steps,
     /// 工作开始的时间，用于这次运行的记录。
@@ -219,15 +219,25 @@ impl Running {
         })
     }
 
-    /// 有人的消息插进了运行：触发开始的运行从此有人在场，要审批的调用照常问人，也照常有状态消息。
-    async fn joined_by_a_person(&mut self, out: &Outlet) {
-        if !self.ongoing.asker.is_trigger() {
+    /// `asker` 的消息是不是插进这次运行：只有人的。
+    fn takes(&self, asker: &Asker) -> bool {
+        self.after == AfterRun::Continue && asker.is_person()
+    }
+
+    /// 人的消息插进了运行，他是 `asker`：触发开始的运行从此有人在场，要审批的调用照常问人；从此有人在等的，补上状态卡片。
+    async fn joined_by(&mut self, asker: Asker, out: &Outlet) {
+        self.joined = Some(match self.joined.take() {
+            Some(before) => before.joined_by(asker.clone()),
+            None => asker.clone(),
+        });
+        let before = self.ongoing.asker.clone();
+        self.ongoing.asker = before.clone().joined_by(asker);
+        if self.ongoing.asker == before {
             return;
         }
-        if self.ongoing.asker.is_standing() {
+        if !before.is_waiting() && self.ongoing.asker.is_waiting() {
             self.ongoing.status = out.post_status(&self.ongoing).await;
         }
-        self.ongoing.asker = Asker::Person;
         self.ongoing.amend(&out.shared).await;
     }
 
@@ -257,7 +267,14 @@ impl Running {
                     ended_ms,
                 }));
             }
-            RunUpdate::Step(step) => self.steps.take(step),
+            RunUpdate::Step(step) => {
+                self.steps.take(step);
+                // 没点名的话，它动手做了才知道要回。
+                if self.ongoing.asker == Asker::Unnamed && self.ongoing.status.is_none() {
+                    self.ongoing.status = out.post_status(&self.ongoing).await;
+                    self.ongoing.amend(&out.shared).await;
+                }
+            }
             RunUpdate::Answered(answer) if answer == NOTHING_NEW => {}
             // 收起状态卡片，再为接下来的工作发一张新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
             RunUpdate::Answered(answer) => {
@@ -267,7 +284,15 @@ impl Running {
                 if out.send_unsent(&mut self.ongoing, &self.steps).await {
                     out.close_status(&mut self.ongoing, &self.steps, true).await;
                     self.steps = Steps::none();
-                    self.ongoing.status = out.post_status(&self.ongoing).await;
+                    // 提问的人已经得到回答，接下来是给插话的人的。
+                    if let Some(asker) = self.joined.take()
+                        && self.ongoing.asker.is_person()
+                    {
+                        self.ongoing.asker = asker;
+                    }
+                    if self.ongoing.asker.is_waiting() {
+                        self.ongoing.status = out.post_status(&self.ongoing).await;
+                    }
                 }
                 self.ongoing.amend(&out.shared).await;
             }
@@ -332,9 +357,6 @@ struct Worker {
     received: u64,
     retire_to: mpsc::Sender<Retire>,
     phase: Phase,
-    /// 机器人最近接下其消息的人，前提是此后没有别人说话，同伴不算：这个人的下一条消息即使不 @
-    /// 也是发给机器人的。
-    answering: Option<UserId>,
     /// 还没有运行的提问：在等运行名额，或在等进行中的运行结束（同伴的消息，以及 `/cancel` 或 `/new`
     /// 停止运行之后的提问）。
     asked: Vec<Asked>,
@@ -428,7 +450,12 @@ impl Worker {
         // 新建的会话从这次 @ 之前说过的内容开始，提问接着被丢弃时也一样。
         let mention = self.asked.first().and_then(|asked| asked.message.clone());
         // 当天用量用完后，提问被丢弃，与 `/cancel` 之后一样；听到的内容仍会写入。
-        if !self.asked.is_empty() && self.out.daily_limit_refuses().await {
+        let over = if self.awaited() > 0 {
+            self.out.daily_limit_refuses().await
+        } else {
+            !self.asked.is_empty() && self.out.daily_limit_reached()
+        };
+        if over {
             self.asked.clear();
             if self.heard.is_empty() {
                 self.phase = Phase::idle(open);
@@ -438,12 +465,13 @@ impl Worker {
         let open = match self.opened(open, mention.as_ref()).await {
             Ok(open) => open,
             Err(OpenFailure::Stopped) => return,
-            // 没有人提问，所以只告诉运维人员。
-            Err(OpenFailure::Failed(error)) if self.asked.is_empty() => {
+            // 没有人在等，所以只告诉运维人员。
+            Err(OpenFailure::Failed(error)) if self.awaited() == 0 => {
                 self.out.failed(format!(
                     "cannot open the session; {} message(s) not recorded: {error}",
-                    self.heard.len()
+                    self.asked.len() + self.heard.len()
                 ));
+                self.asked.clear();
                 self.heard.clear();
                 return;
             }
@@ -485,7 +513,7 @@ impl Worker {
     /// 发出工作的状态卡片，把工作存进 backlog，然后为 `asker` 开始做 `work`。
     async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Asker) {
         let mut ongoing = Ongoing::new(self.out.key.clone(), &open.session, work.kind(), asker);
-        if !ongoing.asker.is_standing() {
+        if ongoing.asker.is_waiting() {
             ongoing.status = self.out.post_status(&ongoing).await;
         }
         ongoing.keep(&self.out.shared).await;
@@ -506,6 +534,7 @@ impl Worker {
             open,
             cancel,
             after: AfterRun::Continue,
+            joined: None,
             steps: Steps::none(),
             started: Instant::now(),
         }));
@@ -520,6 +549,7 @@ impl Worker {
             mut ongoing,
             open,
             after,
+            joined,
             steps,
             started,
             ..
@@ -533,7 +563,7 @@ impl Worker {
             self.out.shared.sink.emit(&ServerEvent::Ran(record));
         }
         let cancelled = matches!(&ended, Ok(finished) if finished.cancelled());
-        if after != AfterRun::Continue && ongoing.asker.is_trigger() {
+        if after != AfterRun::Continue && (ongoing.asker.is_trigger() || !ongoing.asker.is_waiting()) {
             // 有人在场：要告诉他已经取消。
             ongoing.asker = Asker::Person;
         }
@@ -570,6 +600,12 @@ impl Worker {
             }
         };
         // 运行不接收的提问，在它留下的内容之后运行。
+        let asker = joined.unwrap_or(Asker::Person);
+        let leftover = leftover.into_iter().map(|input| Asked {
+            input,
+            message: None,
+            asker: asker.clone(),
+        });
         self.asked.splice(0..0, leftover);
         if self.asked.is_empty() {
             self.phase = Phase::idle(open);

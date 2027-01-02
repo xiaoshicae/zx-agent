@@ -76,7 +76,6 @@ impl Worker {
     /// `/new`：对话在新会话里继续。进行中的运行先被取消，它结束时开始新会话；
     /// 等运行名额的输入与它原本要进入的会话一起丢弃。
     async fn renew(&mut self) {
-        self.answering = None;
         self.heard.clear();
         let open = match self.phase.take() {
             Phase::Running(mut running) => {

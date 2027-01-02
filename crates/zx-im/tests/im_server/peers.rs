@@ -206,7 +206,7 @@ async fn a_person_goes_on_without_a_mention_after_a_peer_spoke() {
     h.answers_people("fixed and reviewed").await;
     h.say_as(ASKER, "m4", "m1", Addressee::Nobody, "then open a pull request")
         .await;
-    h.answers_people("opened").await;
+    h.posted(&thread("m1"), "opened").await;
     h.stop().await.unwrap();
 }
 

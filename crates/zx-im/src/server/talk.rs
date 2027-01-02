@@ -13,6 +13,9 @@ const SAID_TYPE: &str = "im_message";
 /// 这类消息的 `details` 中写明说话的是人还是机器人的键。
 const SENDER_KIND: &str = "senderKind";
 
+/// 不必说话时，模型照约定写的回答：什么也不发。
+pub(super) const NOTHING_NEW: &str = "NOTHING_NEW";
+
 /// 一个人或一个同伴问机器人的内容。
 pub(super) struct Asked {
     /// 模型读到的文本，以及发送者。
@@ -26,8 +29,10 @@ pub(super) struct Asked {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Asker {
-    /// 人。
+    /// 人，点名问机器人：总要回答。
     Person,
+    /// 人，在机器人参与过的线程里说话，没有点名：是不是对它说的、要不要回，由模型判断，所以它动手之前不显示任何东西。
+    Unnamed,
     /// 平台上的这个同伴：回答要 @ 它。
     Peer(UserId),
     /// 触发（[`Trigger`](super::Trigger)）：没有人在场，所以也没有人能审批。
@@ -38,13 +43,25 @@ pub(super) enum Asker {
 }
 
 impl Asker {
-    pub(super) fn is_trigger(&self) -> bool {
-        matches!(self, Self::Trigger { .. })
+    pub(super) fn is_person(&self) -> bool {
+        matches!(self, Self::Person | Self::Unnamed)
     }
 
-    /// 是不是一件反复做的事，没有新内容时不说话。
-    pub(super) fn is_standing(&self) -> bool {
-        matches!(self, Self::Trigger { standing: true })
+    /// 是不是一定有人在等结果：不一定时不发回执、状态卡片与排队之类的话。
+    pub(super) fn is_waiting(&self) -> bool {
+        !matches!(self, Self::Unnamed | Self::Trigger { standing: true })
+    }
+
+    /// 人 `other` 接着插话、或一起提问之后，回答是给谁的：触发开始的，从此有人在场；有点名的就是给他的。
+    pub(super) fn joined_by(self, other: Self) -> Self {
+        match self {
+            Self::Trigger { .. } | Self::Unnamed => other,
+            Self::Person | Self::Peer(_) => self,
+        }
+    }
+
+    pub(super) fn is_trigger(&self) -> bool {
+        matches!(self, Self::Trigger { .. })
     }
 }
 
@@ -118,6 +135,19 @@ pub(super) fn unusable(image: &ImageRef, reason: &str) -> String {
 /// 模型读到的关于 `image` 的内容，该图片附在机器人不回答的消息上，这类消息的图片不取回。
 pub(super) fn unshown(image: &ImageRef) -> String {
     format!("[image {} not shown]", image.name)
+}
+
+/// 没点名的话附上的说明：是不是对机器人说的，模型自己判断。
+pub(super) fn naming_nobody() -> String {
+    format!(
+        "[This names nobody. If people are talking to each other, or it needs no answer, such as thanks, answer with \
+         exactly {NOTHING_NEW}, and nothing is posted. If it is a question or a request you can help with, answer it.]"
+    )
+}
+
+/// 没点名的话插进正在做的事时，另附的说明：没有它，一句“谢谢”会让模型把还没回答的问题也略过（实测 20 次里 18 次）。
+pub(super) fn said_meanwhile() -> String {
+    "[If you have not yet answered what you were asked before this, answer that instead.]".into()
 }
 
 /// 模型读到的、选项所回答的问题 `question`：它问过几次时分得出是哪一次。

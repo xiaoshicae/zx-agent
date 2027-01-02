@@ -33,7 +33,8 @@ impl Worker {
             Err(error) => {
                 self.out.failed(format!("cannot open the session: {error}"));
                 let notice = format!("{}{error}", self.out.replies().cannot_open);
-                return self.out.deliver(ongoing, Ending::Notice(notice), &Steps::none()).await;
+                self.out.deliver(ongoing, Ending::Notice(notice), &Steps::none()).await;
+                return;
             }
         };
         if !ongoing.is_in(&open.session) {
@@ -62,7 +63,7 @@ impl Worker {
             }
         };
         // 中途的回答没送出时在这里送，仍送不出就留到最后。
-        if self.out.send_unsent(&mut ongoing, &Steps::none()).await && !ongoing.asker.is_standing() {
+        if self.out.send_unsent(&mut ongoing, &Steps::none()).await && ongoing.is_seen() {
             ongoing.status = self.out.revive_status(&ongoing).await;
         }
         ongoing.resumed += 1;

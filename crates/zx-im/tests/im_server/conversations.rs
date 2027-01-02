@@ -1,4 +1,4 @@
-//! 消息属于哪个对话、何时得到回答：线程、私聊、不 @ 也接着对话、人与人之间的闲谈，
+//! 消息属于哪个对话、何时得到回答：线程、私聊、@ 了别人的话，
 //! 以及机器人在线程里的第一个会话之前那里说过的话。
 
 use super::*;
@@ -174,50 +174,6 @@ async fn a_thread_the_bot_joins_after_talk_it_passed_by_is_followed_from_then_on
 }
 
 #[tokio::test]
-async fn the_person_just_answered_goes_on_without_a_mention() {
-    let mut h = start(answering(vec![FauxStep::text("one"), FauxStep::text("two")]));
-    h.say("m1", None, "first").await;
-    h.answered(&thread("m1"), "one").await;
-    h.say_as(ASKER, "m2", "m1", Addressee::Nobody, "and then?").await;
-    h.answered(&thread("m1"), "two").await;
-    assert_eq!(
-        h.requests()[1],
-        ["user:U-asker: first", "assistant:one", "user:U-asker: and then?"]
-    );
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn talk_between_people_in_the_thread_is_recorded_but_not_answered() {
-    let mut h = start(Setup {
-        names: HashMap::from([(OTHER.to_string(), "Li".to_string())]),
-        ..answering(vec![FauxStep::text("one"), FauxStep::text("two")])
-    });
-    h.say("m1", None, "why is checkout slow?").await;
-    h.answered(&thread("m1"), "one").await;
-    // 提问者转向别人，对方回答；然后提问者不 @ 机器人就说话。
-    h.say_as(ASKER, "m2", "m1", Addressee::Others, "@Li any idea?").await;
-    h.say_as(OTHER, "m3", "m1", Addressee::Nobody, "the cache was flushed")
-        .await;
-    h.say_as(ASKER, "m4", "m1", Addressee::Nobody, "makes sense").await;
-    // 只有 @ 才能让机器人回来；它没回答的内容在它的上下文里。
-    h.say("m5", Some("m1"), "so what now?").await;
-    h.answered(&thread("m1"), "two").await;
-    assert_eq!(
-        h.requests()[1],
-        [
-            "user:U-asker: why is checkout slow?",
-            "assistant:one",
-            "user:U-asker: @Li any idea?",
-            "user:Li: the cache was flushed",
-            "user:U-asker: makes sense",
-            "user:U-asker: so what now?",
-        ]
-    );
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
 async fn talk_where_the_bot_never_took_part_is_left_alone() {
     let mut h = start(answering(vec![FauxStep::text("one")]));
     h.say_as(OTHER, "m1", "t1", Addressee::Nobody, "lunch?").await;
@@ -355,7 +311,7 @@ async fn talk_in_a_thread_after_its_session_was_released_is_still_recorded() {
     h.say("m1", None, "first").await;
     h.answered(&thread("m1"), "one").await;
     assert_eq!(h.event().await, ServerEvent::Released { key: key("m1") });
-    h.say_as(OTHER, "m2", "m1", Addressee::Nobody, "fixed it").await;
+    h.say_as(OTHER, "m2", "m1", Addressee::Others, "fixed it").await;
     h.say("m3", Some("m1"), "confirm?").await;
     h.answered(&thread("m1"), "two").await;
     assert_eq!(
@@ -378,7 +334,7 @@ async fn talk_in_a_thread_whose_session_closed_is_recorded_in_the_session_opened
     // 会话在对话不知情时被关闭，就像会话无法再写入记录时自行关闭那样。
     let session = h.sessions.of(&key("m1")).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
-    h.say_as(OTHER, "m2", "m1", Addressee::Nobody, "fixed it").await;
+    h.say_as(OTHER, "m2", "m1", Addressee::Others, "fixed it").await;
     h.say("m3", Some("m1"), "confirm?").await;
     h.answered(&thread("m1"), "two").await;
     assert_eq!(
