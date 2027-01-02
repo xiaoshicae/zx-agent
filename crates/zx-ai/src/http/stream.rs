@@ -11,6 +11,9 @@ use crate::http::sse::SseParser;
 use crate::provider::Failure;
 use crate::{HttpSettings, ProviderErrorKind};
 
+/// 服务端说完之后，等响应体结尾的上限。实测晚 0 到 3 毫秒；从不收尾的服务端让每个请求多等这么久。
+const TAIL_TIMEOUT: Duration = Duration::from_millis(100);
+
 /// 流式响应中的每个事件，一个 JSON 值，按顺序，在调用方索取时读取。
 pub(crate) struct SseEvents {
     response: reqwest::Response,
@@ -54,6 +57,13 @@ impl SseEvents {
             }
         }
         Ok(None)
+    }
+
+    /// 不再需要其余的事件：读到响应体的结尾，连接才能留给下一个请求，不必重新握手；等不到就放弃这条连接。
+    pub(crate) async fn finish(mut self) {
+        let tail = async { while !self.ended && matches!(self.response.chunk().await, Ok(Some(_))) {} };
+        // 超时也没有关系：回答已经完整，只是连接不能再用。
+        tokio::time::timeout(TAIL_TIMEOUT, tail).await.ok();
     }
 
     /// 下一个事件的数据，响应体结束时为 `None`。

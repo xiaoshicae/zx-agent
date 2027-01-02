@@ -96,6 +96,7 @@ impl AnthropicMessages {
                 break;
             }
         }
+        events.finish().await;
         acc.outcome()
     }
 

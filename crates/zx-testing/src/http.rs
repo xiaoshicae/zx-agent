@@ -1,10 +1,13 @@
-//! 各个假服务器共用的部分：每条连接读取并回答一个 HTTP/1.1 请求（`serve`），收到的调用（`Log`）
+//! 各个假服务器共用的部分：每条连接读取并回答一个 HTTP/1.1 请求（`serve`），或在同一条连接上回答每个请求
+//! （`kept_alive`）；收到的调用（`Log`）
 //! 与预先编排的回答（`Script`）；接受 WebSocket 连接（`Sockets`）并读它的帧；一个从不应答的监听器。
 //! 所有等待都最多 `WAIT`。
 
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -106,6 +109,30 @@ pub async fn serve(answer: impl Fn(Request) -> Vec<u8> + Send + Sync + 'static) 
         }
     });
     address
+}
+
+/// 像真实的模型服务那样保持连接的服务器：每个请求都以流 `events` 回答，响应体的结尾晚几毫秒才到，之后在同一条连接上等
+/// 下一个请求。返回监听的地址，以及到目前为止接受的连接数。
+pub async fn kept_alive(events: String) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let connections = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            accepted.fetch_add(1, Ordering::SeqCst);
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+            let answer = format!("{head}{:x}\r\n{events}\r\n", events.len());
+            tokio::spawn(async move {
+                while read_request(&mut stream).await.is_some() {
+                    stream.write_all(answer.as_bytes()).await.ok();
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    stream.write_all(b"0\r\n\r\n").await.ok();
+                }
+            });
+        }
+    });
+    (address, connections)
 }
 
 /// 本地端口上接受的 WebSocket 连接，按到达顺序。

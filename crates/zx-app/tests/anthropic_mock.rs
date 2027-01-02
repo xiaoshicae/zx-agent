@@ -2,6 +2,7 @@
 //! 工具结果、含缓存的用量，以及失败如何归类。不需要网络或 API key。
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 use zx_ai::anthropic::{AnthropicConfig, AnthropicMessages, ApiKeyHeader, DEFAULT_API_VERSION};
@@ -9,7 +10,8 @@ use zx_ai::{PREAMBLE, ProviderError, ProviderErrorKind, Proxy, SystemPrompt};
 use zx_app::builtin::tools::BashTool;
 use zx_core::AgentConfig;
 use zx_core::events::RunOutcome;
-use zx_testing::mock_server::{MockServer, Reply};
+use zx_testing::http::kept_alive;
+use zx_testing::mock_server::{MockServer, Reply, sse_events};
 use zx_testing::{WAIT, config, driven, fast_retry};
 
 /// 用 key `test-key` 与 `server` 通信的 provider 的设置。
@@ -86,6 +88,23 @@ fn answer(parts: Vec<Vec<Value>>) -> Reply {
 fn error_reply(status: u16, headers: &[(&str, &str)], kind: &str, message: &str) -> Reply {
     let body = json!({"type": "error", "error": {"type": kind, "message": message}}).to_string();
     Reply::error(status, headers, &body)
+}
+
+#[tokio::test]
+async fn the_next_request_goes_over_the_same_connection() {
+    let events = [started(), text(0, "ok"), ended("end_turn")].concat();
+    let (address, connections) = kept_alive(sse_events(&events)).await;
+    let mut settings = AnthropicConfig::default();
+    settings.http.base_url = format!("http://{address}");
+    settings.http.api_key = "test-key".into();
+    settings.http.proxy = Proxy::Direct;
+    let runner = driven(setup_with(settings)).await;
+
+    for _ in 0..3 {
+        assert_eq!(runner.run("check").await.final_text, "ok");
+    }
+
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

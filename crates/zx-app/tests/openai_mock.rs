@@ -2,6 +2,7 @@
 //! 上限与超时、取消、请求头、API key 的来源与缓存键。不需要网络或 API key。
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::json;
@@ -16,8 +17,8 @@ use zx_core::AgentConfig;
 use zx_core::compaction::Config;
 use zx_core::events::{EventKind, RunOutcome};
 use zx_core::transcript::TranscriptHeader;
-use zx_testing::http::response;
-use zx_testing::mock_server::{MockServer, Reply, text_chunk};
+use zx_testing::http::{kept_alive, response};
+use zx_testing::mock_server::{MockServer, Reply, sse_events, text_chunk};
 use zx_testing::{Seed, Start, WAIT, config, driven, driven_in, fast_retry, request_ids};
 
 /// 一个 runner，其 provider 与 `server` 通信，带一个 bash 工具和一行系统提示词。
@@ -32,8 +33,13 @@ fn setup_with_http(server: &MockServer, change: impl FnOnce(&mut HttpSettings)) 
     setup_with_provider(server, settings)
 }
 
-fn setup_with_provider(server: &MockServer, mut settings: OpenAiConfig) -> AgentConfig {
-    settings.http.base_url = server.base_url.clone();
+fn setup_with_provider(server: &MockServer, settings: OpenAiConfig) -> AgentConfig {
+    setup_at(server.base_url.clone(), settings)
+}
+
+/// 一个 runner，其 provider 按 `settings` 与 `base_url` 上的服务通信。
+fn setup_at(base_url: String, mut settings: OpenAiConfig) -> AgentConfig {
+    settings.http.base_url = base_url;
     if matches!(settings.http.api_key, ApiKey::None) {
         settings.http.api_key = "test-key".into();
     }
@@ -64,6 +70,20 @@ async fn response_budget_failure_is_not_retried() {
     );
     assert!(report.error.unwrap().contains("response exceeds the 64 byte limit"));
     assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn the_next_request_goes_over_the_same_connection() {
+    let stop = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]});
+    let events = format!("{}data: [DONE]\n\n", sse_events(&[text_chunk("ok"), stop]));
+    let (address, connections) = kept_alive(events).await;
+    let runner = driven(setup_at(format!("http://{address}/v1"), OpenAiConfig::default())).await;
+
+    for _ in 0..3 {
+        assert_eq!(runner.run("check").await.final_text, "ok");
+    }
+
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
