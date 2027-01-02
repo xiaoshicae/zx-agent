@@ -7,7 +7,7 @@ use super::delivery::standing_prompt;
 use super::{Command, Heard, Incoming, InputPermit, Phase, Worker, WorkerInput};
 use crate::server::received::Receipt;
 use crate::server::talk::{Asked, Asker, by, chosen_for, naming_nobody, said, said_meanwhile, unshown, with_notes};
-use crate::server::trigger::Trigger;
+use crate::server::trigger::{Trigger, TriggerKind};
 use crate::{Addressee, Received, SenderKind};
 
 impl Worker {
@@ -24,7 +24,7 @@ impl Worker {
     /// 回答 `trigger`。反复做的事上一次还在排队时，这一次并入它：丢弃回执就算处理了。
     async fn triggered(&mut self, trigger: &Trigger, mut receipt: Receipt) {
         receipt.left = self.left.clone();
-        let standing = trigger.standing;
+        let standing = trigger.kind == TriggerKind::Standing;
         let prompt = if standing {
             standing_prompt(&trigger.prompt)
         } else {
@@ -38,7 +38,7 @@ impl Worker {
         let asked = Asked {
             input: PendingInput::held(input, receipt),
             message: None,
-            asker: Asker::Trigger { standing },
+            asker: Asker::Trigger(trigger.kind),
         };
         if !standing || !self.asked.iter().any(|waiting| waiting.is_of_the_source_of(&asked)) {
             self.ask(asked).await;
@@ -73,7 +73,7 @@ impl Worker {
             return self.obey(command).await;
         }
         // 先让人看到消息收到了：读名字、图片与历史，打开会话，都可能要几秒。它们与运行都不等这个回执。
-        let waiting = asker.as_ref().is_some_and(Asker::is_waiting);
+        let waiting = asker.as_ref().is_some_and(Asker::is_watching);
         let (out, asked) = (self.out.clone(), waiting.then(|| message.clone()));
         let acknowledge = async {
             match &asked {
@@ -146,10 +146,10 @@ impl Worker {
                 self.begin(open).await;
             }
             Phase::Waiting { .. } => {
-                let awaited = self.awaited();
+                let watched = self.watched();
                 self.asked.push(asked);
-                // 第一条有人等的提问：此前没有说过在排队。
-                if awaited == 0 && self.awaited() == 1 {
+                // 第一条有人看着的提问：此前没有说过在排队。
+                if watched == 0 && self.watched() == 1 {
                     self.out.post(&self.out.replies().queued).await;
                 }
             }
@@ -162,9 +162,14 @@ impl Worker {
         }
     }
 
-    /// 还没有运行的提问中，有人或有来源在等回答的条数。
-    pub(super) fn awaited(&self) -> usize {
-        self.asked.iter().filter(|asked| asked.asker.is_waiting()).count()
+    /// 还没有运行的提问中，有没有人在等结果。
+    pub(super) fn is_awaited(&self) -> bool {
+        self.asked.iter().any(|asked| asked.asker.is_waiting())
+    }
+
+    /// 还没有运行的提问中，有人看着的条数。
+    pub(super) fn watched(&self) -> usize {
+        self.asked.iter().filter(|asked| asked.asker.is_watching()).count()
     }
 
     /// 对话持有会话时，把听到但未回答的消息写进会话。持有会话或在等名额的运行，

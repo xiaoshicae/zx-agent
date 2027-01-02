@@ -79,8 +79,8 @@ impl Worker {
 /// `ongoing` 在 `session` 中的运行已经做完、只差送出的内容，也可能刚刚送出：再送一次好过丢掉。还没做完时为 `None`；
 /// 会话已经关闭时也是，接着的运行会失败并说明原因。
 fn finished(ongoing: &Ongoing, session: &Session, replies: &Replies) -> Option<Ending> {
-    if ongoing.has_asked(session) {
-        return Some(Ending::Asked);
+    if ongoing.ends_quietly(session) {
+        return Some(Ending::Quiet);
     }
     let answer = session.finished_answer().ok().flatten()?;
     Some(answered(&answer, replies))

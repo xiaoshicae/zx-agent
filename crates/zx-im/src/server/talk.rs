@@ -6,6 +6,7 @@ use serde_json::json;
 use zx_core::input::{Input, PendingInput};
 use zx_core::transcript::{CustomMessage, CustomType};
 
+use super::trigger::TriggerKind;
 use crate::{ImageRef, MessageRef, SenderKind, UserId};
 
 /// 记录人们所说、机器人未回答的内容的自定义消息的类型。
@@ -36,10 +37,7 @@ pub(super) enum Asker {
     /// 平台上的这个同伴：回答要 @ 它。
     Peer(UserId),
     /// 触发（[`Trigger`](super::Trigger)）：没有人在场，所以也没有人能审批。
-    Trigger {
-        /// 见 [`Trigger::standing`](super::Trigger::standing)。
-        standing: bool,
-    },
+    Trigger(TriggerKind),
 }
 
 impl Asker {
@@ -47,21 +45,26 @@ impl Asker {
         matches!(self, Self::Person | Self::Unnamed)
     }
 
-    /// 是不是一定有人在等结果：不一定时不发回执、状态卡片与排队之类的话。
+    /// 是不是一定有人在等结果：做不成时要告诉他。
     pub(super) fn is_waiting(&self) -> bool {
-        !matches!(self, Self::Unnamed | Self::Trigger { standing: true })
+        !matches!(self, Self::Unnamed | Self::Trigger(TriggerKind::Standing))
+    }
+
+    /// 是不是有人此刻在看着：从一开始就有状态卡片，排队时也告诉他。
+    pub(super) fn is_watching(&self) -> bool {
+        self.is_waiting() && *self != Self::Trigger(TriggerKind::CheckBack)
     }
 
     /// 人 `other` 接着插话、或一起提问之后，回答是给谁的：触发开始的，从此有人在场；有点名的就是给他的。
     pub(super) fn joined_by(self, other: Self) -> Self {
         match self {
-            Self::Trigger { .. } | Self::Unnamed => other,
+            Self::Trigger(_) | Self::Unnamed => other,
             Self::Person | Self::Peer(_) => self,
         }
     }
 
     pub(super) fn is_trigger(&self) -> bool {
-        matches!(self, Self::Trigger { .. })
+        matches!(self, Self::Trigger(_))
     }
 }
 

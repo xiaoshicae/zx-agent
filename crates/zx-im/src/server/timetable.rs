@@ -1,14 +1,94 @@
-//! 常驻任务的时刻表（[`Timetable`]）：五段的 cron 表达式，按它所在时区的钟点到点。
+//! 到点的时刻（[`When`]）：反复的是时刻表（[`Timetable`]），即五段的 cron 表达式，按它所在时区的钟点到点；
+//! 回看只有一次（[`Once`]）。
 
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 
 /// 两次到点之间至少隔多少分钟：每次都要运行模型，更频繁的盯守应交给监控系统。
 const MIN_GAP_MINUTES: u32 = 5;
 /// 往后找多少天：2 月 29 日最多隔八年才来一次。
 const DAYS_AHEAD: usize = 8 * 366;
+
+/// 最远约到多少天之后：更久的事没有人还在等。
+const MAX_DAYS_AHEAD: i64 = 90;
+
+/// 什么时候到点。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum When {
+    Every(Timetable),
+    Once(Once),
+}
+
+impl When {
+    /// `after` 之后第一次到点的时刻；不再到点时为 `None`。
+    pub(crate) fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
+        match self {
+            Self::Every(timetable) => timetable.next_after(after),
+            Self::Once(once) => Timestamp::from_millisecond(once.at_ms).ok().filter(|at| *at > after),
+        }
+    }
+
+    /// `time` 在它的时区里的写法，精确到分钟。
+    pub(crate) fn shown(&self, time: Timestamp) -> String {
+        let name = match self {
+            Self::Every(timetable) => timetable.time_zone(),
+            Self::Once(once) => &once.time_zone,
+        };
+        // 设下时查过；这台机器不认识的，钟点按 UTC，名字也这么写。
+        let (zone, name) = zone_named(name).map_or((TimeZone::UTC, "UTC"), |zone| (zone, name));
+        format!("{} {name}", time.to_zoned_datetime(zone).strftime("%Y-%m-%d %H:%M"))
+    }
+}
+
+/// 只到点一次的时刻。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Once {
+    /// 自 Unix 纪元以来的毫秒数。
+    at_ms: i64,
+    /// 向人说起它时用的时区，IANA 的名字。
+    time_zone: String,
+}
+
+impl Once {
+    /// 从现在起 `minutes` 分钟之后，向人说起时用时区 `time_zone`。错误写给模型看，下同。
+    pub(crate) fn after_minutes(minutes: u32, time_zone: &str) -> Result<Self, String> {
+        let at = Timestamp::now() + SignedDuration::from_mins(i64::from(minutes));
+        zone_named(time_zone)?;
+        Self::within_reach(at, time_zone)
+    }
+
+    /// 时区 `time_zone` 里的钟点 `local`，写作 `2027-01-03T09:00`。
+    pub(crate) fn at_local(local: &str, time_zone: &str) -> Result<Self, String> {
+        let wrong = |_| format!("{local:?} is no time of day on a date, such as 2027-01-03T09:00");
+        let zone = zone_named(time_zone)?;
+        let local: DateTime = local.parse().map_err(wrong)?;
+        let zoned = local.to_zoned_datetime(zone).map_err(wrong)?;
+        Self::within_reach(zoned.timestamp(), time_zone)
+    }
+
+    fn within_reach(at: Timestamp, time_zone: &str) -> Result<Self, String> {
+        let ahead = at.duration_since(Timestamp::now());
+        if ahead <= SignedDuration::ZERO {
+            return Err("that time has passed".into());
+        }
+        if ahead > SignedDuration::from_hours(24 * MAX_DAYS_AHEAD) {
+            return Err(format!("that is more than {MAX_DAYS_AHEAD} days ahead"));
+        }
+        Ok(Self {
+            at_ms: at.as_millisecond(),
+            time_zone: time_zone.to_string(),
+        })
+    }
+}
+
+fn zone_named(name: &str) -> Result<TimeZone, String> {
+    TimeZone::get(name)
+        .map_err(|_| format!("{name:?} is no time zone known here; give an IANA name, such as Asia/Shanghai"))
+}
 
 /// 反复到点的时刻。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -109,9 +189,7 @@ impl Timetable {
                 cron: fields.join(" "),
                 time_zone: time_zone.to_string(),
             },
-            zone: TimeZone::get(time_zone).map_err(|_| {
-                format!("{time_zone:?} is no time zone known here; give an IANA name, such as Asia/Shanghai")
-            })?,
+            zone: zone_named(time_zone)?,
             minutes: Field::parse(minutes, "minute", 0, 59)?,
             hours: Field::parse(hours, "hour", 0, 23)?,
             days: Field::parse(days, "day of month", 1, 31)?,
@@ -135,12 +213,6 @@ impl Timetable {
 
     pub(crate) fn time_zone(&self) -> &str {
         &self.written.time_zone
-    }
-
-    /// `time` 在它的时区里的写法，精确到分钟。
-    pub(crate) fn shown(&self, time: Timestamp) -> String {
-        let local = time.to_zoned_datetime(self.zone.clone());
-        format!("{} {}", local.strftime("%Y-%m-%d %H:%M"), self.time_zone())
     }
 
     /// `after` 之后第一次到点的时刻；不再到点时为 `None`。
@@ -306,7 +378,7 @@ mod tests {
         let timetable: Timetable = serde_json::from_str(record).unwrap();
         assert_eq!(serde_json::to_string(&timetable).unwrap(), record);
         assert_eq!(
-            timetable.shown("2027-01-01T01:00:00Z".parse().unwrap()),
+            When::Every(timetable).shown("2027-01-01T01:00:00Z".parse().unwrap()),
             "2027-01-01 09:00 Asia/Shanghai"
         );
     }

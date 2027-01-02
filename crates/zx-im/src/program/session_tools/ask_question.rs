@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use zx_app::builtin::tools::unless_cancelled;
 use zx_core::tools::{ToolContext, ToolOutput, TypedTool};
 
-use crate::server::{question_details, timed};
+use crate::server::{quiet_details, timed};
 use crate::{Destination, ImChannel};
 
 pub(super) const ASK_QUESTION: &str = "ask_question";
@@ -106,7 +106,7 @@ impl TypedTool for AskQuestion {
             Some(Err(error)) => Err(error),
             Some(Ok(())) => {
                 let asked = "Asked. What they choose will come as a new message; do not wait for it.";
-                let mut output = ToolOutput::ok(asked).with_details(question_details());
+                let mut output = ToolOutput::ok(asked).with_details(quiet_details());
                 output.terminate = true;
                 Ok(output)
             }
@@ -142,7 +142,7 @@ mod tests {
         .await
         .unwrap();
         assert!(output.terminate);
-        assert_eq!(output.details, Some(question_details()));
+        assert_eq!(output.details, Some(quiet_details()));
         let options = vec!["Restart".to_string(), "Leave it".to_string()];
         assert_eq!(
             channel.questions.lock().unwrap().as_slice(),

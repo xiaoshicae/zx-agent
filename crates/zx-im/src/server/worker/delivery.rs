@@ -8,6 +8,7 @@ use super::status::Steps;
 use crate::server::ongoing::{Ending, Ongoing};
 use crate::server::peers::mention;
 use crate::server::talk::{Asker, NOTHING_NEW};
+use crate::server::trigger::TriggerKind;
 use crate::{Attachment, UserId};
 
 /// 反复做的事向模型提的 `prompt`，加上什么时候不必说话。会话里有许多次之前的回答，模型会照着它们写，
@@ -60,14 +61,16 @@ impl Outlet {
     /// 只在别人看到它动手之后才说；反复做的事接连失败时只说第一次：每次都说，很快就没有人看。
     fn worth_telling(&self, ongoing: &Ongoing, ending: Ending) -> Option<Ending> {
         let nothing_new = matches!(&ending, Ending::Answer(answer) if answer == NOTHING_NEW);
-        let failed = !matches!(ending, Ending::Answer(_) | Ending::Asked);
+        let failed = !matches!(ending, Ending::Answer(_) | Ending::Quiet);
         let tell = match &ongoing.asker {
-            Asker::Person | Asker::Peer(_) | Asker::Trigger { standing: false } if nothing_new => {
+            Asker::Person | Asker::Peer(_) | Asker::Trigger(TriggerKind::Event | TriggerKind::CheckBack)
+                if nothing_new =>
+            {
                 return Some(Ending::Notice(self.replies().no_answer.clone()));
             }
-            Asker::Person | Asker::Peer(_) | Asker::Trigger { standing: false } => true,
+            Asker::Person | Asker::Peer(_) | Asker::Trigger(TriggerKind::Event | TriggerKind::CheckBack) => true,
             Asker::Unnamed => !nothing_new && (!failed || ongoing.status.is_some()),
-            Asker::Trigger { standing: true } => {
+            Asker::Trigger(TriggerKind::Standing) => {
                 let failed_before = self.shared.note_failing(&self.key, failed);
                 !nothing_new && !(failed && failed_before)
             }
@@ -79,7 +82,7 @@ impl Outlet {
     /// 这期间对话不做别的：平台不收消息，做了也送不出；几次都发不出时放弃，并报告给运维人员。
     /// 进程恰在送出与划掉之间结束时，下次启动再送一次：重复好过丢掉。
     pub(super) async fn hand_over(&self, mut ongoing: Ongoing, steps: &Steps) {
-        let answered = matches!(ongoing.unsent.last(), Some(Ending::Answer(_) | Ending::Asked));
+        let answered = matches!(ongoing.unsent.last(), Some(Ending::Answer(_) | Ending::Quiet));
         let mut failures = 0;
         while !self.send_unsent(&mut ongoing, steps).await {
             ongoing.amend(&self.shared).await;
@@ -105,16 +108,17 @@ impl Outlet {
             let last = ongoing.ended && ongoing.unsent.len() == 1;
             let audience = match &ongoing.asker {
                 Asker::Peer(peer) if last => Audience::Peer(peer),
-                Asker::Trigger { standing: true } => Audience::Chat,
-                Asker::Peer(_) | Asker::Person | Asker::Unnamed | Asker::Trigger { standing: false } => {
-                    Audience::Conversation
-                }
+                Asker::Trigger(TriggerKind::Standing) => Audience::Chat,
+                Asker::Peer(_)
+                | Asker::Person
+                | Asker::Unnamed
+                | Asker::Trigger(TriggerKind::Event | TriggerKind::CheckBack) => Audience::Conversation,
             };
             let sent = match ending {
                 Ending::Answer(answer) => self.answer(answer, &audience).await,
                 Ending::Notice(text) => self.notice(text).await,
                 Ending::Failed(why) => self.failure(why, &audience).await,
-                Ending::Asked => Ok(()),
+                Ending::Quiet => Ok(()),
                 Ending::Cancelled => {
                     let text = &self.replies().cancelled;
                     if self.halt_status(ongoing, steps, text).await {

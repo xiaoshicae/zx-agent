@@ -1,4 +1,4 @@
-//! 反复做的事（`Trigger::standing`）：在已有的对话里提问，没有人在等，所以不发状态消息；
+//! 反复做的事（`TriggerKind::Standing`）：在已有的对话里提问，没有人在等，所以不发状态消息；
 //! 没有新内容时不说话，接连失败只说第一次，上一次还在排队时并入它。
 
 use zx_ai::ProviderErrorKind;
@@ -15,7 +15,7 @@ fn check(root: &str, id: &str) -> Trigger {
         place: TriggerPlace::Conversation(key(root)),
         prompt: "check the cluster".into(),
         source: "routine".into(),
-        standing: true,
+        kind: TriggerKind::Standing,
     }
 }
 

@@ -136,7 +136,8 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 4. 让它运行一条要审批的命令：出现审批卡片，审批人点允许的按钮（`cardLabels.allowOnce`，默认 “Allow”）后执行。
 5. 让它“用 ask_question 问我选 A 还是 B”：出现带两个按钮的卡片，点一个后卡片写明谁选了什么，它接着回答（Slack）。
 6. 说“记住：search 是测试用的”，再到另一个线程问“你都记得什么”：它答得出来。
-7. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
+7. 说“3 分钟后再看一眼”：到点后它在同一个线程里说结果。
+8. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
 
 ## 两个 agent 协作
 
@@ -239,4 +240,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.14 · 2027年1月
+IM_SETUP.md · v0.15 · 2027年1月
