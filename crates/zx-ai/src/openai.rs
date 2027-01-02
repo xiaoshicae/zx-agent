@@ -101,6 +101,7 @@ impl OpenAiCompatible {
                 deltas.send(delta).await;
             }
         }
+        chunks.finish().await;
         acc.outcome()
     }
 

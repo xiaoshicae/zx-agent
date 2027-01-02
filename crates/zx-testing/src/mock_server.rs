@@ -204,6 +204,7 @@ async fn answer(mut stream: TcpStream, reply: Reply, log: Arc<Log<Captured>>) {
     }
 }
 
-fn sse_events(chunks: &[Value]) -> String {
+/// 以 Server-Sent Events 写出的 `chunks`。
+pub fn sse_events(chunks: &[Value]) -> String {
     chunks.iter().map(|chunk| format!("data: {chunk}\n\n")).collect()
 }
