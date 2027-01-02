@@ -15,10 +15,12 @@
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
 //! - `peers`：可以互相 @ 的其他 agent，以及会话记录里与它们的往来
 //! - `questions`：会话记录里向人的提问
+//! - `chat_store`：人在聊天里设下、删除之前一直有效的东西的存取，常驻任务与笔记共用
 //! - `worktrees`：每个对话自己的 git worktree：建、重建与过期后的删除
 
 mod access;
 mod admission;
+mod chat_store;
 mod ongoing;
 mod peers;
 mod questions;

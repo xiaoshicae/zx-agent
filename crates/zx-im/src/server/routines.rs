@@ -1,25 +1,21 @@
 //! 常驻任务（[`Routine`]）：人在对话里设下的、到点就在那里反复做的事；服务端的全部常驻任务（[`Routines`]），
 //! 以及按时刻表开始它们。
 //!
-//! 每个常驻任务是 backlog 里的一个事件，从设下到删除一直待处理，所以重启之后还在。到点时它请求一次触发
-//! （[`Trigger::standing`]），此后与别的触发一样：不丢，也不重复。
+//! 它们存在 backlog 里（[`ChatStore`]）。到点时请求一次触发（[`Trigger::standing`]），此后与别的触发一样：
+//! 不丢，也不重复。
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
-use zx_util::random::random_u64;
 
+use super::chat_store::{ChatItem, ChatStore};
 use super::timetable::Timetable;
 use super::trigger::{Trigger, TriggerError, TriggerPlace, Triggers};
-use super::{SessionKey, Shared, timed};
-use crate::{Backlog, ChatId, EventKey, Kept, On};
+use super::{SessionKey, Shared};
+use crate::{Backlog, ChatId, Kept, On};
 
-/// 一个聊天里最多有多少个：再多就没有人记得它们各自在做什么，而每个都在花钱。
-const MAX_IN_CHAT: usize = 20;
 /// 最多隔多久再看一次钟：机器休眠或校时之后照钟点到点，刚设下或改动的也最多晚这么久。存不下触发时也隔这么久再试。
 const MAX_SLEEP: Duration = Duration::from_secs(30);
 
@@ -101,37 +97,31 @@ impl Routine {
             standing: true,
         }
     }
+}
 
-    fn key(&self) -> EventKey {
-        let On { platform, id } = self.conversation.chat();
-        EventKey {
-            platform,
-            chat: id,
-            event: format!("routine:{}", self.id),
-        }
+impl ChatItem for Routine {
+    const WHAT: &'static str = "routine";
+    /// 再多就没有人记得它们各自在做什么，而每个都在花钱。
+    const MAX_IN_CHAT: usize = 20;
+
+    fn id(&self) -> &str {
+        &self.id
     }
 
-    fn record(&self) -> String {
-        serde_json::to_string(self).expect("strings and numbers always encode as JSON")
+    fn chat(&self) -> On<ChatId> {
+        self.conversation.chat()
     }
 }
 
 /// 服务端的全部常驻任务（[`ServerConfig::routines`](crate::ServerConfig::routines)）。
 /// 程序 `zx-im` 给每个对话的会话几个工具，人让 agent 用它们设下、查看、改动与删除这个聊天里的常驻任务。
-pub struct Routines {
-    backlog: Arc<dyn Backlog>,
-    /// 按 ID。写入 backlog 期间一直锁着，所以两处改动不会互相覆盖。
-    all: Mutex<BTreeMap<String, Routine>>,
-}
+pub struct Routines(ChatStore<Routine>);
 
 impl Routines {
     /// 存在 `backlog` 中的常驻任务，它须与服务端的是同一个（[`ServerConfig::backlog`](crate::ServerConfig::backlog)）。
     /// 服务端启动时读出早先设下的。
     pub fn new(backlog: Arc<dyn Backlog>) -> Self {
-        Self {
-            backlog,
-            all: Mutex::default(),
-        }
+        Self(ChatStore::new(backlog))
     }
 
     /// 在 `conversation` 中设下一个常驻任务。错误写给模型看。
@@ -148,67 +138,40 @@ impl Routines {
             return Err(missing("title, prompt, cron and timeZone"));
         };
         let timetable = Timetable::parse(&cron, &time_zone)?;
-        let mut all = self.all.lock().await;
-        let chat = conversation.chat();
-        if in_chat(&all, &chat).count() >= MAX_IN_CHAT {
-            return Err(format!(
-                "this chat has {MAX_IN_CHAT} routines already; delete one first"
-            ));
-        }
-        let mut routine = Routine {
-            id: new_id(&all),
-            conversation,
-            title,
-            prompt,
-            timetable,
-            paused: paused.unwrap_or_default(),
-            after_ms: 0,
+        let make = |id| {
+            let mut routine = Routine {
+                id,
+                conversation: conversation.clone(),
+                title,
+                prompt,
+                timetable,
+                paused: paused.unwrap_or_default(),
+                after_ms: 0,
+            };
+            routine.count_from_now();
+            routine
         };
-        routine.count_from_now();
-        let (key, record) = (routine.key(), routine.record());
-        match timed("keep the routine", self.backlog.keep(&key, &record)).await? {
-            Kept::New => {}
-            Kept::Again => return Err("cannot keep the routine: its id is taken; try again".into()),
-        }
-        all.insert(routine.id.clone(), routine.clone());
-        Ok(routine)
+        self.0.add(&conversation.chat(), make).await
     }
 
     /// 按 `settings` 改动聊天 `chat` 里的常驻任务 `id`，返回它改动后的样子。
     pub(crate) async fn change(&self, chat: &On<ChatId>, id: &str, settings: Settings) -> Result<Routine, String> {
-        let mut all = self.all.lock().await;
-        let routine = find(&mut all, chat, id)?;
-        let mut changed = routine.clone();
-        changed.change(settings)?;
-        self.amend(&changed).await?;
-        *routine = changed.clone();
-        Ok(changed)
+        self.0.change(chat, id, |routine| routine.change(settings)).await
     }
 
     /// 删除聊天 `chat` 里的常驻任务 `id`，返回它原来的样子。进行中的那一次照常做完。
     pub(crate) async fn delete(&self, chat: &On<ChatId>, id: &str) -> Result<Routine, String> {
-        let mut all = self.all.lock().await;
-        let routine = find(&mut all, chat, id)?.clone();
-        timed("delete the routine", self.backlog.complete(&routine.key())).await?;
-        all.remove(id);
-        Ok(routine)
+        self.0.delete(chat, id).await
     }
 
     /// 聊天 `chat` 里的常驻任务，不管在它的哪个对话里设下。
     pub(crate) async fn in_chat(&self, chat: &On<ChatId>) -> Vec<Routine> {
-        in_chat(&*self.all.lock().await, chat).cloned().collect()
-    }
-
-    /// 存下 `routine` 现在的样子。
-    async fn amend(&self, routine: &Routine) -> Result<(), String> {
-        let (key, record) = (routine.key(), routine.record());
-        let act = format!("keep the change of routine {}", routine.id);
-        timed(&act, self.backlog.amend(&key, &record)).await
+        self.0.in_chat(chat).await
     }
 
     /// 早先的进程留在 backlog 里的 `routine`。停机期间错过的，[`run`](Self::run) 合起来补做一次。
     pub(super) async fn load(&self, routine: Routine) {
-        self.all.lock().await.insert(routine.id.clone(), routine);
+        self.0.load(routine).await;
     }
 
     /// 到点时经 `triggers` 开始各常驻任务，直到停机。
@@ -228,7 +191,7 @@ impl Routines {
 
     /// 开始已经到点的，返回接下来最早到点的时刻。错过了几次的只开始一次：逐次补只是重复。
     async fn begin_due(&self, triggers: &Triggers, shared: &Shared) -> Option<Timestamp> {
-        let mut all = self.all.lock().await;
+        let mut all = self.0.lock().await;
         let mut earliest: Option<Timestamp> = None;
         for routine in all.values_mut().filter(|routine| !routine.paused) {
             let now = Timestamp::now();
@@ -244,7 +207,7 @@ impl Routines {
                 }
                 routine.after_ms = now.as_millisecond();
                 // 没记下时，重启后重算出同一个时刻，认得出已经开始过。
-                if let Err(error) = self.amend(routine).await {
+                if let Err(error) = self.0.amend(routine).await {
                     shared.failed(Some(&routine.conversation), error);
                 }
                 next = routine.times().next();
@@ -252,28 +215,6 @@ impl Routines {
             earliest = earliest.into_iter().chain(next).min();
         }
         earliest
-    }
-}
-
-/// 聊天 `chat` 里的。
-fn in_chat<'a>(all: &'a BTreeMap<String, Routine>, chat: &'a On<ChatId>) -> impl Iterator<Item = &'a Routine> {
-    all.values().filter(|routine| routine.conversation.chat() == *chat)
-}
-
-/// 聊天 `chat` 里的 `id`；别的聊天里的当作没有，错误写给模型看。
-fn find<'a>(all: &'a mut BTreeMap<String, Routine>, chat: &On<ChatId>, id: &str) -> Result<&'a mut Routine, String> {
-    all.get_mut(id)
-        .filter(|routine| routine.conversation.chat() == *chat)
-        .ok_or_else(|| format!("this chat has no routine {id:?}; list_routines shows those it has"))
-}
-
-/// `all` 中还没有的 ID，短得人能照着打。
-fn new_id(all: &BTreeMap<String, Routine>) -> String {
-    loop {
-        let id = format!("{:06x}", random_u64() >> 40);
-        if !all.contains_key(&id) {
-            return id;
-        }
     }
 }
 
@@ -387,7 +328,7 @@ mod tests {
         let refused = routines.create(conversation("t1"), without_time_zone).await;
         assert!(refused.unwrap_err().contains("needs title, prompt, cron and timeZone"));
 
-        for _ in 0..MAX_IN_CHAT {
+        for _ in 0..Routine::MAX_IN_CHAT {
             routines.create(conversation("t1"), hourly()).await.unwrap();
         }
         let refused = routines.create(conversation("t2"), hourly()).await;
