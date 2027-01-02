@@ -51,7 +51,7 @@ impl Worker {
 }
 
 impl Running {
-    /// 有调用在等审批：在运行的状态消息下面发它的卡片。没有卡片就没人能决定，所以拒绝这个调用，
+    /// 有调用在等审批：在运行的状态卡片下面发它的卡片。没有卡片就没人能决定，所以拒绝这个调用，
     /// 并告诉模型与运维人员原因。没有人在场时不发卡片，立即拒绝：等待只会占住运行名额。
     pub(super) async fn post_card(&mut self, out: &Outlet, id: ApprovalId, shown: ApprovalCard) {
         if self.ongoing.asker.is_trigger() {
@@ -59,8 +59,6 @@ impl Running {
         }
         match out.post_card(&id, &shown).await {
             Ok(posted) => {
-                self.ongoing.status.cover();
-                self.ongoing.amend(&out.shared).await;
                 self.cards.push(Card {
                     id,
                     shown,

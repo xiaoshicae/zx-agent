@@ -280,11 +280,11 @@ async fn im_answers_a_mention_with_an_approved_command_that_cannot_see_the_slack
         .await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "i1"}));
 
-    // 卡片显示谁批准了；回答在卡片之后，状态消息也这样说明。
+    // 审批卡片显示谁批准了；回答在它下面，状态卡片收起。
     let updates = slack.wait_for("chat.update", 2).await;
-    let texts: Vec<&Value> = updates.iter().map(|call| &call.body["text"]).collect();
-    assert!(texts.contains(&&json!("Allowed (<@U2>)")), "{texts:?}");
-    assert!(texts.contains(&&json!("Done; the answer is below.")), "{texts:?}");
+    let texts: Vec<&str> = updates.iter().filter_map(|call| call.body["text"].as_str()).collect();
+    assert!(texts.contains(&"Allowed (<@U2>)"), "{texts:?}");
+    assert!(texts.iter().any(|text| text.starts_with("Done · ")), "{texts:?}");
     let posts = slack.wait_for("chat.postMessage", 3).await;
     assert_eq!(
         (&posts[2].body["text"], &posts[2].body["thread_ts"]),
@@ -394,14 +394,18 @@ async fn im_tells_the_model_how_the_conversation_reaches_people() {
     socket.send(mention("e1", "1700000001.000100", "hello")).await;
     model.wait_for_requests(1).await;
 
-    // 提示词中的一段，位于装配写的本机信息之后：一次运行只发出最后一个回答，
-    // 所以要求模型让这个回答能独立成立。
+    // 提示词中的一段，位于装配写的本机信息之后：人们看得到每一步要做什么，看不到工具的输出，
+    // 所以要求模型先说要做什么，并让最后的回答能独立成立。
     let system = &model.requests()[0].body["messages"][0];
     assert_eq!(system["role"], json!("system"));
     let prompt = system["content"].as_str().unwrap();
     let (before, section) = prompt.split_once("<conversation>").expect(prompt);
     assert!(before.contains("<environment>"), "{prompt}");
-    assert!(section.contains("Only your final answer"), "{prompt}");
+    assert!(
+        section.contains("say in a few plain words what you are about to do"),
+        "{prompt}"
+    );
+    assert!(section.contains("What counts is your final answer"), "{prompt}");
     assert!(section.contains("sender's name"), "{prompt}");
     child.kill().await.unwrap();
 }
@@ -798,10 +802,11 @@ async fn threads_change_one_repository_without_taking_each_others_changes() {
         .unwrap();
     let mut socket = slack.socket().await;
     socket.send(mention("e1", "1700000001.000100", "fix the login")).await;
-    slack.wait_for("chat.update", 1).await;
+    // 各是一张状态卡片与一条回答。
+    slack.wait_for("chat.postMessage", 2).await;
     socket.send(mention("e2", "1700000002.000100", "upgrade deps")).await;
-    let updates = slack.wait_for("chat.update", 2).await;
-    assert_eq!(updates[1].body["text"], json!("committed"));
+    let posts = slack.wait_for("chat.postMessage", 4).await;
+    assert_eq!(posts[3].body["text"], json!("committed"));
 
     let committed = ["log", "--format=", "--name-only", "main..upgrade-deps"];
     assert_eq!(git::git(&repository, &committed), "deps.txt");
@@ -833,7 +838,7 @@ async fn an_expired_worktree_is_removed_at_the_start_and_logged() {
     let first = serve.spawn().unwrap();
     let mut socket = slack.socket().await;
     socket.send(mention("e1", "1700000001.000100", "look around")).await;
-    slack.wait_for("chat.update", 1).await;
+    slack.wait_for("chat.delete", 1).await;
     zx_testing::signal(&first, "-TERM").await;
     program::ended_output(first).await;
 
@@ -957,17 +962,16 @@ async fn a_run_of_a_killed_server_goes_on_when_it_starts_again() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let updates = slack.wait_for("chat.update", 2).await;
-    let status = "1700000000.000001";
-    for (update, text) in updates.iter().zip(["Working…", "late answer"]) {
-        let body = &update.body;
-        assert_eq!(
-            (&body["channel"], &body["ts"], &body["text"]),
-            (&json!("C1"), &json!(status), &json!(text))
-        );
-    }
-    // 只有状态这一条消息，提问也只问了一次。
-    assert_eq!(slack.calls("chat.postMessage").len(), 1);
+    // 原来的状态卡片重新说在进行，有了回答就删掉。
+    let status = json!("1700000000.000001");
+    let deleted = slack.wait_for("chat.delete", 1).await;
+    assert_eq!(deleted[0].body["ts"], status);
+    let updates = slack.calls("chat.update");
+    assert_eq!((updates.len(), &updates[0].body["ts"]), (1, &status));
+    assert_eq!(updates[0].body["text"], "Working…");
+    let posts = slack.calls("chat.postMessage");
+    assert_eq!((posts.len(), &posts[1].body["text"]), (2, &json!("late answer")));
+    // 提问只问了一次。
     let asked = model.requests()[1].body["messages"].to_string();
     assert_eq!(asked.matches("wait").count(), 1, "{asked}");
     zx_testing::signal(&second, "-TERM").await;
@@ -1009,17 +1013,24 @@ async fn a_routine_set_up_in_the_chat_is_done_there_after_a_restart() {
         .send(mention("e1", "1700000001.000100", "check the cluster every hour"))
         .await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
-    let updates = slack.wait_for("chat.update", 1).await;
-    assert_eq!(updates[0].body["text"], "I will check every hour");
+    let posts = slack.wait_for("chat.postMessage", 2).await;
+    assert_eq!(posts[1].body["text"], "I will check every hour");
+    // 等这次对话处理完，留下的就只有常驻任务。
+    let pending = dir.path().join("sessions/.backlog/pending");
+    let kept = tokio::time::timeout(WAIT, async {
+        loop {
+            let files: Vec<_> = std::fs::read_dir(&pending).unwrap().flatten().collect();
+            if let [only] = &files[..] {
+                return only.path();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    let kept = kept.await.expect("the work is not done with in time");
+    assert!(kept.to_str().unwrap().contains("routine"), "{}", kept.display());
     first.kill().await.unwrap();
 
     // 当作停机了很久：上一次做完是 1970 年。
-    let pending = dir.path().join("sessions/.backlog/pending");
-    let files = std::fs::read_dir(&pending).unwrap();
-    let kept = files
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.to_str().unwrap().contains("routine"))
-        .unwrap();
     let mut stored: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
     let mut record: Value = serde_json::from_str(stored["record"].as_str().unwrap()).unwrap();
     record["afterMs"] = json!(0);
@@ -1031,10 +1042,10 @@ async fn a_routine_set_up_in_the_chat_is_done_there_after_a_restart() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // 第一条是对人的状态消息，第二条就是这次检查的结果，没有另发状态。
-    let posts = slack.wait_for("chat.postMessage", 2).await;
+    // 接着就是这次检查的结果，没有另发状态卡片。
+    let posts = slack.wait_for("chat.postMessage", 3).await;
     assert_eq!(
-        (&posts[1].body["text"], &posts[1].body["thread_ts"]),
+        (&posts[2].body["text"], &posts[2].body["thread_ts"]),
         (&json!("pod api-1 restarted"), &json!("1700000001.000100"))
     );
     zx_testing::signal(&second, "-TERM").await;
@@ -1093,9 +1104,9 @@ async fn a_message_a_killed_server_had_not_handled_is_answered_when_it_starts_ag
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let updates = slack.wait_for("chat.update", 1).await;
+    let posts = slack.wait_for("chat.postMessage", 2).await;
     assert_eq!(
-        (&updates[0].body["channel"], &updates[0].body["text"]),
+        (&posts[1].body["channel"], &posts[1].body["text"]),
         (&json!("C1"), &json!("late answer"))
     );
     zx_testing::signal(&second, "-TERM").await;
@@ -1291,8 +1302,7 @@ async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goe
     let mut socket = deployment.slack.socket().await;
     socket.send(mention("e1", "1700000001.000100", "hello")).await;
     assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
-    let updates = deployment.slack.wait_for("chat.update", 1).await;
-    assert_eq!(updates[0].body["text"], json!("first answer"));
+    deployment.slack.wait_for("chat.delete", 1).await;
 
     // 第一个副本为主时，第二个副本等待，不连接 Slack。
     let mut standby = deployment.start("standby");
@@ -1311,9 +1321,9 @@ async fn a_standby_sharing_postgres_takes_over_when_the_leader_is_killed_and_goe
 
     // 它在下一个任期接手，在对话原来的会话里把这次运行做完。
     assert_eq!(next_said(&mut said, "[im] leading").await, "[im] leading, term 2");
-    let updates = deployment.slack.wait_for("chat.update", 3).await;
-    let texts: Vec<&Value> = updates.iter().map(|call| &call.body["text"]).collect();
-    assert_eq!(texts, ["first answer", "Working…", "second answer"]);
+    let posts = deployment.slack.wait_for("chat.postMessage", 4).await;
+    let texts: Vec<&Value> = posts.iter().map(|call| &call.body["text"]).collect();
+    assert_eq!(texts, ["Working…", "first answer", "Working…", "second answer"]);
     let request = deployment.model.requests()[2].body["messages"].to_string();
     for said in ["hello", "first answer", "and again"] {
         assert!(request.contains(said), "{said}: {request}");

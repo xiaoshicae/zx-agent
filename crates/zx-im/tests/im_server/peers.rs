@@ -75,14 +75,14 @@ impl Harness {
     async fn answers_people(&mut self, answer: &str) {
         let status = self.posted(&thread("m1"), self.replies.working.clone()).await;
         self.posted(&thread("m1"), answer).await;
-        self.updated(&status, self.replies.answer_below.clone()).await;
+        self.closed_status(&status, WorkState::Done).await;
     }
 
     /// 期望线程 m1 里的一次运行以 `answer` 回答 reviewer，并 @ 它。
     async fn answers_reviewer(&mut self, answer: &str) {
         let status = self.posted(&thread("m1"), self.replies.working.clone()).await;
         self.mentioned_reviewer(answer).await;
-        self.updated(&status, self.replies.answer_below.clone()).await;
+        self.closed_status(&status, WorkState::Done).await;
     }
 }
 
@@ -233,7 +233,7 @@ async fn what_a_peer_writes_during_a_run_is_answered_after_it() {
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
     h.posted(&thread("m1"), "fixed").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.answers_reviewer("fix-login").await;
     h.stop().await.unwrap();
 }
@@ -255,7 +255,7 @@ async fn a_peer_gets_the_last_answer_of_a_run_that_a_person_joined() {
     h.acknowledged(&thread("m1"), "m3").await;
     gate.release.cancel();
     h.posted(&thread("m1"), "fix-login").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.answers_reviewer("fix-login, tests pass").await;
     h.stop().await.unwrap();
 }
@@ -280,7 +280,7 @@ async fn people_are_answered_before_a_peer_that_wrote_first() {
     h.say("m4", Some("m1"), "/compact").await;
     h.posted(&thread("m1"), &replies.busy).await;
     h.say_directly("d2", "/cancel").await;
-    h.updated(&running, &replies.cancelled).await;
+    h.halted(&running, &replies.cancelled).await;
     h.answers_people("for the asker").await;
     h.answers_reviewer("for the reviewer").await;
     h.stop().await.unwrap();
@@ -349,7 +349,7 @@ async fn a_run_that_fails_or_is_cancelled_mentions_nobody() {
     h.reviewer_says("m3", "which branch, then?").await;
     let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.say("m4", Some("m1"), "/cancel").await;
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     let (sent, _) = h.stop_and_take().await;
     assert!(sent.is_empty(), "{sent:?}");
 }
@@ -363,7 +363,7 @@ async fn cancel_and_new_drop_what_a_peer_wrote_during_the_run() {
         h.reviewer_says("m2", "which branch?").await;
         h.acknowledged(&thread("m1"), "m2").await;
         h.say("m3", Some("m1"), command).await;
-        h.updated(&status, h.replies.cancelled.clone()).await;
+        h.halted(&status, h.replies.cancelled.clone()).await;
         if command == "/new" {
             h.posted(&thread("m1"), h.replies.new_session.clone()).await;
         }
@@ -422,17 +422,9 @@ async fn a_peer_s_question_is_still_answered_to_it_after_a_restart() {
         ..left
     });
 
-    h.updated(&status, h.replies.working.clone()).await;
+    h.revived(&status).await;
     h.mentioned_reviewer("main").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn an_answer_in_a_direct_chat_still_replaces_its_status() {
-    let mut h = start(with_reviewer(vec![FauxStep::text("hello")]));
-    h.say_directly("d1", "hi").await;
-    h.answered(&direct(), "hello").await;
+    h.closed_status(&status, WorkState::Done).await;
     h.stop().await.unwrap();
 }
 
@@ -454,7 +446,7 @@ async fn an_answer_to_a_peer_longer_than_a_message_mentions_it_in_the_last_one()
     let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.posted(&thread("m1"), first).await;
     h.mentioned_reviewer(&last).await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.stop().await.unwrap();
 }
 
@@ -474,30 +466,16 @@ async fn each_message_of_a_long_answer_to_a_peer_has_the_time_limit_to_itself() 
 }
 
 #[tokio::test]
-async fn a_long_answer_to_a_peer_whose_first_message_is_refused_takes_the_place_of_the_status() {
-    let (first, last) = ("a".repeat(4000), "b".repeat(10));
-    let mut h = start(Setup {
-        refused: Some(first.clone()),
-        ..with_reviewer(vec![FauxStep::text(format!("{first}{last}"))])
-    });
-    h.reviewer_says("m2", "what did you change?").await;
-    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
-    h.posted(&thread("m1"), first.clone()).await;
-    h.updated(&status, first).await;
-    h.posted(&thread("m1"), last).await;
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn an_answer_whose_mention_is_refused_takes_the_place_of_the_status() {
+async fn an_answer_whose_mention_is_refused_is_posted_for_people() {
     let mut h = start(Setup {
         refused: Some("fix-login".into()),
+        refusals: 1,
         ..with_reviewer(vec![FauxStep::text("fix-login")])
     });
     h.reviewer_says("m2", "which branch?").await;
     let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.mentioned_reviewer("fix-login").await;
-    h.updated(&status, "fix-login").await;
+    h.answered_below(&status, "fix-login").await;
     assert_eq!(
         h.event().await,
         ServerEvent::Failed {

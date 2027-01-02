@@ -16,7 +16,8 @@
 //! - `progress`：运行进行中告诉 worker 的内容：它的审批，以及它接着继续的回答
 //! - `outlet`：对话往哪里发消息和报告
 //! - `delivery`：工作的内容怎样送出：先存再发，发不出时再试
-//! - `render`：工作怎样结束，以及取代状态消息的文字
+//! - `status`：说明工作进行到哪里的状态卡片
+//! - `render`：工作怎样结束，以及结束时说什么
 
 mod cards;
 mod commands;
@@ -28,6 +29,7 @@ mod reading;
 mod render;
 mod resume;
 mod session;
+mod status;
 mod turn;
 
 use std::future::Future;
@@ -49,14 +51,15 @@ pub(super) use self::outlet::Outlet;
 use self::progress::RunUpdate;
 use self::render::{Finished, ending_of};
 use self::session::{Opened, Work};
+use self::status::Steps;
 use self::turn::Turn;
 use super::admission::InputPermit;
-use super::ongoing::{Ending, Ongoing, Status};
+use super::ongoing::{Ending, Ongoing};
 use super::received::Receipt;
 use super::talk::{Asked, Asker};
 use super::trigger::Trigger;
 use super::{ApprovalRecord, ServerEvent, SessionKey};
-use crate::{ApprovalId, Choice, MessageRef, Received, UserId};
+use crate::{ApprovalId, Choice, MessageRef, Received, UserId, WorkId};
 
 /// 等待 worker 处理的运行更新；满了时运行等着。
 const UPDATE_CAPACITY: usize = 16;
@@ -83,6 +86,8 @@ pub(super) enum WorkerInput {
         approval: ApprovalId,
         choice: Choice,
     },
+    /// 有人点了工作 `0` 的停止按钮。
+    Stop(WorkId),
 }
 
 /// 由不持有会话的空闲 worker 发出。
@@ -146,6 +151,8 @@ struct Running {
     /// 在那之前 `Session::cancel` 找不到要取消的。服务器停机时也随之取消。
     cancel: CancellationToken,
     after: AfterRun,
+    /// 到目前为止走过的各步，显示在状态卡片上。
+    steps: Steps,
     /// 工作开始的时间，用于这次运行的记录。
     started: Instant,
 }
@@ -180,6 +187,8 @@ impl Phase {
 /// 进行中的工作的下一次进展。
 enum Progress {
     Update(RunUpdate),
+    /// 状态卡片落后了，可以更新。
+    Redraw,
     /// 工作结束了：结果如何，或它为什么没有给出结果。
     Ended(Result<Finished, String>),
 }
@@ -187,9 +196,20 @@ enum Progress {
 impl Running {
     /// 工作的下一次进展。被打断的等待不丢东西；结束之后不再等。
     async fn next(&mut self) -> Progress {
-        // 更新到任务结束时才结束：全部处理完，才轮到任务的结果。
-        if let Some(update) = self.updates.recv().await {
-            return Progress::Update(update);
+        let redraw_at = self.steps.redraw_at();
+        let redraw = async {
+            match redraw_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            // 更新到任务结束时才结束：全部处理完，才轮到任务的结果。
+            update = self.updates.recv() => if let Some(update) = update {
+                return Progress::Update(update);
+            },
+            () = redraw => return Progress::Redraw,
         }
         Progress::Ended(match (&mut self.task).await {
             // 会话拒绝了这次工作：只有这个 worker 向它提问，且一次一个运行，所以不会是因为忙。
@@ -205,7 +225,7 @@ impl Running {
             return;
         }
         if self.ongoing.asker.is_standing() {
-            self.ongoing.status = out.post_status().await;
+            self.ongoing.status = out.post_status(&self.ongoing).await;
         }
         self.ongoing.asker = Asker::Person;
         self.ongoing.amend(&out.shared).await;
@@ -237,14 +257,17 @@ impl Running {
                     ended_ms,
                 }));
             }
-            // 它替换状态消息，再为接下来的工作发一条新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
+            RunUpdate::Step(step) => self.steps.take(step),
             RunUpdate::Answered(answer) if answer == NOTHING_NEW => {}
+            // 收起状态卡片，再为接下来的工作发一张新的。提问的同伴等的是运行结束时的回答，这里不 @ 它。
             RunUpdate::Answered(answer) => {
                 self.ongoing.unsent.push(Ending::Answer(answer));
                 self.ongoing.amend(&out.shared).await;
-                // 没送出的留在最后的回答之前，随它一起再送；状态还在原处。
-                if out.send_unsent(&mut self.ongoing).await {
-                    self.ongoing.status = out.post_status().await;
+                // 没送出的留在最后的回答之前，随它一起再送；卡片还在原处。
+                if out.send_unsent(&mut self.ongoing, &self.steps).await {
+                    out.close_status(&mut self.ongoing, &self.steps, true).await;
+                    self.steps = Steps::none();
+                    self.ongoing.status = out.post_status(&self.ongoing).await;
                 }
                 self.ongoing.amend(&out.shared).await;
             }
@@ -258,6 +281,8 @@ enum Step<'p> {
     Slot(OwnedSemaphorePermit, Option<Opened>),
     /// 进行中的工作有更新。
     Update(&'p mut Running, RunUpdate),
+    /// 进行中的工作的状态卡片可以更新了。
+    Redraw(&'p mut Running),
     /// 进行中的工作结束了（[`Progress::Ended`]）；它还留在阶段里。
     Ended(Result<Finished, String>),
     Idle,
@@ -284,6 +309,7 @@ async fn step(phase: &mut Phase, idle: Duration) -> Step<'_> {
         }
         Phase::Running(running) => match running.next().await {
             Progress::Update(update) => Step::Update(running, update),
+            Progress::Redraw => Step::Redraw(running),
             Progress::Ended(ended) => Step::Ended(ended),
         },
     }
@@ -344,6 +370,7 @@ impl Worker {
                 step = step(&mut self.phase, self.out.shared.config.idle) => match step {
                     Step::Slot(slot, open) => self.open_and_start(open, slot).await,
                     Step::Update(running, update) => running.update(&self.out, update).await,
+                    Step::Redraw(running) => self.out.redraw_status(&running.ongoing, &mut running.steps).await,
                     Step::Ended(ended) => {
                         let Phase::Running(running) = self.phase.take() else {
                             unreachable!("the work that ended is still in the phase");
@@ -368,6 +395,8 @@ impl Worker {
         loop {
             match running.next().await {
                 Progress::Update(update) => running.update(&self.out, update).await,
+                // 马上就要说明它停下了。
+                Progress::Redraw => running.steps.skip_redraw(),
                 Progress::Ended(ended) => return self.ended(ended, *running).await,
             }
         }
@@ -453,14 +482,12 @@ impl Worker {
         Ok(open)
     }
 
-    /// 发出工作已开始的消息，把工作存进 backlog，然后为 `asker` 开始做 `work`。
+    /// 发出工作的状态卡片，把工作存进 backlog，然后为 `asker` 开始做 `work`。
     async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Asker) {
-        let status = if asker.is_standing() {
-            Status::Missing
-        } else {
-            self.out.post_status().await
-        };
-        let ongoing = Ongoing::new(self.out.key.clone(), &open.session, work.kind(), status, asker);
+        let mut ongoing = Ongoing::new(self.out.key.clone(), &open.session, work.kind(), asker);
+        if !ongoing.asker.is_standing() {
+            ongoing.status = self.out.post_status(&ongoing).await;
+        }
         ongoing.keep(&self.out.shared).await;
         self.carry_out(open, slot, work, ongoing);
     }
@@ -479,6 +506,7 @@ impl Worker {
             open,
             cancel,
             after: AfterRun::Continue,
+            steps: Steps::none(),
             started: Instant::now(),
         }));
     }
@@ -492,6 +520,7 @@ impl Worker {
             mut ongoing,
             open,
             after,
+            steps,
             started,
             ..
         } = running;
@@ -510,11 +539,11 @@ impl Worker {
         }
         // 人取消的到此为止，停机恰在其后到来时也一样。
         if cancelled && after == AfterRun::Continue && self.out.shared.stop.is_cancelled() {
-            self.out.pause(ongoing, &open.session).await;
+            self.out.pause(ongoing, &steps, &open.session).await;
         } else {
             ongoing.settle_peer(&open.session);
             let ending = ending_of(ended, self.out.replies());
-            self.out.deliver(ongoing, ending).await;
+            self.out.deliver(ongoing, ending, &steps).await;
         }
         // `/cancel` 到达时已取走它丢弃的。
         let leftover = open.leftover();

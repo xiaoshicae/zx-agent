@@ -17,6 +17,7 @@ impl Worker {
             WorkerInput::Trigger { trigger, receipt } => self.triggered(&trigger, receipt).await,
             WorkerInput::Unfinished(ongoing) => self.go_on(*ongoing).await,
             WorkerInput::Decision { user, approval, choice } => self.decide(user, approval, choice).await,
+            WorkerInput::Stop(work) => self.stop(&work).await,
         }
     }
 

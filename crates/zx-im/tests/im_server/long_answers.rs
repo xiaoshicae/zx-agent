@@ -31,7 +31,7 @@ async fn a_long_answer_is_posted_as_a_file_and_the_status_says_so() {
         Sent::File { to, file } => assert_eq!((to, file), (thread("m1"), answer_file(answer))),
         other => panic!("expected the answer as a file, got {other:?}"),
     }
-    h.updated(&status, h.replies.answer_attached.clone()).await;
+    h.noticed(&status, h.replies.answer_attached.clone()).await;
     h.stop().await.unwrap();
 }
 
@@ -53,7 +53,7 @@ async fn a_long_answer_the_platform_cannot_post_as_a_file_is_posted_as_text() {
         Sent::File { file, .. } => assert_eq!(file.name, "answer.md"),
         other => panic!("expected an attempt to post the file, got {other:?}"),
     }
-    h.updated(&status, answer).await;
+    h.answered_below(&status, answer).await;
     match h.event().await {
         ServerEvent::Failed { key: failed_in, error } => {
             assert_eq!(failed_in, Some(key("m1")));
@@ -77,9 +77,10 @@ async fn an_answer_longer_than_a_message_goes_on_in_the_thread() {
     let (setup, [first, second, third]) = answering_in_three_messages();
     let mut h = start(setup);
     h.say("m1", None, "report").await;
-    h.answered(&thread("m1"), &first).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
+    h.posted(&thread("m1"), first).await;
     h.posted(&thread("m1"), second).await;
-    h.posted(&thread("m1"), third).await;
+    h.answered_below(&status, third).await;
     h.stop().await.unwrap();
 }
 
@@ -89,22 +90,10 @@ async fn the_rest_of_a_long_answer_in_a_direct_chat_goes_into_a_thread_of_its_fi
     let mut h = start(setup);
     h.say_directly("d1", "report").await;
     let status = h.posted(&direct(), h.replies.working.clone()).await;
-    h.updated(&status, first).await;
-    h.posted(&status.thread(), second).await;
-    h.posted(&status.thread(), third).await;
-    h.stop().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_long_answer_that_cannot_replace_its_status_is_posted_whole() {
-    let (mut setup, [first, second, third]) = answering_in_three_messages();
-    setup.updates = Updates::Refused;
-    let mut h = start(setup);
-    h.say("m1", None, "report").await;
-    h.answered(&thread("m1"), &first).await;
-    for part in [first, second, third] {
-        h.posted(&thread("m1"), part).await;
-    }
+    let first = h.posted(&direct(), first).await;
+    h.posted(&first.thread(), second).await;
+    h.posted(&first.thread(), third).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.stop().await.unwrap();
 }
 
@@ -115,9 +104,10 @@ async fn each_message_of_a_long_answer_has_the_time_limit_to_itself() {
     setup.pace = Some(Duration::from_secs(16));
     let mut h = start(setup);
     h.say("m1", None, "report").await;
-    h.answered(&thread("m1"), &first).await;
+    let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
+    h.posted(&thread("m1"), first).await;
     h.posted(&thread("m1"), second).await;
-    h.posted(&thread("m1"), third).await;
+    h.answered_below(&status, third).await;
     let (_, events) = h.stop_and_take().await;
     assert!(events.is_empty(), "{events:?}");
 }

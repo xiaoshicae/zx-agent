@@ -7,12 +7,12 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Replies {
-    /// 运行开始时发出，运行在一个回答之后继续时再次发出；由随后的回答或运行的结束方式替换。
+    /// 工作进行中，状态卡片的标题。
     pub working: String,
-    /// 回答另发在下面时替换 [`working`](Self::working)：在它之后发了审批卡片，这样回答最后读到；
-    /// 平台上有同伴的线程，它们听不到对消息的改动（[`ServerConfig::peers`](super::ServerConfig::peers)）；
-    /// 或者重启之后，提问在下面重新回答。
-    pub answer_below: String,
+    /// 工作有了回答之后，状态卡片的标题，后接用时；没有用过工具的工作，卡片直接删除。
+    pub finished: String,
+    /// 工作没有给出回答就结束之后，状态卡片的标题，后接用时；原因另发一条消息。
+    pub unfinished: String,
     /// 代替太长、不适合以消息阅读的回答，该回答以文件发出
     /// （[`ServerConfig::long_answer_chars`](super::ServerConfig::long_answer_chars)）。
     pub answer_attached: String,
@@ -69,7 +69,8 @@ impl Default for Replies {
     fn default() -> Self {
         Self {
             working: "Working…".into(),
-            answer_below: "Done; the answer is below.".into(),
+            finished: "Done".into(),
+            unfinished: "Not finished".into(),
             answer_attached: "The answer is long, so it is posted as a file.".into(),
             queued: "Queued: as many tasks as allowed are running; this one starts when one ends.".into(),
             overloaded:

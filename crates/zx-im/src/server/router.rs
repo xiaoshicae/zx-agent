@@ -247,8 +247,9 @@ impl Router {
             } => {
                 // 卡片发在对话发消息的地方：它的线程，或私聊本身。
                 let key = SessionKey { platform, at };
-                self.decision(&key, WorkerInput::Decision { user, approval, choice });
+                self.click(&key, WorkerInput::Decision { user, approval, choice });
             }
+            Inbound::Stop { at, work } => self.click(&SessionKey { platform, at }, WorkerInput::Stop(work)),
         }
     }
 
@@ -303,16 +304,16 @@ impl Router {
         }
     }
 
-    /// 把点击交给对话的 worker。没有 worker 就没有待决的审批：审批随运行结束，而 router
+    /// 把点击交给对话的 worker。没有 worker 就没有待决的审批，也没有可停的工作：它们随运行结束，而 router
     /// 只结束空闲的对话；panic 的 worker 已带走了它的审批。
-    fn decision(&mut self, key: &SessionKey, click: WorkerInput) {
+    fn click(&mut self, key: &SessionKey, click: WorkerInput) {
         if let Some(worker) = self.workers.get_mut(key)
             && !worker.sender.is_closed()
             && worker.forward(click).is_err()
         {
             self.shared.failed(
                 Some(key),
-                "an approval click was dropped: the conversation's inbox is full".into(),
+                "a click was dropped: the conversation's inbox is full".into(),
             );
         }
     }

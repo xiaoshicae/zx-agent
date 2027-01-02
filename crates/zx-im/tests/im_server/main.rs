@@ -10,6 +10,7 @@
 //! - `triggers`：服务器不经消息发起的对话
 //! - `routines`：常驻任务到点时在它的对话里做，停机时错过的只补一次
 //! - `standing`：反复做的事：没有新内容时不说话，接连失败只说一次，上一次没轮到时并入它
+//! - `progress`：状态卡片：每走一步更新一次，结束时收起，上面的停止按钮
 //! - `chats`：聊天自己的设置：agent、审批人
 //! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
 //! - `access`：服务的聊天与审批人，在服务器运行中替换
@@ -31,6 +32,7 @@ mod images;
 mod lifecycle;
 mod long_answers;
 mod peers;
+mod progress;
 mod resume;
 mod routines;
 mod runs;
@@ -69,7 +71,7 @@ use zx_im::{
     DailyLimit, Destination, ErrorReport, EventKey, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog,
     MessageId, MessageRef, On, Peer, Received, Replies, Routines, RunEnd, RunRecord, Said, SenderKind, Server,
     ServerConfig, ServerEvent, ServerSink, SessionKey, ThreadId, Trigger, TriggerError, TriggerPlace, Triggers,
-    UsageStore, UserId,
+    UsageStore, UserId, WorkCard, WorkId, WorkState, WorkStep,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};
 
@@ -97,8 +99,10 @@ enum Sent {
         card: ApprovalCard,
         posted: MessageRef,
     },
-    /// 消息 `posted` 的文本换成了 `text`。
-    Update { posted: MessageRef, text: String },
+    /// 工作卡片 `posted` 换成了 `card`；发出它时是一条 [`Post`](Self::Post)，写着它的标题。
+    Work { posted: MessageRef, card: WorkCard },
+    /// 删除了消息 `posted`。
+    Deleted(MessageRef),
     /// 卡片 `posted` 换成了审批的结局。
     Closed {
         posted: MessageRef,
@@ -183,6 +187,10 @@ struct FakeChannel {
     images: HashMap<String, Result<Vec<u8>, String>>,
     /// 有关口时，挡住平台的两种调用：取图片与发文本。
     platform_gate: Option<Arc<Gate>>,
+    /// 最近一张工作卡片所说的工作，与测试共用。
+    last_work: Arc<Mutex<Option<WorkId>>>,
+    /// 平台能删除消息。
+    deletes: bool,
 }
 
 impl FakeChannel {
@@ -285,14 +293,30 @@ impl ImChannel for FakeChannel {
         Ok(posted)
     }
 
-    async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError> {
+    async fn update(&self, _posted: &MessageRef, _text: &str) -> Result<(), ImError> {
+        unreachable!("the server changes its cards, and no other message")
+    }
+
+    async fn show_work(&self, to: &Destination, id: &WorkId, card: &WorkCard) -> Result<MessageRef, ImError> {
+        assert_eq!((card.state, card.steps.len()), (WorkState::Running, 0));
+        *self.last_work.lock().unwrap() = Some(id.clone());
+        self.send(to, &card.title).await
+    }
+
+    async fn update_work(&self, posted: &MessageRef, _id: &WorkId, card: &WorkCard) -> Result<(), ImError> {
         self.sent
-            .send(Sent::Update {
+            .send(Sent::Work {
                 posted: posted.clone(),
-                text: text.into(),
+                card: card.clone(),
             })
             .unwrap();
         self.updates.answer().await
+    }
+
+    async fn delete(&self, posted: &MessageRef) -> Result<bool, ImError> {
+        self.sent.send(Sent::Deleted(posted.clone())).unwrap();
+        self.updates.answer().await?;
+        Ok(self.deletes)
     }
 
     async fn send_card(&self, to: &Destination, id: &ApprovalId, card: &ApprovalCard) -> Result<MessageRef, ImError> {
@@ -657,6 +681,8 @@ struct Setup {
     /// 通道给出的图片，按 key 索引。
     images: HashMap<String, Result<Vec<u8>, String>>,
     platform_gate: Option<Arc<Gate>>,
+    /// 平台能删除消息。
+    deletes: bool,
     /// `/compact` 原样保留多少最近的对话内容；没有时用 agent 的默认值。
     keep_recent_bytes: Option<usize>,
     /// 宿主的摘要器在摘要之前等待的地方；没有时由模型摘要。
@@ -700,6 +726,7 @@ impl Default for Setup {
             names: HashMap::new(),
             images: HashMap::new(),
             platform_gate: None,
+            deletes: true,
             keep_recent_bytes: None,
             summary_gate: None,
             answer_gate: None,
@@ -720,6 +747,8 @@ struct Harness {
     agent: Agent,
     replies: Replies,
     backlog: Arc<MemoryBacklog>,
+    /// 最近一张工作卡片所说的工作。
+    last_work: Arc<Mutex<Option<WorkId>>>,
     /// 测试在这里请服务器不经消息发起对话。
     triggers: Triggers,
     /// 测试在这里替换服务的聊天与审批人。
@@ -753,21 +782,15 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         record_gate: setup.record_gate,
         forgotten: Mutex::default(),
     });
-    let mut hooks: Vec<(&str, Arc<dyn Hook>)> = Vec::new();
-    if let Some(gate) = setup.answer_gate {
-        hooks.push(("held_answer", Arc::new(HeldAnswer(gate))));
-    }
-    if let Some(gate) = setup.prompt_gate {
-        hooks.push(("held_prompt", Arc::new(HeldPrompt(gate))));
-    }
     let agent = sessions.agent(
         setup.approval_timeout,
         setup.keep_recent_bytes,
         setup.summary_gate,
-        hooks,
+        held(setup.answer_gate, setup.prompt_gate),
     );
     let (inject, events_in) = mpsc::channel(16);
     let (sent_to, sent) = mpsc::unbounded_channel();
+    let last_work = Arc::default();
     let channel: Arc<dyn ImChannel> = Arc::new(FakeChannel {
         name: PLATFORM,
         events: Mutex::new(Some(events_in)),
@@ -786,19 +809,23 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         names: setup.names,
         images: setup.images,
         platform_gate: setup.platform_gate,
+        last_work: Arc::clone(&last_work),
+        deletes: setup.deletes,
     });
     let (events_to, events) = mpsc::unbounded_channel();
     let (ran_to, ran) = mpsc::unbounded_channel();
-    let mut config = setup.config;
     let backlog = setup.backlog;
-    config.backlog = backlog.clone();
+    let config = ServerConfig {
+        backlog: backlog.clone(),
+        ..setup.config
+    };
     let replies = config.replies.clone();
-    let sink = Events {
+    let access = config.access.clone();
+    let sink = Arc::new(Events {
         events: events_to,
         ran: ran_to,
-    };
-    let access = config.access.clone();
-    let server = Server::new(config, agent.clone(), Arc::new(sink)).unwrap();
+    });
+    let server = Server::new(config, agent.clone(), sink).unwrap();
     let triggers = server.triggers();
     before_run(&access);
     let cancel = CancellationToken::new();
@@ -815,9 +842,17 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
         agent,
         replies,
         backlog,
+        last_work,
         triggers,
         access,
     }
+}
+
+/// 让回答停在 `answer`、让提示词停在 `prompt` 的钩子；没有的不停。
+fn held(answer: Option<Arc<Gate>>, prompt: Option<Arc<Gate>>) -> Vec<(&'static str, Arc<dyn Hook>)> {
+    let answer = answer.map(|gate| ("held_answer", Arc::new(HeldAnswer(gate)) as Arc<dyn Hook>));
+    let prompt = prompt.map(|gate| ("held_prompt", Arc::new(HeldPrompt(gate)) as Arc<dyn Hook>));
+    answer.into_iter().chain(prompt).collect()
 }
 
 /// 服务器不能用 `config` 创建的原因。
@@ -905,6 +940,20 @@ impl Harness {
         self.inject.send(message).await.unwrap();
     }
 
+    /// 有人点了线程 `root` 里工作 `work` 的停止按钮。
+    async fn press_stop(&self, root: &str, work: &WorkId) {
+        let stop = Inbound::Stop {
+            at: thread(root),
+            work: work.clone(),
+        };
+        self.inject.send(stop).await.unwrap();
+    }
+
+    /// 最近一张状态卡片所说的工作。
+    fn last_work(&self) -> WorkId {
+        self.last_work.lock().unwrap().clone().expect("a card was posted")
+    }
+
     async fn click(&self, root: &str, user: &str, approval: &ApprovalId, choice: Choice) {
         let click = Inbound::Decision {
             at: thread(root),
@@ -958,19 +1007,57 @@ impl Harness {
         }
     }
 
-    /// 期望消息 `posted` 的文本换成了 `text`。
-    async fn updated(&mut self, posted: &MessageRef, text: impl Into<String>) {
-        let expected = Sent::Update {
-            posted: posted.clone(),
-            text: text.into(),
-        };
-        assert_eq!(self.next().await, expected);
+    /// 期望状态卡片 `posted` 换成了另一个样子，返回它。
+    async fn redrawn(&mut self, posted: &MessageRef) -> WorkCard {
+        match self.next().await {
+            Sent::Work { posted: actual, card } => {
+                assert_eq!(actual, *posted);
+                card
+            }
+            other => panic!("expected a change of the card {posted:?}, got {other:?}"),
+        }
     }
 
-    /// 状态消息发到 `to`，随后被 `answer` 取代。
+    /// 期望状态卡片 `posted` 说工作停下了，原因是 `title`。
+    async fn halted(&mut self, posted: &MessageRef, title: impl Into<String>) {
+        let card = self.redrawn(posted).await;
+        assert_eq!((card.title, card.state), (title.into(), WorkState::Stopped));
+    }
+
+    /// 期望早先的进程留下的状态卡片 `posted` 重新说工作在进行。
+    async fn revived(&mut self, posted: &MessageRef) {
+        let card = self.redrawn(posted).await;
+        assert_eq!(
+            (card.title, card.state),
+            (self.replies.working.clone(), WorkState::Running)
+        );
+    }
+
+    /// 期望状态卡片 `status` 已收起：没有走过一步的删除，走过的写明怎样结束。
+    async fn closed_status(&mut self, status: &MessageRef, state: WorkState) {
+        match self.next().await {
+            Sent::Deleted(posted) => assert_eq!(posted, *status),
+            Sent::Work { posted, card } => assert_eq!((&posted, card.state), (status, state)),
+            other => panic!("expected the card {status:?} to be closed, got {other:?}"),
+        }
+    }
+
+    /// 期望状态为 `status` 的工作以 `text` 回答：回答另发一条，卡片随后收起。
+    async fn answered_below(&mut self, status: &MessageRef, text: impl Into<String>) {
+        self.posted(&status.at, text).await;
+        self.closed_status(status, WorkState::Done).await;
+    }
+
+    /// 期望状态为 `status` 的工作没有给出回答就结束了，原因是 `text`。
+    async fn noticed(&mut self, status: &MessageRef, text: impl Into<String>) {
+        self.posted(&status.at, text).await;
+        self.closed_status(status, WorkState::Stopped).await;
+    }
+
+    /// 状态卡片发到 `to`，随后是 `answer`。
     async fn answered(&mut self, to: &Destination, answer: &str) {
         let status = self.posted(to, self.replies.working.clone()).await;
-        self.updated(&status, answer).await;
+        self.answered_below(&status, answer).await;
     }
 
     /// 期望 `echo` 调用的卡片 `card` 关闭，写明结果，以及是谁决定的（有人决定时）。
@@ -1124,6 +1211,15 @@ fn echo_card() -> ApprovalCard {
         tool: "echo".into(),
         summary: r#"{"text":"done"}"#.into(),
         reason: "echo needs approval".into(),
+    }
+}
+
+/// 只有一次 `echo` 调用的一步，模型没有说它要做什么。
+fn echo_step() -> WorkStep {
+    let call = r#"echo {"text":"done"}"#;
+    WorkStep {
+        title: call.into(),
+        details: call.into(),
     }
 }
 

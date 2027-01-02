@@ -42,7 +42,7 @@ async fn the_run_limit_makes_other_threads_wait_their_turn() {
     h.click("a", APPROVER, &id, Choice::AllowOnce).await;
     h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("a"), "a done").await;
-    h.updated(&status_a, h.replies.answer_below.clone()).await;
+    h.closed_status(&status_a, WorkState::Done).await;
     h.answered(&thread("b"), "b done").await;
     assert_eq!(h.requests()[2], ["user:U-asker: task b"]);
     h.stop().await.unwrap();
@@ -59,7 +59,7 @@ async fn a_message_during_a_run_is_steered_into_it() {
     h.click("m1", APPROVER, &id, Choice::AllowOnce).await;
     h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("m1"), "final").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     assert_eq!(
         h.requests()[1],
         [
@@ -86,7 +86,7 @@ async fn an_answer_the_run_goes_on_from_is_posted_before_the_next_one() {
     h.say("m2", Some("m1"), "and one more thing").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
-    h.updated(&first, "first answer").await;
+    h.answered_below(&first, "first answer").await;
     h.answered(&thread("m1"), "second answer").await;
     assert_eq!(
         h.requests()[1],
@@ -137,7 +137,7 @@ async fn input_left_by_a_run_waits_behind_a_conversation_that_queued_first() {
     // 关闭会话会结束运行，把 "more" 留到重新打开的会话里回答。
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
-    while !matches!(h.next().await, Sent::Update { text, .. } if text == "a done") {}
+    while !matches!(h.next().await, Sent::Post { text, .. } if text == "a done") {}
 
     let requests = h.requests();
     assert!(
@@ -170,7 +170,7 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
     // 机器人参与了这个线程，随后该线程的会话被释放。
     h.say_as(ASKER, "m2", "slow-thread", Addressee::Bot, "first").await;
     let status = h.posted(&thread("slow-thread"), &replies.working).await;
-    h.updated(&status, "first").await;
+    h.answered_below(&status, "first").await;
     while h.event().await != released {}
     gate.arm();
     // 私聊的运行持有唯一的名额。
@@ -188,7 +188,7 @@ async fn talk_after_a_release_waits_for_a_run_slot_to_open_the_session() {
 
     // 名额空出后，设置会话、记下说过的话，再回答提问。
     h.say_directly("d2", "/cancel").await;
-    h.updated(&running, &replies.cancelled).await;
+    h.halted(&running, &replies.cancelled).await;
     gate.reached().await;
     gate.release.cancel();
     h.answered(&thread("slow-thread"), "second").await;
@@ -299,7 +299,7 @@ async fn steering_is_bounded_by_utf8_bytes_without_acknowledging_rejected_messag
     h.say_directly("d3", "x").await;
     h.posted(&direct(), h.replies.overloaded.clone()).await;
     h.say_directly("d4", "/cancel").await;
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     h.stop().await.unwrap();
 }
 

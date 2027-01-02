@@ -31,7 +31,7 @@ async fn replaced_lists_serve_a_new_chat_and_take_another_approver() {
     h.click("m3", OTHER, &id, Choice::AllowOnce).await;
     h.closed(&card, Some(OTHER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("m3"), "finished").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.stop().await.unwrap();
 }
 

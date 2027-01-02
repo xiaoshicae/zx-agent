@@ -7,7 +7,10 @@ use tokio::sync::mpsc;
 use zx_core::events::ApprovalResult;
 
 use crate::backlog::{self, Backlog, Keeper, Kept};
-use crate::{ApprovalCard, ApprovalId, Attachment, Destination, ImageRef, Inbound, MessageRef, Said, UserId};
+use crate::{
+    ApprovalCard, ApprovalId, Attachment, Destination, ImageRef, Inbound, MessageRef, Said, UserId, WorkCard, WorkId,
+    WorkState,
+};
 
 /// 每条发出消息的字符数，超过时拆成几条。Slack 建议消息文本不超过 4,000
 /// 个字符（chat.postMessage，“Truncating content”）；其他平台允许更多，但消息太长在哪里都不好读。
@@ -49,6 +52,26 @@ pub trait ImChannel: Send + Sync {
 
     /// 把消息 `posted` 的文本换成 `text`（一条消息放得下）。平台不让换时失败，不改为另发：那由服务决定。
     async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError>;
+
+    /// 把工作 `id` 的卡片 `card` 发到 `to`：它的标题、各步，进行中还有停止按钮。默认只发标题，
+    /// 供显示不了各步的平台使用。
+    async fn show_work(&self, to: &Destination, _id: &WorkId, card: &WorkCard) -> Result<MessageRef, ImError> {
+        self.send(to, &card.title).await
+    }
+
+    /// 把工作 `id` 的卡片 `posted` 换成 `card` 现在的样子。进行中每隔几秒调用一次，默认什么也不做，
+    /// 因为默认的卡片没有各步；结束时换成标题。
+    async fn update_work(&self, posted: &MessageRef, _id: &WorkId, card: &WorkCard) -> Result<(), ImError> {
+        match card.state {
+            WorkState::Running => Ok(()),
+            WorkState::Done | WorkState::Stopped => self.update(posted, &card.title).await,
+        }
+    }
+
+    /// 删除消息 `posted`，不留痕迹；平台做不到时为 false，默认就是如此。
+    async fn delete(&self, _posted: &MessageRef) -> Result<bool, ImError> {
+        Ok(false)
+    }
 
     /// 把审批请求 `id` 的卡片发到 `to`，与 [`send`](Self::send) 一样：显示 `card`，带“允许一次”与“拒绝”两个按钮，
     /// 点击以带这个 `id` 的 [`Inbound::Decision`] 传回。

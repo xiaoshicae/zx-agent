@@ -8,7 +8,7 @@ use zx_util::random::random_u64;
 use super::peers::mentioned_since;
 use super::talk::Asker;
 use super::{SessionKey, Shared};
-use crate::{EventKey, MessageRef};
+use crate::{EventKey, MessageRef, WorkId};
 
 /// 一项工作最多接着做几次：让进程结束的可能正是它自己，例如用光了内存，或重启了本服务。正常停机也算，
 /// 因为分不出是谁停的。
@@ -18,12 +18,12 @@ pub(super) const MAX_RESUMES: u32 = 5;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Ongoing {
-    /// 在 backlog 中区分各项工作的随机数。
-    id: String,
+    /// 随机，在 backlog 与状态卡片中区分各项工作。
+    pub(super) id: WorkId,
     pub(super) conversation: SessionKey,
     pub(super) kind: Kind,
-    /// 说明它还在进行的消息。
-    pub(super) status: Status,
+    /// 说明它进行到哪里的状态卡片；没能发出，或者没有人在等时没有。
+    pub(super) status: Option<MessageRef>,
     /// 它所在的会话，以及它开始之前那里已有的条目数。
     session: String,
     since: usize,
@@ -42,8 +42,10 @@ pub(super) struct Ongoing {
 pub(super) enum Ending {
     /// 模型的回答，运行没能把它完成时附上说明。
     Answer(String),
-    /// 工作没有给出回答时的结束方式：被取消、超时、失败、没有文本，或摘要的结果。
+    /// 工作没有给出回答时的结束方式：超时、失败、没有文本，或摘要的结果。
     Notice(String),
+    /// 被人取消：状态卡片说明这一点，不另发消息，因为取消它的人正看着。
+    Cancelled,
 }
 
 /// 一项工作是什么。
@@ -56,46 +58,14 @@ pub(super) enum Kind {
     Compaction,
 }
 
-/// 说明工作还在进行的消息（[`Replies::working`](super::Replies::working)），工作结束时的内容会取代它。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum Status {
-    /// 没有，例如没能发出：工作结束时的内容单独发出。
-    #[default]
-    Missing,
-    /// 它之后没有发过别的：工作结束时的内容替换它。
-    Latest(MessageRef),
-    /// 它之后发了一张审批卡片：回答发在卡片下面，这样最后读到，
-    /// 状态说明这一点（[`Replies::answer_below`](super::Replies::answer_below)）；通知则替换它。
-    Covered(MessageRef),
-}
-
-impl Status {
-    /// 状态之后发了一张审批卡片。
-    pub(super) fn cover(&mut self) {
-        *self = match std::mem::take(self) {
-            Self::Latest(posted) | Self::Covered(posted) => Self::Covered(posted),
-            Self::Missing => Self::Missing,
-        };
-    }
-
-    /// 发出的那条消息。
-    pub(super) fn posted(&self) -> Option<&MessageRef> {
-        match self {
-            Self::Latest(posted) | Self::Covered(posted) => Some(posted),
-            Self::Missing => None,
-        }
-    }
-}
-
 impl Ongoing {
     /// 对话 `conversation` 即将在 `session` 中为 `asker` 开始的工作。
-    pub(super) fn new(conversation: SessionKey, session: &Session, kind: Kind, status: Status, asker: Asker) -> Self {
+    pub(super) fn new(conversation: SessionKey, session: &Session, kind: Kind, asker: Asker) -> Self {
         Self {
-            id: format!("{:016x}", random_u64()),
+            id: WorkId(format!("{:016x}", random_u64())),
             conversation,
             kind,
-            status,
+            status: None,
             session: session.id().to_string(),
             since: entries(session),
             asker,

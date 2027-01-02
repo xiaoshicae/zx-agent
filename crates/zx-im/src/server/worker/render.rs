@@ -50,7 +50,7 @@ impl Finished {
 pub(super) fn ending_of(ended: Result<Finished, String>, replies: &Replies) -> Ending {
     match ended {
         Ok(Finished::Run(report)) => render(&report, replies),
-        Ok(Finished::Compaction(report)) => Ending::Notice(render_compaction(&report, replies)),
+        Ok(Finished::Compaction(report)) => render_compaction(&report, replies),
         Err(error) => Ending::Notice(failure(Some(&error), replies)),
     }
 }
@@ -90,19 +90,19 @@ fn render(report: &RunReport, replies: &Replies) -> Ending {
         }
         // 会话里的最后一个回答可能属于更早的运行，所以不重复它。
         RunOutcome::TimedOut => Ending::Notice(replies.timed_out.clone()),
-        RunOutcome::Cancelled => Ending::Notice(replies.cancelled.clone()),
+        RunOutcome::Cancelled => Ending::Cancelled,
         RunOutcome::Failed => Ending::Notice(failure(report.error.as_deref(), replies)),
     }
 }
 
-/// `/compact` 结束时替换状态消息的文字。
-fn render_compaction(report: &compaction::Report, replies: &Replies) -> String {
-    match report.outcome {
+/// `/compact` 结束时的内容。
+fn render_compaction(report: &compaction::Report, replies: &Replies) -> Ending {
+    Ending::Notice(match report.outcome {
         compaction::Outcome::Completed => replies.compacted.clone(),
         compaction::Outcome::Noop => replies.nothing_to_compact.clone(),
-        compaction::Outcome::Cancelled => replies.cancelled.clone(),
+        compaction::Outcome::Cancelled => return Ending::Cancelled,
         compaction::Outcome::Failed => failure(report.error.as_deref(), replies),
-    }
+    })
 }
 
 /// 说明工作失败，有 `error` 时带上它。
@@ -180,7 +180,7 @@ mod tests {
         );
         assert_eq!(
             render(&report(RunOutcome::Cancelled, "earlier", None), &replies),
-            Ending::Notice(replies.cancelled.clone())
+            Ending::Cancelled
         );
         assert_eq!(
             render(&report(RunOutcome::Failed, "earlier", Some("HTTP 500")), &replies),
@@ -203,15 +203,16 @@ mod tests {
             error: error.map(String::from),
         };
         let shown = |outcome, error| render_compaction(&ended(outcome, error), &replies);
-        assert_eq!(shown(Outcome::Completed, None), replies.compacted);
-        assert_eq!(shown(Outcome::Noop, None), replies.nothing_to_compact);
-        assert_eq!(shown(Outcome::Cancelled, None), replies.cancelled);
+        let notice = |text: &str| Ending::Notice(text.into());
+        assert_eq!(shown(Outcome::Completed, None), notice(&replies.compacted));
+        assert_eq!(shown(Outcome::Noop, None), notice(&replies.nothing_to_compact));
+        assert_eq!(shown(Outcome::Cancelled, None), Ending::Cancelled);
         assert_eq!(
             shown(Outcome::Failed, Some("no summary")),
-            format!("{}no summary", replies.failed)
+            notice(&format!("{}no summary", replies.failed))
         );
         // 没有错误时，回复不以引出错误的分隔符结尾。
-        assert_eq!(shown(Outcome::Failed, None), "The run failed");
+        assert_eq!(shown(Outcome::Failed, None), notice("The run failed"));
         // 被取消的摘要与被取消的运行一样说明：服务端停止时说是停机取消的。
         assert!(Finished::Compaction(ended(Outcome::Cancelled, None)).cancelled());
         assert!(!Finished::Compaction(ended(Outcome::Completed, None)).cancelled());

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Bytes, Message};
 
 use super::SlackChannel;
-use super::events::{Me, decisions, message};
+use super::events::{Me, clicks, message};
 use crate::platform::socket::{Keepalive, Socket, next_message, open_socket};
 use crate::{ImError, Inlet};
 
@@ -51,7 +51,7 @@ impl SlackChannel {
                 // Slack 即将关闭连接；要另开一个。
                 Some("disconnect") => return Ok(()),
                 Some("events_api") => message(&frame["payload"], me).into_iter().collect(),
-                Some("interactive") => decisions(&frame["payload"]),
+                Some("interactive") => clicks(&frame["payload"]),
                 // `hello`，以及本机器人没有订阅的信封类型。
                 _ => Vec::new(),
             };

@@ -85,7 +85,7 @@ async fn in_a_chat_with_approvers_of_its_own_only_they_decide() {
     h.click("m1", OTHER, &id, Choice::AllowOnce).await;
     h.closed(&card, Some(OTHER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("m1"), "finished").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.stop().await.unwrap();
 }
 

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use zx_ai::Usage;
 use zx_core::events::ApprovalResult;
 
-use crate::server::ongoing::Status;
 use crate::server::{Replies, SessionKey, Shared, timed};
 use crate::{ApprovalCard, ApprovalId, Destination, ImChannel, MessageRef, UserId};
 
@@ -70,40 +69,6 @@ impl Outlet {
     /// 把本对话的工作所用的 `usage` 计入当天。
     pub(super) async fn spend(&self, usage: &Usage) {
         self.shared.spend(&self.key, usage).await;
-    }
-
-    /// 发出工作还在进行的消息（[`Replies::working`]）。
-    pub(super) async fn post_status(&self) -> Status {
-        let posted = self.post(&self.replies().working).await;
-        posted.map_or(Status::Missing, Status::Latest)
-    }
-
-    /// 让早先的进程留下的 `status` 重新说明工作还在进行；没有，或者换不了时另发一条。
-    pub(super) async fn revive(&self, status: Status) -> Status {
-        match status.posted() {
-            Some(posted) if self.edit(posted, &self.replies().working).await => status,
-            Some(_) | None => self.post_status().await,
-        }
-    }
-
-    /// 把已发消息 `posted` 的文字换成 `text`，换不了时另发：平台已经收下却仍算失败的更新
-    /// （超时的更新可能如此）会让文字出现两次，总比从不出现好。返回没发出的部分，都发出时为空。
-    pub(super) async fn replace<'t>(&self, posted: &MessageRef, text: &'t str) -> &'t str {
-        let (first, rest) = self.channel.split(text);
-        if self.edit(posted, first).await {
-            self.post_rest(posted, rest).await
-        } else {
-            self.post_all(text).await
-        }
-    }
-
-    /// 把已发消息 `posted` 的文字换成 `text`（一条消息放得下）；没有换成时为 false。失败会报告给运维人员。
-    pub(super) async fn edit(&self, posted: &MessageRef, text: &str) -> bool {
-        let act = format!("update message {}", posted.id);
-        self.shared
-            .bounded(Some(&self.key), &act, self.channel.update(posted, text))
-            .await
-            .is_some()
     }
 
     /// 回答 `/cancel`，它丢弃了 `dropped` 条已提出的输入：

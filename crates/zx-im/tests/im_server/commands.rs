@@ -10,7 +10,7 @@ async fn cancel_in_the_thread_stops_the_run_and_closes_its_card() {
     let (_, card) = h.card(&thread("m1")).await;
     h.say("m2", Some("m1"), " /cancel ").await;
     h.closed(&card, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     assert_eq!(h.sessions.echo.calls.load(Ordering::SeqCst), 0);
     assert_eq!(h.requests().len(), 1);
     h.stop().await.unwrap();
@@ -36,7 +36,7 @@ async fn compact_summarizes_the_earlier_talk_as_work_of_its_own() {
     h.say_directly("d3", " /compact ").await;
 
     let status = h.posted(&direct(), h.replies.working.clone()).await;
-    h.updated(&status, h.replies.compacted.clone()).await;
+    h.noticed(&status, h.replies.compacted.clone()).await;
     h.say_directly("d4", "three").await;
     h.answered(&direct(), "third").await;
     // 命令没有作为提问发给模型，下一个回答读到的是摘要，而不是第一个回合。
@@ -63,7 +63,7 @@ async fn compact_says_when_there_is_nothing_to_summarize() {
 
     // 只有一个回合，就是最近的对话内容，摘要会原样保留它：不发请求。
     let status = h.posted(&direct(), h.replies.working.clone()).await;
-    h.updated(&status, h.replies.nothing_to_compact.clone()).await;
+    h.noticed(&status, h.replies.nothing_to_compact.clone()).await;
     assert_eq!(h.requests().len(), 1);
     h.stop().await.unwrap();
 }
@@ -95,7 +95,7 @@ async fn cancel_stops_a_compaction_like_a_run() {
 
     h.say_directly("d4", "/cancel").await;
 
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     // 什么都没摘要：下一个回答读到的对话内容保持原样。
     assert_eq!(h.requests().len(), 2);
     h.stop().await.unwrap();
@@ -106,7 +106,7 @@ async fn a_compaction_cancelled_by_the_stop_says_the_server_is_stopping() {
     let gate = Gate::new();
     let (mut h, status) = compacting(&gate, Vec::new()).await;
     h.cancel.cancel();
-    h.updated(&status, h.replies.stopped.clone()).await;
+    h.halted(&status, h.replies.stopped.clone()).await;
     h.server.await.unwrap().unwrap();
 }
 
@@ -119,7 +119,7 @@ async fn a_message_sent_during_a_compaction_is_answered_after_it() {
 
     h.acknowledged(&direct(), "d4").await;
     gate.release.cancel();
-    h.updated(&status, h.replies.compacted.clone()).await;
+    h.noticed(&status, h.replies.compacted.clone()).await;
     h.answered(&direct(), "third").await;
     let read = h.requests()[2].join("\n");
     assert!(read.contains("user:three") && !read.contains("user:one"), "{read}");
@@ -140,8 +140,8 @@ async fn compact_during_a_run_says_that_the_conversation_is_busy() {
     h.say("m3", Some("m1"), "/cancel").await;
     loop {
         match h.next().await {
-            Sent::Update { posted, text } if posted == status => {
-                assert_eq!(text, h.replies.cancelled);
+            Sent::Work { posted, card } if posted == status => {
+                assert_eq!(card.title, h.replies.cancelled);
                 break;
             }
             Sent::Closed { .. } => {}
@@ -244,7 +244,7 @@ async fn new_during_a_run_cancels_it_and_then_starts_over() {
     let (_, card) = h.card(&direct()).await;
     h.say_directly("d2", "/new").await;
     h.closed(&card, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     h.posted(&direct(), h.replies.new_session.clone()).await;
     h.say_directly("d3", "again").await;
     h.answered(&direct(), "fresh").await;
@@ -270,10 +270,10 @@ async fn a_message_that_arrives_while_new_cancels_a_run_is_answered_in_the_new_s
     h.routed_so_far().await;
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
-    h.updated(&status, &replies.cancelled).await;
+    h.halted(&status, &replies.cancelled).await;
     h.posted(&direct(), &replies.new_session).await;
     let status = h.posted(&direct(), &replies.working).await;
-    h.updated(&status, "fresh").await;
+    h.answered_below(&status, "fresh").await;
     assert_eq!(h.requests()[1], ["user:again"]);
     assert_eq!(h.sessions.of(&direct_key()).await.unwrap().len(), 2);
     h.stop().await.unwrap();
@@ -296,11 +296,11 @@ async fn new_starts_its_session_also_when_the_one_it_leaves_was_closed_meanwhile
     let left = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&left));
     release.cancel();
-    h.updated(&status, &replies.cancelled).await;
+    h.halted(&status, &replies.cancelled).await;
     h.posted(&direct(), &replies.new_session).await;
     h.say_directly("d3", "again").await;
     let status = h.posted(&direct(), &replies.working).await;
-    h.updated(&status, "fresh").await;
+    h.answered_below(&status, "fresh").await;
     assert_eq!(h.requests()[1], ["user:again"]);
     h.stop().await.unwrap();
 }
@@ -323,9 +323,9 @@ async fn a_message_that_arrives_while_cancel_stops_a_run_is_answered_after_it() 
     h.routed_so_far().await;
     release.cancel();
     h.acknowledged(&direct(), "d3").await;
-    h.updated(&status, &replies.cancelled).await;
+    h.halted(&status, &replies.cancelled).await;
     let status = h.posted(&direct(), &replies.working).await;
-    h.updated(&status, "fresh").await;
+    h.answered_below(&status, "fresh").await;
     let second = &h.requests()[1];
     assert_eq!(second.last().map(String::as_str), Some("user:again"), "{second:?}");
     h.stop().await.unwrap();
@@ -349,7 +349,7 @@ async fn a_cancel_that_arrives_while_the_run_is_being_started_stops_it() {
 
     let status = h.posted(&direct(), h.replies.working.clone()).await;
     // 命令被吞掉时，运行一直挂着，这里等不到。
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     h.stop().await.unwrap();
 }
 
@@ -377,7 +377,7 @@ async fn new_after_cancel_does_not_bring_back_what_the_cancel_dropped() {
     h.say_directly("d4", "/new").await;
     h.routed_so_far().await;
     release.cancel();
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     h.posted(&direct(), h.replies.new_session.clone()).await;
 
     h.say_directly("d5", "again").await;
@@ -396,7 +396,7 @@ async fn a_second_cancel_drops_what_was_asked_after_the_first() {
     h.routed_so_far().await;
     release.cancel();
     h.acknowledged(&direct(), "d4").await;
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
 
     h.say_directly("d6", "again").await;
 
@@ -419,7 +419,7 @@ async fn cancel_drops_what_was_steered_into_the_run_it_cancels() {
     h.say_directly("d2", "also this").await;
     h.acknowledged(&direct(), "d2").await;
     h.say_directly("d3", "/cancel").await;
-    h.updated(&status, &replies.cancelled).await;
+    h.halted(&status, &replies.cancelled).await;
 
     let (sent, _) = h.stop_and_take().await;
 
