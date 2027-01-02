@@ -8,8 +8,8 @@ use zx_core::events::ApprovalResult;
 
 use crate::backlog::{self, Backlog, Keeper, Kept};
 use crate::{
-    ApprovalCard, ApprovalId, Attachment, Destination, ImageRef, Inbound, MessageRef, Said, UserId, WorkCard, WorkId,
-    WorkState,
+    ApprovalCard, ApprovalId, Attachment, Destination, ImageRef, Inbound, MessageRef, Received, Said, UserId, WorkCard,
+    WorkId, WorkState,
 };
 
 /// 每条发出消息的字符数，超过时拆成几条。Slack 建议消息文本不超过 4,000
@@ -49,6 +49,24 @@ pub trait ImChannel: Send + Sync {
 
     /// 把 `text`（一条消息放得下，可以含代码块）发到 `to`，设了 `to.thread` 时作为其中的回复。
     async fn send(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError>;
+
+    /// 与 [`send`](Self::send) 一样把 `text` 发到线程 `to`，同时让它出现在聊天本身，没打开线程的人也看得到。
+    /// 默认只发到线程里。
+    async fn announce(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
+        self.send(to, text).await
+    }
+
+    /// 在 `to` 问 `question`（一条消息放得下），每个选项一个按钮；点击以带 [`Received::picked`](crate::Received::picked)
+    /// 的消息传回。默认把选项列在问题下面，由人写出来。
+    async fn ask(&self, to: &Destination, question: &str, options: &[String]) -> Result<(), ImError> {
+        let options: String = options.iter().map(|option| format!("\n- {option}")).collect();
+        self.send(to, &format!("{question}\n{options}")).await.map(drop)
+    }
+
+    /// 让点选 `pick` 所在的提问卡片说明谁选了什么，不再有按钮。默认什么也不做，适用于没有这种卡片的平台。
+    async fn settle(&self, _pick: &Received) -> Result<(), ImError> {
+        Ok(())
+    }
 
     /// 把消息 `posted` 的文本换成 `text`（一条消息放得下）。平台不让换时失败，不改为另发：那由服务决定。
     async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError>;
@@ -293,6 +311,7 @@ mod tests {
             sender_kind: SenderKind::Person,
             text: "hello".into(),
             images: Vec::new(),
+            picked: None,
         })
     }
 

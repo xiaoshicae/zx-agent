@@ -82,6 +82,7 @@ fn said(id: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, te
         sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
+        picked: None,
     })
 }
 

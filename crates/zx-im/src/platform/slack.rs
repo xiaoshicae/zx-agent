@@ -7,12 +7,14 @@
 //! - `connection`：Socket Mode 连接
 //! - `events`：经连接到达的内容，以及通道发出的文本与 block
 //! - `history`：机器人第一次被 @ 之前说过的话
+//! - `question`：提问卡片的样子，以及点选它的选项
 //! - `work`：工作卡片的样子
 
 mod api;
 mod connection;
 mod events;
 mod history;
+mod question;
 mod work;
 
 use std::sync::Arc;
@@ -27,7 +29,7 @@ use zx_ai::Proxy;
 use zx_app::config::read_value;
 use zx_core::events::ApprovalResult;
 
-use self::api::CallError;
+use self::api::{CallError, message_to};
 use self::events::{Me, button, button_value, card_request, escape, markdown, resolution, section, split};
 use super::rate_limit::Pacer;
 use super::socket::Backoff;
@@ -38,7 +40,7 @@ use super::{
 use crate::channel::MAX_TEXT_CHARS;
 use crate::{
     ApprovalCard, ApprovalId, Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet,
-    MessageRef, Said, UserId, WorkCard, WorkId,
+    MessageRef, Picked, Received, Said, UserId, WorkCard, WorkId,
 };
 
 /// Web API 的地址。
@@ -58,9 +60,11 @@ const ALLOW_ACTION: &str = "zx_allow_once";
 const DENY_ACTION: &str = "zx_deny";
 /// 工作卡片停止按钮的 `action_id`；它的 `value` 是工作的 ID。
 const STOP_ACTION: &str = "zx_stop";
+/// 提问卡片各个选项的 `action_id` 的开头，后接第几个；它们的 `value` 是选项。
+const CHOOSE_ACTION: &str = "zx_choose_";
 /// section block 文本的字符数（Block Kit section block）。
 const MAX_SECTION_CHARS: usize = 3000;
-/// 确认插话已进入运行的表情回应：“已看到”。
+/// 表示消息收到了的表情回应：“已看到”。
 const ACK_REACTION: &str = "eyes";
 /// 重试也无法修复的方法错误：token 或应用的设置有误。
 const SETUP_ERRORS: [&str; 9] = [
@@ -165,7 +169,7 @@ impl PlatformFactory for Slack {
 /// 以下各项可选，每项多覆盖对话的一部分：`message.channels` 与 `message.groups` 事件（scope 为
 /// `channels:history`、`groups:history`）会送来线程中没有 @ 机器人的回复，也让它能读取第一次被 @
 /// 的线程，以及频道中自上次 @ 它以来的消息；`users:read` 提供发送者的名字；`reactions:write`
-/// 用于确认插话。没有这些时，机器人只回答 @ 它的消息，并显示用户 ID。
+/// 用于表示消息收到了。没有这些时，机器人只回答 @ 它的消息，并显示用户 ID。
 ///
 /// 其他机器人在线程中发的消息与任何人在那里说的话一样会被听到（例如有人问起的一条告警），
 /// 并随线程一起读取；它们 @ 本机器人的消息也会转交，标明是机器人发的，由服务决定是否回答。
@@ -240,11 +244,33 @@ impl ImChannel for SlackChannel {
 
     /// 显示的是 `markdown` 的 block；`text` 用于通知，别的程序读这条消息时也用它。
     async fn send(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
-        self.post(to, &escape(text), Some(markdown(text))).await
+        self.post(to, &escape(text), Some(json!([markdown(text)]))).await
+    }
+
+    /// 线程里的消息带上 `reply_broadcast`，就同时出现在频道里。
+    async fn announce(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
+        let mut message = message_to(to, &escape(text), Some(json!([markdown(text)])));
+        if to.thread.is_some() {
+            message["reply_broadcast"] = json!(true);
+        }
+        self.post_message(to, &message).await
+    }
+
+    async fn ask(&self, to: &Destination, question: &str, options: &[String]) -> Result<(), ImError> {
+        let blocks = question::blocks(to, question, options);
+        self.post(to, &escape(question), Some(blocks)).await.map(drop)
+    }
+
+    async fn settle(&self, pick: &Received) -> Result<(), ImError> {
+        let Some(Picked { question, card }) = &pick.picked else {
+            return Ok(());
+        };
+        let blocks = question::settled(card, &pick.sender, &pick.text);
+        self.edit(&pick.reference(), &escape(question), Some(blocks)).await
     }
 
     async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError> {
-        self.edit(posted, &escape(text), Some(markdown(text))).await
+        self.edit(posted, &escape(text), Some(json!([markdown(text)]))).await
     }
 
     async fn show_work(&self, to: &Destination, id: &WorkId, card: &WorkCard) -> Result<MessageRef, ImError> {

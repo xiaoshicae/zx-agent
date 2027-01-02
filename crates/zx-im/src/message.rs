@@ -3,6 +3,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use zx_core::events::ApprovalResult;
 
 macro_rules! id {
@@ -166,6 +167,19 @@ pub struct Received {
     /// 附带的图片，按发出的顺序排列。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageRef>,
+    /// 这不是写出来的，而是点了提问卡片上的一个选项：`text` 是选项，`id` 是卡片，所以一张卡片只有第一次点击算数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<Picked>,
+}
+
+/// 被点了选项的提问卡片（[`ImChannel::ask`](crate::ImChannel::ask)）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Picked {
+    /// 卡片问的是什么；平台可能改了它的换行。
+    pub question: String,
+    /// 通道更新这张卡片要用的内容（[`ImChannel::settle`](crate::ImChannel::settle)），服务原样保存。
+    pub card: Value,
 }
 
 impl Received {

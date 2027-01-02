@@ -51,7 +51,7 @@ pub(super) fn ending_of(ended: Result<Finished, String>, replies: &Replies) -> E
     match ended {
         Ok(Finished::Run(report)) => render(&report, replies),
         Ok(Finished::Compaction(report)) => render_compaction(&report, replies),
-        Err(error) => Ending::Notice(failure(Some(&error), replies)),
+        Err(error) => Ending::Failed(failure(Some(&error), replies)),
     }
 }
 
@@ -89,9 +89,9 @@ fn render(report: &RunReport, replies: &Replies) -> Ending {
             }
         }
         // 会话里的最后一个回答可能属于更早的运行，所以不重复它。
-        RunOutcome::TimedOut => Ending::Notice(replies.timed_out.clone()),
+        RunOutcome::TimedOut => Ending::Failed(replies.timed_out.clone()),
         RunOutcome::Cancelled => Ending::Cancelled,
-        RunOutcome::Failed => Ending::Notice(failure(report.error.as_deref(), replies)),
+        RunOutcome::Failed => Ending::Failed(failure(report.error.as_deref(), replies)),
     }
 }
 
@@ -176,7 +176,7 @@ mod tests {
         let replies = Replies::default();
         assert_eq!(
             render(&report(RunOutcome::TimedOut, "earlier", None), &replies),
-            Ending::Notice(replies.timed_out.clone())
+            Ending::Failed(replies.timed_out.clone())
         );
         assert_eq!(
             render(&report(RunOutcome::Cancelled, "earlier", None), &replies),
@@ -184,7 +184,7 @@ mod tests {
         );
         assert_eq!(
             render(&report(RunOutcome::Failed, "earlier", Some("HTTP 500")), &replies),
-            Ending::Notice(format!("{}HTTP 500", replies.failed))
+            Ending::Failed(format!("{}HTTP 500", replies.failed))
         );
     }
 

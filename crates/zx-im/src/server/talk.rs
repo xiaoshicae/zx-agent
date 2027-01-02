@@ -1,5 +1,5 @@
 //! 人与同伴在对话里说的话，按模型读到、会话记下的形式：问 agent 的（[`Asked`]）、只是听到的（[`said`]），
-//! 以及附带的图片没有给模型看时的说明。
+//! 以及随消息附上的说明。
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -118,6 +118,11 @@ pub(super) fn unusable(image: &ImageRef, reason: &str) -> String {
 /// 模型读到的关于 `image` 的内容，该图片附在机器人不回答的消息上，这类消息的图片不取回。
 pub(super) fn unshown(image: &ImageRef) -> String {
     format!("[image {} not shown]", image.name)
+}
+
+/// 模型读到的、选项所回答的问题 `question`：它问过几次时分得出是哪一次。
+pub(super) fn chosen_for(question: &str) -> String {
+    format!("[chosen for the question: {question}]")
 }
 
 /// `text` 后接 `notes`，每条一行。

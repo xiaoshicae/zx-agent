@@ -3,7 +3,8 @@
 use serde_json::{Value, json};
 use zx_core::events::ApprovalResult;
 
-use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS, STOP_ACTION};
+use super::question::picked;
+use super::{ALLOW_ACTION, CHOOSE_ACTION, DENY_ACTION, MAX_SECTION_CHARS, STOP_ACTION};
 use crate::channel::split_text;
 use crate::platform::without_fences;
 use crate::{
@@ -92,6 +93,7 @@ pub(super) fn message(payload: &Value, me: &Me) -> Option<Inbound> {
         sender_kind,
         text: unescape(&without_mention(&raw, bot)),
         images,
+        picked: None,
     }))
 }
 
@@ -187,12 +189,9 @@ pub(super) fn clicks(payload: &Value) -> Vec<Inbound> {
     actions
         .iter()
         .filter_map(|action| {
-            // 私聊的卡片，值里没有线程。不看消息自己的 `thread_ts`：卡片一被回复就有它，却仍属于私聊。
-            let value = action["value"].as_str()?;
-            let (thread, id) = match value.split_once('/') {
-                Some((thread, id)) => (Some(thread), id),
-                None => (None, value),
-            };
+            // 私聊的卡片，值里的线程为空。不看消息自己的 `thread_ts`：卡片一被回复就有它，却仍属于私聊。
+            let (thread, id) = action["value"].as_str()?.split_once('/')?;
+            let thread = (!thread.is_empty()).then_some(thread);
             let at = Destination {
                 chat: ChatId(channel.into()),
                 thread: thread.map(|ts| ThreadId(ts.into())),
@@ -205,6 +204,9 @@ pub(super) fn clicks(payload: &Value) -> Vec<Inbound> {
                         at,
                         work: WorkId(id.into()),
                     });
+                }
+                option if option.starts_with(CHOOSE_ACTION) => {
+                    return picked(payload, at, user, id).map(Inbound::Message);
                 }
                 _ => return None,
             };
@@ -255,7 +257,7 @@ pub(super) fn card_request(labels: &CardLabels, card: &ApprovalCard) -> String {
 /// 按 Markdown 显示 `text` 的 block：模型写的就是 Markdown，Slack 的 `text` 却会把 `**` 与 `#` 原样显示出来。
 /// 每条消息至多 12,000 个字符，`text` 的上限更小（[`split`]）。
 pub(super) fn markdown(text: &str) -> Value {
-    json!([{"type": "markdown", "text": without_control(text)}])
+    json!({"type": "markdown", "text": without_control(text)})
 }
 
 /// 拆掉 `text` 中 Slack 会当成 @ 人、@ 频道等的写法（`<@U…>`、`<#C…>`、`<!here>`）：在 `<` 后面插入一个看不见的字符。
@@ -282,12 +284,10 @@ pub(super) fn section(text: &str) -> Value {
     json!({"type": "section", "text": {"type": "mrkdwn", "text": text}})
 }
 
-/// 卡片上点击时要带回的值：卡片的 `id`，以及它所在的线程，因为文档列出的 `block_actions` 字段不包括消息所在的线程。
+/// 卡片上点击时要带回的值：`id`，前面是卡片所在的线程，因为文档列出的 `block_actions` 字段不包括消息所在的线程。
 pub(super) fn button_value(at: &Destination, id: &str) -> String {
-    match &at.thread {
-        Some(thread) => format!("{thread}/{id}"),
-        None => id.to_string(),
-    }
+    let thread = at.thread.as_ref().map_or("", |thread| &thread.0);
+    format!("{thread}/{id}")
 }
 
 /// 按钮，`style` 为 `primary` 或 `danger`；没有时是普通的样子。

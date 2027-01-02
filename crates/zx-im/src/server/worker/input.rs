@@ -6,7 +6,7 @@ use zx_core::input::{Input, PendingInput};
 use super::delivery::standing_prompt;
 use super::{AfterRun, Command, Heard, Incoming, InputPermit, Phase, Worker, WorkerInput};
 use crate::server::received::Receipt;
-use crate::server::talk::{Asked, Asker, by, said, unshown, with_notes};
+use crate::server::talk::{Asked, Asker, by, chosen_for, said, unshown, with_notes};
 use crate::server::trigger::Trigger;
 use crate::{Addressee, Received, UserId};
 
@@ -63,18 +63,21 @@ impl Worker {
         } = incoming;
         let answer = self.answers(&message);
         let peer = self.out.is_peer(&message.sender.0).then(|| message.sender.clone());
-        // 命令是给人用的：同伴写的总是消息。
+        // 命令由人写出来：同伴写的与选项总是消息。
         if answer
             && peer.is_none()
+            && message.picked.is_none()
             && let Some(command) = Command::parse(&message.text)
         {
             return self.obey(command).await;
         }
         // 先让人看到消息收到了：读名字、图片与历史，打开会话，都可能要几秒。它们与运行都不等这个回执。
-        let (out, asked) = (self.out.clone(), answer.then(|| message.reference()));
+        let (out, asked) = (self.out.clone(), answer.then(|| message.clone()));
         let acknowledge = async {
-            if let Some(asked) = &asked {
-                out.acknowledge(asked).await;
+            match &asked {
+                Some(pick) if pick.picked.is_some() => out.settle(pick).await,
+                Some(asked) => out.acknowledge(&asked.reference()).await,
+                None => {}
             }
         };
         tokio::join!(acknowledge, self.take_in(message, peer, (permit, receipt), answer));
@@ -91,11 +94,12 @@ impl Worker {
         let posted = message.reference();
         let read = async {
             // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
-            let (images, notes) = if answer {
+            let (images, mut notes) = if answer {
                 self.out.images(&posted, &message.images).await
             } else {
                 (Vec::new(), message.images.iter().map(unshown).collect())
             };
+            notes.extend(message.picked.as_ref().map(|picked| chosen_for(&picked.question)));
             let text = with_notes(&message.text, &notes);
             (images, self.out.attributed(&message.sender, &text).await)
         };

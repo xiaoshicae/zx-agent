@@ -1,5 +1,5 @@
 //! 对接假 Slack 的 Slack 通道：Socket Mode 的消息与点击、其他机器人的消息、确认、去重、重连、
-//! 凭据与地址的错误；发消息、@ 同伴、审批与状态卡片、限频；读线程与频道，发言人的名字；消息中的图片、发出的文件、
+//! 凭据与地址的错误；发消息、@ 同伴、审批、状态与提问卡片、限频；读线程与频道，发言人的名字；消息中的图片、发出的文件、
 //! 经代理的连接，以及停机。
 
 mod common;
@@ -97,6 +97,7 @@ fn said(ts: &str, at: Destination, chat_kind: ChatKind, addressee: Addressee, te
         sender_kind: SenderKind::Person,
         text: text.into(),
         images: Vec::new(),
+        picked: None,
     })
 }
 
@@ -111,6 +112,7 @@ fn said_by_bot(sender: &str, ts: &str, at: Destination, addressee: Addressee, te
         sender_kind: SenderKind::Bot,
         text: text.into(),
         images: Vec::new(),
+        picked: None,
     })
 }
 
@@ -324,7 +326,7 @@ async fn a_click_on_a_direct_message_card_that_was_replied_to_is_of_the_direct_m
         "channel": {"id": "D1"},
         "container": {"type": "message", "message_ts": "4.2", "channel_id": "D1", "thread_ts": "4.2"},
         "message": {"ts": "4.2", "thread_ts": "4.2"},
-        "actions": [{"action_id": "zx_allow_once", "value": "A3", "type": "button"}],
+        "actions": [{"action_id": "zx_allow_once", "value": "/A3", "type": "button"}],
     });
     socket.send(envelope("i1", "interactive", &click)).await;
     assert_eq!(
@@ -356,6 +358,76 @@ async fn a_click_on_the_stop_button_says_which_work_to_stop() {
         work: WorkId("w1".into()),
     };
     assert_eq!(running.next().await, stop);
+}
+
+/// 提问卡片的 block，以及点选之后的。
+fn question_blocks() -> (Value, Value) {
+    let option = |at: usize, label: &str| {
+        json!({
+            "type": "button",
+            "text": {"type": "plain_text", "text": label},
+            "action_id": format!("zx_choose_{at}"),
+            "value": format!("4.1/{label}"),
+        })
+    };
+    let question = json!({"type": "markdown", "text": "Restart **a<b**?"});
+    let chosen = json!({"type": "section", "text": {"type": "mrkdwn", "text": "✅ now/later (<@U2>)"}});
+    (
+        json!([question, {"type": "actions", "elements": [option(0, "now/later"), option(1, "No")]}]),
+        json!([question, chosen]),
+    )
+}
+
+#[tokio::test]
+async fn an_option_of_a_question_comes_back_as_a_message_and_its_card_says_who_chose_it() {
+    let mut slack = FakeSlack::start().await;
+    let channel = channel(&slack);
+    let (asked, settled) = question_blocks();
+    let options = ["now/later", "No"].map(String::from);
+    channel
+        .ask(&at("C1", Some("4.1")), "Restart **a<b**?", &options)
+        .await
+        .unwrap();
+    let body = slack.calls("chat.postMessage").pop().unwrap().body;
+    assert_eq!((&body["thread_ts"], &body["blocks"]), (&json!("4.1"), &asked));
+    assert_eq!(body["text"], "Restart **a&lt;b**?");
+
+    let mut running = run_channel(channel.clone());
+    let mut socket = slack.socket().await;
+    let click = json!({
+        "type": "block_actions",
+        "user": {"id": "U2"},
+        "container": {"type": "message", "message_ts": "4.2", "channel_id": "C1"},
+        "message": {"ts": "4.2", "text": "Restart **a&lt;b**?", "blocks": asked},
+        "actions": [{"action_id": "zx_choose_0", "value": "4.1/now/later", "type": "button"}],
+    });
+    socket.send(envelope("i1", "interactive", &click)).await;
+    let Inbound::Message(pick) = running.next().await else {
+        panic!("expected what was chosen as a message")
+    };
+    assert_eq!((&pick.at, pick.text.as_str()), (&at("C1", Some("4.1")), "now/later"));
+    assert_eq!((pick.id.0.as_str(), pick.sender.0.as_str()), ("4.2", "U2"));
+    assert_eq!((pick.chat_kind, pick.addressee), (ChatKind::Group, Addressee::Bot));
+    assert_eq!(pick.picked.as_ref().unwrap().question, "Restart **a<b**?");
+
+    channel.settle(&pick).await.unwrap();
+    let body = slack.calls("chat.update").pop().unwrap().body;
+    assert_eq!((&body["ts"], &body["blocks"]), (&json!("4.2"), &settled));
+}
+
+#[tokio::test]
+async fn what_is_announced_from_a_thread_is_shown_in_the_channel_too() {
+    let slack = FakeSlack::start().await;
+    let channel = channel(&slack);
+    channel.announce(&at("C1", Some("9.1")), "pod down").await.unwrap();
+    channel.announce(&at("D1", None), "pod down").await.unwrap();
+    channel.send(&at("C1", Some("9.1")), "pod down").await.unwrap();
+    let broadcast: Vec<Value> = slack
+        .calls("chat.postMessage")
+        .iter()
+        .map(|call| call.body["reply_broadcast"].clone())
+        .collect();
+    assert_eq!(broadcast, [json!(true), Value::Null, Value::Null]);
 }
 
 #[tokio::test]

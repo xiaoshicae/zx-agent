@@ -155,7 +155,6 @@ async fn the_rest_of_a_long_answer_is_sent_at_the_next_start() {
 
 #[tokio::test]
 async fn how_a_run_failed_is_told_at_the_next_start_and_the_run_is_not_done_again() {
-    let failure = format!("{}HTTP 400: bad request", Replies::default().failed);
     let mut first = start(Setup {
         updates: Updates::Hang,
         ..answering(vec![FauxStep::fail(ProviderErrorKind::Other, "HTTP 400: bad request")])
@@ -163,11 +162,11 @@ async fn how_a_run_failed_is_told_at_the_next_start_and_the_run_is_not_done_agai
     first.say("m1", None, "hello").await;
     let status = first.posted(&thread("m1"), first.replies.working.clone()).await;
     // 还没有记下它已经送出。
-    first.noticed(&status, &failure).await;
+    first.failed(&status, "HTTP 400: bad request").await;
 
     let mut h = start(first.killed(vec![FauxStep::text("never asked")]).await);
 
-    h.noticed(&status, failure).await;
+    h.failed(&status, "HTTP 400: bad request").await;
     assert!(h.requests().is_empty());
     h.stop_with_nothing_left().await;
 }

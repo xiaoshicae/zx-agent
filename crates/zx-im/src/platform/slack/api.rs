@@ -73,16 +73,14 @@ impl SlackChannel {
         text: &str,
         blocks: Option<Value>,
     ) -> Result<MessageRef, ImError> {
+        self.post_message(to, &message_to(to, text, blocks)).await
+    }
+
+    /// 发出 `message`，发往 `to` 的 [`message_to`]。
+    pub(super) async fn post_message(&self, to: &Destination, message: &Value) -> Result<MessageRef, ImError> {
         self.posts.turn(&to.chat.0).await?;
-        let mut body = json!({"channel": to.chat.0, "text": text});
-        if let Some(thread) = &to.thread {
-            body["thread_ts"] = json!(thread.0);
-        }
-        if let Some(blocks) = blocks {
-            body["blocks"] = blocks;
-        }
         let answer = self
-            .call("chat.postMessage", &self.config.bot_token, &[], Some(&body))
+            .call("chat.postMessage", &self.config.bot_token, &[], Some(message))
             .await?;
         let ts = answer["ts"]
             .as_str()
@@ -140,6 +138,18 @@ impl SlackChannel {
             .await?;
         Ok(())
     }
+}
+
+/// `chat.postMessage` 的参数：把 `text` 发到 `to`，显示为 `blocks`（有的话）。
+pub(super) fn message_to(to: &Destination, text: &str, blocks: Option<Value>) -> Value {
+    let mut message = json!({"channel": to.chat.0, "text": text});
+    if let Some(thread) = &to.thread {
+        message["thread_ts"] = json!(thread.0);
+    }
+    if let Some(blocks) = blocks {
+        message["blocks"] = blocks;
+    }
+    message
 }
 
 /// Web API 调用失败的原因。

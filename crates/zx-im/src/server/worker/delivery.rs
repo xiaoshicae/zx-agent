@@ -25,6 +25,16 @@ pub(super) fn standing_prompt(prompt: &str) -> String {
 /// 太长、不适合以消息阅读的回答所发出的文件名。
 const ANSWER_FILE: &str = "answer.md";
 
+/// 一句话说给谁听。
+enum Audience<'a> {
+    /// 对话里的人。
+    Conversation,
+    /// 在等它的同伴：要 @ 它。
+    Peer(&'a UserId),
+    /// 整个聊天：反复做的事没有人在线程里等着看。
+    Chat,
+}
+
 impl Outlet {
     /// `ongoing` 走过 `steps`，以 `ending` 结束：存下来，再送出；不必说的（[`Self::worth_telling`]）就此做完。
     pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending, steps: &Steps) {
@@ -45,7 +55,7 @@ impl Outlet {
             let notice = || Ending::Notice(self.replies().no_answer.clone());
             return Some(if nothing_new { notice() } else { ending });
         }
-        let failed = !matches!(ending, Ending::Answer(_));
+        let failed = !matches!(ending, Ending::Answer(_) | Ending::Asked);
         let failed_before = self.shared.note_failing(&self.key, failed);
         (!nothing_new && !(failed && failed_before)).then_some(ending)
     }
@@ -54,7 +64,7 @@ impl Outlet {
     /// 这期间对话不做别的：平台不收消息，做了也送不出；几次都发不出时放弃，并报告给运维人员。
     /// 进程恰在送出与划掉之间结束时，下次启动再送一次：重复好过丢掉。
     pub(super) async fn hand_over(&self, mut ongoing: Ongoing, steps: &Steps) {
-        let answered = matches!(ongoing.unsent.last(), Some(Ending::Answer(_)));
+        let answered = matches!(ongoing.unsent.last(), Some(Ending::Answer(_) | Ending::Asked));
         let mut failures = 0;
         while !self.send_unsent(&mut ongoing, steps).await {
             ongoing.amend(&self.shared).await;
@@ -78,13 +88,16 @@ impl Outlet {
         while let Some(ending) = ongoing.unsent.first().cloned() {
             // 提问的同伴等的是最后的回答。
             let last = ongoing.ended && ongoing.unsent.len() == 1;
-            let peer = match &ongoing.asker {
-                Asker::Peer(peer) if last => Some(peer),
-                Asker::Peer(_) | Asker::Person | Asker::Trigger { .. } => None,
+            let audience = match &ongoing.asker {
+                Asker::Peer(peer) if last => Audience::Peer(peer),
+                Asker::Trigger { standing: true } => Audience::Chat,
+                Asker::Peer(_) | Asker::Person | Asker::Trigger { standing: false } => Audience::Conversation,
             };
             let sent = match ending {
-                Ending::Answer(answer) => self.answer(answer, peer).await,
+                Ending::Answer(answer) => self.answer(answer, &audience).await,
                 Ending::Notice(text) => self.notice(text).await,
+                Ending::Failed(why) => self.failure(why, &audience).await,
+                Ending::Asked => Ok(()),
                 Ending::Cancelled => {
                     let text = &self.replies().cancelled;
                     if self.halt_status(ongoing, steps, text).await {
@@ -138,16 +151,40 @@ impl Outlet {
         ongoing.complete(&self.shared).await;
     }
 
-    /// 发出 `answer`，同伴 `peer` 在等它时 @ 它，并且不管多长都以文本发出，因为同伴打不开附件。
-    /// 没有全部发出时，返回其余的。
-    async fn answer(&self, answer: String, peer: Option<&UserId>) -> Result<(), Ending> {
+    /// 向 `audience` 发出 `answer`。给同伴的不管多长都以文本发出，因为它打不开附件。没有全部发出时，返回其余的。
+    async fn answer(&self, answer: String, audience: &Audience<'_>) -> Result<(), Ending> {
         let long = answer.chars().count() > self.shared.config.long_answer_chars.get();
-        if peer.is_none() && long && self.attach(&answer).await {
+        if long && !matches!(audience, Audience::Peer(_)) && self.attach(&answer).await {
             return self.notice(self.replies().answer_attached.clone()).await;
         }
-        match self.post_answer(&answer, peer).await {
+        let rest = match audience {
+            Audience::Conversation => self.post_all(&answer).await,
+            Audience::Chat => self.announce_all(&answer).await,
+            Audience::Peer(peer) => self.answer_peer(peer, &answer).await,
+        };
+        match rest {
             "" => Ok(()),
             rest => Err(Ending::Answer(rest.to_string())),
+        }
+    }
+
+    /// 说明工作失败了，原因是 `why`；一张卡片放得下时，给人一个“重试”。反复做的事到时候自己会再做，不给。
+    /// 没有全部发出时，返回其余的。
+    async fn failure(&self, why: String, audience: &Audience<'_>) -> Result<(), Ending> {
+        let fits_a_card = self.channel.split(&why).1.is_empty();
+        let rest = match audience {
+            Audience::Chat => self.announce_all(&why).await,
+            Audience::Conversation | Audience::Peer(_) if fits_a_card => {
+                let retry = [self.replies().retry.clone()];
+                let ask = self.channel.ask(&self.key.at, &why, &retry);
+                let asked = self.shared.bounded(Some(&self.key), "post", ask).await;
+                if asked.is_some() { "" } else { &why }
+            }
+            Audience::Conversation | Audience::Peer(_) => self.post_all(&why).await,
+        };
+        match rest {
+            "" => Ok(()),
+            rest => Err(Ending::Failed(rest.to_string())),
         }
     }
 
@@ -170,12 +207,9 @@ impl Outlet {
         self.shared.bounded(Some(&self.key), &act, sent).await.is_some()
     }
 
-    /// 以文本发出 `answer`，同伴 `peer` 在等它时 @ 它，@ 不成时不再 @，这样人至少看得到。返回没发出的部分；
+    /// 发出 `answer` 并 @ 在等它的同伴 `peer`，@ 不成时不再 @，这样人至少看得到。返回没发出的部分；
     /// 失败会报告给运维人员。
-    async fn post_answer<'t>(&self, answer: &'t str, peer: Option<&UserId>) -> &'t str {
-        let Some(peer) = peer else {
-            return self.post_all(answer).await;
-        };
+    async fn answer_peer<'t>(&self, peer: &UserId, answer: &'t str) -> &'t str {
         let act = format!("mention {peer}");
         match mention(self.channel.as_ref(), &self.key.at, peer, &act, answer).await {
             Ok(()) => "",

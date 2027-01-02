@@ -90,6 +90,7 @@ fn message(event: &Value) -> Option<Inbound> {
         sender_kind: SenderKind::Person,
         text,
         images,
+        picked: None,
     }))
 }
 

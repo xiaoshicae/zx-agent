@@ -14,12 +14,14 @@
 //! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
 //! - `peers`：可以互相 @ 的其他 agent，以及会话记录里与它们的往来
+//! - `questions`：会话记录里向人的提问
 //! - `worktrees`：每个对话自己的 git worktree：建、重建与过期后的删除
 
 mod access;
 mod admission;
 mod ongoing;
 mod peers;
+mod questions;
 mod received;
 mod replies;
 mod router;
@@ -48,6 +50,7 @@ use zx_core::{Agent, compaction};
 pub use self::access::Access;
 pub use self::peers::Peer;
 pub(crate) use self::peers::{check as check_peers, mention};
+pub(crate) use self::questions::question_details;
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 use self::router::Router;

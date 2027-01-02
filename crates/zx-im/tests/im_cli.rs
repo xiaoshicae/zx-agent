@@ -985,6 +985,54 @@ async fn a_run_of_a_killed_server_goes_on_when_it_starts_again() {
     assert_eq!(std::fs::read_dir(pending).unwrap().count(), 0);
 }
 
+#[tokio::test]
+async fn a_question_to_people_ends_the_run_and_their_choice_starts_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let question = json!({"question": "Restart payment?", "options": ["Restart", "Leave it"]});
+    let model = MockServer::start(vec![
+        Reply::tool_call("c1", "ask_question", &question),
+        Reply::text("left as it is"),
+    ])
+    .await;
+    let mut slack = FakeSlack::start().await;
+    let config = write_im_config(
+        dir.path(),
+        &VALID.replace("[slack]\n", &format!("[slack]\napiBase = \"{}\"\n", slack.api_base)),
+    );
+    let mut child = im(dir.path(), &config, &model.base_url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut socket = slack.socket().await;
+    socket.send(mention("e1", "1700000001.000100", "payment is down")).await;
+    assert_eq!(socket.receive().await, json!({"envelope_id": "e1"}));
+    // 状态卡片与问题；运行就此结束，卡片收起。
+    let card = slack.wait_for("chat.postMessage", 2).await.remove(1).body;
+    slack.wait_for("chat.update", 1).await;
+
+    let button = &card["blocks"][1]["elements"][1];
+    let click = json!({
+        "type": "block_actions",
+        "user": {"id": "U2"},
+        "channel": {"id": "C1"},
+        "message": {"ts": "1700000000.000002", "text": card["text"], "blocks": card["blocks"]},
+        "actions": [{"action_id": button["action_id"], "value": button["value"], "type": "button"}],
+    });
+    socket
+        .send(json!({"envelope_id": "i1", "type": "interactive", "payload": click}))
+        .await;
+    assert_eq!(socket.receive().await, json!({"envelope_id": "i1"}));
+    let posts = slack.wait_for("chat.postMessage", 4).await;
+    assert_eq!(posts[3].body["text"], "left as it is");
+    let asked = model.requests()[1].body["messages"].to_string();
+    assert!(
+        asked.contains("Leave it\\n[chosen for the question: Restart payment?]"),
+        "{asked}"
+    );
+    child.kill().await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_routine_set_up_in_the_chat_is_done_there_after_a_restart() {

@@ -185,7 +185,7 @@ pub(crate) fn message(key: &EventKey, record: &str) -> Result<Received, String> 
 mod tests {
     use super::*;
     use crate::test_support::event_key as key;
-    use crate::{Addressee, ChatKind, Destination, ImageRef, MessageId, SenderKind, ThreadId, UserId};
+    use crate::{Addressee, ChatKind, Destination, ImageRef, MessageId, Picked, SenderKind, ThreadId, UserId};
 
     #[tokio::test]
     async fn a_message_is_kept_once_and_known_after_it_is_handled() {
@@ -243,6 +243,10 @@ mod tests {
                 key: "https://files.slack.com/files-pri/T1-F1/shot.png".into(),
                 name: "shot.png".into(),
             }],
+            picked: Some(Picked {
+                question: "Restart?".into(),
+                card: serde_json::json!([{"type": "rich_text"}]),
+            }),
         };
         let (kept, record) = super::record("slack", &received);
         assert_eq!(kept, key("m1"));
@@ -257,6 +261,7 @@ mod tests {
                 "senderKind": "bot",
                 "text": "多字节 \"quoted\"",
                 "images": [{"key": "https://files.slack.com/files-pri/T1-F1/shot.png", "name": "shot.png"}],
+                "picked": {"question": "Restart?", "card": [{"type": "rich_text"}]},
             })
         );
         assert_eq!(message(&kept, &record), Ok(received));
