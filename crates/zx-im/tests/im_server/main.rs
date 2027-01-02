@@ -10,6 +10,7 @@
 //! - `triggers`：服务器不经消息发起的对话
 //! - `routines`：常驻任务到点时在它的对话里做，停机时错过的只补一次
 //! - `standing`：反复做的事：没有新内容时不说话，接连失败只说一次，上一次没轮到时并入它
+//! - `following`：机器人参与过的线程里没点名的话：由模型决定回不回，动手之前不显示任何东西
 //! - `progress`：状态卡片：每走一步更新一次，结束时收起，上面的停止按钮
 //! - `questions`：向人提问，选中的一项作为消息到来；失败的运行可以重试
 //! - `chats`：聊天自己的设置：agent、审批人
@@ -27,6 +28,7 @@ mod commands;
 mod conversations;
 mod daily;
 mod delivery;
+mod following;
 #[path = "../common/git.rs"]
 mod git;
 mod images;
@@ -915,6 +917,15 @@ fn thread(root: &str) -> Destination {
         chat: ChatId(CHAT.into()),
         thread: Some(ThreadId(root.into())),
     }
+}
+
+/// 模型读到的、没点名的一句话：`said` 后面是怎样处理它的说明。
+fn unnamed(said: &str) -> String {
+    format!(
+        "user:{said}\n[This names nobody. If people are talking to each other, or it needs no answer, such as thanks, \
+         answer with exactly NOTHING_NEW, and nothing is posted. If it is a question or a request you can help with, \
+         answer it.]"
+    )
 }
 
 /// 与提问者的私聊。

@@ -20,11 +20,15 @@ impl Turn {
     /// 是最早的一条；其余的留在 `asked` 里。没有可以运行的时为 `None`：`asked` 为空，
     /// 或者没有人说话时接下的同伴消息已到上限（[`ServerConfig::max_peer_turns`](crate::ServerConfig::max_peer_turns)）。
     pub(super) async fn next(out: &Outlet, session: &Session, asked: &mut Vec<Asked>) -> Option<Self> {
-        let by_people: Vec<Asked> = asked.extract_if(.., |asked| asked.asker == Asker::Person).collect();
-        if !by_people.is_empty() {
+        let by_people: Vec<Asked> = asked.extract_if(.., |asked| asked.asker.is_person()).collect();
+        let asker = by_people
+            .iter()
+            .map(|asked| asked.asker.clone())
+            .reduce(Asker::joined_by);
+        if let Some(asker) = asker {
             return Some(Self {
                 prompt: Asked::joined(by_people),
-                asker: Asker::Person,
+                asker,
             });
         }
         asked.first()?;

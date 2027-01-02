@@ -14,7 +14,7 @@ use super::render::Finished;
 use crate::MessageRef;
 use crate::server::ongoing::Kind;
 use crate::server::shared::LatestSession;
-use crate::server::talk::{Asked, Asker, said};
+use crate::server::talk::said;
 use crate::server::worktrees::Lease;
 
 /// 对话持有期间的会话。丢弃它会关闭会话，释放它在存储中的位置以及为它准备的一切。
@@ -44,22 +44,18 @@ impl Opened {
     /// 所以在最后一次查看之后发进的插话留在队列里。会话已关闭时也一样，它的队列比它存续得久。
     /// 扩展排进队列的消息回到队列，那次运行会在第一次请求前取走它；会话已关闭时，
     /// 那次运行在重新打开的会话里，这些消息随旧的队列丢弃。
-    pub(super) fn leftover(&self) -> Vec<Asked> {
+    pub(super) fn leftover(&self) -> Vec<PendingInput> {
         let queues = self.session.queues();
-        let mut asked = Vec::new();
+        let mut left = Vec::new();
         for input in queues.take_all() {
             match input.input() {
-                Input::User { .. } => asked.push(Asked {
-                    input,
-                    message: None,
-                    asker: Asker::Person,
-                }),
+                Input::User { .. } => left.push(input),
                 Input::Custom(_) => {
                     queues.steer(input);
                 }
             }
         }
-        asked
+        left
     }
 }
 

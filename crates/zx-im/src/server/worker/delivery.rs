@@ -7,11 +7,8 @@ use super::outlet::Outlet;
 use super::status::Steps;
 use crate::server::ongoing::{Ending, Ongoing};
 use crate::server::peers::mention;
-use crate::server::talk::Asker;
+use crate::server::talk::{Asker, NOTHING_NEW};
 use crate::{Attachment, UserId};
-
-/// 反复做的事没有新内容时，模型照约定写的回答（[`standing_prompt`]）：什么也不发。
-pub(super) const NOTHING_NEW: &str = "NOTHING_NEW";
 
 /// 反复做的事向模型提的 `prompt`，加上什么时候不必说话。会话里有许多次之前的回答，模型会照着它们写，
 /// 所以要说明格式以 agent 的说明为准，改了说明才会生效。
@@ -41,7 +38,16 @@ enum Audience<'a> {
 impl Outlet {
     /// `ongoing` 走过 `steps`，以 `ending` 结束：存下来，再送出；不必说的（[`Self::worth_telling`]）就此做完。
     pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending, steps: &Steps) {
-        let Some(ending) = self.worth_telling(&ongoing.asker, ending) else {
+        let why = match &ending {
+            Ending::Failed(why) => Some(why.clone()),
+            _ => None,
+        };
+        let Some(ending) = self.worth_telling(&ongoing, ending) else {
+            // 不在对话里说的失败，运维人员仍要知道原因。
+            if let Some(why) = why {
+                self.failed(why);
+            }
+            self.close_status(&mut ongoing, steps, true).await;
             return ongoing.complete(&self.shared).await;
         };
         ongoing.unsent.push(ending);
@@ -50,17 +56,23 @@ impl Outlet {
         self.hand_over(ongoing, steps).await;
     }
 
-    /// `ending` 中要在对话里说的。反复做的事没有新内容时不说，接连失败时只说第一次：每次都说，很快就没有人看。
-    /// 人或同伴在等的，总要说。
-    fn worth_telling(&self, asker: &Asker, ending: Ending) -> Option<Ending> {
+    /// `ongoing` 的 `ending` 中要在对话里说的。模型认为不必说时，除了点名问的人与同伴，都不说。没点名的，没做成时
+    /// 只在别人看到它动手之后才说；反复做的事接连失败时只说第一次：每次都说，很快就没有人看。
+    fn worth_telling(&self, ongoing: &Ongoing, ending: Ending) -> Option<Ending> {
         let nothing_new = matches!(&ending, Ending::Answer(answer) if answer == NOTHING_NEW);
-        if !asker.is_standing() {
-            let notice = || Ending::Notice(self.replies().no_answer.clone());
-            return Some(if nothing_new { notice() } else { ending });
-        }
         let failed = !matches!(ending, Ending::Answer(_) | Ending::Asked);
-        let failed_before = self.shared.note_failing(&self.key, failed);
-        (!nothing_new && !(failed && failed_before)).then_some(ending)
+        let tell = match &ongoing.asker {
+            Asker::Person | Asker::Peer(_) | Asker::Trigger { standing: false } if nothing_new => {
+                return Some(Ending::Notice(self.replies().no_answer.clone()));
+            }
+            Asker::Person | Asker::Peer(_) | Asker::Trigger { standing: false } => true,
+            Asker::Unnamed => !nothing_new && (!failed || ongoing.status.is_some()),
+            Asker::Trigger { standing: true } => {
+                let failed_before = self.shared.note_failing(&self.key, failed);
+                !nothing_new && !(failed && failed_before)
+            }
+        };
+        tell.then_some(ending)
     }
 
     /// 送出已经结束的 `ongoing` 还没送出的内容，收起它的状态卡片，它从此不在 backlog 里。发不出时过一会儿再试，
@@ -94,7 +106,9 @@ impl Outlet {
             let audience = match &ongoing.asker {
                 Asker::Peer(peer) if last => Audience::Peer(peer),
                 Asker::Trigger { standing: true } => Audience::Chat,
-                Asker::Peer(_) | Asker::Person | Asker::Trigger { standing: false } => Audience::Conversation,
+                Asker::Peer(_) | Asker::Person | Asker::Unnamed | Asker::Trigger { standing: false } => {
+                    Audience::Conversation
+                }
             };
             let sent = match ending {
                 Ending::Answer(answer) => self.answer(answer, &audience).await,
@@ -129,13 +143,13 @@ impl Outlet {
     }
 
     /// 停机打断了 `session` 中走过 `steps` 的 `ongoing`，它留在 backlog 里，下次启动接着做：让状态卡片说明这一点
-    /// （[`Replies::stopped`](crate::server::Replies::stopped)）；反复做的事没有人在等，不说。
+    /// （[`Replies::stopped`](crate::server::Replies::stopped)）；没有人知道它在做的不说。
     /// 提示词还没写进会话的没有可以接着做的，就此放弃。
     pub(super) async fn pause(&self, ongoing: Ongoing, steps: &Steps, session: &Session) {
         if !ongoing.has_begun(session) {
             return self.give_up(ongoing).await;
         }
-        if ongoing.asker.is_standing() {
+        if !ongoing.is_seen() {
             return;
         }
         let text = &self.replies().stopped;

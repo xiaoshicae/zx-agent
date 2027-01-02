@@ -4,11 +4,11 @@ use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
 use super::delivery::standing_prompt;
-use super::{AfterRun, Command, Heard, Incoming, InputPermit, Phase, Worker, WorkerInput};
+use super::{Command, Heard, Incoming, InputPermit, Phase, Worker, WorkerInput};
 use crate::server::received::Receipt;
-use crate::server::talk::{Asked, Asker, by, chosen_for, said, unshown, with_notes};
+use crate::server::talk::{Asked, Asker, by, chosen_for, naming_nobody, said, said_meanwhile, unshown, with_notes};
 use crate::server::trigger::Trigger;
-use crate::{Addressee, Received, UserId};
+use crate::{Addressee, Received, SenderKind};
 
 impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
@@ -45,13 +45,16 @@ impl Worker {
         }
     }
 
-    /// 机器人是否回答 `message`：它 @ 了机器人（私聊消息都算），或者没有 @
-    /// 任何人且来自机器人刚回答过的人。
-    fn answers(&self, message: &Received) -> bool {
-        match message.addressee {
-            Addressee::Bot => true,
-            Addressee::Nobody => self.answering.as_ref() == Some(&message.sender),
-            Addressee::Others => false,
+    /// 机器人要处理的 `message` 是谁在问：@ 了它的（私聊消息都算），以及在它参与过的线程里、没有 @ 任何人的人。
+    /// 其余的只记下来，为 `None`：@ 了别人的、没 @ 它的机器人发的，以及还没有会话时说的。
+    fn asker_of(&self, message: &Received) -> Option<Asker> {
+        match (message.addressee, message.sender_kind) {
+            (Addressee::Bot, _) if self.out.is_peer(&message.sender.0) => Some(Asker::Peer(message.sender.clone())),
+            (Addressee::Bot, _) => Some(Asker::Person),
+            (Addressee::Nobody, SenderKind::Person) if self.out.shared.session_of(&self.out.key).is_some() => {
+                Some(Asker::Unnamed)
+            }
+            (Addressee::Nobody | Addressee::Others, _) => None,
         }
     }
 
@@ -61,18 +64,17 @@ impl Worker {
             permit,
             receipt,
         } = incoming;
-        let answer = self.answers(&message);
-        let peer = self.out.is_peer(&message.sender.0).then(|| message.sender.clone());
+        let asker = self.asker_of(&message);
         // 命令由人写出来：同伴写的与选项总是消息。
-        if answer
-            && peer.is_none()
+        if asker.as_ref().is_some_and(Asker::is_person)
             && message.picked.is_none()
             && let Some(command) = Command::parse(&message.text)
         {
             return self.obey(command).await;
         }
         // 先让人看到消息收到了：读名字、图片与历史，打开会话，都可能要几秒。它们与运行都不等这个回执。
-        let (out, asked) = (self.out.clone(), answer.then(|| message.clone()));
+        let waiting = asker.as_ref().is_some_and(Asker::is_waiting);
+        let (out, asked) = (self.out.clone(), waiting.then(|| message.clone()));
         let acknowledge = async {
             match &asked {
                 Some(pick) if pick.picked.is_some() => out.settle(pick).await,
@@ -80,26 +82,29 @@ impl Worker {
                 None => {}
             }
         };
-        tokio::join!(acknowledge, self.take_in(message, peer, (permit, receipt), answer));
+        tokio::join!(acknowledge, self.take_in(message, asker, (permit, receipt)));
     }
 
-    /// 读出 `message` 中给模型看的内容，再回答它（`answer`），或只记下来；它来自同伴时是 `peer`。
+    /// 读出 `message` 中给模型看的内容，再回答提问的 `asker`；没有人提问时只记下来。
     async fn take_in(
         &mut self,
         message: Received,
-        peer: Option<UserId>,
+        asker: Option<Asker>,
         (permit, mut receipt): (Option<InputPermit>, Receipt),
-        answer: bool,
     ) {
         let posted = message.reference();
+        let unnamed = asker == Some(Asker::Unnamed);
+        let meanwhile = unnamed && matches!(&self.phase, Phase::Running(running) if running.takes(&Asker::Unnamed));
         let read = async {
             // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
-            let (images, mut notes) = if answer {
+            let (images, mut notes) = if asker.is_some() {
                 self.out.images(&posted, &message.images).await
             } else {
                 (Vec::new(), message.images.iter().map(unshown).collect())
             };
             notes.extend(message.picked.as_ref().map(|picked| chosen_for(&picked.question)));
+            notes.extend(unnamed.then(naming_nobody));
+            notes.extend(meanwhile.then(said_meanwhile));
             let text = with_notes(&message.text, &notes);
             (images, self.out.attributed(&message.sender, &text).await)
         };
@@ -109,19 +114,15 @@ impl Worker {
             read = read => read,
         };
         receipt.left = self.left.clone();
-        // 同伴说了什么，都不改变人的下一条消息是不是说给机器人的。
-        if peer.is_none() {
-            self.answering = answer.then(|| message.sender.clone());
-        }
         let hold = (permit, receipt);
-        if !answer {
+        let Some(asker) = asker else {
             self.heard.push(Heard {
                 message: said(content, Some(message.sender_kind)),
                 hold,
             });
             self.record_heard().await;
             return;
-        }
+        };
         let input = Input::User {
             text: content,
             images,
@@ -130,7 +131,7 @@ impl Worker {
         let asked = Asked {
             input: PendingInput::held(input, hold),
             message: Some(posted),
-            asker: peer.map_or(Asker::Person, Asker::Peer),
+            asker,
         };
         self.ask(asked).await;
     }
@@ -152,18 +153,18 @@ impl Worker {
                     self.out.post(&self.out.replies().queued).await;
                 }
             }
-            Phase::Running(running) if running.after == AfterRun::Continue && asked.asker == Asker::Person => {
+            Phase::Running(running) if running.takes(&asked.asker) => {
                 running.open.session.queues().steer(asked.input);
-                running.joined_by_a_person(&self.out).await;
+                running.joined_by(asked.asker, &self.out).await;
             }
             // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
             Phase::Running(_) => self.asked.push(asked),
         }
     }
 
-    /// 还没有运行的提问中，有人或有来源在等回答的条数：反复做的事不算。
+    /// 还没有运行的提问中，有人或有来源在等回答的条数。
     pub(super) fn awaited(&self) -> usize {
-        self.asked.iter().filter(|asked| !asked.asker.is_standing()).count()
+        self.asked.iter().filter(|asked| asked.asker.is_waiting()).count()
     }
 
     /// 对话持有会话时，把听到但未回答的消息写进会话。持有会话或在等名额的运行，
