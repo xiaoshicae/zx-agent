@@ -1,7 +1,7 @@
-//! 常驻任务（[`Routine`]）：人在对话里设下的、到点就在那里反复做的事；服务端的全部常驻任务（[`Routines`]），
-//! 以及按时刻表开始它们。
+//! 常驻任务（[`Routine`]）：人在对话里设下的、到点就在那里反复做的事；以及只做一次的回看：说好到时候再看一眼。
+//! 服务端的全部（[`Routines`]），以及按时刻开始它们。
 //!
-//! 它们存在 backlog 里（[`ChatStore`]）。到点时请求一次触发（[`Trigger::standing`]），此后与别的触发一样：
+//! 它们存在 backlog 里（[`ChatStore`]）。到点时请求一次触发（[`TriggerKind`]），此后与别的触发一样：
 //! 不丢，也不重复。
 
 use std::sync::Arc;
@@ -11,15 +11,15 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::chat_store::{ChatItem, ChatStore};
-use super::timetable::Timetable;
-use super::trigger::{Trigger, TriggerError, TriggerPlace, Triggers};
+use super::timetable::{Once, Timetable, When};
+use super::trigger::{Trigger, TriggerError, TriggerKind, TriggerPlace, Triggers, actor_source};
 use super::{SessionKey, Shared};
 use crate::{Backlog, ChatId, Kept, On};
 
 /// 最多隔多久再看一次钟：机器休眠或校时之后照钟点到点，刚设下或改动的也最多晚这么久。存不下触发时也隔这么久再试。
 const MAX_SLEEP: Duration = Duration::from_secs(30);
 
-/// 一个常驻任务。
+/// 一个常驻任务，或一次回看。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Routine {
@@ -30,10 +30,43 @@ pub(crate) struct Routine {
     pub(crate) title: String,
     /// 每次到点向模型提的问题。
     pub(crate) prompt: String,
-    pub(crate) timetable: Timetable,
+    // 这个版本之前只有时刻表：早先设下的照样读得出。
+    #[serde(rename = "timetable")]
+    pub(crate) when: When,
     pub(crate) paused: bool,
     /// 下一次到点从这个时刻之后算起，以自 Unix 纪元以来的毫秒数表示：设下、改动或上一次开始的时候。
     after_ms: i64,
+    /// 回看是接着几次回看约下的，中间没有人过问。
+    #[serde(default, skip_serializing_if = "zx_util::default::is_default")]
+    in_a_row: u32,
+}
+
+/// 没有人过问时，最多接连回看几次：再没有结果就该由人决定，而不是一直看下去。
+const MAX_IN_A_ROW: u32 = 20;
+/// 回看时向模型提的问题后面的说明。
+const LOOK_AGAIN: &str = "You said that you would look at this again now, and somebody counts on it. Nobody is here to \
+                          approve anything. Answer with how it stands: your answer is posted here. That it works, or \
+                          still does not, is a result, even if it may change again. Only while it is still under way, \
+                          such as a build that runs, call check_back again instead of answering: nothing is posted \
+                          then.";
+/// 回看的来源的开头，后面是它是第几次与它的 ID。
+const CHECK_BACK: &str = "check_back";
+
+/// 在回应 `actor` 的运行里约下的回看，是接着几次约下的；`actor` 不是回看时为 `None`。
+pub(crate) fn checked_in_a_row(actor: &str) -> Option<u32> {
+    let source = actor_source(actor)?.strip_prefix(CHECK_BACK)?;
+    let (times, _) = source.strip_prefix(':')?.split_once(':')?;
+    times.parse().ok()
+}
+
+/// 约下一次回看时给出的内容。
+#[derive(Debug)]
+pub(crate) struct CheckBack {
+    pub(crate) title: String,
+    pub(crate) prompt: String,
+    pub(crate) once: Once,
+    /// 见 [`checked_in_a_row`]；由人约下的为 0。
+    pub(crate) in_a_row: u32,
 }
 
 /// 设下或改动一个常驻任务时给出的内容；改动时，没有给出的不变。
@@ -50,9 +83,7 @@ impl Routine {
     /// 接下来到点的时刻，不管它是否暂停。
     pub(crate) fn times(&self) -> impl Iterator<Item = Timestamp> {
         let after = Timestamp::from_millisecond(self.after_ms).unwrap_or(Timestamp::MIN);
-        std::iter::successors(self.timetable.next_after(after), |time| {
-            self.timetable.next_after(*time)
-        })
+        std::iter::successors(self.when.next_after(after), |time| self.when.next_after(*time))
     }
 
     /// 从现在起才算到点：此前错过的不补。
@@ -70,9 +101,12 @@ impl Routine {
             paused,
         } = settings;
         if cron.is_some() || time_zone.is_some() {
-            let cron = cron.as_deref().unwrap_or(self.timetable.cron());
-            let time_zone = time_zone.as_deref().unwrap_or(self.timetable.time_zone());
-            self.timetable = Timetable::parse(cron, time_zone)?;
+            let When::Every(timetable) = &self.when else {
+                return Err("that is done only once: to have it at another time, delete it and call check_back".into());
+            };
+            let cron = cron.as_deref().unwrap_or(timetable.cron());
+            let time_zone = time_zone.as_deref().unwrap_or(timetable.time_zone());
+            self.when = When::Every(Timetable::parse(cron, time_zone)?);
         }
         self.title = title.unwrap_or_else(|| self.title.clone());
         self.prompt = prompt.unwrap_or_else(|| self.prompt.clone());
@@ -83,18 +117,27 @@ impl Routine {
 
     /// 在 `due` 到点、`now` 开始的那一次。`due` 就是它的 ID：崩溃后重算出同一个时刻，不会开始两次。
     fn trigger(&self, due: Timestamp, now: Timestamp) -> Trigger {
-        let shown = |time| self.timetable.shown(time);
+        let shown = |time| self.when.shown(time);
         let late = if shown(now) == shown(due) {
             String::new()
         } else {
             format!(", begun late at {}", shown(now))
         };
+        let prompt = format!("{} (due {}{late})\n{}", self.title, shown(due), self.prompt);
+        let (prompt, source, kind) = match self.when {
+            When::Every(_) => (prompt, format!("routine:{}", self.id), TriggerKind::Standing),
+            When::Once(_) => (
+                format!("{prompt}\n\n{LOOK_AGAIN}"),
+                format!("{CHECK_BACK}:{}:{}", self.in_a_row, self.id),
+                TriggerKind::CheckBack,
+            ),
+        };
         Trigger {
             id: due.as_millisecond().to_string(),
             place: TriggerPlace::Conversation(self.conversation.clone()),
-            prompt: format!("{} (due {}{late})\n{}", self.title, shown(due), self.prompt),
-            source: format!("routine:{}", self.id),
-            standing: true,
+            prompt,
+            source,
+            kind,
         }
     }
 }
@@ -111,6 +154,15 @@ impl ChatItem for Routine {
     fn chat(&self) -> On<ChatId> {
         self.conversation.chat()
     }
+}
+
+/// 新设下的一个，还没有 ID。
+struct New {
+    title: String,
+    prompt: String,
+    when: When,
+    paused: bool,
+    in_a_row: u32,
 }
 
 /// 服务端的全部常驻任务（[`ServerConfig::routines`](crate::ServerConfig::routines)）。
@@ -138,20 +190,61 @@ impl Routines {
             return Err(missing("title, prompt, cron and timeZone"));
         };
         let timetable = Timetable::parse(&cron, &time_zone)?;
-        let make = |id| {
-            let mut routine = Routine {
-                id,
-                conversation: conversation.clone(),
-                title,
-                prompt,
-                timetable,
-                paused: paused.unwrap_or_default(),
-                after_ms: 0,
-            };
-            routine.count_from_now();
-            routine
+        let new = New {
+            title,
+            prompt,
+            when: When::Every(timetable),
+            paused: paused.unwrap_or_default(),
+            in_a_row: 0,
         };
-        self.0.add(&conversation.chat(), make).await
+        self.keep(conversation, new).await
+    }
+
+    /// 在 `conversation` 中约下一次回看。错误写给模型看。
+    pub(crate) async fn check_back(&self, conversation: SessionKey, again: CheckBack) -> Result<Routine, String> {
+        let CheckBack {
+            title,
+            prompt,
+            once,
+            in_a_row,
+        } = again;
+        if in_a_row > MAX_IN_A_ROW {
+            return Err(format!(
+                "you looked {MAX_IN_A_ROW} times in a row and nobody has said anything since: answer with how it \
+                 stands, and let people decide"
+            ));
+        }
+        let new = New {
+            title,
+            prompt,
+            when: When::Once(once),
+            paused: false,
+            in_a_row,
+        };
+        self.keep(conversation, new).await
+    }
+
+    /// 在 `conversation` 中设下 `new`，从现在起算到点。
+    async fn keep(&self, conversation: SessionKey, new: New) -> Result<Routine, String> {
+        let New {
+            title,
+            prompt,
+            when,
+            paused,
+            in_a_row,
+        } = new;
+        let chat = conversation.chat();
+        let make = |id| Routine {
+            id,
+            conversation,
+            title,
+            prompt,
+            when,
+            paused,
+            after_ms: Timestamp::now().as_millisecond(),
+            in_a_row,
+        };
+        self.0.add(&chat, make).await
     }
 
     /// 按 `settings` 改动聊天 `chat` 里的常驻任务 `id`，返回它改动后的样子。
@@ -193,6 +286,7 @@ impl Routines {
     async fn begin_due(&self, triggers: &Triggers, shared: &Shared) -> Option<Timestamp> {
         let mut all = self.0.lock().await;
         let mut earliest: Option<Timestamp> = None;
+        let mut over = Vec::new();
         for routine in all.values_mut().filter(|routine| !routine.paused) {
             let now = Timestamp::now();
             let mut next = routine.times().next();
@@ -206,13 +300,23 @@ impl Routines {
                     }
                 }
                 routine.after_ms = now.as_millisecond();
+                next = routine.times().next();
+                if next.is_none() {
+                    over.push(routine.id.clone());
+                    continue;
+                }
                 // 没记下时，重启后重算出同一个时刻，认得出已经开始过。
                 if let Err(error) = self.0.amend(routine).await {
                     shared.failed(Some(&routine.conversation), error);
                 }
-                next = routine.times().next();
             }
             earliest = earliest.into_iter().chain(next).min();
+        }
+        // 回看只有一次。没去掉的，重启后也认得出已经开始过。
+        for id in over {
+            if let Err(error) = self.0.retire(&mut all, &id).await {
+                shared.failed(None, error);
+            }
         }
         earliest
     }
@@ -290,10 +394,10 @@ mod tests {
             (changed.title.as_str(), changed.prompt.as_str(), changed.paused),
             ("Check", "check the cluster", true)
         );
-        assert_eq!(
-            (changed.timetable.cron(), changed.timetable.time_zone()),
-            ("30 9 * * *", "UTC")
-        );
+        let When::Every(timetable) = &changed.when else {
+            panic!("expected a timetable")
+        };
+        assert_eq!((timetable.cron(), timetable.time_zone()), ("30 9 * * *", "UTC"));
 
         routines.delete(&here.chat(), &routine.id).await.unwrap();
         assert!(kept(&backlog).await.is_empty());
@@ -379,5 +483,48 @@ mod tests {
         let hourly = Timetable::parse("0 * * * *", "UTC").unwrap();
         let expected = hourly.next_after(Timestamp::now());
         assert_eq!(routines.begin_due(&triggers, &shared).await, expected);
+    }
+
+    #[tokio::test]
+    async fn what_is_looked_at_again_is_done_once_and_then_gone() {
+        let trigger_backlog = Arc::new(MemoryBacklog::default());
+        let (triggers, mut asked) = Triggers::channel(trigger_backlog);
+        triggers.open();
+        let backlog = Arc::new(MemoryBacklog::default());
+        let routines = kept_in(&backlog);
+        let again = CheckBack {
+            title: "payment".into(),
+            prompt: "is it running?".into(),
+            once: Once::after_minutes(30, "Asia/Shanghai").unwrap(),
+            in_a_row: 2,
+        };
+        let here = conversation("t1");
+        let set = routines.check_back(here.clone(), again).await.unwrap();
+        // 还没到点。
+        let shared = shared();
+        assert!(routines.begin_due(&triggers, &shared).await.is_some());
+        assert!(asked.try_recv().is_err());
+        let again = Settings {
+            cron: Some("0 * * * *".into()),
+            ..Settings::default()
+        };
+        let refused = routines.change(&here.chat(), &set.id, again).await;
+        assert!(refused.unwrap_err().starts_with("that is done only once"));
+
+        // 停机时错过的，启动后补上。
+        let record = serde_json::to_string(&set).unwrap();
+        let due = set.times().next().unwrap().as_millisecond().to_string();
+        let missed = record.replace(&due, "3600000").replace(&set.after_ms.to_string(), "0");
+        routines.load(serde_json::from_str(&missed).unwrap()).await;
+        assert_eq!(routines.begin_due(&triggers, &shared).await, None);
+
+        let begun = asked.try_recv().unwrap();
+        assert_eq!((begun.kind, begun.id.as_str()), (TriggerKind::CheckBack, "3600000"));
+        assert_eq!(begun.source, format!("check_back:2:{}", set.id));
+        assert_eq!(checked_in_a_row(&begun.actor()), Some(2));
+        let said = "payment (due 1970-01-01 09:00 Asia/Shanghai, begun late at ";
+        assert!(begun.prompt.starts_with(said), "{}", begun.prompt);
+        assert!(routines.in_chat(&here.chat()).await.is_empty());
+        assert!(kept(&backlog).await.is_empty());
     }
 }

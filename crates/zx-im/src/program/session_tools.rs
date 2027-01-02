@@ -2,12 +2,14 @@
 //!
 //! - `send_file`：把文件发到对话中
 //! - `ask_question`：请人在几个选项里选一个
+//! - `check_back`：约好到时候再看一眼
 //! - `notes`：记住对整个聊天有效的约定，或不再记着
 //! - `mention_agent`：在线程里 @ 一个同伴，把工作交给它或问它
 //! - `routines`：设下、查看、改动与删除常驻任务
 //! - `test_support`（只在测试时编译）：各工具的测试共用的通道、对话与同伴
 
 mod ask_question;
+mod check_back;
 mod mention_agent;
 mod notes;
 mod routines;
@@ -23,6 +25,7 @@ use zx_core::tools::{Tool, ToolContext};
 use zx_core::transcript::TranscriptHeader;
 
 use self::ask_question::{ASK_QUESTION, AskQuestion};
+use self::check_back::{CHECK_BACK, CheckBackLater};
 use self::mention_agent::{MENTION_AGENT, MentionAgent};
 use self::notes::{FORGET, Forget, OfChat, REMEMBER, Remember};
 use self::routines::{
@@ -79,6 +82,7 @@ impl SessionTools for ConversationTools {
             ASK_QUESTION,
             REMEMBER,
             FORGET,
+            CHECK_BACK,
             SET_ROUTINE,
             LIST_ROUTINES,
             DELETE_ROUTINE,
@@ -88,7 +92,7 @@ impl SessionTools for ConversationTools {
         .to_vec()
     }
 
-    /// 某个通道上对话的会话得到 `send_file`、`ask_question`、笔记与常驻任务的工具；对话是线程、平台上有同伴时还有 `mention_agent`，
+    /// 某个通道上对话的会话得到 `send_file`、`ask_question`、笔记、回看与常驻任务的工具；对话是线程、平台上有同伴时还有 `mention_agent`，
     /// 因为私聊里没有别的 agent。其他会话什么也没有。
     fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
         let Some(key) = SessionKey::of_labels(&header.labels) else {
@@ -116,6 +120,7 @@ impl SessionTools for ConversationTools {
             }),
             Arc::new(Remember(of_chat.clone())),
             Arc::new(Forget(of_chat)),
+            Arc::new(CheckBackLater(here.clone())),
             Arc::new(SetRoutine(here.clone())),
             Arc::new(ListRoutines(here.clone())),
             Arc::new(DeleteRoutine(here)),
@@ -166,11 +171,12 @@ mod tests {
     }
 
     /// 每个对话都有的工具。
-    const EVERYWHERE: [&str; 7] = [
+    const EVERYWHERE: [&str; 8] = [
         "send_file",
         "ask_question",
         "remember",
         "forget",
+        "check_back",
         "set_routine",
         "list_routines",
         "delete_routine",

@@ -235,7 +235,7 @@ impl Running {
         if self.ongoing.asker == before {
             return;
         }
-        if !before.is_waiting() && self.ongoing.asker.is_waiting() {
+        if !before.is_watching() && self.ongoing.asker.is_watching() {
             self.ongoing.status = out.post_status(&self.ongoing).await;
         }
         self.ongoing.amend(&out.shared).await;
@@ -290,7 +290,7 @@ impl Running {
                     {
                         self.ongoing.asker = asker;
                     }
-                    if self.ongoing.asker.is_waiting() {
+                    if self.ongoing.asker.is_watching() {
                         self.ongoing.status = out.post_status(&self.ongoing).await;
                     }
                 }
@@ -439,7 +439,7 @@ impl Worker {
             slot: Box::pin(slots.acquire_owned()),
             open,
         };
-        if self.awaited() > 0 {
+        if self.watched() > 0 {
             self.out.post(&self.out.replies().queued).await;
         }
     }
@@ -450,7 +450,7 @@ impl Worker {
         // 新建的会话从这次 @ 之前说过的内容开始，提问接着被丢弃时也一样。
         let mention = self.asked.first().and_then(|asked| asked.message.clone());
         // 当天用量用完后，提问被丢弃，与 `/cancel` 之后一样；听到的内容仍会写入。
-        let over = if self.awaited() > 0 {
+        let over = if self.is_awaited() {
             self.out.daily_limit_refuses().await
         } else {
             !self.asked.is_empty() && self.out.daily_limit_reached()
@@ -466,7 +466,7 @@ impl Worker {
             Ok(open) => open,
             Err(OpenFailure::Stopped) => return,
             // 没有人在等，所以只告诉运维人员。
-            Err(OpenFailure::Failed(error)) if self.awaited() == 0 => {
+            Err(OpenFailure::Failed(error)) if !self.is_awaited() => {
                 self.out.failed(format!(
                     "cannot open the session; {} message(s) not recorded: {error}",
                     self.asked.len() + self.heard.len()
@@ -514,7 +514,7 @@ impl Worker {
     /// 发出工作的状态卡片，把工作存进 backlog，然后为 `asker` 开始做 `work`。
     async fn start(&mut self, open: Opened, slot: OwnedSemaphorePermit, work: Work, asker: Asker) {
         let mut ongoing = Ongoing::new(self.out.key.clone(), &open.session, work.kind(), asker);
-        if ongoing.asker.is_waiting() {
+        if ongoing.asker.is_watching() {
             ongoing.status = self.out.post_status(&ongoing).await;
         }
         ongoing.keep(&self.out.shared).await;
@@ -574,8 +574,8 @@ impl Worker {
         } else {
             ongoing.settle_peer(&open.session);
             let ending = match ending_of(ended, self.out.replies()) {
-                // 提问之前写的话已经在状态卡片上。
-                Ending::Answer(_) | Ending::Notice(_) if ongoing.has_asked(&open.session) => Ending::Asked,
+                // 此前写的话已经在状态卡片上。
+                Ending::Answer(_) | Ending::Notice(_) if ongoing.ends_quietly(&open.session) => Ending::Quiet,
                 ending => ending,
             };
             self.out.deliver(ongoing, ending, &steps).await;

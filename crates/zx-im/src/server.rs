@@ -14,7 +14,7 @@
 //! - `trigger`：服务端不经消息开始的对话，以及请求开始它们的句柄
 //! - `usage`：一天的工作总共与每个聊天可以用多少，以及用了多少
 //! - `peers`：可以互相 @ 的其他 agent，以及会话记录里与它们的往来
-//! - `questions`：会话记录里向人的提问
+//! - `quiet`：不必再说什么的结束：向人提了问，或约了以后再看
 //! - `notes`：人让 agent 记住的、对整个聊天有效的约定
 //! - `chat_store`：人在聊天里设下、删除之前一直有效的东西的存取，常驻任务与笔记共用
 //! - `worktrees`：每个对话自己的 git worktree：建、重建与过期后的删除
@@ -25,7 +25,7 @@ mod chat_store;
 mod notes;
 mod ongoing;
 mod peers;
-mod questions;
+mod quiet;
 mod received;
 mod replies;
 mod router;
@@ -55,16 +55,17 @@ pub use self::access::Access;
 pub use self::notes::Notes;
 pub use self::peers::Peer;
 pub(crate) use self::peers::{check as check_peers, mention};
-pub(crate) use self::questions::question_details;
+pub(crate) use self::quiet::quiet_details;
 use self::received::{complete_handled, left_pending};
 pub use self::replies::Replies;
 use self::router::Router;
 pub use self::routines::Routines;
-pub(crate) use self::routines::{Routine, Settings};
+pub(crate) use self::routines::{CheckBack, Routine, Settings, checked_in_a_row};
 use self::shared::Shared;
 pub(crate) use self::shared::timed;
+pub(crate) use self::timetable::{Once, When};
 pub(crate) use self::trigger::is_trigger;
-pub use self::trigger::{Trigger, TriggerError, TriggerPlace, Triggers};
+pub use self::trigger::{Trigger, TriggerError, TriggerKind, TriggerPlace, Triggers};
 pub use self::usage::{ChatUsage, DailyLimit, InvalidDailyLimit, UsageStore};
 pub use self::worktrees::Worktrees;
 use crate::{ApprovalId, Backlog, ChatId, Destination, ImChannel, ImError, MemoryBacklog, On, ThreadId, UserId};

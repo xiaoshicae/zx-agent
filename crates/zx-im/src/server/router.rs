@@ -10,7 +10,7 @@ use tokio::task::{Id, JoinError, JoinSet};
 use super::admission::{InputBudget, Limit};
 use super::ongoing::{MAX_RESUMES, Ongoing};
 use super::received::{Left, Receipt, Receipts};
-use super::trigger::{Trigger, TriggerPlace};
+use super::trigger::{Trigger, TriggerKind, TriggerPlace};
 use super::worker::{self, Command, Incoming, Outlet, Retire, WorkerInput};
 use super::{Channels, ServerEvent, SessionKey, Shared};
 use crate::{
@@ -348,7 +348,12 @@ impl Router {
         };
         if self.shared.daily_limit_reached(&chat) {
             let error = format!("a trigger of {source} was not started: the day's usage limit is reached");
-            return self.shared.failed(None, error);
+            self.shared.failed(None, error);
+            // 说好会回来看的，有人在等。
+            if let (TriggerKind::CheckBack, TriggerPlace::Conversation(key)) = (trigger.kind, &trigger.place) {
+                self.reply(key, self.shared.config.replies.daily_limit.clone());
+            }
+            return;
         }
         if let TriggerPlace::Conversation(key) = &trigger.place {
             let key = key.clone();
@@ -379,7 +384,7 @@ impl Router {
     fn ask(&mut self, key: &SessionKey, trigger: Trigger, receipt: Receipt) {
         let source = trigger.source.clone();
         // 没有人在等反复做的事：做不成只告诉运维人员。
-        let addressee = if trigger.standing {
+        let addressee = if trigger.kind == TriggerKind::Standing {
             Addressee::Nobody
         } else {
             Addressee::Bot

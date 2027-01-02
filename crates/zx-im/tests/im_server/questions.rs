@@ -6,7 +6,7 @@ use super::*;
 
 /// 提了问的工具调用，与 `ask_question` 留下的一样。
 fn asks() -> FauxStep {
-    let asked = json!({"text": "asked", "terminate": true, "details": {"asked": true}});
+    let asked = json!({"text": "asked", "terminate": true, "details": {"quiet": true}});
     FauxStep::tool_call("c1", "mention", asked)
 }
 

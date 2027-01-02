@@ -106,6 +106,15 @@ impl<T: ChatItem> ChatStore<T> {
         self.all.lock().await
     }
 
+    /// 去掉 `all`（[`lock`](Self::lock)）中已经没有用的 `id`。没能从 backlog 去掉时返回原因，重启后它还在。
+    pub(super) async fn retire(&self, all: &mut BTreeMap<String, T>, id: &str) -> Result<(), String> {
+        let Some(item) = all.remove(id) else {
+            return Ok(());
+        };
+        let key = key(&item);
+        timed(&format!("delete the {}", T::WHAT), self.backlog.complete(&key)).await
+    }
+
     /// 存下 `item` 现在的样子。
     pub(super) async fn amend(&self, item: &T) -> Result<(), String> {
         let act = format!("keep the change of {} {}", T::WHAT, item.id());

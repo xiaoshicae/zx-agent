@@ -60,7 +60,7 @@ async fn what_a_routine_reports_can_be_answered_without_a_mention() {
         place: TriggerPlace::Conversation(key("m1")),
         prompt: "check the cluster".into(),
         source: "routine".into(),
-        standing: true,
+        kind: TriggerKind::Standing,
     };
     h.triggers.start(check).await.unwrap();
     h.announced(&thread("m1"), "checkout is down").await;

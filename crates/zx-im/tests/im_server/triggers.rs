@@ -21,7 +21,7 @@ fn hourly() -> Trigger {
         },
         prompt: "look around".into(),
         source: "schedule:hourly".into(),
-        standing: false,
+        kind: TriggerKind::Event,
     }
 }
 

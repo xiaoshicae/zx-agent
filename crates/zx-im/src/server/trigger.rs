@@ -28,10 +28,22 @@ pub struct Trigger {
     /// 谁在提问，供运维人员查看，也是模型在提示词前读到的名字，例如 `alerts`。
     /// 不是平台上的用户，不会查询其名字。
     pub source: String,
-    /// 它是一件反复做的事的一次，没有人在等它的回答：不发状态消息；模型说没有新内容，或者上一次已经失败过，
-    /// 这次又失败时，什么也不发；同一来源的上一次还在排队时，这一次并入它。
     #[serde(default)]
-    pub standing: bool,
+    pub kind: TriggerKind,
+}
+
+/// 触发是哪一种事，由此决定什么时候说话。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TriggerKind {
+    /// 发生了一件事，例如告警：与人的提问一样有状态卡片，总要回答。
+    #[default]
+    Event,
+    /// 一件反复做的事的一次，没有人在等：不发状态卡片；模型说没有新内容，或者上一次已经失败过、这次又失败时，
+    /// 什么也不发；要说的也显示在聊天本身；同一来源的上一次还在排队时，这一次并入它。
+    Standing,
+    /// 说好到时候再看一眼的事，有人在等结果：不发状态卡片，有结果或者做不成时才说。
+    CheckBack,
 }
 
 /// 触发在哪里提问。聊天须是服务端所服务的（[`ServerConfig::access`](crate::ServerConfig::access)）。
@@ -59,6 +71,11 @@ const ACTOR: &str = "trigger:";
 /// 输入的发送者 `actor` 是不是触发，而不是人或同伴。
 pub(crate) fn is_trigger(actor: &str) -> bool {
     actor.starts_with(ACTOR)
+}
+
+/// 触发 `actor` 的来源；不是触发时为 `None`。
+pub(super) fn actor_source(actor: &str) -> Option<&str> {
+    actor.strip_prefix(ACTOR)
 }
 
 impl Trigger {
@@ -159,7 +176,7 @@ mod tests {
             },
             prompt: "why?".into(),
             source: "alerts".into(),
-            standing: false,
+            kind: TriggerKind::Event,
         };
 
         let refused = triggers.start(trigger).await;

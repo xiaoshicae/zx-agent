@@ -13,7 +13,7 @@ use zx_core::tools::{Effects, ToolContext, ToolOutput, TypedTool};
 
 use super::asked_by_a_person;
 use crate::SessionKey;
-use crate::server::{Routine, Routines, Settings};
+use crate::server::{Routine, Routines, Settings, When};
 
 pub(super) const SET_ROUTINE: &str = "set_routine";
 pub(super) const LIST_ROUTINES: &str = "list_routines";
@@ -31,7 +31,7 @@ pub(super) struct InConversation {
 
 impl InConversation {
     /// `routine` 的一行说明：称呼、何时做、在哪里做。
-    fn line(&self, routine: &Routine) -> String {
+    pub(super) fn line(&self, routine: &Routine) -> String {
         let at = &routine.conversation.at;
         let place = match &at.thread {
             _ if routine.conversation == self.conversation => "in this conversation".to_string(),
@@ -42,16 +42,14 @@ impl InConversation {
         let next = if routine.paused {
             "paused".to_string()
         } else {
-            let times: Vec<String> = times.map(|time| routine.timetable.shown(time)).collect();
+            let times: Vec<String> = times.map(|time| routine.when.shown(time)).collect();
             format!("next at {}", times.join(", then "))
         };
-        format!(
-            "{} {:?}, cron {:?} in {}, {place}: {next}",
-            routine.id,
-            routine.title,
-            routine.timetable.cron(),
-            routine.timetable.time_zone()
-        )
+        let when = match &routine.when {
+            When::Every(timetable) => format!("cron {:?} in {}", timetable.cron(), timetable.time_zone()),
+            When::Once(_) => "once".to_string(),
+        };
+        format!("{} {:?}, {when}, {place}: {next}", routine.id, routine.title)
     }
 }
 
@@ -163,8 +161,8 @@ impl TypedTool for ListRoutines {
     }
 
     fn description(&self) -> String {
-        "List the routines of this chat, whichever of its conversations they were set up in: what each does, when \
-         and where. Anybody in the chat may ask to see, change or stop any of them."
+        "List the routines of this chat and what check_back set to be looked at again, whichever of its \
+         conversations they were set up in: what each does, when and where. Anybody in the chat may ask to see, change or stop any of them."
             .into()
     }
 
@@ -207,7 +205,9 @@ impl TypedTool for DeleteRoutine {
     }
 
     fn description(&self) -> String {
-        "Delete a routine of this chat for good. To stop one for a while, set paused with set_routine.".into()
+        "Delete a routine of this chat for good, or call off what check_back set. To stop a routine for a while, \
+         set paused with set_routine."
+            .into()
     }
 
     fn parameters(&self) -> Value {

@@ -6,7 +6,7 @@ use zx_core::Session;
 use zx_util::random::random_u64;
 
 use super::peers::mentioned_since;
-use super::questions::ends_with_a_question;
+use super::quiet::last_call_ends_quietly;
 use super::talk::Asker;
 use super::{SessionKey, Shared};
 use crate::{EventKey, MessageRef, WorkId};
@@ -47,8 +47,8 @@ pub(super) enum Ending {
     Notice(String),
     /// 工作失败或超时，这是原因；人可以让它再试一次。
     Failed(String),
-    /// 以一个提问结束，人已经看到它。
-    Asked,
+    /// 不必再说什么：以一个提问结束，人已经看到它；或者回看时还没有结果，约了以后再看。
+    Quiet,
     /// 被人取消：状态卡片说明这一点，不另发消息，因为取消它的人正看着。
     Cancelled,
 }
@@ -80,9 +80,9 @@ impl Ongoing {
         }
     }
 
-    /// 有没有人知道它在做：在等它，或看得到它的状态卡片。
+    /// 有没有人看得到它在做：看着它，或看得到它的状态卡片。
     pub(super) fn is_seen(&self) -> bool {
-        self.asker.is_waiting() || self.status.is_some()
+        self.asker.is_watching() || self.status.is_some()
     }
 
     /// 它是不是在 `session` 里做的：存储里已经没有原来的会话时，对话换了新的。
@@ -95,9 +95,9 @@ impl Ongoing {
         self.kind == Kind::Compaction || entries(session) > self.since
     }
 
-    /// 它在 `session` 中的运行是不是以一个提问结束。摘要排在提问之后，不算。
-    pub(super) fn has_asked(&self, session: &Session) -> bool {
-        self.kind == Kind::Run && ends_with_a_question(session)
+    /// 它在 `session` 中的运行是不是以一个不必再说什么的调用结束。摘要排在那之后，不算。
+    pub(super) fn ends_quietly(&self, session: &Session) -> bool {
+        self.kind == Kind::Run && last_call_ends_quietly(session)
     }
 
     /// agent 在 `session` 中做这项工作时已经用工具 @ 过提问的同伴：那就是给它的回答，最后的回答是给人的。
