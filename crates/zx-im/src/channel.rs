@@ -122,19 +122,40 @@ pub trait ImChannel: Send + Sync {
 }
 
 /// `text` 中一条消息放得下的开头，以及其余：开头最多 `max` 个字符，但至少有一个，`width`
-/// 是平台把一个字符写成几个。开头的后一半里有换行时，断在最后一个换行之后。
+/// 是平台把一个字符写成几个。断在开头后一半里最后一个最好的地方：两段之间的空行，其次是换行，都不在代码块里；
+/// 再次是代码块里的换行。断在代码块或表格中间，后一条就显示不成原来的样子。
 pub(crate) fn split_text(text: &str, max: usize, width: fn(char) -> usize) -> (&str, &str) {
-    let (mut count, mut line) = (0, None);
+    let (mut count, mut line_start, mut in_code) = (0, 0, false);
+    let mut best: Option<(Break, usize)> = None;
     for (at, c) in text.char_indices() {
         if count > 0 && count + width(c) > max {
-            return text.split_at(line.unwrap_or(at));
+            return text.split_at(best.map_or(at, |(_, at)| at));
         }
         count += width(c);
-        if c == '\n' && count > max / 2 {
-            line = Some(at + 1);
+        if c != '\n' {
+            continue;
+        }
+        let line = text[line_start..at].trim();
+        in_code ^= line.starts_with("```");
+        line_start = at + 1;
+        let kind = match (in_code, line.is_empty()) {
+            (true, _) => Break::InCode,
+            (false, false) => Break::Line,
+            (false, true) => Break::Paragraph,
+        };
+        if count > max / 2 && best.is_none_or(|(before, _)| kind >= before) {
+            best = Some((kind, line_start));
         }
     }
     (text, "")
+}
+
+/// 在哪里断开，越往后越好。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Break {
+    InCode,
+    Line,
+    Paragraph,
 }
 
 /// 通道放置收到内容的地方（[`ImChannel::run`]）。
@@ -294,6 +315,16 @@ mod tests {
         assert_eq!(parts("aaaa\nbbbb", 7), ["aaaa\n", "bbbb"]);
         // 在前一半里换行会让一段太短；硬切。
         assert_eq!(parts("a\nbbbbbbb", 6), ["a\nbbbb", "bbb"]);
+    }
+
+    #[test]
+    fn a_split_keeps_code_and_tables_whole_when_it_can() {
+        // 空行好过后面的换行。
+        assert_eq!(parts("aaaaa\n\n|b|\n|c|", 12), ["aaaaa\n\n", "|b|\n|c|"]);
+        // 代码块外的换行好过里面更靠后的。
+        assert_eq!(parts("aaaaaaaa\n```\nb\nc\n```", 16), ["aaaaaaaa\n", "```\nb\nc\n```"]);
+        // 代码块自己就放不下时，断在里面的换行处。
+        assert_eq!(parts("```\naaaa\nbbbb\n```", 10), ["```\naaaa\n", "bbbb\n```"]);
     }
 
     #[test]

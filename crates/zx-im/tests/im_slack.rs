@@ -417,7 +417,12 @@ async fn text_is_posted_in_the_thread_with_entities_escaped() {
     assert_eq!(call.authorization, format!("Bearer {BOT_TOKEN}"));
     assert_eq!(
         call.body,
-        json!({"channel": "C1", "thread_ts": "6.1", "text": "a &lt; b &amp; c &gt; d"})
+        json!({
+            "channel": "C1",
+            "thread_ts": "6.1",
+            "text": "a &lt; b &amp; c &gt; d",
+            "blocks": [{"type": "markdown", "text": "a < b & c > d"}],
+        })
     );
     assert_eq!(posted.at, to);
     assert_eq!(posted.id, MessageId("1700000000.000001".into()));
@@ -508,14 +513,40 @@ async fn a_closed_card_keeps_its_request_and_shows_who_decided() {
 }
 
 #[tokio::test]
-async fn a_status_update_replaces_the_text_and_leaves_out_blocks() {
+async fn a_status_update_replaces_the_text_and_what_is_shown() {
     let slack = FakeSlack::start().await;
     let channel = channel(&slack);
     let posted = channel.send(&at("C1", Some("9.1")), "working").await.unwrap();
-    channel.update(&posted, "done").await.unwrap();
+    channel.update(&posted, "**done**").await.unwrap();
     assert_eq!(
         slack.calls("chat.update")[0].body,
-        json!({"channel": "C1", "ts": posted.id.0, "text": "done"})
+        json!({
+            "channel": "C1",
+            "ts": posted.id.0,
+            "text": "**done**",
+            "blocks": [{"type": "markdown", "text": "**done**"}],
+        })
+    );
+}
+
+#[tokio::test]
+async fn what_the_model_writes_is_shown_as_markdown_and_mentions_nobody() {
+    let slack = FakeSlack::start().await;
+    let channel = channel(&slack);
+    let text = "**<@U2>** <#C1> <!here> `a <b> && c` <!DOCTYPE html> <!-- x --> <https://a.b> <";
+
+    channel.send(&at("C1", None), text).await.unwrap();
+
+    let body = &slack.calls("chat.postMessage")[0].body;
+    let shown = body["blocks"][0]["text"].as_str().unwrap();
+    // 看起来没有变，只是不再是 @；其余原样，代码里的也不写成实体。
+    assert_eq!(shown.replace('\u{200b}', ""), text);
+    for control in ["<@", "<#", "<!here"] {
+        assert!(!shown.contains(control), "{shown}");
+    }
+    assert!(
+        shown.contains("`a <b> && c` <!DOCTYPE html> <!-- x --> <https://a.b> <"),
+        "{shown}"
     );
 }
 

@@ -26,7 +26,7 @@ use zx_app::config::read_value;
 use zx_core::events::ApprovalResult;
 
 use self::api::CallError;
-use self::events::{Me, button, card_request, escape, resolution, section, split};
+use self::events::{Me, button, card_request, escape, markdown, resolution, section, split};
 use super::rate_limit::Pacer;
 use super::socket::Backoff;
 use super::{
@@ -234,12 +234,13 @@ impl ImChannel for SlackChannel {
         split(text, MAX_TEXT_CHARS)
     }
 
+    /// 显示的是 `markdown` 的 block；`text` 用于通知，别的程序读这条消息时也用它。
     async fn send(&self, to: &Destination, text: &str) -> Result<MessageRef, ImError> {
-        self.post(to, &escape(text), None).await
+        self.post(to, &escape(text), Some(markdown(text))).await
     }
 
     async fn update(&self, posted: &MessageRef, text: &str) -> Result<(), ImError> {
-        self.edit(posted, &escape(text), None).await
+        self.edit(posted, &escape(text), Some(markdown(text))).await
     }
 
     async fn send_card(&self, to: &Destination, id: &ApprovalId, card: &ApprovalCard) -> Result<MessageRef, ImError> {
@@ -281,7 +282,7 @@ impl ImChannel for SlackChannel {
     }
 
     /// `<@U…>` 是标记，保持原样；正文已转义，写不出别的 @。@ 不计入 `text` 的长度：
-    /// 一条消息多少个字符，Slack 只是建议。
+    /// 一条消息多少个字符，Slack 只是建议。不带 block：由 block 显示的 @ 会不会让对方收到 `app_mention`，没有核实。
     async fn mention(&self, to: &Destination, user: &UserId, text: &str) -> Result<(), ImError> {
         let text = format!("<@{user}> {}", escape(text));
         self.post(to, &text, None).await.map(drop)
