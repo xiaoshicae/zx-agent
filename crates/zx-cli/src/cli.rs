@@ -132,7 +132,7 @@ pub(crate) struct SessionsArgs {
     pub(crate) cwd: Option<PathBuf>,
 }
 
-// zx-im 有这些选项（--dangerously-skip-approvals 除外），帮助文本相同：zx-app 不用 clap，
+// zx-im 有这些选项，帮助文本相同（--dangerously-skip-approvals 的除外，它另说明聊天里的人）：zx-app 不用 clap，
 // 两个程序也不共用代码。
 /// 单次调用在 agent 与 config.toml 之上指定的内容：模型、工作目录、工具、每个提示词的上限（一次 run
 /// 就是一个提示词；`None` 保留 agent 的值），以及运行前是否需要询问。
