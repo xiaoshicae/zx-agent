@@ -64,8 +64,10 @@ const SERVER_AGENT: Builtin = Builtin::Assistant;
 /// agent 的宿主加上这一段。
 const CONVERSATION_SECTION: &str = "conversation";
 const CONVERSATION: &str = "You talk with people through a chat platform. In a group several people write, \
-     and each message starts with its sender's name. Only your final answer to a message is posted there, not the \
-     text you write before a tool call nor a tool's output, so the final answer must be complete on its own.";
+     and each message starts with its sender's name. Before you call tools, always say in a few plain words what you \
+     are about to do, in the language people use here, such as \"Check the nodes\": people follow your progress by \
+     these words. What counts is your final answer, which is posted as a message of its own. It must be complete \
+     without them, as tool output is not shown: the conclusion first, then only what is needed to trust or act on it.";
 
 /// 宿主交给程序的应用的内容（[`Program::customize`]）。
 type Customization = Box<dyn FnOnce(Application) -> Application + Send>;

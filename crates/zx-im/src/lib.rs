@@ -37,7 +37,8 @@ pub use self::backlog::{Backlog, EventKey, Kept, MemoryBacklog};
 pub use self::channel::{ErrorReport, ImChannel, ImError, Inlet};
 pub use self::message::{
     Addressee, ApprovalCard, ApprovalId, Attachment, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef,
-    Inbound, MessageId, MessageRef, On, Received, Said, SenderKind, ThreadId, UserId,
+    Inbound, MessageId, MessageRef, On, Received, Said, SenderKind, ThreadId, UserId, WorkCard, WorkId, WorkState,
+    WorkStep,
 };
 pub use self::platform::{BuiltChannel, PlatformFactory, PlatformInput, SlackChannel, SlackConfig};
 #[cfg(feature = "feishu")]

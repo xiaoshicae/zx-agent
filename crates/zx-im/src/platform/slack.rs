@@ -7,11 +7,13 @@
 //! - `connection`：Socket Mode 连接
 //! - `events`：经连接到达的内容，以及通道发出的文本与 block
 //! - `history`：机器人第一次被 @ 之前说过的话
+//! - `work`：工作卡片的样子
 
 mod api;
 mod connection;
 mod events;
 mod history;
+mod work;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +28,7 @@ use zx_app::config::read_value;
 use zx_core::events::ApprovalResult;
 
 use self::api::CallError;
-use self::events::{Me, button, card_request, escape, markdown, resolution, section, split};
+use self::events::{Me, button, button_value, card_request, escape, markdown, resolution, section, split};
 use super::rate_limit::Pacer;
 use super::socket::Backoff;
 use super::{
@@ -36,7 +38,7 @@ use super::{
 use crate::channel::MAX_TEXT_CHARS;
 use crate::{
     ApprovalCard, ApprovalId, Attachment, CardLabels, Destination, ErrorReport, ImChannel, ImError, ImageRef, Inlet,
-    MessageRef, Said, UserId,
+    MessageRef, Said, UserId, WorkCard, WorkId,
 };
 
 /// Web API 的地址。
@@ -54,6 +56,8 @@ const DEFAULT_POST_INTERVAL: Duration = Duration::from_secs(1);
 /// 卡片两个按钮的 `action_id`；它们的 `value` 是审批 ID。
 const ALLOW_ACTION: &str = "zx_allow_once";
 const DENY_ACTION: &str = "zx_deny";
+/// 工作卡片停止按钮的 `action_id`；它的 `value` 是工作的 ID。
+const STOP_ACTION: &str = "zx_stop";
 /// section block 文本的字符数（Block Kit section block）。
 const MAX_SECTION_CHARS: usize = 3000;
 /// 确认插话已进入运行的表情回应：“已看到”。
@@ -243,20 +247,33 @@ impl ImChannel for SlackChannel {
         self.edit(posted, &escape(text), Some(markdown(text))).await
     }
 
+    async fn show_work(&self, to: &Destination, id: &WorkId, card: &WorkCard) -> Result<MessageRef, ImError> {
+        let blocks = work::blocks(card, &self.config.labels.stop, &button_value(to, &id.0));
+        self.post(to, &escape(&card.title), Some(blocks)).await
+    }
+
+    async fn update_work(&self, posted: &MessageRef, id: &WorkId, card: &WorkCard) -> Result<(), ImError> {
+        let blocks = work::blocks(card, &self.config.labels.stop, &button_value(&posted.at, &id.0));
+        self.edit(posted, &escape(&card.title), Some(blocks)).await
+    }
+
+    async fn delete(&self, posted: &MessageRef) -> Result<bool, ImError> {
+        let body = json!({"channel": posted.at.chat.0, "ts": posted.id.0});
+        self.call("chat.delete", &self.config.bot_token, &[], Some(&body))
+            .await?;
+        Ok(true)
+    }
+
     async fn send_card(&self, to: &Destination, id: &ApprovalId, card: &ApprovalCard) -> Result<MessageRef, ImError> {
         let labels = &self.config.labels;
-        // 线程放在按钮的 value 里传递：文档列出的 block_actions 字段不包括消息所在的线程。
-        let value = match &to.thread {
-            Some(thread) => format!("{thread}/{id}"),
-            None => id.0.clone(),
-        };
+        let value = button_value(to, &id.0);
         let blocks = json!([
             section(&card_request(labels, card)),
             {
                 "type": "actions",
                 "elements": [
-                    button(&labels.allow_once, ALLOW_ACTION, &value, "primary"),
-                    button(&labels.deny, DENY_ACTION, &value, "danger"),
+                    button(&labels.allow_once, ALLOW_ACTION, &value, Some("primary")),
+                    button(&labels.deny, DENY_ACTION, &value, Some("danger")),
                 ],
             },
         ]);

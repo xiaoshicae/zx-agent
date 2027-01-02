@@ -1,5 +1,5 @@
 //! 对接假 Slack 的 Slack 通道：Socket Mode 的消息与点击、其他机器人的消息、确认、去重、重连、
-//! 凭据与地址的错误；发消息、@ 同伴、卡片与限频；读线程与频道，发言人的名字；消息中的图片、发出的文件、
+//! 凭据与地址的错误；发消息、@ 同伴、审批与状态卡片、限频；读线程与频道，发言人的名字；消息中的图片、发出的文件、
 //! 经代理的连接，以及停机。
 
 mod common;
@@ -14,7 +14,8 @@ use zx_ai::{Proxies, Proxy};
 use zx_core::events::ApprovalResult;
 use zx_im::{
     Addressee, ApprovalCard, ApprovalId, Attachment, ChatKind, Choice, Destination, ImChannel, ImError, ImageRef,
-    Inbound, MessageId, MessageRef, Received, Said, SenderKind, SlackChannel, SlackConfig, UserId,
+    Inbound, MessageId, MessageRef, Received, Said, SenderKind, SlackChannel, SlackConfig, UserId, WorkCard, WorkId,
+    WorkState, WorkStep,
 };
 use zx_testing::WAIT;
 use zx_testing::fake_proxy::FakeProxy;
@@ -338,6 +339,26 @@ async fn a_click_on_a_direct_message_card_that_was_replied_to_is_of_the_direct_m
 }
 
 #[tokio::test]
+async fn a_click_on_the_stop_button_says_which_work_to_stop() {
+    let mut slack = FakeSlack::start().await;
+    let mut running = run_channel(channel(&slack));
+    let mut socket = slack.socket().await;
+    let click = json!({
+        "type": "block_actions",
+        "user": {"id": "U2"},
+        "container": {"type": "message", "message_ts": "4.2", "channel_id": "C1"},
+        "message": {"ts": "4.2"},
+        "actions": [{"action_id": "zx_stop", "value": "4.1/w1", "type": "button"}],
+    });
+    socket.send(envelope("i1", "interactive", &click)).await;
+    let stop = Inbound::Stop {
+        at: at("C1", Some("4.1")),
+        work: WorkId("w1".into()),
+    };
+    assert_eq!(running.next().await, stop);
+}
+
+#[tokio::test]
 async fn an_event_without_its_wrapper_is_passed_on_too() {
     let mut slack = FakeSlack::start().await;
     let mut running = run_channel(channel(&slack));
@@ -547,6 +568,68 @@ async fn what_the_model_writes_is_shown_as_markdown_and_mentions_nobody() {
     assert!(
         shown.contains("`a <b> && c` <!DOCTYPE html> <!-- x --> <https://a.b> <"),
         "{shown}"
+    );
+}
+
+/// 走了两步的工作的卡片。
+fn work_card(state: WorkState) -> WorkCard {
+    let step = |title: &str, details: &str| WorkStep {
+        title: title.into(),
+        details: details.into(),
+    };
+    WorkCard {
+        title: "Working <…>".into(),
+        steps: vec![
+            step("Check the nodes", "kubectl get nodes"),
+            step("Check the pods", "kubectl get pods"),
+        ],
+        state,
+    }
+}
+
+#[tokio::test]
+async fn a_work_card_shows_its_steps_as_a_plan_with_a_stop_button_while_it_runs() {
+    let slack = FakeSlack::start().await;
+    let channel = channel(&slack);
+    let (to, id) = (at("C1", Some("9.1")), WorkId("w1".into()));
+    let started = WorkCard {
+        steps: Vec::new(),
+        ..work_card(WorkState::Running)
+    };
+    let posted = channel.show_work(&to, &id, &started).await.unwrap();
+    let body = &slack.calls("chat.postMessage")[0].body;
+    assert_eq!(body["blocks"][0]["text"]["text"], "Working &lt;…&gt;");
+    let stop = json!([{
+        "type": "button",
+        "text": {"type": "plain_text", "text": "Stop"},
+        "action_id": "zx_stop",
+        "value": "9.1/w1",
+    }]);
+    assert_eq!(body["blocks"][1]["elements"], stop);
+
+    for (state, last) in [
+        (WorkState::Running, "in_progress"),
+        (WorkState::Done, "complete"),
+        (WorkState::Stopped, "error"),
+    ] {
+        channel.update_work(&posted, &id, &work_card(state)).await.unwrap();
+        let body = slack.calls("chat.update").pop().unwrap().body;
+        let plan = &body["blocks"][0];
+        assert_eq!((&plan["type"], &plan["title"]), (&json!("plan"), &json!("Working <…>")));
+        assert_eq!(plan["tasks"][0]["status"], "complete");
+        assert_eq!(
+            (&plan["tasks"][1]["status"], &plan["tasks"][1]["title"]),
+            (&json!(last), &json!("Check the pods"))
+        );
+        assert!(plan["tasks"][1]["details"].to_string().contains("kubectl get pods"));
+        let buttons = body["blocks"].as_array().unwrap().len() - 1;
+        assert_eq!(buttons, usize::from(state == WorkState::Running), "{state:?}");
+    }
+
+    assert!(channel.delete(&posted).await.unwrap());
+    assert_eq!(
+        slack.calls("chat.delete")[0].body,
+        json!({"channel": "C1", "ts": posted.id.0})
     );
 }
 

@@ -168,11 +168,6 @@ impl Shared {
             .any(|peer| peer.user.platform == platform && peer.user.id.0 == user)
     }
 
-    /// `platform` 上有没有同伴。
-    pub(super) fn has_peers(&self, platform: &str) -> bool {
-        self.config.peers.iter().any(|peer| peer.user.platform == platform)
-    }
-
     /// `platform` 上聊天 `chat` 自己的设置，如果有的话。
     fn own(&self, chat: &On<ChatId>) -> Option<&ChatConfig> {
         self.config.chats.iter().find(|own| own.chat == *chat)

@@ -28,10 +28,10 @@
    |---|---|---|
    | `app_mentions:read` | 是 | 收到 @ 机器人的消息（以设置页显示的名称为准） |
    | `im:history` | 是 | 收到私聊 |
-   | `chat:write` | 是 | 发消息、改消息 |
+   | `chat:write` | 是 | 发消息，改与删自己的消息 |
    | `channels:history`、`groups:history` | 否 | 公开、私有频道：线程里不 @ 的回复也送来；读机器人第一次被 @ 的线程，以及频道里上次 @ 它之后的消息 |
    | `users:read` | 否 | 模型看到发言人的名字，没有时看到用户 ID |
-   | `reactions:write` | 否 | 插话得到 👀 回执 |
+   | `reactions:write` | 否 | 一收到要回答的消息就加上 👀；没有时每条都记一行 `failed` |
    | `files:read` | 否 | 模型看到消息里的图片 |
    | `files:write` | 否 | 发文件：太长的回答作为文件发出，agent 用工具 `send_file` 发报告或图片；没有时长回答照旧分段发文字，工具报错 |
 
@@ -130,10 +130,11 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ## 验证
 
-1. 在名单里的群或频道 @ 机器人：先出现状态消息（`replies.working`），随后换成回答。默认文案是英文，中文译文见 `deploy/kubernetes/im/im.example.toml`。
+1. 在名单里的群或频道 @ 机器人：消息上先出现 👀（Slack），再出现状态卡片（`replies.working`），随后另发一条回答；没有用过工具时卡片随即删除。默认文案是英文，中文译文见 `deploy/kubernetes/im/im.example.toml`。
 2. 私聊机器人（私聊要在名单里）。
-3. 让它运行一条要审批的命令：出现审批卡片，审批人点允许的按钮（`cardLabels.allowOnce`，默认 “Allow”）后执行。
-4. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
+3. 让它做一件要用工具的事：卡片列出各步；点“停止”的按钮（`cardLabels.stop`，默认 “Stop”），卡片变成 `replies.cancelled`。飞书没有各步与这个按钮。
+4. 让它运行一条要审批的命令：出现审批卡片，审批人点允许的按钮（`cardLabels.allowOnce`，默认 “Allow”）后执行。
+5. 在名单外的群 @ 机器人：收到 `replies.unauthorized` 的回复，日志多一行 `unauthorized`。
 
 ## 两个 agent 协作
 
@@ -236,4 +237,4 @@ zx-im --config im.toml --model <model> --max-model-requests 100 --timeout-secs 3
 
 ---
 
-IM_SETUP.md · v0.11 · 2027年1月
+IM_SETUP.md · v0.12 · 2027年1月

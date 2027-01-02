@@ -1,4 +1,4 @@
-//! 通道与服务之间传递的东西：谁与在哪里，收到的消息与点击，发出的消息与文件，以及审批卡片的文案。
+//! 通道与服务之间传递的东西：谁与在哪里，收到的消息与点击，发出的消息、文件与卡片，以及卡片的文案。
 
 use std::fmt;
 
@@ -38,6 +38,10 @@ id!(
 id!(
     /// 一次审批请求；在所有对话中唯一。
     ApprovalId
+);
+id!(
+    /// 对话的一项工作；在所有对话中唯一。
+    WorkId
 );
 
 /// 平台 `platform`（按其通道给自己起的名字，[`ImChannel::platform`](crate::ImChannel::platform)）上的
@@ -185,6 +189,40 @@ pub enum Inbound {
         approval: ApprovalId,
         choice: Choice,
     },
+    /// 点击工作卡片上的停止按钮。`at` 是卡片发出的位置。
+    Stop {
+        at: Destination,
+        work: WorkId,
+    },
+}
+
+/// 说明一项工作进行到哪里的卡片（[`ImChannel::show_work`](crate::ImChannel::show_work)）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkCard {
+    /// 一句话：还在进行，或者怎样结束的。
+    pub title: String,
+    /// 到目前为止的各步，按先后。
+    pub steps: Vec<WorkStep>,
+    pub state: WorkState,
+}
+
+/// 工作中的一步。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkStep {
+    /// 一句话，写给人看。
+    pub title: String,
+    /// 这一步运行的命令与别的工具调用，已截短，每个一行。
+    pub details: String,
+}
+
+/// 工作卡片所说的工作处于什么状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkState {
+    /// 进行中：最后一步还没做完。卡片带停止按钮，点击以 [`Inbound::Stop`] 传回。
+    Running,
+    Done,
+    /// 停下了，或者失败了：最后一步没有做完。
+    Stopped,
 }
 
 /// 服务在对话中发出的文件（[`ImChannel::send_file`](crate::ImChannel::send_file)）。
@@ -212,7 +250,7 @@ pub enum Choice {
     Deny,
 }
 
-/// 审批卡片的文案，所有平台通用。默认是英文，与 [`Replies`](crate::Replies) 一样；
+/// 卡片的文案，所有平台通用。默认是英文，与 [`Replies`](crate::Replies) 一样；
 /// 部署方设成其用户的语言，例如在程序 `zx-im` 的配置 im.toml 里（`[cardLabels]`，字段用 camelCase，
 /// 各项可选）。
 #[derive(Clone, Debug, Deserialize)]
@@ -230,6 +268,8 @@ pub struct CardLabels {
     pub denied: String,
     pub timed_out: String,
     pub cancelled: String,
+    /// 工作卡片上的停止按钮。
+    pub stop: String,
 }
 
 impl Default for CardLabels {
@@ -243,6 +283,7 @@ impl Default for CardLabels {
             denied: "Denied".into(),
             timed_out: "Nobody decided in time; not run".into(),
             cancelled: "Cancelled; not run".into(),
+            stop: "Stop".into(),
         }
     }
 }

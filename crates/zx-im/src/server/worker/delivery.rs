@@ -4,10 +4,11 @@
 use zx_core::Session;
 
 use super::outlet::Outlet;
-use crate::server::ongoing::{Ending, Ongoing, Status};
+use super::status::Steps;
+use crate::server::ongoing::{Ending, Ongoing};
 use crate::server::peers::mention;
 use crate::server::talk::Asker;
-use crate::{Attachment, MessageRef, UserId};
+use crate::{Attachment, UserId};
 
 /// 反复做的事没有新内容时，模型照约定写的回答（[`standing_prompt`]）：什么也不发。
 pub(super) const NOTHING_NEW: &str = "NOTHING_NEW";
@@ -24,22 +25,16 @@ pub(super) fn standing_prompt(prompt: &str) -> String {
 /// 太长、不适合以消息阅读的回答所发出的文件名。
 const ANSWER_FILE: &str = "answer.md";
 
-/// 没送出的部分，以及再送时状态消息的样子。
-struct Unsent {
-    ending: Ending,
-    status: Status,
-}
-
 impl Outlet {
-    /// `ongoing` 以 `ending` 结束：存下来，再送出；不必说的（[`Self::worth_telling`]）就此做完。
-    pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending) {
+    /// `ongoing` 走过 `steps`，以 `ending` 结束：存下来，再送出；不必说的（[`Self::worth_telling`]）就此做完。
+    pub(super) async fn deliver(&self, mut ongoing: Ongoing, ending: Ending, steps: &Steps) {
         let Some(ending) = self.worth_telling(&ongoing.asker, ending) else {
             return ongoing.complete(&self.shared).await;
         };
         ongoing.unsent.push(ending);
         ongoing.ended = true;
         ongoing.amend(&self.shared).await;
-        self.hand_over(ongoing).await;
+        self.hand_over(ongoing, steps).await;
     }
 
     /// `ending` 中要在对话里说的。反复做的事没有新内容时不说，接连失败时只说第一次：每次都说，很快就没有人看。
@@ -50,17 +45,18 @@ impl Outlet {
             let notice = || Ending::Notice(self.replies().no_answer.clone());
             return Some(if nothing_new { notice() } else { ending });
         }
-        let failed = matches!(ending, Ending::Notice(_));
+        let failed = !matches!(ending, Ending::Answer(_));
         let failed_before = self.shared.note_failing(&self.key, failed);
         (!nothing_new && !(failed && failed_before)).then_some(ending)
     }
 
-    /// 送出已经结束的 `ongoing` 还没送出的内容，它从此不在 backlog 里。发不出时过一会儿再试，
+    /// 送出已经结束的 `ongoing` 还没送出的内容，收起它的状态卡片，它从此不在 backlog 里。发不出时过一会儿再试，
     /// 这期间对话不做别的：平台不收消息，做了也送不出；几次都发不出时放弃，并报告给运维人员。
     /// 进程恰在送出与划掉之间结束时，下次启动再送一次：重复好过丢掉。
-    pub(super) async fn hand_over(&self, mut ongoing: Ongoing) {
+    pub(super) async fn hand_over(&self, mut ongoing: Ongoing, steps: &Steps) {
+        let answered = matches!(ongoing.unsent.last(), Some(Ending::Answer(_)));
         let mut failures = 0;
-        while !self.send_unsent(&mut ongoing).await {
+        while !self.send_unsent(&mut ongoing, steps).await {
             ongoing.amend(&self.shared).await;
             failures += 1;
             if !self.shared.again_after(failures).await {
@@ -73,11 +69,12 @@ impl Outlet {
                 break;
             }
         }
+        self.close_status(&mut ongoing, steps, answered).await;
         ongoing.complete(&self.shared).await;
     }
 
     /// 依次送出 `ongoing` 还没送出的内容，送出的划掉；有送不出的时停在那里，返回 false。
-    pub(super) async fn send_unsent(&self, ongoing: &mut Ongoing) -> bool {
+    pub(super) async fn send_unsent(&self, ongoing: &mut Ongoing, steps: &Steps) -> bool {
         while let Some(ending) = ongoing.unsent.first().cloned() {
             // 提问的同伴等的是最后的回答。
             let last = ongoing.ended && ongoing.unsent.len() == 1;
@@ -85,10 +82,21 @@ impl Outlet {
                 Asker::Peer(peer) if last => Some(peer),
                 Asker::Peer(_) | Asker::Person | Asker::Trigger { .. } => None,
             };
-            let status = std::mem::take(&mut ongoing.status);
-            if let Err(Unsent { ending, status }) = self.end(ending, status, peer).await {
-                ongoing.unsent[0] = ending;
-                ongoing.status = status;
+            let sent = match ending {
+                Ending::Answer(answer) => self.answer(answer, peer).await,
+                Ending::Notice(text) => self.notice(text).await,
+                Ending::Cancelled => {
+                    let text = &self.replies().cancelled;
+                    if self.halt_status(ongoing, steps, text).await {
+                        ongoing.status = None;
+                        Ok(())
+                    } else {
+                        self.notice(text.clone()).await
+                    }
+                }
+            };
+            if let Err(rest) = sent {
+                ongoing.unsent[0] = rest;
                 return false;
             }
             ongoing.unsent.remove(0);
@@ -101,13 +109,13 @@ impl Outlet {
     pub(in crate::server) async fn give_up(&self, mut ongoing: Ongoing) {
         ongoing.unsent.clear();
         let notice = Ending::Notice(self.replies().interrupted.clone());
-        self.deliver(ongoing, notice).await;
+        self.deliver(ongoing, notice, &Steps::none()).await;
     }
 
-    /// 停机打断了 `session` 中的 `ongoing`，它留在 backlog 里，下次启动接着做：让状态说明这一点
-    /// （[`Replies::stopped`](crate::server::Replies::stopped)）；反复做的事没有状态，也不说。
+    /// 停机打断了 `session` 中走过 `steps` 的 `ongoing`，它留在 backlog 里，下次启动接着做：让状态卡片说明这一点
+    /// （[`Replies::stopped`](crate::server::Replies::stopped)）；反复做的事没有人在等，不说。
     /// 提示词还没写进会话的没有可以接着做的，就此放弃。
-    pub(super) async fn pause(&self, ongoing: Ongoing, session: &Session) {
+    pub(super) async fn pause(&self, ongoing: Ongoing, steps: &Steps, session: &Session) {
         if !ongoing.has_begun(session) {
             return self.give_up(ongoing).await;
         }
@@ -115,98 +123,55 @@ impl Outlet {
             return;
         }
         let text = &self.replies().stopped;
-        match ongoing.status.posted() {
-            // 换不了时不另发：状态仍说工作还在进行，下次启动会接着用它。
-            Some(posted) => drop(self.edit(posted, text).await),
-            None => drop(self.post(text).await),
+        if ongoing.status.is_none() {
+            self.post(text).await;
+        } else {
+            // 换不了时不另发：卡片仍说工作还在进行，下次启动会接着用它。
+            self.halt_status(&ongoing, steps, text).await;
         }
     }
 
-    /// 早先的进程在 `ongoing` 的提示词写进会话之前就结束了：提问还在 backlog 里，接下来就在下面重新回答，
-    /// 状态说明这一点（[`Replies::answer_below`](crate::server::Replies::answer_below)）。
-    pub(super) async fn repeat_below(&self, ongoing: Ongoing) {
-        if let Some(posted) = ongoing.status.posted() {
-            self.edit(posted, &self.replies().answer_below).await;
-        }
+    /// 早先的进程在 `ongoing` 的提示词写进会话之前就结束了：提问还在 backlog 里，接下来就重新回答，
+    /// 它的状态卡片没有用了。
+    pub(super) async fn forget(&self, mut ongoing: Ongoing) {
+        self.close_status(&mut ongoing, &Steps::none(), true).await;
         ongoing.complete(&self.shared).await;
     }
 
-    /// 把 `ending` 放到 `status` 所在的位置；若是回答，且状态已被卡片盖住，或对话里可能有同伴，
-    /// 则另发在下面：同伴听不到对消息的改动。没有发过状态时单独发出。
-    ///
-    /// 同伴 `peer` 在等的回答 @ 它，不管多长都以文本发出，因为它打不开附件。
-    async fn end(&self, ending: Ending, status: Status, peer: Option<&UserId>) -> Result<(), Unsent> {
-        let long = |answer: &str| answer.chars().count() > self.shared.config.long_answer_chars.get();
-        let ending = match ending {
-            Ending::Answer(answer) if peer.is_none() && long(&answer) => self.attach(answer).await,
-            ending => ending,
-        };
-        let below = peer.is_some() || self.among_peers() || matches!(status, Status::Covered(_));
-        let (rest, status) = match (&ending, status.posted()) {
-            (Ending::Answer(answer), Some(posted)) if below => self.answer_below(posted, answer, &status, peer).await,
-            (Ending::Answer(text) | Ending::Notice(text), Some(posted)) => self.in_place(posted, text, &status).await,
-            (Ending::Answer(answer), None) => (self.post_answer(answer, peer).await, Status::Missing),
-            (Ending::Notice(text), None) => (self.post_all(text).await, Status::Missing),
-        };
-        if rest.is_empty() {
-            return Ok(());
+    /// 发出 `answer`，同伴 `peer` 在等它时 @ 它，并且不管多长都以文本发出，因为同伴打不开附件。
+    /// 没有全部发出时，返回其余的。
+    async fn answer(&self, answer: String, peer: Option<&UserId>) -> Result<(), Ending> {
+        let long = answer.chars().count() > self.shared.config.long_answer_chars.get();
+        if peer.is_none() && long && self.attach(&answer).await {
+            return self.notice(self.replies().answer_attached.clone()).await;
         }
-        let ending = match &ending {
-            Ending::Answer(_) => Ending::Answer(rest.to_string()),
-            Ending::Notice(_) => Ending::Notice(rest.to_string()),
-        };
-        Err(Unsent { ending, status })
+        match self.post_answer(&answer, peer).await {
+            "" => Ok(()),
+            rest => Err(Ending::Answer(rest.to_string())),
+        }
     }
 
-    /// 对话里可能有同伴：它是一个线程，所在的平台上有同伴。
-    fn among_peers(&self) -> bool {
-        self.key.at.thread.is_some() && self.shared.has_peers(&self.key.platform)
+    /// 发出 `text`。没有全部发出时，返回其余的。
+    async fn notice(&self, text: String) -> Result<(), Ending> {
+        match self.post_all(&text).await {
+            "" => Ok(()),
+            rest => Err(Ending::Notice(rest.to_string())),
+        }
     }
 
-    /// 把太长、不适合以消息阅读的 `answer` 以 Markdown 文件发出：
-    /// 工作结束时的内容就是一条说明此事的提示；文件发不出时则是回答本身，并报告给运维人员。
-    async fn attach(&self, answer: String) -> Ending {
+    /// 把太长、不适合以消息阅读的 `answer` 以 Markdown 文件发出；没有发出时为 false，并报告给运维人员。
+    async fn attach(&self, answer: &str) -> bool {
         let file = Attachment {
             name: ANSWER_FILE.into(),
-            bytes: answer.into_bytes(),
+            bytes: answer.as_bytes().to_vec(),
         };
         let act = format!("post the answer as {ANSWER_FILE}");
         let sent = self.channel.send_file(&self.key.at, &file);
-        match self.shared.bounded(Some(&self.key), &act, sent).await {
-            Some(()) => Ending::Notice(self.replies().answer_attached.clone()),
-            None => Ending::Answer(String::from_utf8(file.bytes).expect("the bytes of a String are UTF-8")),
-        }
+        self.shared.bounded(Some(&self.key), &act, sent).await.is_some()
     }
 
-    /// 用 `text` 替换状态 `status` 的消息 `posted`。返回没发出的部分，以及再发时状态的样子：
-    /// 发出了开头时它已经用掉，其余的接在后面。
-    async fn in_place<'t>(&self, posted: &MessageRef, text: &'t str, status: &Status) -> (&'t str, Status) {
-        let rest = self.replace(posted, text).await;
-        let untouched = rest.len() == text.len();
-        (rest, if untouched { status.clone() } else { Status::Missing })
-    }
-
-    /// 把 `answer` 另发在状态 `status` 的消息 `posted` 与其后的内容下面，并让状态说明这一点。
-    /// 一点也发不出时改为替换状态。返回的与 [`in_place`](Self::in_place) 相同。
-    async fn answer_below<'t>(
-        &self,
-        posted: &MessageRef,
-        answer: &'t str,
-        status: &Status,
-        peer: Option<&UserId>,
-    ) -> (&'t str, Status) {
-        let rest = self.post_answer(answer, peer).await;
-        if rest.is_empty() {
-            // 换不了时不另发：那句话会落到回答下面。
-            self.edit(posted, &self.replies().answer_below).await;
-        } else if rest.len() == answer.len() {
-            // 回答占据状态的位置，在卡片上面，总比哪里都没有好。
-            return self.in_place(posted, answer, status).await;
-        }
-        (rest, status.clone())
-    }
-
-    /// 单独发出 `answer`，同伴 `peer` 在等它时 @ 它。返回没发出的部分；失败会报告给运维人员。
+    /// 以文本发出 `answer`，同伴 `peer` 在等它时 @ 它，@ 不成时不再 @，这样人至少看得到。返回没发出的部分；
+    /// 失败会报告给运维人员。
     async fn post_answer<'t>(&self, answer: &'t str, peer: Option<&UserId>) -> &'t str {
         let Some(peer) = peer else {
             return self.post_all(answer).await;
@@ -216,7 +181,7 @@ impl Outlet {
             Ok(()) => "",
             Err((error, rest)) => {
                 self.failed(error);
-                rest
+                self.post_all(rest).await
             }
         }
     }

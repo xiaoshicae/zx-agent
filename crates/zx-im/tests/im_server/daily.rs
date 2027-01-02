@@ -152,7 +152,7 @@ async fn a_session_made_only_for_what_was_heard_starts_with_the_thread_too() {
     h.click("a", APPROVER, &id, Choice::AllowOnce).await;
     h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
     h.posted(&thread("a"), "a done").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.posted(&thread("b"), h.replies.daily_limit.clone()).await;
 
     let sessions = h.sessions.clone();

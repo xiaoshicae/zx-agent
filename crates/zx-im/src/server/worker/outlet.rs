@@ -5,12 +5,12 @@ use std::sync::Arc;
 use zx_ai::Usage;
 use zx_core::events::ApprovalResult;
 
-use crate::server::ongoing::Status;
 use crate::server::{Replies, SessionKey, Shared, timed};
 use crate::{ApprovalCard, ApprovalId, Destination, ImChannel, MessageRef, UserId};
 
 /// 对话往哪里发消息和报告。与 worker 分开，这样发送只借用这些字段，worker 自己的状态仍归 worker。它的会话
 /// （`session`）与从平台读取的内容（`reading`）也由此得到。
+#[derive(Clone)]
 pub(in crate::server) struct Outlet {
     pub(super) key: SessionKey,
     pub(super) channel: Arc<dyn ImChannel>,
@@ -72,40 +72,6 @@ impl Outlet {
         self.shared.spend(&self.key, usage).await;
     }
 
-    /// 发出工作还在进行的消息（[`Replies::working`]）。
-    pub(super) async fn post_status(&self) -> Status {
-        let posted = self.post(&self.replies().working).await;
-        posted.map_or(Status::Missing, Status::Latest)
-    }
-
-    /// 让早先的进程留下的 `status` 重新说明工作还在进行；没有，或者换不了时另发一条。
-    pub(super) async fn revive(&self, status: Status) -> Status {
-        match status.posted() {
-            Some(posted) if self.edit(posted, &self.replies().working).await => status,
-            Some(_) | None => self.post_status().await,
-        }
-    }
-
-    /// 把已发消息 `posted` 的文字换成 `text`，换不了时另发：平台已经收下却仍算失败的更新
-    /// （超时的更新可能如此）会让文字出现两次，总比从不出现好。返回没发出的部分，都发出时为空。
-    pub(super) async fn replace<'t>(&self, posted: &MessageRef, text: &'t str) -> &'t str {
-        let (first, rest) = self.channel.split(text);
-        if self.edit(posted, first).await {
-            self.post_rest(posted, rest).await
-        } else {
-            self.post_all(text).await
-        }
-    }
-
-    /// 把已发消息 `posted` 的文字换成 `text`（一条消息放得下）；没有换成时为 false。失败会报告给运维人员。
-    pub(super) async fn edit(&self, posted: &MessageRef, text: &str) -> bool {
-        let act = format!("update message {}", posted.id);
-        self.shared
-            .bounded(Some(&self.key), &act, self.channel.update(posted, text))
-            .await
-            .is_some()
-    }
-
     /// 回答 `/cancel`，它丢弃了 `dropped` 条已提出的输入：
     /// 说明已取消它们（[`Replies::cancelled`]），
     /// 一条也没丢弃时说明没有可取消的（[`Replies::nothing_to_cancel`]）。
@@ -153,7 +119,7 @@ impl Outlet {
         self.shared.failed(Some(&self.key), error);
     }
 
-    /// 向发送人表示消息已送到正在回答的运行。失败会报告给运维人员。
+    /// 向发送人表示消息收到了，会有回答。失败会报告给运维人员。
     pub(super) async fn acknowledge(&self, message: &MessageRef) {
         let act = format!("acknowledge message {}", message.id);
         self.shared

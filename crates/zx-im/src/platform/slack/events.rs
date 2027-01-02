@@ -3,12 +3,12 @@
 use serde_json::{Value, json};
 use zx_core::events::ApprovalResult;
 
-use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS};
+use super::{ALLOW_ACTION, DENY_ACTION, MAX_SECTION_CHARS, STOP_ACTION};
 use crate::channel::split_text;
 use crate::platform::without_fences;
 use crate::{
     Addressee, ApprovalCard, ApprovalId, CardLabels, ChatId, ChatKind, Choice, Destination, ImageRef, Inbound,
-    MessageId, Received, SenderKind, ThreadId, UserId,
+    MessageId, Received, SenderKind, ThreadId, UserId, WorkId,
 };
 
 /// 作为图片转交的文件类型：模型 API 接受的那些。
@@ -170,7 +170,7 @@ pub(super) fn addressee(text: &str, bot: Option<&str>) -> Addressee {
 }
 
 /// `block_actions` 负载中对卡片按钮的点击。
-pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
+pub(super) fn clicks(payload: &Value) -> Vec<Inbound> {
     if payload["type"] != "block_actions" {
         return Vec::new();
     }
@@ -182,29 +182,36 @@ pub(super) fn decisions(payload: &Value) -> Vec<Inbound> {
     ) else {
         return Vec::new();
     };
-    // 没有 action 的负载没有什么要决定的。
+    // 没有 action 的负载没有点击什么。
     let actions = payload["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
     actions
         .iter()
         .filter_map(|action| {
+            // 私聊的卡片，值里没有线程。不看消息自己的 `thread_ts`：卡片一被回复就有它，却仍属于私聊。
+            let value = action["value"].as_str()?;
+            let (thread, id) = match value.split_once('/') {
+                Some((thread, id)) => (Some(thread), id),
+                None => (None, value),
+            };
+            let at = Destination {
+                chat: ChatId(channel.into()),
+                thread: thread.map(|ts| ThreadId(ts.into())),
+            };
             let choice = match action["action_id"].as_str()? {
                 ALLOW_ACTION => Choice::AllowOnce,
                 DENY_ACTION => Choice::Deny,
+                STOP_ACTION => {
+                    return Some(Inbound::Stop {
+                        at,
+                        work: WorkId(id.into()),
+                    });
+                }
                 _ => return None,
             };
-            // 私聊的卡片，值里没有线程。不看消息自己的 `thread_ts`：卡片一被回复就有它，审批却仍属于私聊。
-            let value = action["value"].as_str()?;
-            let (thread, approval) = match value.split_once('/') {
-                Some((thread, approval)) => (Some(thread), approval),
-                None => (None, value),
-            };
             Some(Inbound::Decision {
-                at: Destination {
-                    chat: ChatId(channel.into()),
-                    thread: thread.map(|ts| ThreadId(ts.into())),
-                },
+                at,
                 user: UserId(user.into()),
-                approval: ApprovalId(approval.into()),
+                approval: ApprovalId(id.into()),
                 choice,
             })
         })
@@ -275,14 +282,26 @@ pub(super) fn section(text: &str) -> Value {
     json!({"type": "section", "text": {"type": "mrkdwn", "text": text}})
 }
 
-pub(super) fn button(label: &str, action: &str, value: &str, style: &str) -> Value {
-    json!({
+/// 卡片上点击时要带回的值：卡片的 `id`，以及它所在的线程，因为文档列出的 `block_actions` 字段不包括消息所在的线程。
+pub(super) fn button_value(at: &Destination, id: &str) -> String {
+    match &at.thread {
+        Some(thread) => format!("{thread}/{id}"),
+        None => id.to_string(),
+    }
+}
+
+/// 按钮，`style` 为 `primary` 或 `danger`；没有时是普通的样子。
+pub(super) fn button(label: &str, action: &str, value: &str, style: Option<&str>) -> Value {
+    let mut button = json!({
         "type": "button",
         "text": {"type": "plain_text", "text": label},
         "action_id": action,
         "value": value,
-        "style": style,
-    })
+    });
+    if let Some(style) = style {
+        button["style"] = json!(style);
+    }
+    button
 }
 
 /// 已关闭卡片的结果行，已转义：发生了什么，以及 @ 决定人。

@@ -1,9 +1,10 @@
-//! 接着做早先的进程没做完的工作（[`Ongoing`]）：在原来的会话里，用原来的状态消息。
+//! 接着做早先的进程没做完的工作（[`Ongoing`]）：在原来的会话里，用原来的状态卡片。
 
 use std::sync::Arc;
 
 use super::render::answered;
 use super::session::Work;
+use super::status::Steps;
 use super::{Phase, Worker};
 use crate::server::ServerEvent;
 use crate::server::ongoing::{Ending, Kind, Ongoing};
@@ -13,7 +14,7 @@ impl Worker {
     /// 当天用量用完时也照样做完。停机打断等待时它原样留在 backlog 里，等下次启动。
     pub(super) async fn go_on(&mut self, mut ongoing: Ongoing) {
         if ongoing.ended {
-            return self.out.hand_over(ongoing).await;
+            return self.out.hand_over(ongoing, &Steps::none()).await;
         }
         let slots = Arc::clone(&self.out.shared.run_slots);
         let opening = async {
@@ -30,7 +31,7 @@ impl Worker {
             Err(error) => {
                 self.out.failed(format!("cannot open the session: {error}"));
                 let notice = format!("{}{error}", self.out.replies().cannot_open);
-                return self.out.deliver(ongoing, Ending::Notice(notice)).await;
+                return self.out.deliver(ongoing, Ending::Notice(notice), &Steps::none()).await;
             }
         };
         if !ongoing.is_in(&open.session) {
@@ -41,7 +42,7 @@ impl Worker {
             return;
         }
         if !ongoing.has_begun(&open.session) {
-            self.out.repeat_below(ongoing).await;
+            self.out.forget(ongoing).await;
             self.phase = Phase::idle(Some(open));
             return;
         }
@@ -53,7 +54,7 @@ impl Worker {
                     drop(slot);
                     ongoing.settle_peer(&open.session);
                     let ending = answered(&answer, self.out.replies());
-                    self.out.deliver(ongoing, ending).await;
+                    self.out.deliver(ongoing, ending, &Steps::none()).await;
                     self.phase = Phase::idle(Some(open));
                     return;
                 }
@@ -62,9 +63,8 @@ impl Worker {
             },
         };
         // 中途的回答没送出时在这里送，仍送不出就留到最后。
-        self.out.send_unsent(&mut ongoing).await;
-        if !ongoing.asker.is_standing() {
-            ongoing.status = self.out.revive(std::mem::take(&mut ongoing.status)).await;
+        if self.out.send_unsent(&mut ongoing, &Steps::none()).await && !ongoing.asker.is_standing() {
+            ongoing.status = self.out.revive_status(&ongoing).await;
         }
         ongoing.resumed += 1;
         ongoing.amend(&self.out.shared).await;

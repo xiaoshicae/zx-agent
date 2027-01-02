@@ -428,6 +428,8 @@ async fn a_first_session_is_made_only_once_its_thread_is_read() {
     });
     h.say_as(ASKER, "m2", "m1", Addressee::Bot, "please").await;
     gate.reached().await;
+    // 提问的人不必等读完才知道消息收到了。
+    h.acknowledged(&thread("m1"), "m2").await;
     assert_eq!(
         h.sessions.opened.load(Ordering::SeqCst),
         0,

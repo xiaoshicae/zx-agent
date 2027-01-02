@@ -115,13 +115,13 @@ async fn a_person_who_joins_the_run_of_a_trigger_is_asked_to_approve() {
     h.say("m1", Some(&root.id.0), "run echo").await;
     h.acknowledged(&there, "m1").await;
     gate.release.cancel();
-    h.updated(&first, "all is well").await;
+    h.answered_below(&first, "all is well").await;
     let status = h.posted(&there, h.replies.working.clone()).await;
     let (id, card) = h.card(&there).await;
     h.click(&root.id.0, APPROVER, &id, Choice::AllowOnce).await;
     h.closed(&card, Some(APPROVER), ApprovalResult::AllowOnce).await;
     h.posted(&there, "echoed").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.stop().await.unwrap();
 }
 
@@ -149,8 +149,8 @@ async fn nobody_is_there_either_when_the_run_of_a_trigger_goes_on_after_a_restar
     let steps = vec![echo_call(), FauxStep::text("echo has to be approved")];
     let mut h = start(h.stopped(steps).await);
 
-    h.updated(&status, h.replies.working.clone()).await;
-    h.updated(&status, "echo has to be approved").await;
+    h.revived(&status).await;
+    h.answered_below(&status, "echo has to be approved").await;
     h.stop().await.unwrap();
 }
 
@@ -308,9 +308,9 @@ async fn talk_heard_while_a_trigger_waits_for_a_slot_is_recorded_once() {
     h.posted(&thread(&root.id.0), h.replies.queued.clone()).await;
     h.say_as(OTHER, "m9", &root.id.0, Addressee::Nobody, "looking").await;
     h.say_directly("d2", "/cancel").await;
-    h.updated(&held, h.replies.cancelled.clone()).await;
+    h.halted(&held, h.replies.cancelled.clone()).await;
     let status = h.posted(&thread(&root.id.0), h.replies.working.clone()).await;
-    h.updated(&status, "all is well").await;
+    h.answered_below(&status, "all is well").await;
     assert_eq!(
         h.requests()[1],
         ["user:U-other: looking", "user:schedule:hourly: look around"]
@@ -337,7 +337,7 @@ async fn a_person_who_writes_before_the_trigger_had_its_turn_is_answered_first()
     h.say("m1", Some(&root.id.0), "anybody here?").await;
     h.routed_so_far().await;
     h.say_directly("d2", "/cancel").await;
-    h.updated(&held, h.replies.cancelled.clone()).await;
+    h.halted(&held, h.replies.cancelled.clone()).await;
     // 两者各自回答：合在一起的话，说不清有没有人在场。
     h.answered(&there, "hello").await;
     h.answered(&there, "all is well").await;
@@ -396,7 +396,7 @@ async fn a_trigger_whose_thread_is_open_goes_on_in_it_at_the_next_start() {
     let mut h = start(left);
 
     // 不再开一个线程，提示词在原来的线程里提出。
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.answered(&thread(&root.id.0), "all is well").await;
     assert_eq!(h.requests()[0], ["user:schedule:hourly: look around"]);
     let backlog = h.backlog.clone();

@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// 走过 `steps` 的工作被停机打断时，它的状态卡片 `status` 的样子。
+fn stopped(status: &MessageRef, replies: &Replies, steps: Vec<WorkStep>) -> Sent {
+    Sent::Work {
+        posted: status.clone(),
+        card: WorkCard {
+            title: replies.stopped.clone(),
+            steps,
+            state: WorkState::Stopped,
+        },
+    }
+}
+
 /// 像通道 `PLATFORM` 收到 `event` 时那样把它存进 `backlog`：
 /// 这就是还没处理就结束的服务器留下的东西。
 async fn kept_before(backlog: &Arc<MemoryBacklog>, event: &Inbound) {
@@ -39,7 +51,7 @@ async fn a_run_cancelled_by_the_stop_says_the_server_is_stopping() {
     h.say("m1", None, "wait forever").await;
     let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.cancel.cancel();
-    h.updated(&status, h.replies.stopped.clone()).await;
+    h.halted(&status, h.replies.stopped.clone()).await;
     h.server.await.unwrap().unwrap();
 }
 
@@ -60,13 +72,7 @@ async fn stopping_leaves_a_message_waiting_for_a_run_slot_in_the_backlog() {
     h.posted(&thread("b"), &replies.queued).await;
     let (sent, events) = h.stop_and_take().await;
     // 线程 a 得知停机打断了它的工作；线程 b 从未运行。两者都等下次启动。
-    assert_eq!(
-        sent,
-        [Sent::Update {
-            posted: status_a,
-            text: replies.stopped
-        }]
-    );
+    assert_eq!(sent, [stopped(&status_a, &replies, Vec::new())]);
     assert!(events.is_empty(), "{events:?}");
     assert_eq!(pending(&backlog).await, [WORK, "b"]);
 }
@@ -89,10 +95,7 @@ async fn stopping_leaves_steering_its_run_did_not_take_in_in_the_backlog() {
         sent,
         [
             closing(&card, None, ApprovalResult::Cancelled),
-            Sent::Update {
-                posted: status,
-                text: replies.stopped
-            }
+            stopped(&status, &replies, vec![echo_step()]),
         ]
     );
     assert!(matches!(events.as_slice(), [ServerEvent::Approval(_)]), "{events:?}");
@@ -136,11 +139,11 @@ async fn a_message_an_earlier_server_left_in_the_backlog_is_answered() {
     h.say("m2", None, "new").await;
     // 两个线程可以同时运行。
     let mut answers = 0;
-    while answers < 2 {
-        if let Sent::Update { text, .. } = h.next().await {
-            assert_eq!(text, "answer");
-            answers += 1;
-        }
+    let mut cards = 0;
+    while (answers, cards) != (2, 2) {
+        let sent = h.next().await;
+        cards += usize::from(matches!(sent, Sent::Deleted(_)));
+        answers += usize::from(matches!(sent, Sent::Post { text, .. } if text == "answer"));
     }
     let mut requests = h.requests();
     requests.sort();
@@ -329,11 +332,13 @@ fn a_server_is_not_made_with_a_limit_too_large_to_count() {
 async fn two_channels_with_one_name_are_a_configuration_error() {
     let channel = || -> Arc<dyn ImChannel> {
         let (sent, _) = mpsc::unbounded_channel();
+        let (acknowledged, _) = mpsc::unbounded_channel();
         Arc::new(FakeChannel {
             name: PLATFORM,
             events: Mutex::new(None),
             acknowledge_gate: None,
             sent,
+            acknowledged,
             next: AtomicUsize::new(0),
             fail: None,
             updates: Updates::default(),
@@ -347,6 +352,8 @@ async fn two_channels_with_one_name_are_a_configuration_error() {
             names: HashMap::new(),
             images: HashMap::new(),
             platform_gate: None,
+            last_work: Arc::default(),
+            deletes: true,
         })
     };
     let h = start(Setup::default());
@@ -383,12 +390,12 @@ async fn a_session_closed_during_its_run_is_let_go_and_opened_again_for_the_next
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
     h.closed(&card, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, &replies.cancelled).await;
+    h.halted(&status, &replies.cancelled).await;
     // 被关闭取消的审批在释放之前报告。
     while h.event().await != (ServerEvent::Released { key: direct_key() }) {}
     h.say_directly("d2", "again").await;
     let status = h.posted(&direct(), &replies.working).await;
-    h.updated(&status, "two").await;
+    h.answered_below(&status, "two").await;
     assert_eq!(h.requests()[1].last().map(String::as_str), Some("user:again"));
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
@@ -409,10 +416,10 @@ async fn what_was_asked_during_a_run_whose_session_closed_is_answered_in_the_ses
     let session = h.sessions.of(&direct_key()).await.unwrap().remove(0);
     assert!(h.agent.close_session(&session));
     h.closed(&card, None, ApprovalResult::Cancelled).await;
-    h.updated(&status, &replies.cancelled).await;
+    h.halted(&status, &replies.cancelled).await;
 
     let status = h.posted(&direct(), &replies.working).await;
-    h.updated(&status, "two").await;
+    h.answered_below(&status, "two").await;
     assert_eq!(h.requests()[1].last().map(String::as_str), Some("user:meanwhile"));
     assert_eq!(h.sessions.opened.load(Ordering::SeqCst), 2);
     h.stop().await.unwrap();
@@ -434,7 +441,7 @@ async fn a_stop_while_the_status_is_posted_leaves_the_work_for_the_next_start() 
     let (sent, _) = h.stop_and_take().await;
     let told = sent
         .iter()
-        .any(|sent| matches!(sent, Sent::Update { text, .. } if *text == stopped));
+        .any(|sent| matches!(sent, Sent::Work { card, .. } if card.title == stopped));
     assert!(told, "{sent:?}");
     // 提问已经写进会话，由工作接手。
     assert_eq!(pending(&backlog).await, [WORK]);

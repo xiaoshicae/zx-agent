@@ -219,7 +219,9 @@ impl State {
                 let count = self.posted.fetch_add(1, Ordering::SeqCst) + 1;
                 json!({"ok": true, "channel": call.body["channel"], "ts": format!("1700000000.{count:06}")})
             }
-            "chat.update" => json!({"ok": true, "channel": call.body["channel"], "ts": call.body["ts"]}),
+            "chat.update" | "chat.delete" => {
+                json!({"ok": true, "channel": call.body["channel"], "ts": call.body["ts"]})
+            }
             "conversations.replies" | "conversations.history" => json!({"ok": true, "messages": []}),
             "users.info" => json!({"ok": true, "user": {"id": call.arg("user"), "profile": {"display_name": ""}}}),
             "reactions.add" => json!({"ok": true}),

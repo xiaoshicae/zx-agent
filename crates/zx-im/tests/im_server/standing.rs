@@ -104,7 +104,7 @@ async fn a_time_that_comes_while_the_one_before_waits_is_one_with_it() {
     }
     h.routed_so_far().await;
     h.say_directly("d2", "/cancel").await;
-    h.updated(&held, h.replies.cancelled.clone()).await;
+    h.halted(&held, h.replies.cancelled.clone()).await;
     // 没有说过在排队，三次只做了一次。
     h.posted(&thread("m1"), "all is well").await;
     assert_eq!(h.requests().len(), 2);
@@ -126,7 +126,7 @@ async fn a_person_who_joins_sees_that_work_goes_on_and_gets_an_answer() {
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
     // 中途的“没有新内容”不发出去。
-    h.updated(&status, "it is fine").await;
+    h.answered_below(&status, "it is fine").await;
     h.ends_silently().await;
 }
 

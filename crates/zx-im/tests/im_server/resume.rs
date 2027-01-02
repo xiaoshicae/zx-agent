@@ -31,8 +31,8 @@ async fn a_run_cut_off_by_the_stop_goes_on_in_its_status_at_the_next_start() {
 
     let mut h = start(left);
 
-    h.updated(&status, h.replies.working.clone()).await;
-    h.updated(&status, "all well").await;
+    h.revived(&status).await;
+    h.answered_below(&status, "all well").await;
     h.resumed(key("m1"), 1).await;
     // 模型读到它做过的，不再读一遍提问。
     assert_eq!(
@@ -58,10 +58,10 @@ async fn a_run_of_a_killed_process_goes_on_without_running_its_calls_again() {
 
     let mut h = start(first.killed(vec![FauxStep::text("it never ran")]).await);
 
-    h.updated(&status, h.replies.working.clone()).await;
+    h.revived(&status).await;
     // 状态之后发过卡片，所以回答发在下面。
     h.posted(&thread("m1"), "it never ran").await;
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     let read = h.requests().remove(0);
     assert!(read[2].starts_with("tool:c1=Not executed"), "{read:?}");
     assert_eq!(h.sessions.echo.calls.load(Ordering::SeqCst), 0);
@@ -77,11 +77,11 @@ async fn an_answer_written_but_not_delivered_is_delivered_without_asking_the_mod
     first.say("m1", None, "hello").await;
     let status = first.posted(&thread("m1"), first.replies.working.clone()).await;
     // 平台还没有收下它。
-    first.updated(&status, "the answer").await;
+    first.answered_below(&status, "the answer").await;
 
     let mut h = start(first.killed(Vec::new()).await);
 
-    h.updated(&status, "the answer").await;
+    h.answered_below(&status, "the answer").await;
     assert!(h.requests().is_empty());
     h.stop_with_nothing_left().await;
 }
@@ -100,7 +100,7 @@ async fn a_question_the_killed_process_had_not_recorded_is_answered_once_below()
 
     let mut h = start(first.killed(vec![FauxStep::text("the answer")]).await);
 
-    h.updated(&status, h.replies.answer_below.clone()).await;
+    h.closed_status(&status, WorkState::Done).await;
     h.answered(&thread("m1"), "the answer").await;
     assert_eq!(h.requests(), [["user:U-asker: hello"]]);
     h.stop_with_nothing_left().await;
@@ -117,7 +117,7 @@ async fn a_run_stopped_before_its_question_is_recorded_asks_for_it_again() {
     let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
     gate.reached().await;
     h.cancel.cancel();
-    h.updated(&status, h.replies.interrupted.clone()).await;
+    h.noticed(&status, h.replies.interrupted.clone()).await;
     h.stop_with_nothing_left().await;
 }
 
@@ -134,9 +134,9 @@ async fn what_was_said_during_the_run_joins_it_when_it_goes_on() {
 
     let mut h = start(left);
 
-    h.updated(&status, h.replies.working.clone()).await;
+    h.revived(&status).await;
     h.acknowledged(&thread("m1"), "m2").await;
-    h.updated(&status, "both are fine").await;
+    h.answered_below(&status, "both are fine").await;
     let read = h.requests()[1].join("\n");
     assert!(
         read.contains("check the cluster") && read.contains("the logs too"),
@@ -158,14 +158,14 @@ async fn a_run_that_answered_once_goes_on_in_its_latest_status() {
     h.say("m2", Some("m1"), "the logs too").await;
     h.acknowledged(&thread("m1"), "m2").await;
     gate.release.cancel();
-    h.updated(&first, "first").await;
+    h.answered_below(&first, "first").await;
     let second = h.posted(&thread("m1"), h.replies.working.clone()).await;
     h.requested(2).await;
 
     let mut h = start(h.stopped(vec![FauxStep::text("second")]).await);
 
-    h.updated(&second, h.replies.working.clone()).await;
-    h.updated(&second, "second").await;
+    h.revived(&second).await;
+    h.answered_below(&second, "second").await;
     h.stop_with_nothing_left().await;
 }
 
@@ -183,7 +183,7 @@ async fn a_run_cancelled_by_a_person_is_over_though_the_stop_came_right_after() 
     gate.reached().await;
     h.cancel.cancel();
     gate.release.cancel();
-    h.updated(&status, h.replies.cancelled.clone()).await;
+    h.halted(&status, h.replies.cancelled.clone()).await;
     h.stop_with_nothing_left().await;
 }
 
@@ -203,11 +203,11 @@ async fn work_beyond_the_run_limit_waits_for_a_slot_without_saying_so() {
 
     let mut answered = Vec::new();
     for _ in 0..statuses.len() {
-        let Sent::Update { posted, text } = h.next().await else {
+        let Sent::Work { posted, card } = h.next().await else {
             panic!("expected a status to say that the work goes on")
         };
-        assert_eq!(text, h.replies.working);
-        h.updated(&posted, "done").await;
+        assert_eq!(card.title, h.replies.working);
+        h.answered_below(&posted, "done").await;
         answered.push(posted);
     }
     answered.sort_by(|a, b| a.id.0.cmp(&b.id.0));
@@ -239,8 +239,8 @@ async fn a_compaction_cut_off_by_the_stop_is_done_at_the_next_start() {
         ..left
     });
 
-    h.updated(&status, h.replies.working.clone()).await;
-    h.updated(&status, h.replies.compacted.clone()).await;
+    h.revived(&status).await;
+    h.noticed(&status, h.replies.compacted.clone()).await;
     h.stop_with_nothing_left().await;
 }
 
@@ -258,7 +258,7 @@ async fn work_cut_off_every_time_is_given_up_after_it_was_resumed_five_times() {
 
     let mut h = start(h.stopped(vec![FauxStep::text("never asked")]).await);
 
-    h.updated(&status, h.replies.interrupted.clone()).await;
+    h.noticed(&status, h.replies.interrupted.clone()).await;
     assert_eq!(
         h.event().await,
         ServerEvent::Failed {
@@ -291,16 +291,20 @@ async fn of_two_pieces_of_work_left_in_a_conversation_the_later_goes_on() {
         id: MessageId("out-later".into()),
         ..earlier.clone()
     };
-    let updates = [h.next().await, h.next().await, h.next().await];
-    let in_order = |status: &MessageRef| -> Vec<&str> {
-        let of_status = updates.iter().filter_map(|sent| match sent {
-            Sent::Update { posted, text } if posted == status => Some(text.as_str()),
-            _ => None,
-        });
-        of_status.collect()
-    };
-    assert_eq!(in_order(&earlier), [h.replies.interrupted.as_str()]);
-    assert_eq!(in_order(&later), [h.replies.working.as_str(), "all well"]);
+    let (mut told, mut revived, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..5 {
+        match h.next().await {
+            Sent::Post { text, .. } => told.push(text),
+            Sent::Work { posted, .. } => revived.push(posted),
+            Sent::Deleted(posted) => deleted.push(posted),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    told.sort();
+    assert_eq!(told, [h.replies.interrupted.clone(), "all well".into()]);
+    assert_eq!(revived, std::slice::from_ref(&later));
+    deleted.sort_by(|a, b| a.id.0.cmp(&b.id.0));
+    assert_eq!(deleted, [later, earlier]);
     h.stop_with_nothing_left().await;
 }
 
@@ -314,7 +318,7 @@ async fn work_whose_session_is_gone_is_given_up() {
 
     let mut h = start(Setup { store: None, ..left });
 
-    h.updated(&status, h.replies.interrupted.clone()).await;
+    h.noticed(&status, h.replies.interrupted.clone()).await;
     assert!(h.requests().is_empty());
     h.stop_with_nothing_left().await;
 }
@@ -330,7 +334,7 @@ async fn work_in_a_chat_no_longer_served_is_given_up() {
 
     let mut h = start(left);
 
-    h.updated(&status, h.replies.interrupted.clone()).await;
+    h.noticed(&status, h.replies.interrupted.clone()).await;
     assert_eq!(
         h.event().await,
         ServerEvent::Failed {
@@ -389,14 +393,14 @@ async fn work_whose_session_does_not_open_says_why_and_is_done_with() {
         ..left
     });
 
-    let Sent::Update { posted, text } = h.next().await else {
-        panic!("expected a notice in place of the status")
+    let Sent::Post { text, .. } = h.next().await else {
+        panic!("expected a notice")
     };
-    assert_eq!(posted, status);
     assert!(
         text.starts_with(&h.replies.cannot_open) && text.ends_with("disk full"),
         "{text}"
     );
+    h.closed_status(&status, WorkState::Stopped).await;
     h.stop_with_nothing_left().await;
 }
 
@@ -412,8 +416,8 @@ async fn work_goes_on_though_the_day_s_usage_is_used_up() {
 
     let mut h = start(left);
 
-    h.updated(&status, h.replies.working.clone()).await;
-    h.updated(&status, "all well").await;
+    h.revived(&status).await;
+    h.answered_below(&status, "all well").await;
     h.say("m2", None, "hello").await;
     h.posted(&thread("m2"), h.replies.daily_limit.clone()).await;
     h.stop_with_nothing_left().await;

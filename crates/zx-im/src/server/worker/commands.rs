@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::{AfterRun, Asker, OpenFailure, Phase, Work, Worker};
+use crate::WorkId;
 
 /// 对话的命令，每条都单独发送。
 #[derive(Clone, Copy)]
@@ -34,6 +35,13 @@ impl Worker {
             Command::Cancel => self.cancel().await,
             Command::New => self.renew().await,
             Command::Compact => self.compact().await,
+        }
+    }
+
+    /// 有人点了工作 `work` 的停止按钮：与 `/cancel` 一样。它已经结束时什么也不做，不会停掉后来的工作。
+    pub(super) async fn stop(&mut self, work: &WorkId) {
+        if matches!(&self.phase, Phase::Running(running) if running.ongoing.id == *work) {
+            self.cancel().await;
         }
     }
 

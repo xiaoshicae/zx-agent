@@ -184,7 +184,7 @@ async fn a_message_whose_images_are_fetched_when_the_server_stops_waits_for_the_
     });
     h.say("m1", None, "first").await;
     let status = h.posted(&thread("m1"), h.replies.working.clone()).await;
-    h.updated(&status, "one").await;
+    h.answered_below(&status, "one").await;
     gate.arm();
     let said = message(CHAT, "m2", Some("m1"), "what is this?");
     h.inject

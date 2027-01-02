@@ -56,7 +56,7 @@ impl Harness {
     async fn answers(&mut self, root: &str, id: &str, answer: &str) {
         self.say(id, (id != root).then_some(root), "go on").await;
         let status = self.posted(&thread(root), self.replies.working.clone()).await;
-        self.updated(&status, answer).await;
+        self.answered_below(&status, answer).await;
     }
 
     /// 线程 `root` 的各会话在哪里工作，最近开始的在前。
