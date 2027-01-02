@@ -406,6 +406,7 @@ async fn im_tells_the_model_how_the_conversation_reaches_people() {
         "{prompt}"
     );
     assert!(section.contains("What counts is your final answer"), "{prompt}");
+    assert!(section.contains("Offer only what your tools let you do"), "{prompt}");
     assert!(section.contains("sender's name"), "{prompt}");
     child.kill().await.unwrap();
 }
