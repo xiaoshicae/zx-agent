@@ -114,6 +114,15 @@ IM 服务是程序 `zx-im`。接入一个平台的步骤见 [IM_SETUP.md](IM_SET
 - 提问：要由人决定才能往下做时，agent 用工具 `ask_question` 发一张卡片，写明问题与 2 到 4 个选项，运行就此结束，不占名额，也没有时限。聊天里的人都能选，只有第一次点击算数，卡片随即写明谁选了什么；选中的一项作为他的消息进入对话，也可以不点，直接写别的。它不代替审批：之后的调用该审批的照常审批。与 `send_file` 一样不由 agent 的 `tools` 启用，受 `permissions.ask` 与 `deny` 约束。飞书没有按钮，选项列在问题下面，由人写出来。
 - 失败或超时时，原因下面有一个按钮 `replies.retry`（“重试”），点了就当作人说了这句话，在原会话里接着做。
 
+### 笔记
+
+人可以让 agent 记住对整个聊天有效的约定，例如“search 是测试用的，以后不用报”“payment 归小李管”。
+
+- 属于聊天，不属于线程：这个聊天的每个对话与常驻任务都按它做，别的聊天看不到。聊天里的人都能让它改动或删除，问一句“你都记得什么”就会列出来。
+- agent 用每个会话都有的工具 `remember` 与 `forget` 记下、改动与删除；它们与 `send_file` 一样不由 agent 的 `tools` 启用，受 `permissions.ask` 与 `deny` 约束。每条至多 500 个字符，一个聊天至多 30 条；更长的写进文档或 skill。
+- 每次运行前，会话里没有笔记现在的样子时，就写进去一条，所以改动之后开着的会话也立即按新的来，摘要略去了也会补上。
+- 只有人发起的运行能改动，常驻任务与触发开始的不能。存在 backlog 里，重启与换主之后照常，`/new` 之后也还在。
+
 ### 图片与文件
 
 - 要回答的消息带图片（PNG、JPEG、GIF、WebP）时，交给模型前向平台下载：每条至多 4 张，每个文件至多 20 MiB，再缩到模型接口的上限内。用不了的图片在正文末尾写一行 `[image <名字> could not be used: <原因>]`；只记进会话的消息不下载，写 `[image <名字> not shown]`；读入的历史不带图片。Slack 的 bot token 只发往 `files.slack.com` 或 `apiBase` 的主机。⚠ COMPLIANCE REVIEW: [飞书：下载用户发送的图片（数据）] Subject to Legal/Export Compliance approval。
@@ -341,4 +350,4 @@ run、chat、acp 与 zx-im 在设置了 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`（�
 
 ---
 
-REFERENCE.md · v0.78 · 2027年1月
+REFERENCE.md · v0.79 · 2027年1月

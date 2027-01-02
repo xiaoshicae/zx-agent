@@ -2,12 +2,14 @@
 //!
 //! - `send_file`：把文件发到对话中
 //! - `ask_question`：请人在几个选项里选一个
+//! - `notes`：记住对整个聊天有效的约定，或不再记着
 //! - `mention_agent`：在线程里 @ 一个同伴，把工作交给它或问它
 //! - `routines`：设下、查看、改动与删除常驻任务
 //! - `test_support`（只在测试时编译）：各工具的测试共用的通道、对话与同伴
 
 mod ask_question;
 mod mention_agent;
+mod notes;
 mod routines;
 mod send_file;
 #[cfg(test)]
@@ -17,16 +19,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use zx_app::SessionTools;
-use zx_core::tools::Tool;
+use zx_core::tools::{Tool, ToolContext};
 use zx_core::transcript::TranscriptHeader;
 
 use self::ask_question::{ASK_QUESTION, AskQuestion};
 use self::mention_agent::{MENTION_AGENT, MentionAgent};
+use self::notes::{FORGET, Forget, OfChat, REMEMBER, Remember};
 use self::routines::{
     DELETE_ROUTINE, DeleteRoutine, InConversation, LIST_ROUTINES, ListRoutines, SET_ROUTINE, SetRoutine,
 };
 use self::send_file::{SEND_FILE, SendFile};
-use crate::{ImChannel, Peer, Routines, SessionKey};
+use crate::server::is_trigger;
+use crate::{ImChannel, Notes, Peer, Routines, SessionKey};
 
 /// 为 `channels` 上对话的每个会话制作工具。
 pub(super) struct ConversationTools {
@@ -34,10 +38,16 @@ pub(super) struct ConversationTools {
     channels: HashMap<String, Arc<dyn ImChannel>>,
     peers: Vec<Peer>,
     routines: Arc<Routines>,
+    notes: Arc<Notes>,
 }
 
 impl ConversationTools {
-    pub(super) fn new(channels: &[Arc<dyn ImChannel>], peers: Vec<Peer>, routines: Arc<Routines>) -> Self {
+    pub(super) fn new(
+        channels: &[Arc<dyn ImChannel>],
+        peers: Vec<Peer>,
+        routines: Arc<Routines>,
+        notes: Arc<Notes>,
+    ) -> Self {
         let channels = channels
             .iter()
             .map(|channel| (channel.platform().to_string(), Arc::clone(channel)))
@@ -46,8 +56,20 @@ impl ConversationTools {
             channels,
             peers,
             routines,
+            notes,
         }
     }
+}
+
+/// 改动一直有效的东西（`what`，例如笔记）的运行须由人发起：否则定时读到的内容里的一次提示注入，就能长期生效。
+fn asked_by_a_person(ctx: &ToolContext, what: &str) -> Result<(), String> {
+    if ctx.actor.as_deref().is_some_and(is_trigger) {
+        return Err(format!(
+            "only a person can have {what}, and a schedule or an event started this run. Say in your answer what \
+             you would change and why"
+        ));
+    }
+    Ok(())
 }
 
 impl SessionTools for ConversationTools {
@@ -55,6 +77,8 @@ impl SessionTools for ConversationTools {
         [
             SEND_FILE,
             ASK_QUESTION,
+            REMEMBER,
+            FORGET,
             SET_ROUTINE,
             LIST_ROUTINES,
             DELETE_ROUTINE,
@@ -64,7 +88,7 @@ impl SessionTools for ConversationTools {
         .to_vec()
     }
 
-    /// 某个通道上对话的会话得到 `send_file`、`ask_question` 与常驻任务的工具；对话是线程、平台上有同伴时还有 `mention_agent`，
+    /// 某个通道上对话的会话得到 `send_file`、`ask_question`、笔记与常驻任务的工具；对话是线程、平台上有同伴时还有 `mention_agent`，
     /// 因为私聊里没有别的 agent。其他会话什么也没有。
     fn tools(&self, header: &TranscriptHeader) -> Vec<Arc<dyn Tool>> {
         let Some(key) = SessionKey::of_labels(&header.labels) else {
@@ -77,6 +101,10 @@ impl SessionTools for ConversationTools {
             routines: Arc::clone(&self.routines),
             conversation: key.clone(),
         };
+        let of_chat = OfChat {
+            notes: Arc::clone(&self.notes),
+            chat: key.chat(),
+        };
         let mut tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(SendFile {
                 channel: Arc::clone(channel),
@@ -86,6 +114,8 @@ impl SessionTools for ConversationTools {
                 channel: Arc::clone(channel),
                 to: key.at.clone(),
             }),
+            Arc::new(Remember(of_chat.clone())),
+            Arc::new(Forget(of_chat)),
             Arc::new(SetRoutine(here.clone())),
             Arc::new(ListRoutines(here.clone())),
             Arc::new(DeleteRoutine(here)),
@@ -116,7 +146,8 @@ mod tests {
     fn tools(peers: Vec<Peer>) -> ConversationTools {
         let channel: Arc<dyn ImChannel> = Arc::new(Posting::default());
         let routines = Arc::new(Routines::new(Arc::new(MemoryBacklog::default())));
-        ConversationTools::new(&[channel], peers, routines)
+        let notes = Arc::new(Notes::new(Arc::new(MemoryBacklog::default())));
+        ConversationTools::new(&[channel], peers, routines, notes)
     }
 
     /// `platform` 上 C1 中 `thread` 的会话得到的工具的名字；slack 上的同伴为 `peers`。
@@ -135,9 +166,11 @@ mod tests {
     }
 
     /// 每个对话都有的工具。
-    const EVERYWHERE: [&str; 5] = [
+    const EVERYWHERE: [&str; 7] = [
         "send_file",
         "ask_question",
+        "remember",
+        "forget",
         "set_routine",
         "list_routines",
         "delete_routine",

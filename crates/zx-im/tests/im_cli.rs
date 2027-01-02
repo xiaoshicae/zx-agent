@@ -986,6 +986,47 @@ async fn a_run_of_a_killed_server_goes_on_when_it_starts_again() {
     assert_eq!(std::fs::read_dir(pending).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn what_was_noted_in_one_thread_holds_in_another_and_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = json!({"text": "search is for tests"});
+    let model = MockServer::start(vec![
+        Reply::tool_call("c1", "remember", &note),
+        Reply::text("noted"),
+        Reply::text("hello"),
+    ])
+    .await;
+    let mut slack = FakeSlack::start().await;
+    let config = write_im_config(
+        dir.path(),
+        &VALID.replace("[slack]\n", &format!("[slack]\napiBase = \"{}\"\n", slack.api_base)),
+    );
+    let mut serve = im(dir.path(), &config, &model.base_url);
+    serve.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let first = serve.spawn().unwrap();
+    let mut socket = slack.socket().await;
+    let said = mention("e1", "1700000001.000100", "remember: search is for tests");
+    socket.send(said).await;
+    // 状态卡片与回答。
+    slack.wait_for("chat.postMessage", 2).await;
+    zx_testing::signal(&first, "-TERM").await;
+    program::ended_output(first).await;
+
+    let second = serve.spawn().unwrap();
+    let mut socket = slack.socket().await;
+    socket.send(mention("e2", "1700000002.000100", "hi")).await;
+    slack.wait_for("chat.postMessage", 4).await;
+    let read = model.requests()[2].body["messages"].to_string();
+    assert!(
+        read.contains("[Notes of this chat.") && read.contains(": search is for tests"),
+        "{read}"
+    );
+    zx_testing::signal(&second, "-TERM").await;
+    let output = program::ended_output(second).await;
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
 #[tokio::test]
 async fn a_question_to_people_ends_the_run_and_their_choice_starts_the_next() {
     let dir = tempfile::tempdir().unwrap();

@@ -165,7 +165,16 @@ impl Outlet {
         }
     }
 
-    /// 把听到的 `message` 写进 `session`；写不进时告诉运维人员。
+    /// 聊天的笔记在 `session` 里不是现在的样子时，写进去。
+    pub(super) async fn bring_notes(&self, session: &Session) {
+        if let Some(notes) = &self.shared.config.notes
+            && let Some(news) = notes.news(&self.key.chat(), session).await
+        {
+            self.record(session, news).await;
+        }
+    }
+
+    /// 把 `message` 写进 `session`；写不进时告诉运维人员。
     pub(super) async fn record(&self, session: &Session, message: CustomMessage) {
         if let Err(error) = session.append_custom_message(message).await {
             self.failed(format!("cannot record a message: {error}"));

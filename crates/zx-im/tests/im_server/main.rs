@@ -12,6 +12,7 @@
 //! - `standing`：反复做的事：没有新内容时不说话，接连失败只说一次，上一次没轮到时并入它
 //! - `following`：机器人参与过的线程里没点名的话：由模型决定回不回，动手之前不显示任何东西
 //! - `progress`：状态卡片：每走一步更新一次，结束时收起，上面的停止按钮
+//! - `notes`：聊天的笔记，它的每个对话在运行前读到现在的样子
 //! - `questions`：向人提问，选中的一项作为消息到来；失败的运行可以重试
 //! - `chats`：聊天自己的设置：agent、审批人
 //! - `daily`：一天的工作可用多少，所有聊天合计与单个聊天
@@ -34,6 +35,7 @@ mod git;
 mod images;
 mod lifecycle;
 mod long_answers;
+mod notes;
 mod peers;
 mod progress;
 mod questions;
@@ -73,8 +75,8 @@ use zx_core::transcript::{
 use zx_im::{
     Access, Addressee, ApprovalCard, ApprovalId, Attachment, Backlog, ChatConfig, ChatId, ChatKind, ChatUsage, Choice,
     DailyLimit, Destination, ErrorReport, EventKey, ImChannel, ImError, ImageRef, Inbound, Inlet, Kept, MemoryBacklog,
-    MessageId, MessageRef, On, Peer, Picked, Received, Replies, Routines, RunEnd, RunRecord, Said, SenderKind, Server,
-    ServerConfig, ServerEvent, ServerSink, SessionKey, ThreadId, Trigger, TriggerError, TriggerPlace, Triggers,
+    MessageId, MessageRef, Notes, On, Peer, Picked, Received, Replies, Routines, RunEnd, RunRecord, Said, SenderKind,
+    Server, ServerConfig, ServerEvent, ServerSink, SessionKey, ThreadId, Trigger, TriggerError, TriggerPlace, Triggers,
     UsageStore, UserId, WorkCard, WorkId, WorkState, WorkStep,
 };
 use zx_testing::{EchoTool, WAIT, config, fast_retry, summarize, test_limits};

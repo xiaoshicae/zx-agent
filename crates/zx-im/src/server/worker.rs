@@ -484,6 +484,7 @@ impl Worker {
             self.phase = Phase::idle(Some(open));
             return;
         };
+        self.out.bring_notes(&open.session).await;
         self.start(open, slot, Work::Run(prompt), asker).await;
     }
 
