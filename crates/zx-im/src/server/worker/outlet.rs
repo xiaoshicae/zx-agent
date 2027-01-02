@@ -10,6 +10,7 @@ use crate::{ApprovalCard, ApprovalId, Destination, ImChannel, MessageRef, UserId
 
 /// 对话往哪里发消息和报告。与 worker 分开，这样发送只借用这些字段，worker 自己的状态仍归 worker。它的会话
 /// （`session`）与从平台读取的内容（`reading`）也由此得到。
+#[derive(Clone)]
 pub(in crate::server) struct Outlet {
     pub(super) key: SessionKey,
     pub(super) channel: Arc<dyn ImChannel>,
@@ -118,7 +119,7 @@ impl Outlet {
         self.shared.failed(Some(&self.key), error);
     }
 
-    /// 向发送人表示消息已送到正在回答的运行。失败会报告给运维人员。
+    /// 向发送人表示消息收到了，会有回答。失败会报告给运维人员。
     pub(super) async fn acknowledge(&self, message: &MessageRef) {
         let act = format!("acknowledge message {}", message.id);
         self.shared

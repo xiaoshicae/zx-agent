@@ -1,4 +1,4 @@
-//! 状态卡片：工作每走一步更新一次，至少隔 3 秒；结束时回答另发一条，卡片收起，没有走过一步的删除；
+//! 收到消息的回执，以及状态卡片：工作每走一步更新一次，至少隔 3 秒；结束时回答另发一条，卡片收起，没有走过一步的删除；
 //! 上面的停止按钮只停它所说的那项工作。
 
 use zx_ai::ContentBlock;
@@ -40,6 +40,28 @@ async fn the_card_shows_each_step_and_is_folded_up_below_it_comes_the_answer() {
         state: WorkState::Running,
     };
     assert_eq!(card, working);
+    h.stop().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_work_does_not_wait_until_the_platform_took_the_receipt_of_the_message() {
+    let pace = Duration::from_secs(5);
+    let mut h = start(Setup {
+        pace: Some(pace),
+        ..answering(vec![FauxStep::text("hello")])
+    });
+    let since = tokio::time::Instant::now();
+    h.say("m1", None, "hi").await;
+    h.posted(&thread("m1"), h.replies.working.clone()).await;
+    h.posted(&thread("m1"), "hello").await;
+    // 回答之前只等了状态卡片，它与回执同时发出。
+    assert_eq!(since.elapsed(), pace);
+    // 开出线程的消息本身不在线程里。
+    let chat = Destination {
+        thread: None,
+        ..thread("m1")
+    };
+    h.acknowledged(&chat, "m1").await;
     h.stop().await.unwrap();
 }
 

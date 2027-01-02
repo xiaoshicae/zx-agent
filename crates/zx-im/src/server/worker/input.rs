@@ -4,11 +4,11 @@ use zx_core::Session;
 use zx_core::input::{Input, PendingInput};
 
 use super::delivery::standing_prompt;
-use super::{AfterRun, Command, Heard, Incoming, Phase, Worker, WorkerInput};
+use super::{AfterRun, Command, Heard, Incoming, InputPermit, Phase, Worker, WorkerInput};
 use crate::server::received::Receipt;
 use crate::server::talk::{Asked, Asker, by, said, unshown, with_notes};
 use crate::server::trigger::Trigger;
-use crate::{Addressee, Received};
+use crate::{Addressee, Received, UserId};
 
 impl Worker {
     pub(super) async fn input(&mut self, input: WorkerInput) {
@@ -59,7 +59,7 @@ impl Worker {
         let Incoming {
             message,
             permit,
-            mut receipt,
+            receipt,
         } = incoming;
         let answer = self.answers(&message);
         let peer = self.out.is_peer(&message.sender.0).then(|| message.sender.clone());
@@ -70,6 +70,24 @@ impl Worker {
         {
             return self.obey(command).await;
         }
+        // 先让人看到消息收到了：读名字、图片与历史，打开会话，都可能要几秒。它们与运行都不等这个回执。
+        let (out, asked) = (self.out.clone(), answer.then(|| message.reference()));
+        let acknowledge = async {
+            if let Some(asked) = &asked {
+                out.acknowledge(asked).await;
+            }
+        };
+        tokio::join!(acknowledge, self.take_in(message, peer, (permit, receipt), answer));
+    }
+
+    /// 读出 `message` 中给模型看的内容，再回答它（`answer`），或只记下来；它来自同伴时是 `peer`。
+    async fn take_in(
+        &mut self,
+        message: Received,
+        peer: Option<UserId>,
+        (permit, mut receipt): (Option<InputPermit>, Receipt),
+        answer: bool,
+    ) {
         let posted = message.reference();
         let read = async {
             // 机器人要回答的消息会下载图片；其余消息只让模型读到图片的名字。
@@ -116,12 +134,11 @@ impl Worker {
     /// 回答 `asked`：没有运行时现在就运行；进行中的运行把人的消息作为插话接收，
     /// 同伴的消息与触发等它结束后单独运行。
     async fn ask(&mut self, asked: Asked) {
-        let message = asked.message.clone();
         match &mut self.phase {
             Phase::Idle { open, .. } => {
                 let open = open.take();
                 self.asked.push(asked);
-                return self.begin(open).await;
+                self.begin(open).await;
             }
             Phase::Waiting { .. } => {
                 let awaited = self.awaited();
@@ -130,7 +147,6 @@ impl Worker {
                 if awaited == 0 && self.awaited() == 1 {
                     self.out.post(&self.out.replies().queued).await;
                 }
-                return;
             }
             Phase::Running(running) if running.after == AfterRun::Continue && asked.asker == Asker::Person => {
                 running.open.session.queues().steer(asked.input);
@@ -138,10 +154,6 @@ impl Worker {
             }
             // 被 `/cancel` 或 `/new` 停止的运行也不再接收输入：现在的提问接下来运行。
             Phase::Running(_) => self.asked.push(asked),
-        }
-        // 插进运行，或留给下一次运行：无论哪种都会得到回答。
-        if let Some(message) = message {
-            self.out.acknowledge(&message).await;
         }
     }
 

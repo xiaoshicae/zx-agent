@@ -127,7 +127,7 @@ pub trait ImChannel: Send + Sync {
         Ok(None)
     }
 
-    /// 表示 `message` 已被接收，例如加一个表情回应：用于作为插话进入正在回答的运行的消息。
+    /// 表示 `message` 收到了、会有回答，例如加一个表情回应：服务一收到就调用，先于状态卡片。
     /// 默认实现什么也不显示。
     async fn acknowledge(&self, _message: &MessageRef) -> Result<(), ImError> {
         Ok(())

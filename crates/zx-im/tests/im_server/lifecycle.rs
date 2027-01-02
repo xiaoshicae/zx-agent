@@ -332,11 +332,13 @@ fn a_server_is_not_made_with_a_limit_too_large_to_count() {
 async fn two_channels_with_one_name_are_a_configuration_error() {
     let channel = || -> Arc<dyn ImChannel> {
         let (sent, _) = mpsc::unbounded_channel();
+        let (acknowledged, _) = mpsc::unbounded_channel();
         Arc::new(FakeChannel {
             name: PLATFORM,
             events: Mutex::new(None),
             acknowledge_gate: None,
             sent,
+            acknowledged,
             next: AtomicUsize::new(0),
             fail: None,
             updates: Updates::default(),

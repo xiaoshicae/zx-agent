@@ -110,8 +110,6 @@ enum Sent {
         user: Option<UserId>,
         result: ApprovalResult,
     },
-    /// 确认已收下的消息。
-    Acknowledged(MessageRef),
     /// 发出的文件。
     File { to: Destination, file: Attachment },
     /// @ 了 `user` 的消息。
@@ -165,6 +163,8 @@ struct FakeChannel {
     /// 有关口时，挡住每次投递的确认。
     acknowledge_gate: Option<Arc<Gate>>,
     sent: mpsc::UnboundedSender<Sent>,
+    /// 它表示收到了的消息，与发出的内容分开，因为两者互不等待。
+    acknowledged: mpsc::UnboundedSender<MessageRef>,
     next: AtomicUsize,
     fail: Option<String>,
     updates: Updates,
@@ -251,7 +251,10 @@ impl ImChannel for FakeChannel {
     }
 
     async fn acknowledge(&self, message: &MessageRef) -> Result<(), ImError> {
-        self.sent.send(Sent::Acknowledged(message.clone())).unwrap();
+        if let Some(pace) = self.pace {
+            tokio::time::sleep(pace).await;
+        }
+        self.acknowledged.send(message.clone()).unwrap();
         assert!(self.refused.as_ref() != Some(&message.id.0), "a bug in the platform");
         Ok(())
     }
@@ -738,6 +741,7 @@ impl Default for Setup {
 struct Harness {
     inject: mpsc::Sender<Inbound>,
     sent: mpsc::UnboundedReceiver<Sent>,
+    acknowledged: mpsc::UnboundedReceiver<MessageRef>,
     events: mpsc::UnboundedReceiver<ServerEvent>,
     /// 已结束的运行的记录，与其他事件分开。
     ran: mpsc::UnboundedReceiver<RunRecord>,
@@ -790,12 +794,14 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     );
     let (inject, events_in) = mpsc::channel(16);
     let (sent_to, sent) = mpsc::unbounded_channel();
+    let (acknowledged_to, acknowledged) = mpsc::unbounded_channel();
     let last_work = Arc::default();
     let channel: Arc<dyn ImChannel> = Arc::new(FakeChannel {
         name: PLATFORM,
         events: Mutex::new(Some(events_in)),
         acknowledge_gate: setup.acknowledge_gate,
         sent: sent_to,
+        acknowledged: acknowledged_to,
         next: AtomicUsize::new(0),
         fail: setup.fail_channel,
         updates: setup.updates,
@@ -834,6 +840,7 @@ fn start_after(setup: Setup, before_run: impl FnOnce(&Access)) -> Harness {
     Harness {
         inject,
         sent,
+        acknowledged,
         events,
         ran,
         cancel,
@@ -995,16 +1002,15 @@ impl Harness {
         }
     }
 
-    /// 期望 `at` 中的消息 `id` 已被确认。
+    /// 等到 `at` 中的消息 `id` 得到回执。
     async fn acknowledged(&mut self, at: &Destination, id: &str) {
         let expected = MessageRef {
             at: at.clone(),
             id: MessageId(id.into()),
         };
-        match self.next().await {
-            Sent::Acknowledged(actual) => assert_eq!(actual, expected),
-            other => panic!("expected an acknowledgement of {id}, got {other:?}"),
-        }
+        let acknowledged = async { while self.acknowledged.recv().await.expect("the channel is alive") != expected {} };
+        let waited = tokio::time::timeout(WAIT, acknowledged).await;
+        waited.unwrap_or_else(|_| panic!("{id} is not acknowledged in time"));
     }
 
     /// 期望状态卡片 `posted` 换成了另一个样子，返回它。
